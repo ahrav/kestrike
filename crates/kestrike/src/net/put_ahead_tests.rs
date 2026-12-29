@@ -797,6 +797,90 @@ fn a_flagged_set_replayed_in_every_order_behind_each_end_begins_nothing_and_list
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Replay<'o> {
+    way: Way,
+    order: &'o [usize],
+    resealed: bool,
+    forgotten: bool,
+}
+
+fn replay_behind_an_acknowledged_invalidate(
+    config: OwnerConfig,
+    told: Replay<'_>,
+    record: fn(&mut Scene<'_, '_>, Way) -> Vec<(Header, Vec<u8>)>,
+    false_tag: usize,
+) {
+    let forgotten_after = (OWNER.serve.linger_us + 10_000) / 100 + 1;
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let recorded = record(&mut scene, told.way);
+        let mut datagrams: Vec<Vec<u8>> = recorded
+            .iter()
+            .map(|(header, body)| scene.sealed(PEER, header, body, |_| {}))
+            .collect();
+        if told.way == Way::FalseTag {
+            let last = datagrams[false_tag].len() - 1;
+            datagrams[false_tag][last] ^= 1;
+        }
+        if told.forgotten {
+            scene.turns(forgotten_after);
+        }
+        let wire = scene.frame(PEER, Kind::Invalidate, request(1, 2), NAME, |header| {
+            header.allocation = 0;
+            header.offset = 0;
+        });
+        scene.inject(PEER, &wire);
+        scene.turns(4);
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged, [(key(NAME), versions(0, 0))], "{told:?}");
+        scene.turns(4);
+        assert_eq!(
+            scene.sent_of(PEER, Kind::Invalidated).len(),
+            1,
+            "{told:?}: the INVALIDATE is acknowledged"
+        );
+        assert!(!scene.visible(NAME), "{told:?}: the key is invalidated");
+        let begun = scene.owner.put_report().begun;
+        for &at in told.order {
+            let (header, body) = &recorded[at];
+            if told.resealed {
+                let fresh = scene.frame(PEER, header.kind, header.request, NAME, |fresh| {
+                    *fresh = Header {
+                        sequence: fresh.sequence,
+                        ..*header
+                    };
+                });
+                scene.inject_edited(PEER, &fresh, body, |_| {});
+            } else {
+                scene.nets[PEER].borrow_mut().inject(1, &datagrams[at]);
+            }
+            scene.polls(1);
+        }
+        scene.turns(40);
+        assert_eq!(
+            (scene.owner.put_report().begun, scene.live()),
+            (begun, 0),
+            "{told:?}: the replay begins no upload"
+        );
+        assert_eq!(scene.owner.receive_pool().report().data, 0, "{told:?}");
+        assert!(!scene.visible(NAME), "{told:?}: nothing is listed");
+        assert_eq!(
+            scene.read(0, NAME, 0).0,
+            Some(super::fetch::Outcome::Missing),
+            "{told:?}: a GET misses"
+        );
+    });
+}
+
+const EACH: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
 #[test]
 fn a_flagged_set_replayed_in_every_order_behind_each_end_and_an_acknowledged_invalidate_begins_nothing()
  {
@@ -807,78 +891,18 @@ fn a_flagged_set_replayed_in_every_order_behind_each_end_and_an_acknowledged_inv
         Way::FalseTag,
         Way::Published,
     ];
-    let forgotten_after = (OWNER.serve.linger_us + 10_000) / 100 + 1;
+    let record = |scene: &mut Scene<'_, '_>, way| recorded(scene, way).to_vec();
     for way in ways {
         for order in orders(3) {
-            for (resealed, forgotten) in
-                [(false, false), (true, false), (false, true), (true, true)]
-            {
-                scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
-                    let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
-                    let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
-                    scene.owner.install_coverage(fencing).unwrap();
-                    let recorded = recorded(&mut scene, way);
-                    let mut datagrams = recorded
-                        .each_ref()
-                        .map(|(header, body)| scene.sealed(PEER, header, body, |_| {}));
-                    if way == Way::FalseTag {
-                        let last = datagrams[2].len() - 1;
-                        datagrams[2][last] ^= 1;
-                    }
-                    if forgotten {
-                        scene.turns(forgotten_after);
-                    }
-                    let told = (way, &order, resealed, forgotten);
-                    let wire = scene.frame(PEER, Kind::Invalidate, request(1, 2), NAME, |header| {
-                        header.allocation = 0;
-                        header.offset = 0;
-                    });
-                    scene.inject(PEER, &wire);
-                    scene.turns(4);
-                    let mut acknowledged = Vec::new();
-                    scene
-                        .owner
-                        .cover_pending(&mut client, &mut acknowledged, 0)
-                        .unwrap();
-                    assert_eq!(acknowledged, [(key(NAME), versions(0, 0))], "{told:?}");
-                    scene.turns(4);
-                    assert_eq!(
-                        scene.sent_of(PEER, Kind::Invalidated).len(),
-                        1,
-                        "{told:?}: the INVALIDATE is acknowledged"
-                    );
-                    assert!(!scene.visible(NAME), "{told:?}: the key is invalidated");
-                    let begun = scene.owner.put_report().begun;
-                    for &at in &order {
-                        let (header, body) = &recorded[at];
-                        if resealed {
-                            let fresh =
-                                scene.frame(PEER, header.kind, header.request, NAME, |fresh| {
-                                    *fresh = Header {
-                                        sequence: fresh.sequence,
-                                        ..*header
-                                    };
-                                });
-                            scene.inject_edited(PEER, &fresh, body, |_| {});
-                        } else {
-                            scene.nets[PEER].borrow_mut().inject(1, &datagrams[at]);
-                        }
-                        scene.polls(1);
-                    }
-                    scene.turns(40);
-                    assert_eq!(
-                        (scene.owner.put_report().begun, scene.live()),
-                        (begun, 0),
-                        "{told:?}: the replay begins no upload"
-                    );
-                    assert_eq!(scene.owner.receive_pool().report().data, 0, "{told:?}");
-                    assert!(!scene.visible(NAME), "{told:?}: nothing is listed");
-                    assert_eq!(
-                        scene.read(0, NAME, 0).0,
-                        Some(super::fetch::Outcome::Missing),
-                        "{told:?}: a GET misses"
-                    );
-                });
+            for (resealed, forgotten) in EACH {
+                let told = Replay {
+                    way,
+                    order: &order,
+                    resealed,
+                    forgotten,
+                };
+                let config = acting(OWNER.put.run_wait_us);
+                replay_behind_an_acknowledged_invalidate(config, told, record, 2);
             }
         }
     }
@@ -1017,4 +1041,188 @@ fn a_fitted_owner_states_a_nonzero_word_exactly_where_it_holds_one_fragment_ahea
         assert_eq!(put.stated_ahead(), stated);
         assert_eq!(stated != 0, ahead == 1, "read whole as a count");
     }
+}
+
+/// The two-fragment recording starts with BEGIN and the flagged PREPARE. If the owner answers READY, both fragments follow under READY's serial.
+fn recorded_larger(scene: &mut Scene<'_, '_>, way: Way) -> Vec<(Header, Vec<u8>)> {
+    let at = request(1, 1);
+    let object = payload(TWO, 76);
+    let other = (way == Way::Refused).then(|| scene.begin(PEER, request(0, 1), NAME));
+    let begin = scene.frame(PEER, Kind::PutBegin, at, NAME, |header| {
+        header.remaining_ms = 10;
+    });
+    let lengths = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
+        prepare(0, object.len() as u32, 60_000)(header);
+        header.flags = PUT_AHEAD;
+    });
+    scene.inject(PEER, &begin);
+    scene.inject(PEER, &lengths);
+    scene.polls(1);
+    let replies = scene.replies(PEER);
+    let mut set = vec![(begin, Vec::new()), (lengths, Vec::new())];
+    if let Some(serial) = other {
+        assert!(replies.last().and_then(error).is_some(), "{replies:?}");
+        let ended = scene.frame(PEER, Kind::PutCancel, request(0, 1), NAME, |header| {
+            header.allocation = serial;
+        });
+        assert_eq!(error(&scene.one(PEER, &ended)), Some(Status::Cancelled));
+        assert_eq!(scene.live(), 0, "{way:?}");
+        return set;
+    }
+    assert_eq!(
+        kinds(&replies),
+        [Kind::PutAuthority, Kind::PutReady],
+        "{way:?}: both answers leave in the turn of the two frames"
+    );
+    let ready = replies[1];
+    assert_eq!((ready.flags, ready.grant, ready.offset), (0, 2, 0));
+    for index in 0..2 {
+        set.push(scene.fragment(at, ready.allocation, &object, index));
+    }
+    let unauthenticated = DropReason::Unauthenticated as usize;
+    let refused = scene.owner.report().dropped_by[unauthenticated];
+    match way {
+        Way::Published => {
+            for (data, body) in &set[2..] {
+                scene.inject_edited(PEER, data, body, |_| {});
+            }
+            scene.turns(16);
+            let last = scene.replies(PEER).last().map(|reply| reply.kind);
+            assert_eq!(last, Some(Kind::PutResult));
+            assert!(scene.visible(NAME));
+        }
+        Way::Cancelled => {
+            let ended = scene.frame(PEER, Kind::PutCancel, at, NAME, |header| {
+                header.allocation = ready.allocation;
+            });
+            assert_eq!(error(&scene.one(PEER, &ended)), Some(Status::Cancelled));
+        }
+        _ => {
+            if way == Way::FalseTag {
+                let (data, body) = &set[2];
+                let mut datagram = scene.sealed(PEER, data, body, |_| {});
+                let last = datagram.len() - 1;
+                datagram[last] ^= 1;
+                scene.nets[PEER].borrow_mut().inject(1, &datagram);
+                scene.turns(4);
+            }
+            assert_eq!(
+                scene.owner.report().dropped_by[unauthenticated] - refused,
+                u64::from(way == Way::FalseTag),
+                "{way:?}: the fragment whose body changed is refused under its tag"
+            );
+            scene.turns(136);
+            let replies = scene.replies(PEER);
+            assert_eq!(replies.last().and_then(error), Some(Status::TimedOut));
+        }
+    }
+    assert_eq!(scene.live(), 0, "{way:?}");
+    set
+}
+
+#[test]
+fn a_larger_body_s_set_replayed_in_every_order_behind_each_end_and_an_acknowledged_invalidate_begins_nothing()
+ {
+    let ways = [
+        Way::Refused,
+        Way::Cancelled,
+        Way::Expired,
+        Way::FalseTag,
+        Way::Published,
+    ];
+    for way in ways {
+        let frames = if way == Way::Refused { 2 } else { 4 };
+        for order in orders(frames) {
+            for (resealed, forgotten) in EACH {
+                let told = Replay {
+                    way,
+                    order: &order,
+                    resealed,
+                    forgotten,
+                };
+                replay_behind_an_acknowledged_invalidate(larger(), told, recorded_larger, 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_larger_body_s_flagged_fragments_are_dropped_ahead_of_its_grant_and_behind_its_ready() {
+    scene_over(
+        fragmentable_storage(),
+        larger(),
+        &PRINCIPALS,
+        |mut scene| {
+            let pins = queued(&mut scene);
+            let object = payload(TWO, 77);
+            let at = request(1, 1);
+            let begin = scene.frame(PEER, Kind::PutBegin, at, NAME, |_| {});
+            let lengths = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
+                prepare(0, object.len() as u32, 60_000)(header);
+                header.flags = PUT_AHEAD;
+            });
+            let flagged = |scene: &mut Scene<'_, '_>| {
+                for index in 0..2 {
+                    let (data, body) = scene.fragment(at, 0, &object, index);
+                    let data = Header {
+                        flags: PUT_AHEAD,
+                        ..data
+                    };
+                    scene.inject_edited(PEER, &data, &body, |_| {});
+                }
+            };
+            scene.inject(PEER, &begin);
+            scene.inject(PEER, &lengths);
+            flagged(&mut scene);
+            scene.polls(1);
+            let replies = scene.replies(PEER);
+            assert_eq!(
+                kinds(&replies),
+                [Kind::PutAuthority],
+                "premise: the upload waits for its run: {replies:?}"
+            );
+            assert_eq!(ahead(&scene.owner.put_report()), (0, 0, 2, 0));
+            assert_eq!(scene.owner.receive_pool().report().data, 0);
+            drop(pins);
+            scene.turns(6);
+            let replies = scene.replies(PEER);
+            assert_eq!(kinds(&replies), [Kind::PutReady], "{replies:?}");
+            assert_eq!((replies[0].flags, replies[0].grant), (0, 2));
+            let again = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
+                prepare(0, object.len() as u32, 60_000)(header);
+                header.flags = PUT_AHEAD;
+                header.grant = 2;
+            });
+            let other = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
+                prepare(0, object.len() as u32 + 1, 60_000)(header);
+                header.flags = PUT_AHEAD;
+            });
+            scene.inject(PEER, &again);
+            scene.inject(PEER, &other);
+            flagged(&mut scene);
+            scene.turns(6);
+            let told = scene.replies(PEER);
+            assert_eq!(
+                (kinds(&told), scene.owner.put_report().write_commands),
+                (vec![Kind::PutReady, Kind::PutError], 0),
+                "behind the READY a flagged fragment draws no ACK and no write command: {told:?}"
+            );
+            assert_eq!(
+                (told[0].flags, told[0].grant, told[0].offset),
+                (0, 2, 0),
+                "a second PREPARE that asks a grant of two draws the first one's READY"
+            );
+            assert_eq!(error(&told[1]), Some(Status::ConflictingRequest));
+            assert_eq!(ahead(&scene.owner.put_report()), (0, 0, 4, 0));
+            assert_eq!(scene.owner.receive_pool().report().data, 0);
+            for index in 0..2 {
+                let (data, body) = scene.fragment(at, replies[0].allocation, &object, index);
+                scene.inject_edited(PEER, &data, &body, |_| {});
+            }
+            scene.turns(12);
+            let last = scene.replies(PEER).last().map(|reply| reply.kind);
+            assert_eq!(last, Some(Kind::PutResult));
+            assert_eq!(scene.owner.put_report().published, 1);
+        },
+    );
 }
