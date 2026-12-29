@@ -782,16 +782,25 @@ fn a_fill_prints_no_line_for_a_trip_record_of_another_run_cycle_start_state_or_s
 /// The failure of the next sync of the directory at `dir` on this thread, with the count of the syncs of any
 /// directory that this thread made ahead of `act`'s end.
 fn failing_sync<T>(dir: &Path, act: impl FnOnce() -> T) -> (T, usize) {
+    syncing(Some(dir), act)
+}
+
+/// The count of the syncs of any directory that this thread made ahead of `act`'s end, with the failure of the
+/// next sync of the directory at `failing` on this thread where one is named.
+fn syncing<T>(failing: Option<&Path>, act: impl FnOnce() -> T) -> (T, usize) {
     use super::super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(dir).unwrap();
-    let failure = Scripted::ErrnoOn {
-        errno: libc::EIO,
-        device: meta.dev(),
-        inode: meta.ino(),
-    };
+    let failure = failing.map(|dir| {
+        let meta = std::fs::metadata(dir).unwrap();
+        let failure = Scripted::ErrnoOn {
+            errno: libc::EIO,
+            device: meta.dev(),
+            inode: meta.ino(),
+        };
+        (RecordStep::DirectorySync, failure)
+    });
     SCRIPT.set(Some(Script {
-        outcomes: vec![(RecordStep::DirectorySync, failure)],
+        outcomes: failure.into_iter().collect(),
         reached: Vec::new(),
         observe: Box::new(|_| {}),
     }));
@@ -806,6 +815,8 @@ fn failing_sync<T>(dir: &Path, act: impl FnOnce() -> T) -> (T, usize) {
 /// The line that times a power cut comes only behind a sync of the state directory that succeeded, by the reader
 /// itself and behind the record it read: where that sync fails, the fill's watcher prints no line and leaves the
 /// word open, and the first start prints none, unwinds and exits 1. The same records with no failure give the
+/// line. The reader confirms the record ahead of its sync: beside the mark of a pending publish a turn of the
+/// watcher makes no sync of any directory, and with the mark gone the same record takes one sync and gives the
 /// line. The crash exercise's lines, which a killed process answers, ask for no such sync.
 #[test]
 fn each_line_for_a_power_cut_comes_behind_the_reader_s_own_sync_and_not_behind_a_failed_one() {
@@ -814,7 +825,15 @@ fn each_line_for_a_power_cut_comes_behind_the_reader_s_own_sync_and_not_behind_a
     launched(&cycle, 1);
     let (dir, word) = (cycle.dir(), std::sync::OnceLock::new());
     let trip = trip_of((dir, cycle.base()), (1, state));
+    std::fs::write(dir.join(hold::PENDING), b"").unwrap();
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    let (unconfirmed, syncs) = syncing(None, || turned(&cycle, state, &word));
+    assert_eq!(
+        (unconfirmed, syncs),
+        ((Ok(false), String::new(), true), 0),
+        "a record beside its pending mark is synced by no reader"
+    );
+    std::fs::remove_file(dir.join(hold::PENDING)).unwrap();
     let failed = "the state directory's sync: ";
     let ((relayed, out, open), syncs) = failing_sync(dir, || turned(&cycle, state, &word));
     let why = relayed.expect_err("a failed sync");
@@ -829,6 +848,13 @@ fn each_line_for_a_power_cut_comes_behind_the_reader_s_own_sync_and_not_behind_a
     assert_eq!(
         (relayed, out.as_str()),
         (Ok(true), "\nINSTANT segment-write\n")
+    );
+    let again = std::sync::OnceLock::new();
+    let ((relayed, ..), syncs) = syncing(None, || turned(&cycle, state, &again));
+    assert_eq!(
+        (relayed, syncs),
+        (Ok(true), 1),
+        "the confirmed record's one sync"
     );
 
     for fails in [true, false] {
