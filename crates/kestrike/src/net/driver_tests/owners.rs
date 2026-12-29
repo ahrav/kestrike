@@ -27,7 +27,7 @@ use crate::net::owner_tenure_tests::{
     install_returned_view_of, install_view_of,
 };
 use crate::net::owner_tests::{
-    FOUR_SLOTS, Mux, PRINCIPALS, TestOwner, client_config, entries, key, payload,
+    FOUR_SLOTS, Mux, PRINCIPALS, SEND_BUDGET, TestOwner, client_config, entries, key, payload,
 };
 use crate::net::ownership::{ActivatedEpoch, OwnershipBody, Shard, Tenure, VolumeState};
 use crate::net::packet::{PacketPool, test_arena};
@@ -3235,7 +3235,9 @@ type Armed = fn(&mut Net<'_>);
 /// One row of the close's table: what it does to each endpoint's link, and the `sent`, the `blocked` and the `failed` of the folded report.
 type Closed = ([Armed; 2], u32, bool, Option<Option<i32>>);
 
-/// The close of a driver of two endpoints folds their clients' reports into one and gives the transport back. Each endpoint serves a slot of its own, its owner goes silent, and a get of its slot's key leaves and stays undecided, so each client's close has one CANCEL to send. Each row arms the two links' sends toward their owners and closes the driver: a link takes the CANCEL, refuses it by taking none, or fails the call, with `EIO` or, as too long, with `EMSGSIZE`. The report's `sent` is the count of the links that took, over both clients, which the first row tells from the last client's report alone; `blocked` holds where one client's send was refused though the other's was taken; and `failed` is the last failure in endpoint order, which the third row tells from the last client's own word, none, and the fourth from the first failure. The close returns the driver's transport, which counted a failed call exactly in the rows whose links failed one.
+/// The close of a driver of two endpoints folds their clients' reports into one and gives the transport back. Each endpoint serves a slot of its own, its owner goes silent, and a get of its slot's key leaves and stays undecided, so each client's close has one CANCEL to send. Each row arms the two links' sends toward their owners and closes the driver: a link takes the CANCEL, refuses it by taking none, or fails the call, with `EIO` or, as too long, with `EMSGSIZE`. The report's `sent` is the count of the links that took, over both clients, which the first row tells from the last client's report alone; `blocked` holds where one client's send was refused though the other's was taken; and `failed` is the last failure in endpoint order, which the third row tells from the last client's own word, none, and the fourth from the first failure. The close returns the driver's transport, which counted a failed call exactly in the rows whose links failed one. Each link stands under a budget of one send call for the close, the one send the close owes it: a second call at a link fails the row with the endpoint and the call's number.
+///
+/// The case rejects a close that offers a link's failed or refused send a second time, and one that offers it without end, which fails at its second call where it would not return.
 #[test]
 fn the_close_of_a_driver_of_two_endpoints_folds_their_reports_and_gives_the_transport_back() {
     fn faults(would_block: u64, error: u64) -> Faults {
@@ -3275,7 +3277,9 @@ fn the_close_of_a_driver_of_two_endpoints_folds_their_reports_and_gives_the_tran
             for (cell, armed) in cells.iter().zip(armed) {
                 armed(&mut cell.net.borrow_mut());
             }
+            SEND_BUDGET.set(Some(1));
             let (report, transport) = driver.close(now);
+            SEND_BUDGET.set(None);
             let folded = PollReport {
                 sent,
                 blocked,

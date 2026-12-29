@@ -11,7 +11,7 @@ use super::super::handle::{Handle, Refusal, Shell, Taken, Ticket};
 use super::super::runtime::{Plant, Runtime, StartError, StopReport};
 use super::{
     Custody, FAR_US, Gate, KEY, PROMPT, QUIET, RELEASE, Scripted, config, dark_start, done, get,
-    link_up,
+    link_up, stop_returned,
 };
 use crate::native::bringup::{self, ReleaseStage};
 use crate::native::bringup_tests::{self, UP};
@@ -396,7 +396,7 @@ fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
         thread::yield_now();
     }
     drop(shut);
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Stopped);
     assert_eq!(

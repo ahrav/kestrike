@@ -233,6 +233,8 @@ thread_local! {
     /// Makes the next [`Mux`] reclaim on this thread read as one that recovered its device and left it open
     /// ([`Datagrams::recovered`]), until the reclaim behind it.
     pub(crate) static RECLAIM_RECOVERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// While set, the send calls each link of a [`Mux`] on this thread takes from there on: a call that a link is offered past that count fails the case with the endpoint and the call's number, and unsets the budget. Unset, as it stands for a case that sets none, a link takes each call it is offered. A case sets it ahead of a pass that owes each link a known count of sends and unsets it behind the pass, so a pass that offers a send again fails there, where it would go on without end at a link that fails every call.
+    pub(super) static SEND_BUDGET: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 /// What a [`Mux`] send answered, as its log of calls holds it.
@@ -258,7 +260,7 @@ enum Swallow {
     Spent,
 }
 
-/// The owner's transport over one simulated link per peer: the owner reaches peer `i` through link `i`, and each receive takes an equal share of the batch from every link, modelling a socket that interleaves its senders' datagrams; a later link's call error ends the batch with the count so far. It records the largest batch one `send` call carried, the calls that failed, the reclaim and receive calls, and the receives that followed a reclaim with no receive between. A test can have it log each `send` call ([`Mux::calls`]) and answer as a transport whose recovery is due ([`Mux::due_behind`]).
+/// The owner's transport over one simulated link per peer: the owner reaches peer `i` through link `i`, and each receive takes an equal share of the batch from every link, modelling a socket that interleaves its senders' datagrams; a later link's call error ends the batch with the count so far. It records the largest batch one `send` call carried, the calls that failed, the reclaim and receive calls, and the receives that followed a reclaim with no receive between. A test can have it log each `send` call ([`Mux::calls`]), answer as a transport whose recovery is due ([`Mux::due_behind`]), and hold each link to a budget of send calls ([`SEND_BUDGET`]).
 pub(crate) struct Mux<'a> {
     ends: Vec<LinkEnd<'a>>,
     strangers: Vec<LinkEnd<'a>>,
@@ -277,6 +279,8 @@ pub(crate) struct Mux<'a> {
     pub(super) room: Option<usize>,
     /// The count `egress_exceeded` answers with.
     pub(super) exceeded: Option<u64>,
+    /// The send calls each link was offered while [`SEND_BUDGET`] stood set, by endpoint.
+    budgeted: Vec<u32>,
     reclaimed: bool,
     /// Whether the latest reclaim took [`RECLAIM_RECOVERS`].
     recovered: bool,
@@ -286,6 +290,7 @@ pub(crate) struct Mux<'a> {
 impl<'a> Mux<'a> {
     pub(crate) fn new(ends: Vec<LinkEnd<'a>>) -> Self {
         Self {
+            budgeted: vec![0; ends.len()],
             ends,
             strangers: Vec::new(),
             largest_batch: 0,
@@ -462,6 +467,18 @@ impl<'a> Mux<'a> {
             let Some(end) = self.ends.get_mut(usize::from(datagram.peer.0)) else {
                 break;
             };
+            if let Some(budget) = SEND_BUDGET.get() {
+                let at = usize::from(datagram.peer.0);
+                self.budgeted[at] += 1;
+                let calls = self.budgeted[at];
+                if calls > budget {
+                    // Unset ahead of the unwind, so that no send of a destructor fails a second time.
+                    SEND_BUDGET.set(None);
+                    panic!(
+                        "the link of endpoint {at} is offered send call {calls}, past its budget of {budget}"
+                    );
+                }
+            }
             let taken = match end.send(&[Outgoing {
                 peer: PeerId(0),
                 ..*datagram
