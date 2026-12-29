@@ -1610,6 +1610,26 @@ Where starts share what the table admits, a fence goes on for as long as
 it fences a page inside each 30 s, to 600 s, and its host reads healthy
 for that time.
 
+A start beside owners whose purges ask the table's whole figure shares the
+table with them, write by write. A start asks a page whose write the table
+throttled again 1 ms behind the pass, and 100 ms behind a pass with a read
+that returned no value, and an owner asks its own throttled page again a
+thirty-second of its view period later. Runs of another session on a model
+of the table, a store that holds one second of its write units, one run a
+row, with no wait of the start behind a throttled pass: a start of 430
+pages at 301 write units a page write took 17.02 s beside 28 owners that
+were offered 5 INVALIDATEs a second each on a table of 40,000 write units a
+second, where it takes 2.56 s alone, and 18.21 s beside 8 such owners on
+11,429, where it takes 10.65 s alone. Under a wait of 100 ms behind each
+throttled pass the same two starts took 81.96 s and 110.86 s. A table that
+holds the purges' asks and the start's units over 30 s ends such a start
+inside 30 s under either wait: `W >= N x r x U + P x U / 30` write units a
+second for `N` owners at `r` INVALIDATEs a second each on pages of their
+own, `U` write units a page write and `P` pages of the starting shard. For
+the 28 owners that is 46,454 write units a second, and under the wait of
+100 ms the start took 22.59 s at 45,000 and 10.44 s at 50,000. No
+provider's store was called for these figures.
+
 Two rules for a planner follow from the two bounds:
 
 - **Size an owner of 4,096 keys or more by its keys times its changes.** A
