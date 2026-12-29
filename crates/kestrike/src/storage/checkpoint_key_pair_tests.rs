@@ -1,6 +1,8 @@
 //! The slot reader holds later windows until unit 0 passes its check or fails both reads.
 
-use super::tests::{SESSION, entries, layout, load_limits, prefix, slot_reader};
+use super::tests::{
+    FAILED_READ, SESSION, UNRECOVERED_READ, entries, layout, load_limits, prefix, slot_reader,
+};
 use super::*;
 use crate::failover::records::{Layout, NamedCheckpoint};
 use crate::storage::recovery::CaptureEntry;
@@ -140,7 +142,7 @@ fn a_unit_0_whose_read_the_device_failed_leaves_the_routing_to_the_reader_s_hash
             .job()
             .is_none()
     );
-    let job = reader.failed(first).job();
+    let job = reader.failed(first, FAILED_READ).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert!(reader.waits(), "the failed read decided");
     drain(&mut reader);
@@ -153,13 +155,13 @@ fn a_unit_0_whose_read_the_device_failed_leaves_the_routing_to_the_reader_s_hash
 }
 
 fn split(reader: &mut SlotReader, window: DeviceRange, bytes: &[u8], lost: Option<u64>) -> Taken {
-    let mut taken = reader.unreadable(window);
+    let mut taken = reader.unreadable(window, UNRECOVERED_READ);
     assert!(matches!(taken, Taken::Split), "{taken:?}");
     while let Some(unit) = reader.next_read() {
         assert!(matches!(taken, Taken::Split), "{taken:?}");
         assert_eq!(unit.byte_len() as usize, IO_UNIT);
         taken = match lost == Some(unit.start()) {
-            true => reader.unreadable(unit),
+            true => reader.unreadable(unit, UNRECOVERED_READ),
             false => reader.completed(unit, read(bytes, unit)),
         };
     }
@@ -232,7 +234,7 @@ fn a_unit_0_whose_confirming_read_fails_leaves_the_routing_to_the_reader_s_hashe
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert!(!reader.waits(), "unit 0's first read failed its check");
     assert_eq!(reader.next_read(), Some(first), "unit 0's read again");
-    let job = reader.unreadable(first).job();
+    let job = reader.unreadable(first, UNRECOVERED_READ).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert!(reader.waits(), "the failed confirming read decided");
     drain(&mut reader);

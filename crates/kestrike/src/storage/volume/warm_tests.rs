@@ -6256,7 +6256,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
                     0 => String::new(),
                     missed => format!(
                         " unread_units=0 first_unread_unit=- unread_blocks={missed} first_unread_lsn=- \
-                         disputed_units=0 disputed_blocks=0 second_reads=0"
+                         disputed_units=0 disputed_blocks=0 second_reads=0 first_unit_read=- first_lsn_read=-"
                     ),
                 };
                 assert_eq!(
