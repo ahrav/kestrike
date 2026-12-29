@@ -522,6 +522,12 @@ fn the_start_form_names_the_type_that_its_cell_s_rig_answers_for_its_device_dire
 fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit_s_cell_lacks() {
     use super::super::TICK;
     use super::super::cell::owner::ENGINE_BUDGET;
+    let hidden = "/*\npub(super) fn plan() {\n    0\n}\n*/\npub(super) fn planned() {\n    1\n}\npub(super) fn plan() {\n    2\n}\n";
+    assert_eq!(
+        function_text(hidden, "plan"),
+        "pub(super) fn plan() {\n    2\n}",
+        "the live function of the whole name"
+    );
     let (compiled, start) = (
         include_str!("cell_form.rs"),
         include_str!("cell_form.start.rs"),
@@ -538,10 +544,9 @@ fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit
         ("plan", "        fills: None,\n"),
         ("refused_open", "        clock: Clock::Scripted,\n"),
     ] {
-        let opened = format!("\npub(super) fn {name}");
         let [built, stated] = [compiled, start].map(|form| {
-            let text = &form[form.find(&opened).expect(name)..];
-            &text[..text.find("\n}\n").expect(name)]
+            let text = function_text(form, name).split_once("\npub(super) fn ");
+            text.expect(name).1
         });
         assert_eq!(built.matches(lacked).count(), lacking, "{name}");
         assert_eq!(built.replace(lacked, ""), stated, "{name}");
