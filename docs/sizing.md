@@ -519,12 +519,15 @@ lesser of its two ends' windows, so a client that advertises 4 keeps 4
 The owner takes 16 datagrams in a poll and sends as many.
 
 So a service whose hosts each read every key does not fit. The service
-routes each key to a process of that key's owner: which owner holds a key is
-the service's to decide, and the shard number a client declares places no
-key. A zone of N owners is read by at most 2 client processes for each
-owner, each on one owner's share of the keys. A host that reads N shards
-runs N client processes, each with a network interface, an arena and a
-polling CPU of its own, and no more than 2 hosts read a whole zone that way.
+routes each key to a process of that key's owner: which owner holds a key
+is the service's to decide, and the shard number a client declares places
+no key ([a change of the count of
+shards](agents/hosted-client.md#a-change-of-the-count-of-shards) moves
+keys, and states what the service does with them). A zone of N owners is
+read by at most 2 client processes for each owner, each on one owner's
+share of the keys. A host that reads N shards runs N client processes, each
+with a network interface, an arena and a polling CPU of its own, and no
+more than 2 hosts read a whole zone that way.
 
 ## Under a stated rate
 
