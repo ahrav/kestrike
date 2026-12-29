@@ -183,8 +183,8 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert!(storage.maintain_minimum() > 0);
     assert_eq!(plan.shaped().maintain, 4, "the row of `ebs`");
     assert!(
-        owner.maintain_by_marks,
-        "the row of `ebs` goes by the marks: its caps fund a call of a volume with room with the least"
+        !owner.maintain_by_marks,
+        "the row of `ebs` takes its most in every call, also of a volume with room"
     );
     assert_eq!(
         owner.maintain_work,

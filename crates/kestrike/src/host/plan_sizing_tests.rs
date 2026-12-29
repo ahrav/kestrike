@@ -1448,15 +1448,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(by_marks),
-        [true, true, false],
+        [false, true, false],
         "whether a call of a volume with room takes the least on each kind"
     );
     let line = crate::net::OwnerConfig::MAINTAIN_LINE;
     page.states(&format!(
-        "On `nvme` and on `ebs` a call takes that most only under need: while the volume's free slots stand \
-         under one part in {line} of their mark or its free units under one part in {line} of theirs, behind \
-         a call whose hand ended on marked objects with no victim, or while a put waits for room. A call of \
-         a volume with room takes the least, and on `hdd` every call takes the most."
+        "On `nvme` a call takes that most only under need: while the volume's free slots stand under one \
+         part in {line} of their mark or its free units under one part in {line} of theirs, behind a call \
+         whose hand ended on marked objects with no victim, or while a put waits for room. A call of a \
+         volume with room takes the least, and on `ebs` and on `hdd` every call takes the most."
     ));
     page.states(&format!(
         "On a simulated device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500 puts a \

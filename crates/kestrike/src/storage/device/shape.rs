@@ -706,7 +706,7 @@ impl AttachShape {
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
                 maintain: 4,
-                maintain_by_marks: true,
+                maintain_by_marks: false,
                 puts: PUTS_MAX,
                 reads: None,
                 best_fit: true,
