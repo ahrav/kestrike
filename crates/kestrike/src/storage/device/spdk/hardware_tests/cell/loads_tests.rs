@@ -66,6 +66,7 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
         own: 0,
         copied: false,
         waited: false,
+        again: 0,
         end_kind: if fill { End::Stored } else { End::Hit },
     }
 }

@@ -568,18 +568,18 @@ fn each_turn_under_which_a_page_is_owed_counts_as_work() {
     assert!(seconds.iter().all(|second| second["index"] == 1));
 }
 
-/// Each step is one turn at a second of the phase: the page that the driver answers ahead of it, if any, and the
-/// seconds stated behind it.
+/// Each step is one turn, 1.01 s behind the last one: the page that the driver answers ahead of the next, if any, and
+/// the seconds stated behind it.
 #[test]
 fn a_second_whose_page_failed_or_came_late_gives_no_number() {
     let page = StatisticsHandle(Arc::default());
     let mut held_back = HeldBack::over(page.clone());
     assert!(!held_back.look(5_000_000), "no phase runs");
     held_back.begins(1, 5_000_000);
-    let mut second = 5;
+    let mut next = 5_000_000;
     let mut answered = |held_back: &mut HeldBack, counters: Option<Option<[u64; 4]>>| {
-        let now = second * 1_000_000;
-        second += 1;
+        let now = next;
+        next += 1_010_000;
         assert!(held_back.look(now), "the turn asks");
         if let Some(counters) = counters {
             let asked = page.0.take_request().expect("a page is asked for");
@@ -601,7 +601,7 @@ fn a_second_whose_page_failed_or_came_late_gives_no_number() {
     held_back.begins(2, 13_000_000);
     answered(&mut held_back, whole(400));
     answered(&mut held_back, whole(417));
-    held_back.begins(0, 15_000_000);
+    held_back.begins(0, 15_100_000);
     assert!(!held_back.look(16_000_000), "no phase runs");
     let stated = held_back.stated();
     let counts = ["asked", "failed", "turns"].map(|name| stated[name].as_u64());
@@ -612,17 +612,17 @@ fn a_second_whose_page_failed_or_came_late_gives_no_number() {
     };
     let seconds: Vec<_> = seconds.map(read).collect();
     let expected = [
-        [1, 6_000_010, 1_000_000, 7],
-        [1, 9_000_010, 1_000_000, 11],
-        [1, 12_000_010, 1_000_000, 13],
-        [2, 14_000_010, 1_000_000, 17],
+        [1, 6_010_010, 1_010_000, 7],
+        [1, 9_040_010, 1_010_000, 11],
+        [1, 12_070_010, 1_010_000, 13],
+        [2, 14_090_010, 1_010_000, 17],
     ];
     assert_eq!(seconds, expected.map(|second| second.map(Some)));
 }
 
-/// The volume ends a page at the later of its ask and 990 ms behind the last page's end. The second phase begins 400 ms
-/// behind a page, so its first ask is held for 590 ms. An ask on a fixed beat of a second would be held in each second
-/// that follows, for 10 ms less each time, and every turn under it would count as work.
+/// The volume ends a page at the later of its ask and 1,000 ms behind the last page's end, as an `st1` volume does. The
+/// second phase begins 393 ms behind a page, so its first ask is held for 607 ms. An ask on a fixed beat of a second
+/// would be held in each second that follows, and every turn under it would count as work.
 #[test]
 fn a_volume_that_holds_an_early_page_gives_each_second_and_no_later_ask_is_held() {
     let page = StatisticsHandle(Arc::default());
@@ -637,7 +637,7 @@ fn a_volume_that_holds_an_early_page_gives_each_second_and_no_later_ask_is_held(
         }
         if held_back.owed(now) {
             asked = asked.or_else(|| page.0.take_request());
-            if ended.is_none_or(|end| now >= end + 990_000)
+            if ended.is_none_or(|end| now >= end + 1_000_000)
                 && let Some(asked) = asked.take()
             {
                 held += 1_000;
@@ -655,16 +655,16 @@ fn a_volume_that_holds_an_early_page_gives_each_second_and_no_later_ask_is_held(
             .iter()
             .filter(move |second| second["index"] == index)
     };
-    assert_eq!((of(1).count(), of(2).count()), (1, 10), "{stated}");
+    assert_eq!((of(1).count(), of(2).count()), (1, 9), "{stated}");
     for second in seconds {
         assert_eq!(second["volume_iops_us"], 1_000, "{second}");
         let span = second["span_us"].as_u64().expect("a count");
-        assert!((995_000..1_005_000).contains(&span), "{second}");
+        assert!((1_005_000..1_010_000).contains(&span), "{second}");
     }
     let turns = stated["turns"].as_u64().expect("a count");
     assert!(
         turns < 700,
-        "590 turns under the ask that was held: {stated}"
+        "607 turns under the ask that was held: {stated}"
     );
 }
 
