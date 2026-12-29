@@ -2996,3 +2996,140 @@ fn a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_word
         },
     );
 }
+
+/// The SHA-256 of the bytes of the file at `path` as 64 lowercase hexadecimal digits: the case reads the
+/// file itself and hashes what it read, with no code of the shell, so a digest the shell wrote is held to
+/// bytes the case knows apart from it.
+fn hashed(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+
+    let bytes = fs::read(path).unwrap_or_else(|error| panic!("premise: {path:?} reads: {error}"));
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// One supervision of `stage` over `program`, whose one child is started with `words` and the path of the
+/// stage's file `go` behind them. The child each case gives waits for that file and then exits with status
+/// 9, the volume's last end in the cases' table, behind which the shell starts no child. A second thread
+/// makes the file once the record holds a `start` line, so the child stands while the shell writes that
+/// line, and asks for a stop where no such line came. Returns how the supervision ended and the record's
+/// lines.
+fn started_once(
+    stage: &Stage,
+    program: &Path,
+    words: &[&str],
+) -> (Result<Stopped, Failed>, Vec<String>) {
+    let stop = AtomicBool::new(false);
+    let go = stage.dir.join("go").into_os_string();
+    let words: Vec<OsString> = (words.iter().map(OsString::from).chain([go])).collect();
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let bound = Instant::now() + REACHED;
+            let started = || stage.record().iter().any(|line| line.starts_with("start "));
+            while !started() && Instant::now() < bound {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            stop.store(!started(), Ordering::Release);
+            stage.make("go");
+        });
+        supervise(Supervision {
+            state: &stage.state,
+            volume: VolumeId::new("vol-0a").unwrap(),
+            program: Program {
+                path: program,
+                words: &|_, _, _, _| words.clone(),
+                exited: &exited,
+            },
+            policy: policy(),
+            time: &Source::INITIAL,
+            cell: &StatusCell::default(),
+            stop: &stop,
+            err: &mut io::sink(),
+        })
+    });
+    (ended, stage.record())
+}
+
+/// A `start` line states the SHA-256 of the image its child runs, in one field between the tick the process
+/// started in and the command line. The child is a script the kernel starts through its interpreter, so the
+/// image is the shell's file and not the file at the program's path: the field holds the digest of the bytes
+/// the case reads of `/bin/sh`, which differs from the script's. A shell that hashed the file at the path it
+/// spawns would state the script's digest, one that hashed its own executable would state this test
+/// executable's, and the `end` line stands as it stood.
+#[test]
+fn a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_command_line() {
+    exact_child::run(
+        "bind::supervise::tests::a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_command_line",
+        CHILD_DEADLINE,
+        || {
+            use std::os::unix::fs::PermissionsExt;
+
+            let stage = Stage::new("supervise-image");
+            let script = stage.dir.join("child");
+            let waits = "#!/bin/sh\nwhile [ ! -e \"$1\" ]; do sleep 0.01; done\nexit 9\n";
+            fs::write(&script, waits).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            let image = hashed(Path::new("/bin/sh"));
+            assert_ne!(
+                image,
+                hashed(&script),
+                "premise: the script's bytes are not its interpreter's"
+            );
+            let (ended, record) = started_once(&stage, &script, &[]);
+            assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+            let [start, end] = &record[..] else {
+                panic!("a start and an end: {record:#?}");
+            };
+            let (pid, tick) = (field(start, "pid="), field(start, "started="));
+            assert!(tick.parse::<u64>().is_ok(), "{start}");
+            let own = format!(
+                " pid={pid} started={tick} executable-sha256={image} command={} {}",
+                script.display(),
+                stage.dir.join("go").display()
+            );
+            assert!(start.ends_with(&own), "{start}");
+            assert!(end.ends_with(" exit=9 label=fault"), "{end}");
+        },
+    );
+}
+
+/// A child whose image the supervisor cannot read is started all the same, and its `start` line states
+/// `unread` in the digest's place. The child runs a copy of the shell that its user may execute and not
+/// read, so the kernel's link of the started process refuses the supervisor's open. The shell writes the
+/// line, reads the child's end and ends the supervision behind it: a shell that refused such a start, or
+/// held it back, would write no `start` line or no `end` line, and one that hashed the file at the
+/// program's path would fail the same open and must not state a digest. Where the case's user opens such a
+/// file all the same, as the superuser does, the case judges nothing.
+#[test]
+fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unread() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unread",
+        CHILD_DEADLINE,
+        || {
+            use std::os::unix::fs::PermissionsExt;
+
+            let stage = Stage::new("supervise-unread");
+            let copy = stage.dir.join("unread");
+            fs::copy("/bin/sh", &copy).unwrap();
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o111)).unwrap();
+            if fs::File::open(&copy).is_ok() {
+                return super::super::fixture::not_run(
+                    "the case's user opens a file it may only execute",
+                );
+            }
+            let waits = "while [ ! -e \"$0\" ]; do sleep 0.01; done; exit 9";
+            let (ended, record) = started_once(&stage, &copy, &["-c", waits]);
+            assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+            let [start, end] = &record[..] else {
+                panic!("a start and an end: {record:#?}");
+            };
+            let (pid, tick) = (field(start, "pid="), field(start, "started="));
+            let own = format!(
+                " pid={pid} started={tick} executable-sha256=unread command={} -c ",
+                copy.display()
+            );
+            assert!(start.contains(&own), "{start}");
+            assert!(end.ends_with(" exit=9 label=fault"), "{end}");
+        },
+    );
+}

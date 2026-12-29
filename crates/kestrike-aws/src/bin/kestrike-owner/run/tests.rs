@@ -2461,8 +2461,8 @@ fn unprotected() {
 }
 
 /// The lab build's refusal with its line feed, written out: the one line the binary's entry writes behind
-/// the lab line for words that open with none of the five lab words.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, run, supervise and status, and this command line opens with none of them\n";
+/// the lab line for words that open with none of the six lab words.
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, run, supervise, status and launch, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -2496,13 +2496,13 @@ fn full_device() -> std::fs::File {
 
 /// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe that the child
 /// reads for each call but the last two, which go over the full device and over a pipe whose reader has
-/// gone. For a first word that is none of the five lab words, with a
+/// gone. For a first word that is none of the six lab words, with a
 /// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
 /// and two lines,
 /// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
-/// its module answered from a command line the entry refused. For each of the five lab words in its full
+/// its module answered from a command line the entry refused. For each of the six lab words in its full
 /// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
 /// again that status and, behind the lab line, the word's own line on the refused configuration and no
 /// other: the entry hands the word's module the whole command line. The form of `run` is sent once more
@@ -2511,7 +2511,7 @@ fn full_device() -> std::fs::File {
 /// refusal, and an entry that handed the module of `run` the words without those two would answer the
 /// configuration's. The answer to `run` sets the
 /// process's quiet panic hook, so the child takes the default hook back ahead of the assertions on those
-/// six, which then print. The lab line is put
+/// seven, which then print. The lab line is put
 /// together here from the entry's own words and the pair of the build's digests, since the closed-gates
 /// rule lets no source outside its list state the lab cfg's name; the lane's start of the built program
 /// holds that line's words and the pair's form. With the full device in standard error's place, held to
@@ -2540,11 +2540,12 @@ fn unanswered() {
         .collect();
     let relayed: Vec<&str> = run.iter().copied().chain(["--status-fd", "0"]).collect();
     let unloaded = "the configuration is refused: File(Relative)";
-    let forms: [(&[&str], &str); 6] = [
+    let forms: [(&[&str], &str); 7] = [
         (&["init", "--config", "relative.conf"], unloaded),
         (&["reset", "--config", "relative.conf"], unloaded),
         (&["supervise", "--config", "relative.conf"], unloaded),
         (&["status", "--config", "relative.conf"], unloaded),
+        (&["launch", "--config", "relative.conf"], unloaded),
         (&run, unloaded),
         (
             &relayed,
@@ -2798,7 +2799,7 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
     child::run_through(alone, UNPROTECTED_CASE, deadline, unprotected);
 }
 
-/// A command line that opens with none of the five lab words, one with no word among them, ends with the
+/// A command line that opens with none of the six lab words, one with no word among them, ends with the
 /// lab build's own refusal behind the lab line and with status 2 ([`unanswered`]): the default build's
 /// refusal says that the build constructs no host gate, and a lab build's `run` constructs both gates. An
 /// entry that answers nothing for such a command line, which leaves it to the default build's refusal,
