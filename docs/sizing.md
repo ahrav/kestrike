@@ -869,7 +869,11 @@ volumes that start under one set of permitted CPUs take CPUs for their
 checks that do not meet, while the set holds them. An owner that finds none,
 with two CPUs or where other owners hold the rest, runs no body-check thread
 and shares no CPU: it checks each body on its own thread and starts as
-before, and its start and its plan name what it lacks.
+before, and its start and its plan name what it lacks. Permit the set three
+CPUs for each owner that asks the thread and two for each other one. A start
+that finds every CPU named takes one on which another owner checks. An owner
+of an earlier build names its own CPU alone: while one runs on the host, give
+each owner that asks the thread a set that no other owner is permitted.
 
 It keeps free what its stated bytes fill in 120 ms: 40 ms until a step of the
 store is asked and four calls of a store of 20 ms. Three calls can pass before
