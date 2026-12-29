@@ -2894,6 +2894,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         self.end_turn_sources();
         self.armed = false;
+        #[cfg(test)]
+        debug_assert_eq!(self.put.check_waits(&self.requests, &self.volume), Ok(()));
     }
 
     #[cold]

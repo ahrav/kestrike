@@ -1900,6 +1900,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.map(|record| record.tag = tag).is_some()
     }
 
+    /// Whether the next [`take_ended`](Self::take_ended) names `tag` or tells that it lost some.
+    #[cfg(test)]
+    pub(crate) fn tells_end(&self, tag: u16) -> bool {
+        let ended = &self.ended;
+        ended.over || ended.tags[..usize::from(ended.len)].contains(&tag)
+    }
+
     pub(crate) fn take_ended(&mut self, mut each: impl FnMut(u16)) -> bool {
         let ended = &mut self.ended;
         for tag in &ended.tags[..usize::from(ended.len)] {
