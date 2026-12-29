@@ -750,6 +750,66 @@ reads and 15 writes, 8 gets and 15 puts. Where it keeps 16, the table is 16:
 8 reads and 7 writes, 8 gets and 7 puts. A driver that keeps fewer than 16 is
 refused at the start.
 
+## The delta region of a local volume
+
+A new volume on a device of the kind `nvme` or `hdd` lays out four delta
+blocks a key up to 65,536, 65,539 with the three by which the root's unit
+rounds its prefix up, from 16,384 keys on, and a volume on `ebs` up to
+16,384, 16,387 with the three. The figures of this page that name 16,387
+delta blocks are those of an EBS volume.
+
+The region stands in the volume's record for the volume's life, and a start
+plans by it: it reads the layout of its volume's record ahead of its plan
+and plans the region that layout states, the one of its kind or the 16,384
+blocks that every volume held before a kind had a region of its own. Where
+no record stands it plans a new volume. A record of another layout ends the
+start refused ahead of every write, with both layouts and the record's delta
+blocks in its words.
+
+- **What it costs in bytes.** The longer region adds 201,326,592 bytes to
+  the prefix and, for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB,
+  2,277,516,648 bytes to the most a start charges, since a warm start is
+  charged the records of every block of a full region: on `hdd`
+  3,721,660,270 bytes over 65,539 blocks where 16,387 take 1,444,143,622,
+  and on `nvme` 3,706,996,588 where they take 1,429,479,940. The three
+  budgets of an owner of 16,384 such keys sum to 4,686,879,329 bytes on
+  `hdd` and 4,682,869,697 on `nvme`, where 2,415,919,104 held a region of
+  16,387 blocks. A start whose host reports less memory available than that
+  sum ends ahead of its storage, with both counts in its line.
+- **What a restart reads.** A restart behind a tenure that filled the longer
+  region reads 268,447,744 bytes of delta blocks, in 1,025 commands of
+  262,144 bytes on `hdd` and 2,049 of 131,072 on `nvme`, two outstanding.
+  With the 1,025 commands behind the checkpoint's, at 10 ms a command the
+  two reads pass the 60 seconds that the agent gives a restart from
+  28,797,991 objects on.
+- **What a first open reads.** A first open reads the whole region ahead of
+  its two roots, one command at a time: 1,025 commands on `hdd` and 2,049 on
+  `nvme`, where 16,387 blocks took 257 and 513. A start that finds a block
+  of its shard at or above its session in the region zeroes each run of such
+  units in one command of up to its buffer, reads the region a second time
+  and ends with the volume closed, and the start behind it reads the region
+  once more and opens. Over a region whose every unit holds such a block the
+  first start sends 3,075 commands on `hdd` and 6,147 on `nvme`, 805,343,232
+  bytes, and the second 1,025 and 2,049. Where the device answers a command
+  in 1 ms, the open over a region with no such block takes 1.0 s on `hdd`
+  and 2.0 s on `nvme`, and the start that zeroes 3.1 s and 6.1 s; at 10 ms a
+  command they take 10.3 s and 20.5 s, and 30.8 s and 61.5 s. No run of a
+  first open on a device stands behind these figures.
+- **What waits for it.** No wait of a start ends such an open. The
+  supervisor gives a start 10 s to its first status, which the incarnation
+  publishes ahead of its attach. A bootstrap command has 30 s. While the
+  device answers the bootstrap's commands the owner renews its status each
+  second, for 600 s from its start, and the agent reads a process silent 60
+  s behind its last status.
+- **The way back.** A build from before the kinds' regions lays out at most
+  16,384 delta blocks on every kind. Over a volume that holds more, its
+  start ends as a fault at the vetting of the volume record, ahead of every
+  write, and its words say that no `keys_max` plans the recorded layout and
+  that its delta region holds 65539 blocks, or four a key and three more
+  under 16,384 keys. A zone goes back to such a build with its `ebs` volumes
+  and with each local volume of 4,096 keys or fewer as they are, and with a
+  larger local volume only over a new one, which starts cold.
+
 ## How a tenure ends
 
 A roll is a planned restart of the owner, which ends its tenure. Two things

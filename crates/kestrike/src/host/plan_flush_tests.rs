@@ -6,10 +6,11 @@ use std::sync::atomic::Ordering;
 use super::{
     CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage, Status, Stepping, Volume,
     VolumeRecord, configured, created, first_generation, fresh_tests, get, hosted, journal_at_rest,
-    media, nvme_facts, opened, planned, planned_on, put, shared_table, single, single_reach_served,
-    single_reach_serving, tenure_under, volume_record,
+    laid, media, nvme_facts, opened, planned, planned_on, put, recorded_on, shared_table, single,
+    single_reach_served, single_reach_serving, tenure_under, volume_record,
 };
 use crate::bind::DeviceKind;
+use crate::failover::records::{Layout, delta_blocks};
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::host::lane::Plane;
@@ -156,6 +157,165 @@ fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_81
     for kind in [None, Some(DeviceKind::Ebs)] {
         assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
         assert_eq!(sized(2_048, kind), (8_195, WIDE, 1), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_new_volume_s_plan_lays_out_four_delta_blocks_a_key_up_to_65536_on_nvme_and_on_hdd_and_up_to_16384_on_ebs()
+ {
+    assert_eq!(
+        (4 * 4_096 + 3, 4 * 16_383 + 3, 4 * 16_384 + 3),
+        (16_387, 65_535, 65_539)
+    );
+    let rows = [
+        (DeviceKind::Nvme, (2_048, 128, 2_048, 1_024), 250_000),
+        (DeviceKind::Hdd, (2_048, 144, 2_048, 1_024), 1),
+    ];
+    for (kind, row, flush_ns) in rows {
+        let kind = Some(kind);
+        assert_eq!(sized(16_383, kind), (65_535, row, flush_ns), "{kind:?}");
+        assert_eq!(sized(16_384, kind), (65_539, row, flush_ns), "{kind:?}");
+        assert_eq!(sized(65_536, kind), (65_539, row, flush_ns), "{kind:?}");
+    }
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        assert_eq!(sized(16_384, kind), (16_387, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(65_536, kind), (16_387, WIDE, 1), "{kind:?}");
+    }
+}
+
+fn vetted(plan: &Plan, layout: Layout) -> Result<(), String> {
+    let shard = match plan.reach {
+        Reach::Shared => fresh_tests::shard_record(0),
+        reach => single(fresh_tests::shard_record(0), reach),
+    };
+    let volume = VolumeRecord {
+        layout,
+        ..volume_record()
+    };
+    plan.vet(&volume, &shard)
+}
+
+#[test]
+fn a_plan_by_the_record_plans_each_layout_of_up_to_16384_delta_blocks_on_every_kind_and_vets_it() {
+    assert_eq!(
+        (laid(1_024, 16_384).units, laid(16_384, 16_384).units),
+        (4_220, 18_008)
+    );
+    let keys = [
+        1, 64, 255, 256, 1_024, 4_095, 4_096, 4_097, 8_000, 16_383, 16_384, 65_536,
+    ];
+    let kinds = [
+        None,
+        Some(DeviceKind::Ebs),
+        Some(DeviceKind::Nvme),
+        Some(DeviceKind::Hdd),
+    ];
+    for keys_max in keys {
+        let config = Config {
+            keys_max,
+            ..configured()
+        };
+        let first = laid(keys_max, 16_384);
+        let region = (4 * keys_max).clamp(256, 16_384) + 3;
+        assert_eq!(delta_blocks(&first), region, "{keys_max} keys");
+        let shared = planned(&config).expect("the sizing plans on a shared volume");
+        assert_eq!(shared.layout(), first, "{keys_max} keys");
+        for kind in kinds {
+            let plan = recorded_on(&config, kind, &first);
+            let plan =
+                plan.unwrap_or_else(|refused| panic!("{keys_max} keys on {kind:?}: {refused}"));
+            assert_eq!(plan.layout(), first, "{keys_max} keys on {kind:?}");
+            assert_eq!(vetted(&plan, first), Ok(()), "{keys_max} keys on {kind:?}");
+            let plane = Plane(Box::new(fresh_tests::plane()));
+            let hosted = hosted(&plan, &std::rc::Rc::default());
+            let bounds = plan.serving(plane, config.periods, hosted).bounds;
+            assert_eq!(
+                bounds.admitted_over(region),
+                Ok(()),
+                "{keys_max} keys on {kind:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_nvme_and_on_hdd_and_refuses_32768_with_its_blocks()
+ {
+    let config = Config {
+        keys_max: 16_384,
+        ..configured()
+    };
+    let (first, between, new) = (
+        laid(16_384, 16_384),
+        laid(16_384, 32_768),
+        laid(16_384, 65_536),
+    );
+    assert_eq!(
+        (first.units, between.units, new.units),
+        (18_008, 34_392, 67_160)
+    );
+    let words = |recorded: Layout, planned: Layout, way: &str| {
+        format!(
+            "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"
+        )
+    };
+    let unplanned = |blocks: u64| {
+        format!(
+            "no `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {blocks} \
+             blocks"
+        )
+    };
+    let by_record = |most: u64, made: u64| {
+        format!(
+            "a `keys_max` of 16384 plans the recorded layout under a delta region of up to {most} blocks, \
+             which this plan's device kind admits beside this plan's {made}: a start that plans by its \
+             volume's record (`Plan::recorded`) plans it"
+        )
+    };
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let fresh = planned_on(&config, kind).expect("the sizing plans");
+        assert_eq!(fresh.layout(), new, "{kind:?}");
+        assert_eq!(vetted(&fresh, new), Ok(()), "{kind:?}");
+        assert_eq!(
+            vetted(&fresh, first),
+            Err(words(first, new, &by_record(16_384, 65_536))),
+            "{kind:?}"
+        );
+        for layout in [first, new] {
+            let plan = recorded_on(&config, Some(kind), &layout).expect("the record plans");
+            assert_eq!(plan.layout(), layout, "{kind:?}");
+            assert_eq!(vetted(&plan, layout), Ok(()), "{kind:?}");
+        }
+        let kept = recorded_on(&config, Some(kind), &first).expect("the record plans");
+        assert_eq!(
+            vetted(&kept, new),
+            Err(words(new, first, &by_record(65_536, 16_384))),
+            "{kind:?}"
+        );
+        let refused =
+            recorded_on(&config, Some(kind), &between).expect_err("no region lays it out");
+        assert_eq!(refused.keys, ["keys_max", "object_bytes"], "{kind:?}");
+        assert_eq!(
+            refused.refusal,
+            words(between, new, &unplanned(32_771)),
+            "{kind:?}"
+        );
+        assert_eq!(
+            vetted(&fresh, between),
+            Err(words(between, new, &unplanned(32_771))),
+            "{kind:?}"
+        );
+    }
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        let plan = recorded_on(&config, kind, &first).expect("the record plans");
+        assert_eq!(plan.layout(), first, "{kind:?}");
+        let refused = recorded_on(&config, kind, &new).expect_err("a volume admits 16,384 alone");
+        assert_eq!(refused.keys, ["keys_max", "object_bytes"], "{kind:?}");
+        assert_eq!(
+            refused.refusal,
+            words(new, first, &unplanned(65_539)),
+            "{kind:?}"
+        );
     }
 }
 

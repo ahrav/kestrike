@@ -534,6 +534,27 @@ fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
     Plan::of(config, cpus(), Some(&mapped(kind)))
 }
 
+/// Tests use `laid` as an independent reference for `Plan::layout`.
+fn laid(keys: u64, most: u64) -> Layout {
+    let entries = keys + 64;
+    let slot = entries.div_ceil(41) + 1;
+    Layout {
+        units: (9 + 4 * slot + (4 * keys).clamp(256, most)).next_multiple_of(4),
+        slots: 4,
+        slot_units: slot as u32,
+        entries: entries as u32,
+    }
+}
+
+fn recorded_on(
+    config: &Config,
+    kind: Option<DeviceKind>,
+    recorded: &Layout,
+) -> Result<Plan, Refused> {
+    let entry = kind.map(mapped);
+    Plan::recorded(config, cpus(), entry.as_ref(), recorded)
+}
+
 fn direct_hdd() -> NvmeBinding {
     NvmeBinding {
         pci: (0x1d0f, 0xcd02),
@@ -5403,7 +5424,9 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
             object_bytes: 4 * KIB,
             ..configured()
         };
-        let with = |keys, free| Plan::with_free(&config(keys), cpus(), entry.as_ref(), free);
+        let region = AttachShape::delta_region(kind.unwrap_or(AttachShape::UNMAPPED));
+        let with =
+            |keys, free| Plan::with_free(&config(keys), cpus(), entry.as_ref(), region, free);
         assert!(
             with(most, None).is_ok() && with(most + 1, None).is_err(),
             "{kind:?} {volume_bytes}: the most keys of the plan with no small PUT"
