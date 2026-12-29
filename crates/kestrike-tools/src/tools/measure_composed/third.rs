@@ -114,6 +114,8 @@ pub struct Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FillsName {
     Load,
+    /// The phase that fills each key of the population once more behind `fills-load`.
+    Back,
     Reads,
 }
 
@@ -121,13 +123,14 @@ impl FillsName {
     pub fn word(self) -> &'static str {
         match self {
             FillsName::Load => "fills-load",
+            FillsName::Back => "fills-back",
             FillsName::Reads => "fills-reads",
         }
     }
 
     pub fn behind(self) -> PhaseName {
         match self {
-            FillsName::Load => PhaseName::Load,
+            FillsName::Load | FillsName::Back => PhaseName::Load,
             FillsName::Reads => PhaseName::Saturation,
         }
     }
@@ -301,7 +304,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64
     };
     let named = members.iter().find(|(key, _)| key == "phase");
     let named = text(&named?.1)?;
-    let of_fills = [FillsName::Load, FillsName::Reads]
+    let of_fills = [FillsName::Load, FillsName::Back, FillsName::Reads]
         .into_iter()
         .find(|fills| fills.word() == named);
     let (common, fill_bytes) = match of_fills {
@@ -383,7 +386,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64
 }
 
 impl Composed {
-    /// `read` requires sampled phases to follow [`PHASES`] order. It accepts each fills name at most once and only when [`FillsName::behind`] matches the most recent sampled phase. For an ordering violation on line `n`, the error starts with `line n:`.
+    /// `read` requires sampled phases to follow [`PHASES`] order. It accepts each fills name at most once and only when [`FillsName::behind`] matches the most recent sampled phase, and `fills-back` only directly behind `fills-load`. For an ordering violation on line `n`, the error starts with `line n:`.
     pub fn read(bytes: &[u8]) -> Result<Composed, String> {
         let refuse = |number: usize| format!("line {number}");
         let value = |line: &[u8], number: usize| {
@@ -436,7 +439,9 @@ impl Composed {
                                 fills_line(name, read, bytes).ok_or_else(|| refuse(number))?;
                             let last = phases.last().map(|phase| phase.name);
                             let first = fills.iter().all(|fills| fills.name != name);
-                            let placed = first && last == Some(name.behind());
+                            let ahead = fills.last().map(|fills| fills.name);
+                            let led = name != FillsName::Back || ahead == Some(FillsName::Load);
+                            let placed = first && led && last == Some(name.behind());
                             fills.push(read);
                             placed
                         }

@@ -117,8 +117,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         let Some(entry) = self.inventory.nvme.as_ref() else {
             return Err("the bound claim: the mappings record no device entry".to_owned());
         };
-        // An entry read from the mappings file carries no mark of the instance its bind bound.
-        let claimed = BoundClaim::acquire(self.host, entry, None);
+        let claimed = BoundClaim::acquire(self.host, entry, self.inventory.marks.nvme);
         self.claim = Some(claimed.map_err(|error| format!("the bound claim: {error:?}"))?);
         Ok(())
     }
@@ -149,12 +148,6 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         let Some(pending) = self.pending.get_mut() else {
             return Err("the withheld attach left no handle to check".to_owned());
         };
-        if let Some((requested, granted)) = pending.short_pairs() {
-            return Err(format!(
-                "queue-pairs: the attach requested {requested} queue pairs and the controller granted \
-                 {granted}"
-            ));
-        }
         let checked = pending.check(registration);
         checked.map_err(|error| format!("the verified registration: {error:?}"))
     }

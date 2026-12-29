@@ -180,13 +180,64 @@ pub(crate) struct Opening {
     pub(crate) pass_run_units: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Drain {
+    /// `Some(us)` gives a whole drain's duration in microseconds; `None` marks a partial drain.
+    pub(crate) us: Option<u64>,
+    pub(crate) reading: Reading,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Journaled {
     pub(crate) opening: Option<Opening>,
     pub(crate) phases: Vec<(&'static str, Reading)>,
+    pub(crate) drains: Vec<(&'static str, Drain)>,
 }
 
 pub(crate) const OPENED: &str = "open";
+pub(crate) const DRAINS: [&str; 3] = ["whole", "partial", "none"];
+pub(crate) const DRAINED: [&str; 9] = [
+    "blocks",
+    "store_steps",
+    "store_step_ns",
+    "publications",
+    "passes",
+    "quarantined",
+    "pass_ns",
+    "pass_bytes_written",
+    "pass_bytes_read",
+];
+
+impl Journaled {
+    pub(crate) fn phased(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut last = Reading::default();
+        let mut phases = serde_json::Map::new();
+        for &(phase, reading) in &self.phases {
+            if phase == OPENED {
+                last = reading;
+                continue;
+            }
+            let drain = self.drains.iter().find(|(name, _)| *name == phase);
+            let drain = drain.map(|&(_, drain)| drain);
+            let tail = drain.map_or(reading, |drain| drain.reading);
+            let state = match drain {
+                Some(Drain { us: Some(_), .. }) => DRAINS[0],
+                Some(Drain { us: None, .. }) => DRAINS[1],
+                None => DRAINS[2],
+            };
+            let mut read = reading.since(&last);
+            read["drain"] = state.into();
+            read["drain_us"] = drain.and_then(|drain| drain.us).into();
+            let drained = tail.since(&reading);
+            for key in DRAINED {
+                read[format!("drain_{key}")] = drained[key].clone();
+            }
+            phases.insert(phase.to_owned(), read);
+            last = tail;
+        }
+        phases
+    }
+}
 
 impl Reading {
     pub(crate) fn since(&self, last: &Self) -> serde_json::Value {

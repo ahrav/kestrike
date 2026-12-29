@@ -1189,8 +1189,7 @@ pub(super) fn unlisted_standby(
     };
     let live = seen(record.owner).is_some_and(|seen| seen.verdict == HostEvidence::Live);
     // A nomination can keep the standby waiting through the takeover deadline, measured from the slot failure.
-    let takeover_us = bounds.fence_us().saturating_add(bounds.silent_us());
-    let fencing = since_us <= takeover_us
+    let fencing = since_us <= bounds.takeover_us()
         && seen(host).is_some_and(|seen| nominated(bounds, seen, records, record.owner, 0));
     let waits = fencing || taking;
     live && !waits && omits(view, record, host) == Some(true)
@@ -3842,6 +3841,7 @@ impl<'a> Zone<'a> {
             let other = admitted(Ranked::Moved).or_else(|| admitted(Ranked::Plain));
             Ok(other.unwrap_or(ranked))
         };
+        let unplaced = |start: &Start<'a>| start.need == Need::Standby && !holds.operator;
         let fresh = queue.partition_point(|(_, start)| start.need == Need::Fresh);
         #[cfg(test)]
         let fresh = if FRESH_FIRST.get() { fresh } else { usize::MAX };
@@ -3908,6 +3908,9 @@ impl<'a> Zone<'a> {
                 if enrolling && !matches!(bar, Some(Bar::Hold)) {
                     shards[at].limit = Some(Limit::EnrollInflightMax);
                 }
+                if enrolling && matches!(bar, Some(Bar::Hold)) && unplaced(&start) {
+                    shards[at].blocker = shards[at].blocker.or(Some(Blocker::NoEligibleHost));
+                }
                 if standby {
                     match bar {
                         Some(Bar::Hold | Bar::Share) => {}
@@ -3944,7 +3947,12 @@ impl<'a> Zone<'a> {
             let key = (shard, host, record.active);
             let credit = match bars(attach, &key, shared, opened) {
                 Ok(credit) => credit,
-                Err(Bar::Hold) => continue,
+                Err(Bar::Hold) => {
+                    if unplaced(&start) {
+                        plan.blocker = plan.blocker.or(Some(Blocker::NoEligibleHost));
+                    }
+                    continue;
+                }
                 Err(bar) => {
                     let full = opened >= config.attach_starts_per_window as usize;
                     if full || matches!(bar, Bar::Window) {

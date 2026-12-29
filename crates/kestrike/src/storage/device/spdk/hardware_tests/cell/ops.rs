@@ -1075,10 +1075,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     fn offer(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         for (id, request) in std::mem::take(&mut self.offered) {
             self.prepare(request);
-            if let Some(outcome) = self.start(id, request) {
-                ended.push((id, outcome));
+            match self.start(id, request) {
+                Some(Outcome::Refused) => self.offered.push((id, request)),
+                Some(outcome) => ended.push((id, outcome)),
+                None => {}
             }
         }
+    }
+
+    pub(crate) fn pending(&self) -> Option<u64> {
+        self.offered.first().map(|(_, offer)| offer.key)
     }
 
     /// A fill under a pool with an arrival is offered here: its fragments stand ready and the storage has no part in it until `checked` passed the last of them. A body the arena does not hold ends in error, and one past the staged bound is refused.

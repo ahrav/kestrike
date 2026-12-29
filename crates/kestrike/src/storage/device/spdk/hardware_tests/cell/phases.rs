@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::binding::Journal;
 use super::clocked::{Clocked, Clocks};
-use super::journal::{Journaled, OPENED, Opening, Reading, Stored};
+use super::journal::{Drain, Journaled, OPENED, Opening, Reading, Stored};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
@@ -20,7 +20,7 @@ use super::owner::{
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
-use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
+use super::timed::{Bounds, Ends, Mode, Row, Turns, forward, placed};
 use super::tools::{POLL, readable, threaded, until};
 use crate::storage::Storage;
 use crate::storage::test_platform::TestPlatform;
@@ -201,6 +201,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     tape: &'r Tape,
     slots: NonZeroUsize,
     fills: NonZeroUsize,
+    gets: Option<NonZeroUsize>,
     storing: Shape,
     clock: C,
     samples: Samples,
@@ -766,13 +767,24 @@ impl Journals {
         let Some(journal) = self.open.as_mut() else {
             return Ok(tenure);
         };
+        let begun = reading(clock, plan.limit_us);
         let (volume, _) = tenure.parts();
-        let mut admit = admitting(clock, plan.limit_us);
-        let drained = journal.drained(rig, volume, &mut admit);
-        if let Some((phase, _)) = self.stated.phases.pop() {
-            self.read(phase, tenure.volume().storage());
+        let drained = begun.and_then(|begin_us| {
+            let mut admit = admitting(clock, plan.limit_us);
+            journal.drained(rig, volume, &mut admit).map(|()| begin_us)
+        });
+        let read = Reading {
+            blocks: journal.blocks(volume.storage()),
+            counts: journal.counts(),
+        };
+        let spanned = drained
+            .and_then(|begin_us| Ok(reading(clock, plan.limit_us)?.saturating_sub(begin_us)));
+        if let Some(&(phase, _)) = self.stated.phases.last() {
+            let us = spanned.as_ref().ok().copied();
+            let drain = Drain { us, reading: read };
+            self.stated.drains.push((phase, drain));
         }
-        live(rig, tenure, drained).map(|(tenure, ())| tenure)
+        live(rig, tenure, spanned).map(|(tenure, _)| tenure)
     }
 
     /// States the journal's reading behind `phase`, where the tenure holds one.
@@ -925,20 +937,22 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             filling: span.filling,
             ends: Ends::AtPoll,
         };
+        let apart = self.gets.map(|gets| [gets, self.fills]);
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
         let ahead = processor();
-        let ran = counted(
+        let ran = placed(
             &mut ops,
             &mut self.clock,
             (rows, &shape.classes),
             mode,
-            bounds,
+            (bounds, apart),
             &mut |sample| samples.take(sample),
         );
         let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
         let written = ops.written();
         let counted = ops.pool.map(|_| ops.compared());
+        let pending = ops.pending();
         drop(ops);
         if let Some(arrival) = self.pool.and_then(|pool| pool.arrival.as_ref()) {
             arrival.closed(span.phase);
@@ -975,6 +989,13 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 if let Some(clocks) = self.clocks {
                     clocks.read(tenure.volume(), false);
                 }
+                let cut = match pending {
+                    Some(key) => Cut {
+                        what: format!("{}; {}: fill of key {key} pending", cut.what, span.phase),
+                        ..cut
+                    },
+                    None => cut,
+                };
                 Err(unwritten(cut, samples.rows()))
             }
         };
@@ -1012,7 +1033,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     }
 
     fn fitted(&self) -> Result<(), Cut> {
-        let slots = self.slots.max(self.fills).get();
+        let slots = match self.gets {
+            Some(_) => self.fills.get(),
+            None => self.slots.max(self.fills).get(),
+        };
         let records = (self.plan.shape.classes.iter()).map(|class| class.staged());
         if let Some(largest) = overstaged(slots, records) {
             return Err(Cut::new(format!(
@@ -1145,6 +1169,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
+            filling: self.journals.open.is_some(),
             ..Span::of("refill")
         };
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, span)?;
@@ -1289,6 +1314,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
             .fills
             .and_then(|fills| NonZeroUsize::new(fills as usize)))
         .unwrap_or(slots),
+        gets: (plan.shape.values().gets).and_then(|gets| NonZeroUsize::new(gets as usize)),
         storing: plan.storing(),
         clock: forward(clock),
         samples,

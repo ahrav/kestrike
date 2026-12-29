@@ -187,6 +187,90 @@ fn with_fills(composed: &str, load: bool, reads: bool) -> String {
     lines
 }
 
+/// The line of a `fills-back` that filled `population` keys, each acknowledged at its first ask.
+fn fills_back(population: u64) -> String {
+    let causes = "\"refused\":{\"reserve CleanReserve\":40,\"reserve ObjectSlotsFull\":2,\"reserve PayloadFull\":7,\"reserve RetiredPressure\":11,\"unrepeated\":5}";
+    let bytes = format!("\"fill_bytes\":{},", 126_536 * population);
+    [
+        (
+            "\"phase\":\"fills-load\"",
+            "\"phase\":\"fills-back\"".to_owned(),
+        ),
+        ("\"acked\":900,", format!("\"acked\":{population},")),
+        (
+            "\"miss\":0,\"refused\":3}",
+            "\"miss\":0,\"refused\":0}".to_owned(),
+        ),
+        ("\"fill\":903,", format!("\"fill\":{population},")),
+        ("\"restarted\":62,", "\"restarted\":0,".to_owned()),
+        ("\"fill_bytes\":113784448,", bytes),
+        (
+            "\"elapsed_us\":120004512,",
+            "\"elapsed_us\":250,".to_owned(),
+        ),
+        ("\"evicted\":880,", "\"evicted\":8,".to_owned()),
+        (causes, "\"refused\":{}".to_owned()),
+    ]
+    .iter()
+    .fold(FILLS_LOAD.to_owned(), |line, (from, to)| {
+        changed(&line, from, to)
+    })
+}
+
+/// The golden run evicts nothing in its sampled phases, as a run whose gets all hit does. A `fills-back` line behind `fills-load` shows the volume full by its own evictions.
+#[test]
+fn a_fills_back_of_the_population_stands_for_the_evictions_of_the_sampled_phases_and_another_count_is_refused()
+ {
+    let roomy = || Files {
+        samples: spaced_text(&unedited().samples),
+        ..unedited()
+    };
+    let led = |back: &str| Files {
+        composed: lined_behind(
+            &spaced_text(&unedited().composed),
+            2,
+            &format!("{FILLS_LOAD}{back}"),
+        ),
+        ..roomy()
+    };
+    let loaded = Files {
+        composed: with_fills(&unedited().composed, true, false),
+        ..roomy()
+    };
+    assert_eq!(loaded.refusal(), format!("{VOID}{UNEVICTED}"));
+    let whole = files().judged(None).unwrap();
+    assert_eq!(led(&fills_back(8)).judged(None).as_ref(), Ok(&whole));
+    let longer = changed(&fills_back(8), "\"elapsed_us\":250,", "\"elapsed_us\":251,");
+    assert_eq!(
+        led(&longer).refusal(),
+        "the composed file states an elapsed_us for phase fills-load below one second, or above the span that the samples file leaves between the end of the phase ahead of it and the begin of the phase behind it for the phases of fills between them",
+        "the load ends 120,004,762 us ahead of steady's begin, which fills-load's 120,004,512 us and 250 us fill"
+    );
+    let unevicted = changed(&fills_back(8), "\"evicted\":8,", "\"evicted\":0,");
+    assert_eq!(
+        led(&unevicted).refusal(),
+        format!("{VOID}phase fills-back evicted nothing")
+    );
+    for other in [7, 9] {
+        assert_eq!(
+            led(&fills_back(other)).refusal(),
+            "the composed file holds a phase fills-back of another count of acknowledged fills than the population of 8",
+            "{other} fills"
+        );
+    }
+}
+
+fn lined_behind(composed: &str, line: usize, added: &str) -> String {
+    let mut lines = String::new();
+    for (at, held) in composed.split_inclusive('\n').enumerate() {
+        lines.push_str(held);
+        if at + 1 == line {
+            lines.push_str(added);
+        }
+    }
+    lines
+}
+
 fn departs(lines: usize, departure: &str) -> String {
     format!(
         "the files depart from the tape, where a line past {lines} is the composed file's line of that number less {lines}: {departure}"
@@ -1117,7 +1201,7 @@ fn filled_record(samples: &str, phases: &[&str], commands: &str) -> String {
             "\"workload_sha256\":\"7798aea9d7a6c73aa2c3d77b35b80d35724bad1b433061815783ec9ef20c5c61\",",
             "\"samples_sha256\":\"{samples}\",\"shape\":null,\"compare\":\"whole\",\"clock\":\"scripted\",",
             "\"shape_selected\":true,\"shape_run\":{{\"queue_pairs\":8}},\"shape_product\":{{\"queue_pairs\":8}},",
-            "\"clock_cause\":null,",
+            "\"clock_cause\":null,\"fills_in_flight\":8,",
             "\"journal\":\"closed\",\"phases\":[{phases}],\"cut\":null,\"exit\":0,",
             "\"full\":{{\"drive\":{{\"serial\":\"vol0\",\"namespace\":\"1\"}},\"boot\":\"b\",\"span_bytes\":1073741824,",
             "\"condition\":\"c\",\"marks\":\"m\",\"settings\":{{\"ends\":\"{ends}\",\"fills\":[\"reads\"],\"fills_s\":1,",
@@ -1155,8 +1239,8 @@ fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment(
     );
     let load = "\"load\",\"open\":0,\"evicted\":51,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":964,\"hit_bytes\":0,\"fill_bytes\":14492855,\"elapsed_us\":285750";
     let steady = "\"steady\",\"open\":0,\"evicted\":109,\"replaces\":39,\"removals\":13,\"refused\":{},\"read_commands\":997,\"write_commands\":643,\"hit_bytes\":15007700,\"fill_bytes\":7539225,\"elapsed_us\":3993750";
-    let saturation = "\"saturation\",\"open\":0,\"evicted\":106,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":33889199,\"fill_bytes\":7986592,\"elapsed_us\":1015500";
-    let fills = "\"fills-reads\",\"open\":0,\"evicted\":825,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":50600235,\"elapsed_us\":1001250";
+    let saturation = "\"saturation\",\"open\":0,\"evicted\":109,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":33889199,\"fill_bytes\":7986592,\"elapsed_us\":1015500";
+    let fills = "\"fills-reads\",\"open\":0,\"evicted\":819,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":50600235,\"elapsed_us\":1001250";
     assert_eq!(entries, [load, steady, saturation, fills]);
     let product = "\"shape\":null,\"shape_selected\":true,\"shape_run\":{\"queue_pairs\":8},\"shape_product\":{\"queue_pairs\":8},\"compare\":\"whole\",\"clock\":\"scripted\",\"clock_cause\":null,";
     assert_eq!(head.matches(product).count(), 1, "{head}");
@@ -1206,7 +1290,7 @@ fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment(
         assert_eq!(files.recorded(&formed), Err(form(member)), "{to}");
     }
     let unevicted = Files {
-        composed: changed(&files.composed, "\"evicted\":825,", "\"evicted\":0,"),
+        composed: changed(&files.composed, "\"evicted\":819,", "\"evicted\":0,"),
         ..filled()
     };
     assert_eq!(
@@ -1265,7 +1349,7 @@ fn a_short_run_of_three_phases_gives_a_record_and_one_with_mismatched_gets_is_re
         ASKED_NONE,
         "\"fills\":[],\"fills_s\":120,\"spare_slots\":0,\"min_free_slots\":1",
     );
-    let settings = "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the workload and the composed file hold";
+    let settings = "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the record's fills_in_flight and the composed file hold";
     assert_eq!(short.recorded(&timed), Err(settings.to_owned()));
     let whole = Files {
         samples: files().samples,
@@ -1573,7 +1657,7 @@ fn a_phase_of_fills_is_held_to_one_second_and_to_the_span_between_its_neighbours
     };
     let refused = |phase: &str| {
         format!(
-            "the composed file states an elapsed_us for phase {phase} below one second, or above the span that the samples file leaves between the end of the phase ahead of it and the begin of the phase behind it"
+            "the composed file states an elapsed_us for phase {phase} below one second, or above the span that the samples file leaves between the end of the phase ahead of it and the begin of the phase behind it for the phases of fills between them"
         )
     };
     let spans = [
@@ -1599,7 +1683,7 @@ fn a_phase_of_fills_is_held_to_one_second_and_to_the_span_between_its_neighbours
 #[test]
 fn the_record_s_fills_s_spare_slots_and_span_are_held_to_the_workload_and_the_files() {
     let both = with_both();
-    let settings = "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the workload and the composed file hold";
+    let settings = "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the record's fills_in_flight and the composed file hold";
     for (from, to) in [
         ("\"fills_s\":120,", "\"fills_s\":121,"),
         ("\"fills_s\":120,", "\"fills_s\":0,"),
@@ -1736,7 +1820,7 @@ fn a_record_of_another_run_digest_cut_or_phases_or_with_a_member_missing_or_twic
         Err(commands.to_owned()),
         "a composed file with no phase of fills beside commands of two"
     );
-    let settings = "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the workload and the composed file hold";
+    let settings = "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the record's fills_in_flight and the composed file hold";
     for (from, to) in [
         ("\"ends\":\"refill\"", "\"ends\":\"saturation\""),
         (

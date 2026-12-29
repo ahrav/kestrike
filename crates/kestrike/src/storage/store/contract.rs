@@ -171,6 +171,12 @@ pub trait Store {
         keys.iter().map(|key| self.read(key)).collect()
     }
 
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
+        let read = self.read_all(keys).into_iter();
+        read.map(|item| item.map_err(|Unavailable| ReadFailure::Other))
+            .collect()
+    }
+
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
 
     /// Issues one write for each element, on distinct keys, and returns the outcomes in the elements' order. Each

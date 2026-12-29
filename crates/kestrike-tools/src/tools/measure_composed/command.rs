@@ -82,19 +82,23 @@ revoked, it names both counts on standard error. A phase line counts as held the
 whose lookup at the row's preparation took a lease, and as absent those whose lookup ended missing or expired;
 one whose lookup ended in another error is in neither count and shows no held key.
 A composed file holds a phase of fills as one line with no row ahead of it: fills-load directly behind the
-load's phase line and fills-reads directly behind the saturation's, each once at most. Such a line holds the
+load's phase line, fills-back directly behind fills-load and fills-reads directly behind the saturation's, each
+once at most. fills-back is the phase of a run under the planned owner's turn that fills each key of the
+population once more, into what the evictions of fills-load freed; both judge and record refuse one that
+issued or acknowledged another count of fills than the population. Such a line holds the
 members of a phase line and fill_bytes, the summed body bytes of its acknowledged fills. Its open, rows,
 history, held and absent are 0, and it counts fills alone, each ended acked or refused. Both judge and record
 refuse a phase of fills left open, one that issued another count of fills than it ended, one whose refusals
-by cause sum otherwise than its refused fills and its restarted fills, one whose elapsed_us is below one
-second or above the span that the samples file leaves between the end of the phase ahead of it and the begin of
-the phase behind it, one whose fill_bytes lies outside the least and the most bytes that its count of
+by cause sum otherwise than its refused fills and its restarted fills, a fills-load or a fills-reads whose
+elapsed_us is below one second, phases of fills whose elapsed_us sum above the span that the samples file
+leaves between the end of the phase ahead of them and the begin of the phase behind them, one whose fill_bytes lies outside the least and the most bytes that its count of
 acknowledged fills holds among the fills it issued, which take the classes of the tape's load rows in their
 order from the first, and one that names another cause than reserve CleanReserve
 (no clean reserve), reserve PayloadFull (no payload), reserve ObjectSlotsFull (no slot), reserve
 RetiredPressure (retired pressure), unrepeated (the second ask of the fill passed) and the two causes of a run
 under the planned turn, run wait and begin FillSlotsFull.
-A run is void where load, steady and saturation together evicted nothing, where a phase of fills evicted
+A run is void where load, steady and saturation together evicted nothing and no fills-back stands, whose own
+evictions show the volume full, where a phase of fills evicted
 nothing, where steady acknowledged no replace while replace_share is above 0, and where steady acknowledged no
 invalidation of a held key while invalidate_share is above 0. Both judge and record refuse a void run: they
 name each of these on standard error, print no line and exit 1.
@@ -106,7 +110,7 @@ file's run line, another samples_sha256 than the samples file's digest, a cut, o
 file's sampled phases, or commands of its member full for other phases than the composed file's phase lines,
 one of another form than 1, one whose full.settings state another end, other phases of fills, a fills_s
 outside 1 to 3600 or above the whole seconds of a phase of fills, or one beside none, a spare_slots other than
-rates.concurrency plus retired_units beside a phase of fills or than 0 beside none, a min_free_slots other than
+the record's fills_in_flight plus retired_units beside a phase of fills or than 0 beside none, a min_free_slots other than
 spare_slots plus 1, or other retired_units, reserve_units, low_units or attach_budget_bytes than the composed
 file's run line, one whose full.span_bytes is another count than sizes.volume_gib in bytes, one whose
 full.commands state read commands for a phase that issued no get, fewer read commands than a phase's hits, or
@@ -200,7 +204,9 @@ pub struct Judged {
 
 fn void(third: &Composed, member: &Member) -> Vec<String> {
     let mut parts = Vec::new();
-    if third.phases.iter().take(3).all(|phase| phase.evicted == 0) {
+    let back = |fills: &Fills| fills.name == FillsName::Back;
+    if !third.fills.iter().any(back) && third.phases.iter().take(3).all(|phase| phase.evicted == 0)
+    {
         parts.push("load, steady and saturation evicted nothing".to_owned());
     }
     for fills in third.fills.iter().filter(|fills| fills.evicted == 0) {
@@ -449,15 +455,21 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
             return stated(&format!("holds the phase {word} left open"));
         };
         let behind = match fills.name {
-            FillsName::Load => PhaseName::Steady,
+            FillsName::Load | FillsName::Back => PhaseName::Steady,
             FillsName::Reads => PhaseName::Restart,
         };
         let ahead = sampled.phase(fills.name.behind());
         let room = ahead.zip(sampled.phase(behind));
         let room = room.map(|(ahead, behind)| behind.begin_us().saturating_sub(ahead.end_us()));
-        if elapsed_us < 1_000_000 || room.is_some_and(|room| elapsed_us > room) {
+        let beside = |other: &&Fills| other.name.behind() == fills.name.behind();
+        let spans = third.fills.iter().filter(beside);
+        let spent: u128 = spans
+            .map(|other| u128::from(other.elapsed_us.unwrap_or(0)))
+            .sum();
+        let timed = fills.name != FillsName::Back;
+        if (timed && elapsed_us < 1_000_000) || room.is_some_and(|room| spent > u128::from(room)) {
             return stated(&format!(
-                "states an elapsed_us for phase {word} below one second, or above the span that the samples file leaves between the end of the phase ahead of it and the begin of the phase behind it"
+                "states an elapsed_us for phase {word} below one second, or above the span that the samples file leaves between the end of the phase ahead of it and the begin of the phase behind it for the phases of fills between them"
             ));
         }
         let ended = fills.acked.checked_add(fills.refused);
@@ -465,6 +477,12 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
         if ended != Some(fills.issued) || turned != Some(fills.caused) {
             return stated(&format!(
                 "counts the issued fills or the refusals of phase {word} otherwise than its ended fills: a closed phase of fills ends each fill it issued acknowledged or refused, and its refusals by cause sum to its refused fills and its restarted fills"
+            ));
+        }
+        let population = read.population_objects();
+        if fills.name == FillsName::Back && [fills.issued, fills.acked] != [population; 2] {
+            return stated(&format!(
+                "holds a phase {word} of another count of acknowledged fills than the population of {population}"
             ));
         }
         let known = |(cause, _): &&(String, u64)| PRESSURES.contains(&cause.as_str());
@@ -790,29 +808,32 @@ fn full(value: &Value) -> Option<Full<'_>> {
     })
 }
 
-fn settled(stated: &Stated<'_>, third: &Composed, read: &Workload) -> Result<(), String> {
+fn settled(stated: &Stated<'_>, third: &Composed, filling: Option<u64>) -> Result<(), String> {
     let ends = match third.phases.len() {
         3 => "saturation",
         _ => "refill",
     };
-    let fills = third.fills.iter().map(|fills| match fills.name {
-        FillsName::Load => "load",
-        FillsName::Reads => "reads",
+    let fills = third.fills.iter().filter_map(|fills| match fills.name {
+        FillsName::Load => Some("load"),
+        FillsName::Back => None,
+        FillsName::Reads => Some("reads"),
     });
+    let timed = |fills: &&Fills| fills.name != FillsName::Back;
     let lasted = |seconds: u64| {
         let reached = |fills: &Fills| fills.elapsed_us.is_some_and(|us| us / 1_000_000 >= seconds);
-        third.fills.iter().all(reached)
+        third.fills.iter().filter(timed).all(reached)
     };
-    let seconds = match (third.fills.is_empty(), stated.fills_s) {
-        (true, None) => true,
-        (false, Some(seconds)) => (1..=3600).contains(&seconds) && lasted(seconds),
+    let asked = third.fills.iter().any(|fills| timed(&fills));
+    let seconds = match (asked, stated.fills_s) {
+        (false, None) => true,
+        (true, Some(seconds)) => (1..=3600).contains(&seconds) && lasted(seconds),
         _ => false,
     };
     let [spare, free, retired, reserve, low, budget] = stated.units;
     let run = &third.run;
-    let spared = match third.fills.is_empty() {
-        true => Some(0),
-        false => read.concurrency().checked_add(run.retired_units),
+    let spared = match asked {
+        false => Some(0),
+        true => filling.and_then(|filling| filling.checked_add(run.retired_units)),
     };
     let run_line = [
         run.retired_units,
@@ -829,7 +850,7 @@ fn settled(stated: &Stated<'_>, third: &Composed, read: &Workload) -> Result<(),
     match same {
         true => Ok(()),
         false => Err(
-            "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the workload and the composed file hold"
+            "the record's full.settings state another end, other phases of fills, a fills_s above the seconds of a phase of fills, or other units than the record's fills_in_flight and the composed file hold"
                 .to_owned(),
         ),
     }
@@ -980,7 +1001,11 @@ pub fn recorded(
     if full.commands.len() != lines {
         return Err(unnamed());
     }
-    settled(&full.stated, &third, &read)?;
+    settled(
+        &full.stated,
+        &third,
+        field("fills_in_flight").and_then(number),
+    )?;
     unvoid(&third, &member)?;
     let gets = sampled.phases().iter().flat_map(|phase| phase.rows());
     let mismatched = |row: &&Row| row.op() == Op::Get && row.outcome() == Outcome::Mismatched;

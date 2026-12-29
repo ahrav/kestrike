@@ -143,10 +143,13 @@
 //!   read, and ahead of that mark's lay and of the arena's stage,
 //!   a start reads
 //!   two things ([`Stages::observed`]): whether the kernel's IOMMU class
-//!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. It
+//!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. Where
+//!   they show the no-IOMMU posture it also reads whether the kernel moves a
+//!   huge page by itself, by the registration's own rule
+//!   ([`frames_held`](super::dma::frames_held)). It
 //!   asks the registration's rule whether any decided address mode would
 //!   be admitted for them under its policy ([`DmaObserved::admitted`]).
-//!   Where none would, the start returns [`StartError::Dma`] with both
+//!   Where none would, the start returns [`StartError::Dma`] with its
 //!   readings and its reservation given back, and reaches no stage:
 //!   nothing is mapped, a start that keeps the boot's mark lays none,
 //!   and the environment, whose probe maps, enables
@@ -155,7 +158,9 @@
 //!   calling thread's mount table, by which no mount covers the kernel's
 //!   IOMMU class, a directory read of that class, `/sys/class/iommu`, and
 //!   a read of one byte of VFIO's module parameter
-//!   `enable_unsafe_noiommu_mode`, which calls no native library:
+//!   `enable_unsafe_noiommu_mode`, and under the no-IOMMU posture a read of
+//!   `/proc/meminfo` and of one or two entries of `/proc/sys/vm`, each
+//!   behind that mount table, which calls no native library:
 //!   it opens no VFIO container, group or device and no PCI resource,
 //!   changes no driver binding and writes no entry of the host. It
 //!   refuses nothing the registration would admit, since both ask the one
@@ -196,7 +201,7 @@ use super::registration::{
 };
 use super::watchdog::{Supervisor, Watchdog};
 use super::wire::{Station, Wire, WireError, stations_charge};
-use crate::bind::{BootMark, Host, Mappings, OwnerLock};
+use crate::bind::{BootMark, HeldStart, Host, Mappings, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
     ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, Platform, PoolKind,
@@ -339,7 +344,9 @@ pub enum StartError<E> {
     /// read ahead of the lay of the boot's mark and of the arena: for the two
     /// observations this holds, the
     /// registration's rule refuses VA and PA alike, whichever the
-    /// environment would choose. No stage ran: nothing was mapped, a start
+    /// environment would choose; or the posture is the no-IOMMU one and the
+    /// kernel may move a huge page by itself, whose words
+    /// [`DmaObserved::movable`] holds. No stage ran: nothing was mapped, a start
     /// that keeps the boot's mark laid none, the
     /// environment was given no address, so no device was probed, and this
     /// start gave its reservation back.
@@ -782,7 +789,8 @@ pub(crate) trait Stages<P: Platform> {
     /// The host's posture as it reads ahead of the environment: whether the
     /// kernel's IOMMU class lists a guest IOMMU unit, and whether VFIO runs
     /// in no-IOMMU mode, each `None` where unreadable, through the readers
-    /// the registration's mode step calls. The read acquires nothing: it
+    /// the registration's mode step calls, and under the no-IOMMU posture
+    /// whether the kernel may move a huge page by itself. The read acquires nothing: it
     /// opens no VFIO container, group or device and no PCI resource,
     /// changes no driver binding and writes no entry of the host.
     fn observed(&mut self) -> DmaObserved;
@@ -1085,6 +1093,8 @@ pub(crate) struct Native {
     log: Option<KeptLog>,
     /// What the start's caller claimed ahead of the bring-up, as a hosted start does, and what shows the start to control that function; empty for a start whose caller claimed nothing.
     custody: Custody,
+    /// When `held` is `Some`, the arena uses `held` and the native environment uses `held.path()` as its hugepage directory.
+    held: Option<Arc<HeldStart>>,
 }
 
 impl Native {
@@ -1154,7 +1164,10 @@ impl<P: Platform> Stages<P> for Native {
         platform: P,
         budget: &mut EngineBudget,
     ) -> Result<BufferArena<P>, ArenaFailure> {
-        BufferArena::initialize(config, platform, budget)
+        match &self.held {
+            Some(held) => BufferArena::initialize_held(config, held, platform, budget),
+            None => BufferArena::initialize(config, platform, budget),
+        }
     }
 
     fn environment(
@@ -1164,7 +1177,8 @@ impl<P: Platform> Stages<P> for Native {
     ) -> Result<Environment, EnvError> {
         // The log is kept whatever the initialization returned.
         let mut kept = self.log.is_some().then(String::new);
-        let env = Environment::initialize_reserved(config, reservation, kept.as_mut());
+        let held = self.held.as_deref();
+        let env = Environment::initialize_placed(config, held, reservation, kept.as_mut());
         if let (Some(slot), Some(log)) = (&self.log, kept) {
             slot.keep(log);
         }
@@ -1507,7 +1521,12 @@ impl<P: Platform> Stages<P> for Native {
 /// or held. It is no example for an unwind out of this call: its reading
 /// does not stand on that path, where it keeps the lock of the mappings'
 /// directory and clears nothing. A caller that such an unwind can reach
-/// reads the function's stop on that path itself.
+/// reads the function's stop on that path itself. The rule holds for each
+/// function the start attached: a device that the caller's stage attached
+/// beside the port needs that stage's stop proven as well, which the
+/// caller reads from the release where this call returns and asks of the
+/// stage itself where it unwinds, and where it is not proven the caller
+/// keeps its process the same way.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the caller's own resources, which the stages borrow for the call"
@@ -1516,6 +1535,7 @@ pub fn bring_up<P, C, B, R>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
     mark: MarkKeeper<'_>,
+    held: Option<Arc<HeldStart>>,
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -1529,7 +1549,10 @@ where
     B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
 {
     run(
-        &mut Native::default(),
+        &mut Native {
+            held,
+            ..Native::default()
+        },
         config,
         mappings,
         match mark {
@@ -1640,7 +1663,12 @@ where
     let observed = stages.observed();
     if !observed.admitted(config.dma) {
         reservation.give_back();
-        return unstarted(StartError::Dma(observed));
+        // Where the policy forbids the posture, no change of the kernel's two settings would admit it.
+        let movable = observed.movable.filter(|_| config.dma.allow_no_iommu);
+        return unstarted(StartError::Dma(DmaObserved {
+            movable,
+            ..observed
+        }));
     }
     let laid = mark.map(|lock| lock.lay_boot_mark(boot).map(|laid| (lock, laid)));
     let laid = match laid.transpose() {

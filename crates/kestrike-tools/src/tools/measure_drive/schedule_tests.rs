@@ -5,7 +5,9 @@
 
 use std::ops::Range;
 
-use super::support_tests::{CONCURRENCY, Call, Case, Change, File, POPULATION, Rig, due_us};
+use super::support_tests::{
+    CONCURRENCY, Call, Case, Change, File, POPULATION, Rig, at_rate, due_us,
+};
 use super::{TURN_US, planted_loop_tests};
 
 /// The turns the client holds a steady request's decision back in the held case: longer than the
@@ -43,7 +45,7 @@ fn follows_the_tape(case: &Case, file: &File) {
     for (at, row) in gets.iter().enumerate() {
         assert_eq!(row.key, case.steady[at].key, "{}", row.line);
         assert!(
-            row.intended_us == due_us(begin_us, at),
+            row.intended_us == case.due_us(begin_us, at),
             "steady request {at} is not intended at begin_us plus its tape offset: {}",
             row.line
         );
@@ -59,14 +61,15 @@ fn follows_the_tape(case: &Case, file: &File) {
 /// A late completion delays no send: every request whose first turn comes while request `held` is
 /// in flight is admitted ahead of that request's end. Every request of the phase, the one whose
 /// first turn is the turn of that end among them, is first offered and admitted in the first turn
-/// at or behind its tape time, by the row's stamps and by the rig's own record of its GET calls:
-/// the rig admitted the phase's GETs in the tape's order, each at the clock of that turn, so a
-/// driver whose rows state a send that the client saw later fails.
+/// at or behind its tape time, which the rate of `case`, the case of the run, gives, by the row's
+/// stamps and by the rig's own record of its GET calls: the rig admitted the phase's GETs in the
+/// tape's order, each at the clock of that turn, so a driver whose rows state a send that the
+/// client saw later fails.
 fn sends_ahead_of_the_late_completion(case: &Case, rig: &Rig, file: &File, held: usize) {
     let (steady, gets) = (file.span("steady"), file.steady_gets());
     let begin_us = steady.begin_us;
     let late = gets[held];
-    let turn_us = |at: usize| first_turn_us(begin_us, due_us(begin_us, at));
+    let turn_us = |at: usize| first_turn_us(begin_us, case.due_us(begin_us, at));
     let during: Vec<usize> = (held + 1..gets.len())
         .filter(|at| turn_us(*at) < late.end_us)
         .collect();
@@ -92,7 +95,7 @@ fn sends_ahead_of_the_late_completion(case: &Case, rig: &Rig, file: &File, held:
     }
     let phase_us = begin_us..steady.end_us.expect("the phase closed");
     let admitted = rig
-        .gets
+        .gets()
         .iter()
         .filter(|(at_us, _)| phase_us.contains(at_us));
     let admitted: Vec<(u64, u64)> = admitted.copied().collect();
@@ -145,8 +148,8 @@ fn a_request_offered_while_the_client_is_busy_keeps_its_intended_time_and_shows_
             .filter(|(since_us, _)| *since_us <= turn_us);
         offered.extend(waits.map(|(_, key)| (turn_us, Call::Get, *key)));
     }
-    assert_eq!(rig.busy, offered);
-    let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us == busy_us.end);
+    assert_eq!(rig.busy(), offered);
+    let admitted = rig.gets().iter().filter(|(at_us, _)| *at_us == busy_us.end);
     let admitted: Vec<u64> = admitted.map(|(_, key)| *key).collect();
     let waited: Vec<u64> = held_back.iter().map(|(_, key)| *key).collect();
     assert_eq!(admitted, waited);
@@ -192,7 +195,7 @@ fn a_fill_offered_while_the_client_is_busy_holds_its_first_offer_its_admission_a
     // decides it.
     assert_eq!(fill.end_us, admitted_us + 3 * TURN_US, "{}", fill.line);
     // Each turn of the busy span offers the fill again.
-    let offers = rig.busy.iter().filter(|(_, call, _)| *call == Call::Put);
+    let offers = rig.busy().iter().filter(|(_, call, _)| *call == Call::Put);
     let offers: Vec<(u64, Call, u64)> = offers.copied().collect();
     let turns = (0..3).map(|turn| (miss.end_us + turn * TURN_US, Call::Put, miss.key));
     assert_eq!(offers, turns.collect::<Vec<_>>());
@@ -254,7 +257,7 @@ fn the_steady_phase_closes_behind_a_request_that_waits_as_the_last_one_comes_due
     assert_eq!(stamps, waited, "{}", last.line);
     // Each turn of the busy span offers the request again, and nothing beside it.
     let turns = (0..3).map(|turn| (offered_us + turn * TURN_US, Call::Get, last.key));
-    assert_eq!(rig.busy, turns.collect::<Vec<_>>());
+    assert_eq!(rig.busy(), turns.collect::<Vec<_>>());
 }
 
 #[test]
@@ -286,7 +289,7 @@ fn each_request_that_comes_due_in_one_long_turn_is_offered_at_its_end_and_each_m
         assert_eq!(stamps, (offered_us, offered_us), "{}", row.line);
     }
     // The long turn's end admits the three in the tape's order.
-    let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us == long_us.end);
+    let admitted = rig.gets().iter().filter(|(at_us, _)| *at_us == long_us.end);
     let admitted: Vec<u64> = admitted.map(|(_, key)| *key).collect();
     assert_eq!(admitted, keys.clone().collect::<Vec<u64>>());
     // The next turn decides both misses, and the pass behind it offers and admits both fills.
@@ -340,6 +343,22 @@ fn a_request_held_for_many_turns_delays_no_later_send_and_moves_no_intended_time
         follows_the_tape(&case, &file);
         sends_ahead_of_the_late_completion(&case, &rig, &file, 0);
     }
+}
+
+/// The tape check and the check of a late completion read the rate of the case they run. A
+/// run at 40 requests a second, where the cases' workload sends 30, is intended 25,000
+/// microseconds apart: it passes the tape check, and the late completion of its first request
+/// delays no later send. A check that read the fixture's 30 beside this case refuses the run
+/// at its second request.
+#[test]
+fn a_case_of_another_rate_is_held_to_its_own_tape_times() {
+    let case = Case::of(&at_rate(40));
+    assert_eq!(case.due_us(7, 3), 75_007, "three requests of 25,000");
+    let mut rig = holds_requests(&case, 0..CONCURRENCY + 1, HELD_TURNS);
+    let file = case.closes(&mut rig);
+    assert_eq!(rig.changed, CONCURRENCY + 1, "each hold reached the driver");
+    follows_the_tape(&case, &file);
+    sends_ahead_of_the_late_completion(&case, &rig, &file, 0);
 }
 
 /// Plants the intended send set to the admitting turn's time: the closed loop in the steady

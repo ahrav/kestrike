@@ -16,6 +16,7 @@ pub(super) struct Pace {
     pub(super) due: bool,
     unwritten: bool,
     from: Option<(u64, u64)>,
+    spanned: Option<(u64, u64)>,
     rates: [(u64, u64); 2],
     lets: u64,
     began: Option<u64>,
@@ -26,6 +27,12 @@ pub(super) struct Pace {
 
 impl Pace {
     fn seen(&mut self, now_us: u64, head: u64) -> [(u64, u64); 3] {
+        // A pass takes no reading of the log, so its span and its blocks make both rates, and the turns count anew
+        // behind it.
+        if let Some((since_us, since_head)) = self.spanned.take() {
+            let span_us = now_us.saturating_sub(since_us).max(VIEW_US);
+            self.rates = [(head.saturating_sub(since_head), span_us); 2];
+        }
         let (mut from_us, from_head) = *self.from.get_or_insert((now_us, head));
         self.turns += 1;
         if head <= from_head {
@@ -45,6 +52,10 @@ impl Pace {
             (self.turn_us, self.turns) = (spent_us / self.turns.max(1), 0);
         }
         [running, self.rates[0], self.rates[1]]
+    }
+
+    fn begins(&mut self, now: u64) {
+        (self.began, self.spanned, self.turns) = (Some(now), self.from.take(), 0);
     }
 
     pub(super) fn published(&mut self) {
@@ -148,7 +159,7 @@ impl Journal {
         match Pass::start(storage, &self.store, &mut self.policy, (now, false)) {
             Ok(Some(pass)) => {
                 self.counts.passes += 1;
-                self.pace.began = Some(now);
+                self.pace.begins(now);
                 Ok(Some(pass))
             }
             Ok(None) | Err(CaptureError::Unavailable | CaptureError::NoFreeCheckpointSlot) => {
@@ -170,5 +181,46 @@ impl Journal {
             return false;
         }
         self.beside.is_some() || (!self.pace.unwritten && self.store.possible.free_slot().is_some())
+    }
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::{Ahead, Pace, publish_ahead_due};
+
+    /// `Pace` preserves the 1 ms pre-pass `turn_us`, so the 6 s pass sets the projection window. The projected 12 blocks plus the 128-block margin fit within the 300-block headroom.
+    #[test]
+    fn a_pass_of_six_seconds_behind_two_turns_leaves_the_next_reading_asking_for_no_pass() {
+        let mut pace = Pace::default();
+        let _ = pace.seen(10_000, 100);
+        let _ = pace.seen(11_000, 101);
+        assert_eq!(
+            pace.turn_us, 1_000,
+            "premise: the two turns ahead of the pass lie 1 ms apart"
+        );
+        pace.begins(11_000_000);
+        pace.pass_us = 6_000_000;
+        let seen = pace.seen(6_011_000, 112);
+        assert_eq!(seen[0].0, 0, "the reading's own window holds no block");
+        assert_eq!(
+            seen[1..],
+            [(12, 6_001_000); 2],
+            "the pass's 12 blocks over its span make both rates"
+        );
+        assert_eq!(
+            pace.turn_us, 1_000,
+            "a turn reads as long as the turns ahead of the pass"
+        );
+        let log = Ahead {
+            head: 112,
+            room: Some((300, 0)),
+            turning: Some((50, 0)),
+            reach: 10_000,
+        };
+        let pass_us = u128::from((64 * pace.turn_us).max(pace.pass_us));
+        assert!(
+            !publish_ahead_due(&log, (true, Some(0)), 128, pass_us, seen),
+            "12 blocks and the margin of 128 fit the room of 300, so the reading asks for no pass"
+        );
     }
 }

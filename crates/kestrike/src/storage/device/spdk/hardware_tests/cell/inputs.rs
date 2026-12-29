@@ -197,8 +197,9 @@ directory. A clean stop also publishes, ahead of cell-owner-scope,
 the device's authorization of its warm open: one line in the device directory /var/lib/kestrike-cell, outside every
 state directory, under the hex SHA-256 of the volume's serial, holding the serial and the SHA-256 of the owner line.
 An open loads an owner file only where that line names it; any other owner file that passes those checks and fits
-the shape's layout opens cold as the fallback with the reason Unauthorized, and an unreadable line, or a device
-directory that is no directory of mode 0700 of the cell's user, refuses the open (owner-file). A state directory
+the shape's layout opens cold as the fallback with the reason Unauthorized, and an unreadable line refuses the
+open (owner-file). A device directory that is no directory of mode 0700 of the cell's user refuses an open, a
+clean stop and a zeroing alike (device-directory). A state directory
 at, inside or holding the device directory is refused (state-directory), by its spelling or by its resolved
 path, or by its device and inode where a bind mount gives one directory two names, as is one at or inside a staging
 name /var/lib/.kestrike-cell.staging.<pid>, and the run refuses such a KESTRIKE_CELL_STATE as it reads its inputs,
@@ -212,13 +213,38 @@ must see the host's device directory: an open, a clean stop or a zeroing whose m
 (device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
 1's root, by its mount id. A device directory that is a symbolic link, or that holds an entry that is itself a
 directory, is refused the same
-way (device-directory). The operator's precondition: the same device directory and /var/lib stay in place and
-visible during each tenure and between successive tenures of the device, across reboots too, with no change of an
-ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
-and the claim holds only while it is kept. Every build that runs a tenure on the device must hold the
+way (device-directory). An open, a clean stop and a zeroing each open the device directory once, with no link
+followed at its name, read its type, owner and mode on that descriptor, and read, remove and write the line
+through it. The open's descriptor lives as long as its tenure, and the tenure's first fill or invalidation
+revokes the line through it. A directory put at /var/lib/kestrike-cell behind such an open answers no read and
+takes no removal and no write of that open, stop or zeroing. A device directory that is moved away between two
+tenures takes its line along, and the next open goes cold (Unauthorized). A directory that was moved away or
+replaced must not be put back once a tenure or a zeroing ran without it: that tenure or zeroing revoked nothing
+in it, and the line it kept would name an owner file of an earlier tenure again. The holds cover an exchange
+during one open, clean stop, zeroing or tenure, and no time between two tenures. One that is moved away or replaced
+between a tenure's open and its clean stop cuts the stop (`device-directory moved`) ahead of the owner file's
+retirement and of the checkpoint's writes: the owner file, its scope line and the line stay as they stood, and
+the stop writes no line elsewhere. A run cut there ends with exit 1 and that cut in RECORD: the rows of load,
+steady and saturation stay in its samples file as measured, and it holds no restart and no refill row, so no warm
+row of that run counts. A clean stop makes the device directory only where its tenure's open found none and none
+stands at the stop. The operator's precondition: /var/lib and its ancestors stay in place and visible during each
+tenure and between successive tenures of the device, across reboots too, with no host mount that redirects or
+hides /var/lib or the device directory. The cell does not detect a breach of that precondition, and the claim
+holds only while it is kept. Every build that runs a tenure on the device must hold the
 authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first
 directory's next open then attempts a warm load behind it; the load's own checks of the session and of the
-checkpoint it reads from the medium decide whether that open is warm. The first clean stop creates the device
+checkpoint it reads from the medium decide whether that open is warm, with its check of the format's ID. A clean
+stop writes into the owner line the ID of its volume's format, 16 random bytes that each format draws and writes
+into both root blocks, and a warm open compares that ID with the one its volume read. Another ID, or a device
+that holds none, shuts the warm volume and opens cold as the fallback with the reason OtherDevice, on a volume of
+the kind ebs as on nvme and hdd, whose root gate answers that word for another label. The ID states which format
+of the volume wrote the line, and so which run, since each measured run zeroes its device first; the session and
+the checkpoint state which tenure of that format. An owner line without the ID, as an earlier build wrote it,
+opens cold once with the reason Unauthorized, and the clean stop behind it writes a line with the ID. A build of
+the binding file's start form writes no ID and compares none; it loads a line that states one by the line's
+digest, which holds the ID. A load that its root gate or its checkpoint refuses keeps that refusal's reason,
+whatever ID its volume read. A build ahead of the ID reads a line that states one as no canonical owner line
+and opens cold as the fallback with the reason OwnerFile. The first clean stop creates the device
 directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
 the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
 only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
@@ -412,30 +438,71 @@ that it stands: it prints a reading of trust=trusted and exits 0, on AArch64 wit
 Each open of RECORD states under label the label that the open stood under: shared where the tenure holds the
 shared reach's session alone, else committed or pending by the enrolled record's label, or unlabeled; a
 refused open states null.
-Optional: KESTRIKE_CELL_FILLS_IN_FLIGHT, the fills that load and refill hold in flight, the two phases whose
-rows are fills alone: a whole number of digits alone, 1 to 1024. Unset, a run of the class characterization
+Optional: KESTRIKE_CELL_FILLS_IN_FLIGHT, the fills that a run holds in flight: the word plan, or a whole
+number of digits alone, 1 to 1024. plan is the PUTs that the host's plan admits for the workload's kind, read
+from the plan with no rate stated; a run of the kind ebs, whose plan admits its PUTs by the volume's rates,
+names its count by number. Unset, a run of the class characterization
 that attaches the shape of the host's plan for its kind holds the lesser of rates.concurrency and the PUTs
-that plan admits. Every other run holds rates.concurrency where the variable is unset: a run that names a
+that plan admits in load and refill, the two phases whose rows are fills alone. Every other run holds
+rates.concurrency there where the variable is unset: a run that names a
 shape record, a workload of a kind the product plans no shape for, and a run of the class candidate,
 baseline or noise, since the runs of those classes give a sealed row its values and a sealed row is read
-from fills at the file's count. Steady, saturation and restart hold rates.concurrency in flight under
-either. Each tenure's storage holds a fill record for each of those fills, and leases and object rights for
-the larger of that count and rates.concurrency. A run that holds more fills than its write buffers less
+from fills at the file's count. With this variable and KESTRIKE_CELL_GETS_IN_FLIGHT both unset, steady,
+saturation and restart hold rates.concurrency requests in flight, of either kind. With either set, the run
+holds its gets and its fills in flight apart in every phase, as the next variable states. Each tenure's
+storage holds a fill record for each of those fills, and leases and object rights for
+the larger of that count and the gets in flight, which are rates.concurrency where no count of gets is
+stated. A run that holds more fills than its write buffers less
 one is refused at the input check as ReceiveBuffersBelowFills. The
 input check refuses a set variable beside the class
 candidate, baseline or noise; beside a workload whose kind the product selects no shape for and that names
-no shape record; above the PUTs of the host's plan, where the run attaches that plan's shape; where the
+no shape record; the word plan beside a named shape record; above the PUTs of the host's plan, where the run
+attaches that plan's shape; where the
 count times the largest record of a class is above 2^30 bytes, the owner's staged bound; and where the
 storage sized for the count is above the tenure's engine budget. The last two are checked again on the plan
 sized from the tape, behind the bind with exit 1.
 RECORD states the count under fills_in_flight.
+Optional: KESTRIKE_CELL_GETS_IN_FLIGHT, the gets that a run holds in flight, in the form of the variable
+above: plan is the GETs that the host's plan admits for the workload's kind. With either variable set the run
+holds two bounds in every phase whose loop serves requests, load, steady, saturation, restart and refill: at
+most the gets' count of gets and at most the fills' count of every other request in flight, an invalidation
+with the fills. The unset one of the two reads what it reads above: the fills the count of load and refill,
+the gets rates.concurrency. A request that ends at its start, as a get that misses, takes no place.
+In a paced phase, steady and restart, a due request whose kind is full waits in its kind's order, and a due
+request of the other kind starts where that kind has a place; a fill that a miss asks for waits in the fills'
+order. A request's latency counts from the instant the tape gives, its wait for a place included. A request
+that still waits at the end of the restart's span counts as unstarted there.
+In a closed phase, load, saturation and refill, the tape's order rules: the tape's next request starts when a
+place of its kind is free, and no request behind it starts ahead of it. The started requests are a prefix of
+the tape, so a mix keeps the tape's share of each kind. Where one kind is full and the other is not, a next
+request of the full kind holds the requests behind it, and the other kind's free places stand idle until it
+starts. So in a closed mix of 95 hits to 5 fills at 8 gets and 32 fills the hits are the full kind, the fills
+in flight stay near one, and the mix runs at the hits' rate over their share. The fills' bound is reached in
+a paced phase and in a closed phase of fills alone.
+Each tenure's storage follows the two counts: a fill record for each fill in flight and write buffers of one
+more than the fills, as above; read operations for the gets; lease credits of twice the larger count and 16,
+and object rights of one more than the larger count. A get in flight holds one lease credit and a fill two,
+so the input check refuses two counts whose gets and twice whose fills pass those credits together. It
+refuses a count of gets above the read_ops of the run's shape, each by the name of a set variable, and it
+refuses a set variable beside the class candidate, baseline or noise and beside a workload whose kind the
+product selects no shape for and that names no shape record.
+RECORD states under bounds the gets and the fills, and under in_flight, for each phase whose loop ran to its
+end, for gets and for fills: most, the most in flight at once; waited, the requests that started behind a
+reading at which the loop found them startable but for a place of their kind; and wait_p99_us, the 99th
+percentile of their waits from that reading to their start, read from counts in steps of an eighth, so it
+states a value at or above the percentile and less than an eighth above it, and null where none waited. A run
+with both variables unset states neither member.
+A raw arm that stands beside such a run holds the same two bounds: at most the gets' count of reads and at
+most the fills' count of writes in flight, each kind in its own order in a paced job, and the next request by
+the file's order in a closed job of a mix.
 Optional: KESTRIKE_CELL_JOURNAL, the journal of each tenure: closed, which is also what an unset variable
 reads, or plan. Another word, an empty one included, is refused at the input check, and plan is refused beside
 KESTRIKE_CELL_CLOCK=scripted, since under the scripted clock no block ages and the recovery share never refills.
 Under closed the measured owner acknowledges a fill with no suffix log open. A shipped owner writes a block of
 its journal for its fills, so no fill figure and no mixed figure of a closed run is a shipped owner's.
 Under plan the volume's layout holds the plan's four checkpoint slots and its journal region, four blocks a key
-between 256 and 16384, and the volume's recovery I/O share is the plan's. A record holds at most 253952 bytes,
+between 256 and 16384 and rounded up to the root's unit, which gives 259 to 16387 blocks, and the volume's
+recovery I/O share is the plan's. A record holds at most 253952 bytes,
 one extent, since a warm load installs no object of more. A
 workload's durations.restart_span_s is at least twice the time that the plan's share takes to read a checkpoint
 of the population, 41 objects a unit of 4096 bytes, rounded up to a second. Each cold tenure opens its journal
@@ -460,25 +527,41 @@ its cut. On ebs a tenure writes each block of the region once.
 A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
 certificate, capacity, or full where the journal's region is spent. A capacity that a pass can free counts as
 capacity, and the fill waits for that pass. In the load and the refill a refused fill is offered again at each
-later turn; in the other phases it is a refused row. An invalidation ends its key's refused fill as an error. A
+later turn, and an offer that the owner's start refuses stays pending; in the other phases it is a refused row.
+Under plan a fill of the refill that ends other than acknowledged ends the run with a cut that names its key,
+as in the load, and a cut that finds a refused fill pending names that key behind its own word. An invalidation
+that the owner admits ends its key's refused fill as an error. A
 full journal that no pass can free ends the run with the cut journal-full and the word region, capacity or room.
 The room is the word where the log refuses below every other bound and the product's own reading says that the
-tenure's handoff is due. Each phase's blocks are written out ahead of its reading in RECORD, and a pass in
-flight ends there. The clean stop writes the journal's blocks and publishes a last checkpoint; a stop whose last
+tenure's handoff is due. A phase's counts end at its last acknowledgment. Behind it the owner writes the journal's
+remaining blocks out and ends a pass in flight, and RECORD states that drain apart, so a rate over the phase's
+span takes the phase's blocks alone. The clean stop writes the journal's blocks and publishes a last checkpoint; a stop whose last
 pass publishes none ends the run with the cut journal-stop and the pass's outcome. The restart loads the
-checkpoint that the store's record names, replays the blocks above its cut and opens its journal again.
+checkpoint that the store's record names, replays the blocks above its cut and opens its journal again. A
+restart whose warm load is refused opens cold and opens a new journal: RECORD's opens state it, and the merge
+takes such a unit under the class characterization alone.
+RECORD states under recovery_share the recovery I/O share that each tenure's storage stood under, as bytes,
+interval and owners. With no shape record and the shipped clock provider it is the share of the host's plan
+for the workload's kind, against which checkpoint writes are charged as the product's are. Under the
+scripted clock, whose polls read tick 0, and beside a shape record it is the fixture's share of 1099511627776
+bytes a tick, which never binds.
 RECORD states under journal the word closed or open. Beside open it states store, the word memory, since a
 slower store lowers a journal's pace; under journal_opening the region's blocks, the recovery share's bytes
 and interval, the pass's pace in nanoseconds a unit and its run in units a command, of the run's last opening;
-and under journal_phases, for each phase of a tenure that held a journal, the blocks written, the records, the
-publications, the passes, the time of the passes that ended beside the requests in nanoseconds, the bytes that
+and under journal_phases, for each phase of a tenure that held a journal, the blocks written, the records of
+acknowledged operations, the publications, the passes, the time of the passes that ended beside the requests in nanoseconds, the bytes that
 passes wrote and read back, the quarantined slots, the store steps with their time on the owner's thread in
 nanoseconds, which holds the steps of the pass, the coverage page commits, the refusals by cause, and the bytes
 of the fills that reserved storage (fill_bytes_staged) beside the bytes of those it acknowledged
 (fill_bytes_acknowledged), each fill by its metadata and body, where a samples row counts the body alone. A
-fill that the journal refuses has reserved and written its bytes, and each later offer of it counts again, so
-the first figure passes the second by the refused offers, and a share of the raw drive is formed from the
-second. The records of a phase over its blocks are the records a block of 4096 bytes carried; in a phase of
+fill that the journal refuses has reserved and written its bytes, each later offer of it that reserves storage
+counts again, and a fill whose payload write fails has reserved its bytes too, so the first figure passes the
+second by those fills, and a share of the raw drive is formed from the second. Each phase states its drain
+apart: under drain the word whole, partial where a cut ended the drain or none where a cut ended the phase
+ahead of it; under drain_us the drain's time on the run's clock, null unless whole; and under the names that
+begin drain_ the blocks it wrote, the store steps it ran with their time, and the publications, the passes, the
+quarantined slots, the pass time and the pass bytes of a pass that ended in it. A phase whose drain reads other
+than whole holds partial counts. The records of a phase over its blocks are the records a block of 4096 bytes carried; in a phase of
 fills alone those are the fills a block.
 Optional: KESTRIKE_CELL_BODIES, the form in which a fill's body reaches the owner: whole or fragments, and whole
 where the variable is unset. Another word, an empty one included, is refused at the input check. RECORD states
@@ -516,8 +599,10 @@ The run leaves out the network card, the ring of a PUT's packets, the answers, a
 parse, its tag and its session.
 fragments is refused at the input check beside the whole compare, whose bodies no pool holds, beside a class
 other than characterization, and beside a workload of a kind the host plans no turn for.
-KESTRIKE_CELL_FILLS_IN_FLIGHT and KESTRIKE_CELL_BODIES are the measure command's own: the composed measure and
-the measure of io2 fill at rates.concurrency with whole bodies. The composed measure reads KESTRIKE_CELL_SHAPE,
+KESTRIKE_CELL_BODIES is the measure command's own: the composed measure and the measure of io2 take whole
+bodies. The composed measure reads KESTRIKE_CELL_FILLS_IN_FLIGHT and KESTRIKE_CELL_GETS_IN_FLIGHT as its own
+usage text states them; the measure of io2 reads neither and holds rates.concurrency requests in flight. The
+composed measure reads KESTRIKE_CELL_SHAPE,
 KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_JOURNAL, KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this text states
 them. The measure of io2 reads none of the last four: it keeps the journal closed, compares whole, draws each
 body ahead of its fill, runs five phases, attaches the cases' clock and keeps the harness's bounds where

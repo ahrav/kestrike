@@ -13,7 +13,7 @@ use super::super::disk_tests::{Call, calls};
 use super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::quiet::{Certificate, admitted};
 use super::super::withheld::Handed;
-use super::super::withheld_tests::{MARK, Rig, released, rig, stamp_mark};
+use super::super::withheld_tests::{MARK, Rig, record_mark, released, rig, stamp_mark};
 use super::{Ahead, marked_ahead, quiet_boot, under_mark};
 use crate::bind::{DEVICE_LOCKS, DeviceLock, InstanceMark};
 use crate::native::{Unopened, registration_tests};
@@ -49,6 +49,21 @@ impl Place {
 
     fn mark(&self) -> PathBuf {
         self.rig.setup.state.join(NAME)
+    }
+
+    fn pool(&self) -> PathBuf {
+        let pool = self.rig.setup.state.with_extension("pool");
+        fs::create_dir_all(&pool).unwrap();
+        pool
+    }
+
+    /// Creates the directory a killed start leaves in the hugepage pool.
+    fn held(&self, files: usize, len: u64) -> PathBuf {
+        let held = self.rig.setup.lock.held_memory(&self.pool()).unwrap();
+        for name in ["arena", "library-0", "library-1"].iter().take(files) {
+            held.mapped(name, len, |_| Ok(())).unwrap();
+        }
+        held.path().to_owned()
     }
 
     /// Plants the mark a killed owner leaves: the running boot's id.
@@ -100,21 +115,30 @@ fn read_behind(
     let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
     let at_lift = Cell::new(None);
     let address_locked = RefCell::new(Vec::new());
-    let proved = under_mark(host, lock, shown, mark, ahead, |entry, lift| {
-        let second_holder = || {
-            let locks = host.under_root(Path::new(DEVICE_LOCKS));
-            let second = DeviceLock::acquire(&locks, &entry.bdf).map(drop);
-            let refused = second.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock);
-            address_locked.borrow_mut().push(refused);
-        };
-        second_holder();
-        let pause = |interval| double.paused(interval);
-        admitted(double, pause, |proof| {
-            at_lift.set(Some(calls().len()));
+    let proved = under_mark(
+        host,
+        lock,
+        shown,
+        mark,
+        ahead,
+        &place.pool(),
+        |entry, lift| {
+            let second_holder = || {
+                let locks = host.under_root(Path::new(DEVICE_LOCKS));
+                let second = DeviceLock::acquire(&locks, &entry.bdf).map(drop);
+                let refused =
+                    second.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock);
+                address_locked.borrow_mut().push(refused);
+            };
             second_holder();
-            lift(proof)
-        })
-    });
+            let pause = |interval| double.paused(interval);
+            admitted(double, pause, |proof| {
+                at_lift.set(Some(calls().len()));
+                second_holder();
+                lift(proof)
+            })
+        },
+    );
     let boot = shown.map(|(_, boot)| boot);
     let admission =
         proved.and_then(|()| lock.admit_boot(boot).map_err(|refused| refused.to_string()));
@@ -278,6 +302,30 @@ fn a_refusal_ahead_of_the_proof_calls_no_controller_and_keeps_the_mark() {
 }
 
 #[test]
+fn a_proof_under_the_mark_of_a_format_5_record_refuses_another_function_and_lifts_for_the_bound_one()
+ {
+    let other = Place::new("0000:c9:10.0");
+    other.killed();
+    record_mark(&other.rig.setup.state, MARK + 1);
+    let recorded = other.rig.setup.lock.mappings().unwrap().marks.nvme;
+    assert_eq!(recorded, Some(InstanceMark::of(MARK + 1)));
+    assert_eq!(
+        refused(&other, Scene::killed(), other.shown(), recorded),
+        (kept("the bound claim: Identity(Instance)", 0), vec![])
+    );
+
+    let bound = Place::new("0000:c9:11.0");
+    bound.killed();
+    record_mark(&bound.rig.setup.state, MARK);
+    let recorded = bound.rig.setup.lock.mappings().unwrap().marks.nvme;
+    let double = Double::over(Scene::killed());
+    let lifted = read(&bound, &double, bound.shown(), recorded);
+    assert_eq!(lifted.marked.as_deref(), Some(LIFTED));
+    assert_eq!(lifted.native_at_lift, Some(0));
+    assert_eq!(bound.standing(), None);
+}
+
+#[test]
 fn a_proof_that_ends_at_a_middle_step_keeps_the_mark() {
     let busy = Place::new("0000:c9:07.0");
     busy.killed();
@@ -377,7 +425,15 @@ fn the_host_s_own_route_refuses_a_function_whose_config_does_not_open_and_keeps_
     let planted = place.standing();
     let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
     let clear = Ahead(Ok(false));
-    let refused = quiet_boot(host, lock, place.shown(), Place::bound(), &clear).unwrap_err();
+    let refused = quiet_boot(
+        host,
+        lock,
+        place.shown(),
+        Place::bound(),
+        &clear,
+        &place.pool(),
+    )
+    .unwrap_err();
     let step = line("step 1 (the function's open by its config): ");
     let (opening, _) = step.split_once("; reboot").unwrap();
     assert!(refused.starts_with(opening), "{refused}");
@@ -525,4 +581,65 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
     assert!(line.starts_with(opens) && line.ends_with(closes), "{line}");
 
     assert_eq!(ended(&looked()), ADMITTED, "the next start goes on");
+}
+
+#[test]
+fn a_refused_start_under_the_mark_names_the_directory_the_files_and_their_bytes_and_leaves_them() {
+    let place = Place::new("0000:c9:10.0");
+    place.killed();
+    let dead = place.held(2, 8192);
+    let (left, _) = refused(&place, Scene::killed(), place.shown(), None);
+    let owner = dead.parent().unwrap().display();
+    let stands = format!(
+        "; 2 files of 16384 bytes in length stand in {owner} and stay while the pool stays mounted and \
+         the files are left; reboot"
+    );
+    let unmarked = line("the mapped device entry carries no mark of the instance its bind bound");
+    assert_eq!(left.line, unmarked.replace("; reboot", &stands));
+    assert!(left.mark_kept, "the refusal keeps the mark");
+    assert_eq!(left.controller_calls, 0, "and calls no controller");
+    let names = |dir: &Path| {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&dead), ["arena", "library-0"], "the files stand");
+}
+
+#[test]
+fn a_proven_lift_and_the_start_behind_it_leave_the_files_of_the_start_that_was_killed() {
+    let place = Place::new("0000:c9:11.0");
+    let lock = &place.rig.setup.lock;
+    place.killed();
+    let dead = place.held(3, 4096);
+    let double = Double::over(Scene::killed());
+    let first = read(&place, &double, place.shown(), Place::bound());
+    assert_eq!(
+        first.marked.as_deref(),
+        Some(LIFTED),
+        "the proof lifts the mark"
+    );
+    assert_eq!(place.standing(), None);
+    let standing = lock.held_standing(&place.pool()).unwrap();
+    assert_eq!((standing.held.files, standing.held.bytes), (3, 12288));
+
+    // The next start takes a directory of its own: the native library's sweep of its hugepage directory
+    // reaches no entry of the killed start's.
+    let next = lock.held_memory(&place.pool()).unwrap();
+    assert_ne!(next.path(), dead);
+    assert_eq!(next.path().parent(), dead.parent());
+    next.mapped("arena", 4096, |_| Ok(())).unwrap();
+    assert_eq!(next.clear_released().unwrap().files, 1);
+    assert!(
+        !next.path().exists(),
+        "a clean end removes its own directory"
+    );
+    assert_eq!(
+        fs::read_dir(&dead).unwrap().count(),
+        3,
+        "and no entry of another start's"
+    );
 }

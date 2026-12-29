@@ -25,8 +25,6 @@ pub(super) fn restated(planned: &ValidatedConfig) -> StorageConfig {
     }
 }
 
-/// `watermarked` validates `low_units` at the placeable ceiling and at the structural floor for `shape.concurrency`. It reuses the validated index from `shape.plan(warm)`.
-///
 /// # Errors
 ///
 /// `watermarked` propagates `shape.plan` errors unchanged and formats errors from `validate` and `structural_floor` as `storage config: {error:?}`.
@@ -45,7 +43,7 @@ pub(super) fn watermarked(
     config.volume.maintenance = Some(marks(ceiling));
     let at_ceiling = config.validate().map_err(refused)?;
     let floor = at_ceiling
-        .structural_floor(shape.concurrency)
+        .structural_floor(shape.filling())
         .map_err(refused)?;
     config.volume.maintenance = Some(marks(floor));
     Ok(Watermarked {

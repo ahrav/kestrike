@@ -728,12 +728,13 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("holds_tests/gone.rs".to_owned(), 1),
         ("journal_tests.rs".to_owned(), 1),
         ("measure_tests.rs".to_owned(), 1),
-        ("merge_tests.rs".to_owned(), 1),
+        ("merge_tests.rs".to_owned(), 2),
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 4),
+        ("plan_tests/composed/measure_tests.rs".to_owned(), 2),
         ("plan_tests/composed/rig_tests.rs".to_owned(), 1),
-        ("plan_tests/composed/run_tests.rs".to_owned(), 1),
+        ("plan_tests/composed/run_tests.rs".to_owned(), 2),
         ("plan_tests/composed/turn_tests.rs".to_owned(), 3),
         ("replace_tests/act.rs".to_owned(), 1),
         ("returned_tests.rs".to_owned(), 1),
@@ -1651,6 +1652,8 @@ const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
+const DEVICE: &str = "device";
+const FORMAT_ID: &str = "format-id";
 const PATCHES: &str = "patches";
 const BUDGET: &str = "budget";
 const CLOCKED: &str = "clock";
@@ -1783,7 +1786,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
-const REPLACEMENTS: [(&str, &str, &str); 78] = [
+const REPLACEMENTS: [(&str, &str, &str); 83] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2973,6 +2976,45 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
         concat!("    let _ = volume;\n", "    None\n"),
     ),
     (
+        DEVICE,
+        concat!("pub(crate) struct DeviceDir(bind::Held", "Directory);\n"),
+        "pub(crate) struct DeviceDir(File);\n",
+    ),
+    (
+        DEVICE,
+        concat!(
+            "        let parent = bind::Held",
+            "Directory::containing(dir);\n",
+            "        match parent.and_then(|(parent, name)| parent.subdirectory(name)) {\n",
+        ),
+        concat!(
+            "        let name = dir.file_name();\n",
+            "        if !name.is_some_and(|name| dir.as_os_str().as_bytes().ends_with(name.as_bytes())) {\n",
+            "            return Err(io::ErrorKind::InvalidInput.into());\n",
+            "        }\n",
+            "        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;\n",
+            "        match (OpenOptions::new().read(true).custom_flags(flags)).open(dir) {\n",
+        ),
+    ),
+    (
+        DEVICE,
+        "        self.0.anchored()\n",
+        "        descriptor_path(&self.0)\n",
+    ),
+    (
+        FORMAT_ID,
+        "pub(crate) const FORMAT_IDS: bool = true;\n",
+        "pub(crate) const FORMAT_IDS: bool = false;\n",
+    ),
+    (
+        FORMAT_ID,
+        concat!(
+            "    (volume.format",
+            "_id()).map(|format| u128::from_be_bytes(format.bytes()))\n",
+        ),
+        concat!("    let _ = volume;\n", "    None\n"),
+    ),
+    (
         PATCHES,
         concat!(
             "pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {\n",
@@ -3154,6 +3196,10 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)\n",
             "}\n",
             "\n",
+            "pub(crate) fn gets(kind: &str) -> Option<u32> {\n",
+            "    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().gets)\n",
+            "}\n",
+            "\n",
             "/// The bytes a second of a capture pass of the host's plan for a volume of `kind`.\n",
             "pub(crate) fn paced(kind: &str) -> u64 {\n",
             "    use crate::storage::AttachShape;\n",
@@ -3174,6 +3220,17 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "    let fragment = crate::net::FRAGMENT_LEN as usize;\n",
             "    let copy_bytes = batch.checked_add(1)?.checked_mul(fragment)?;\n",
             "    Some((u32::try_from(batch).ok()?, copy_bytes))\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn share(kind: &str) -> Option<crate::storage::HostShare> {\n",
+            "    DeviceKind::parse(kind).map(|kind| crate::host::plan::sizing::share(&plan_of(kind)))\n",
+            "}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn stored_share(kind: &str) -> Option<crate::storage::HostShare> {\n",
+            "    let plan = plan_of(DeviceKind::parse(kind)?);\n",
+            "    let storage = plan.storage(TestPlatform::heap(4096)).ok()?;\n",
+            "    Some(storage.recovery.io)\n",
             "}\n",
             "\n",
             "pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {\n",
@@ -3526,8 +3583,16 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "    None\n",
             "}\n",
             "\n",
+            "pub(crate) fn gets(_kind: &str) -> Option<u32> {\n",
+            "    None\n",
+            "}\n",
+            "\n",
             "pub(crate) fn paced(_kind: &str) -> u64 {\n",
             "    0\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn share(_kind: &str) -> Option<crate::storage::HostShare> {\n",
+            "    None\n",
             "}\n",
             "\n",
             "pub(crate) fn events<D: crate::storage::Disk>(\n",
@@ -3785,6 +3850,10 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "\n",
             "    pub(crate) fn laid(_keys: u64) -> Option<(u64, u64)> {\n",
             "        None\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn regions() -> std::ops::RangeInclusive<u64> {\n",
+            "        1..=0\n",
             "    }\n",
             "\n",
             "    pub(crate) fn share(\n",

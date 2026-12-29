@@ -118,6 +118,11 @@ pub(crate) fn unrated(mapped: &crate::bind::NvmeBinding) -> Result<Plan, Refused
     Plan::starting(&config, CpuSet::empty(), Some(mapped))
 }
 
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn share(plan: &Plan) -> crate::storage::HostShare {
+    plan.configured.volume.recovery.io
+}
+
 #[cfg(test)]
 #[path = "plan_sizing_tests.rs"]
 mod tests;

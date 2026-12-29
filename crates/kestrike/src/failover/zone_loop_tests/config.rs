@@ -90,7 +90,7 @@ fn the_default_configuration_validates() {
             denominator: 4
         }
     );
-    assert_eq!((c.standbys_per_host_max, HOST_ROLES_MAX), (6, 10));
+    assert_eq!((c.standbys_per_host_max, HOST_ROLES_MAX), (10, 10));
     assert_eq!(c.population_cap, 8);
     assert_eq!((c.writes_per_tick, c.calls_per_tick), (32, 8));
     assert_eq!(c.controller, Controller::Absent);

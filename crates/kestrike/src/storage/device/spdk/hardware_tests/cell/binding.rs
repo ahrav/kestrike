@@ -2065,6 +2065,39 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     Some(volume.recovery_report().warm_reads_peak)
 }
 
+/// The cell's device directory, held by one descriptor. [`DeviceDir::open`] opens the entry at the directory's name itself (`O_NOFOLLOW`), and [`DeviceDir::path`] stays anchored to the held directory even if its original name refers to another entry.
+#[derive(Debug)]
+pub(crate) struct DeviceDir(bind::HeldDirectory);
+
+impl DeviceDir {
+    /// `open` returns `Ok(None)` on `NotFound` and propagates all other errors, including errors for a symlink or other non-directory entry at `dir`.
+    pub(crate) fn open(dir: &Path) -> io::Result<Option<Self>> {
+        let parent = bind::HeldDirectory::containing(dir);
+        match parent.and_then(|(parent, name)| parent.subdirectory(name)) {
+            Ok(held) => Ok(Some(Self(held))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> io::Result<fs::Metadata> {
+        self.0.metadata()
+    }
+
+    /// The returned path resolves to the held directory while `self` lives.
+    pub(crate) fn path(&self) -> PathBuf {
+        self.0.anchored()
+    }
+}
+
+pub(crate) const FORMAT_IDS: bool = true;
+
+pub(crate) fn format_id<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u128> {
+    (volume.format_id()).map(|format| u128::from_be_bytes(format.bytes()))
+}
+
 pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
     (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)
 }
@@ -2233,6 +2266,10 @@ pub(crate) fn puts(kind: &str) -> Option<u32> {
     DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
 }
 
+pub(crate) fn gets(kind: &str) -> Option<u32> {
+    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().gets)
+}
+
 /// The bytes a second of a capture pass of the host's plan for a volume of `kind`.
 pub(crate) fn paced(kind: &str) -> u64 {
     use crate::storage::AttachShape;
@@ -2253,6 +2290,17 @@ pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {
     let fragment = crate::net::FRAGMENT_LEN as usize;
     let copy_bytes = batch.checked_add(1)?.checked_mul(fragment)?;
     Some((u32::try_from(batch).ok()?, copy_bytes))
+}
+
+pub(crate) fn share(kind: &str) -> Option<crate::storage::HostShare> {
+    DeviceKind::parse(kind).map(|kind| crate::host::plan::sizing::share(&plan_of(kind)))
+}
+
+#[cfg(test)]
+pub(crate) fn stored_share(kind: &str) -> Option<crate::storage::HostShare> {
+    let plan = plan_of(DeviceKind::parse(kind)?);
+    let storage = plan.storage(TestPlatform::heap(4096)).ok()?;
+    Some(storage.recovery.io)
 }
 
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {

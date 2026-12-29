@@ -4623,6 +4623,7 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         busy: 2,
         idle: 3,
         hits: 4,
+        apart: None,
     };
     let busy = Busy {
         turns,
@@ -4831,6 +4832,21 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let run = (&inputs, "made");
     let attached = Attached::scripted();
     let plain = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
+    assert_eq!(plain.record.get("recovery_share"), None, "no share stated");
+    let share = crate::storage::HostShare {
+        bytes: 64 << 20,
+        interval: 1_000_000,
+        owners: 1,
+    };
+    let shared = Attached {
+        recovery_share: Some(share),
+        ..Attached::scripted()
+    };
+    let shared = cell_ended(run, Ok(&ran), released(), judge, provenance(), shared);
+    assert_eq!(
+        shared.record["recovery_share"],
+        serde_json::json!({"bytes": 67_108_864, "interval": 1_000_000, "owners": 1})
+    );
     let member = |end: &super::record::Ended, name: &str| end.record[name].clone();
     assert_eq!(
         (ran.concurrency, member(&plain, "concurrency")),
@@ -4875,7 +4891,9 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         pool_bytes: Some(1 << 31),
         concurrency: None,
         fills_in_flight: None,
+        gets_in_flight: None,
         bodies: (super::arrival::Word::Whole, None),
+        recovery_share: None,
         compare: "edges",
         end: super::phases::End::Saturation,
         serving: None,
@@ -5040,5 +5058,63 @@ fn the_edges_pool_is_drawn_where_memavailable_reads_its_bytes_or_more() {
     assert!(
         mem_available().is_some_and(|free| free > 0),
         "this host's reading"
+    );
+}
+
+#[test]
+fn the_record_states_the_two_bounds_and_each_phase_s_places_only_for_a_run_that_held_them() {
+    use super::timed::Places;
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut ran = whole(&scratch);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let run = (&inputs, "made");
+    let unset = cell_ended(
+        run,
+        Ok(&ran),
+        released(),
+        judge,
+        provenance(),
+        Attached::scripted(),
+    );
+    let keys = unset.record.as_object().unwrap();
+    assert!(!keys.contains_key("bounds") && !keys.contains_key("in_flight"));
+    let waited = Places {
+        most: 32,
+        waited: 16,
+        wait_p99_us: Some(10_239),
+    };
+    let idle = Places {
+        most: 3,
+        waited: 0,
+        wait_p99_us: None,
+    };
+    for (phase, busy) in &mut ran.busy {
+        if *phase == "steady" {
+            busy.turns.apart = Some([idle, waited]);
+        }
+    }
+    let attached = Attached {
+        gets_in_flight: Some(8),
+        ..Attached::scripted()
+    };
+    let stated = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
+    let fills = stated.record["fills_in_flight"].clone();
+    assert_eq!(
+        stated.record["bounds"],
+        serde_json::json!({"gets": 8, "fills": fills})
+    );
+    let places = serde_json::json!({"steady": {
+        "gets": {"most": 3, "waited": 0, "wait_p99_us": null},
+        "fills": {"most": 32, "waited": 16, "wait_p99_us": 10_239},
+    }});
+    assert_eq!(stated.record["in_flight"], places);
+    let mut rest = stated.record.clone();
+    for key in ["bounds", "in_flight"] {
+        rest.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(
+        rest, unset.record,
+        "the two members are all that such a run adds"
     );
 }

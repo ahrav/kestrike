@@ -556,7 +556,7 @@ fn install<'s, P: Platform>(
         let replaced = if recording {
             let mut tables = access.tables();
             let copied = pool.capture_entry_into(&mut tables, id.slot_index(), &mut walk.0.scratch);
-            copied.map(|()| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
+            copied.map(|_| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
         } else {
             Ok(None)
         };

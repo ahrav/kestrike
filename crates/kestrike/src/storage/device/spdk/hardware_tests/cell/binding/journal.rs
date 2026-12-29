@@ -99,11 +99,16 @@ pub(crate) struct Journal {
     counts: Counts,
     beside: Option<Pass>,
     pace: Pace,
+    pub(crate) timer: fn() -> Option<u64>,
     /// When `cut` is `Some(entries)`, `last` models a power cut by pairing the store's existing checkpoint with `entries`, or returns `Cut` if the checkpoint is absent.
     #[cfg(test)]
     pub(crate) cut: Option<usize>,
     #[cfg(test)]
     pub(crate) held: bool,
+}
+
+fn monotonic() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
 impl Journal {
@@ -162,6 +167,7 @@ impl Journal {
             counts: Counts::default(),
             beside: None,
             pace: Pace::default(),
+            timer: monotonic,
             #[cfg(test)]
             cut: None,
             #[cfg(test)]
@@ -256,9 +262,9 @@ impl Journal {
         } = &mut self.store;
         let held = (read.clone(), *own);
         let mut lost = LostTries::default();
-        let began = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC);
+        let began = (self.timer)();
         let (stepped, due) = suffix_step(client, possible, held, storage, self.bounds, &mut lost);
-        let ended = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC);
+        let ended = (self.timer)();
         *read = stepped.map_err(|refused| Cut::new(format!("suffix-step {refused:?}")))?;
         if let Some(due) = due {
             self.counts.steps += 1;
@@ -363,6 +369,13 @@ impl Journal {
         use crate::host::plan::{CHANGES_A_KEY, JOURNAL_MAX, JOURNAL_MIN};
         let blocks = keys.saturating_mul(CHANGES_A_KEY);
         Some((SLOTS, blocks.clamp(JOURNAL_MIN, JOURNAL_MAX)))
+    }
+
+    pub(crate) fn regions() -> std::ops::RangeInclusive<u64> {
+        use crate::failover::records::MAX_ROOT_UNIT;
+        use crate::host::plan::{JOURNAL_MAX, JOURNAL_MIN};
+        let rounded = MAX_ROOT_UNIT / crate::storage::IO_UNIT as u64 - 1;
+        JOURNAL_MIN..=JOURNAL_MAX + rounded
     }
 
     pub(crate) fn share(
