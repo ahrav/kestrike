@@ -515,7 +515,8 @@ struct Reading {
     op: ReadOp,
     class: Class,
     seen: usize,
-    pattern: Option<(u64, Check)>,
+    /// `first` holds the `info` of the read's first chunk and the compare made for that chunk's version.
+    first: Option<(VerifiedReadInfo, Check)>,
     /// `asked` holds the get's version under `holds_version`.
     asked: Option<u64>,
     whole: bool,
@@ -538,7 +539,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. Whether the read completes or fails, its `Done` reads `Mismatched` if a delivered chunk differs from the pattern, carries a key other than the get's key, or carries a version other than the first chunk's version, or if the chunks deliver more bytes than the requested class holds. A `Done { Complete }` also reads `Mismatched` if its key differs from the get's key, its version differs from the first chunk's version or, under `holds_version`, from the get's version, or its metadata length, body length or delivered byte count differs from the requested class's. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. Whether the read completes or fails, its `Done` reads `Mismatched` if a delivered chunk differs from the pattern, carries a key other than the get's key, carries an `info` other than the first chunk's `info`, or states a range that does not start at the count of bytes delivered before it and end its own length further on. More delivered bytes than the requested class holds, or a `Done` whose `info` differs from the first chunk's `info`, read `Mismatched` as well. A `Done { Complete }` also reads `Mismatched` if its key differs from the get's key, its version differs from the get's version under `holds_version`, or its metadata length, body length or delivered byte count differs from the requested class's. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -728,7 +729,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     op,
                     class,
                     seen: 0,
-                    pattern: None,
+                    first: None,
                     asked: self.holds_version.then_some(version),
                     whole: self.pool.is_some_and(|pool| pool.whole(id)),
                     matched: true,
@@ -881,22 +882,28 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         for event in events.drain(..) {
             match event {
                 ReadEvent::Chunk {
-                    op, info, chunk, ..
+                    op,
+                    info,
+                    range,
+                    chunk,
                 } => {
                     let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
                     if let Some(reading) = reading.as_deref_mut() {
-                        let identity = info.identity();
-                        let version = identity.version;
+                        let version = info.identity().version;
                         let (key, len) = (reading.key, reading.class.staged());
-                        let (first, check) = (reading.pattern).get_or_insert_with(|| {
+                        let (first, check) = (reading.first).get_or_insert_with(|| {
                             let check = match pool {
                                 None => Check::Drawn(Pattern::new(seed, key, version)),
                                 Some(pool) => Check::Pooled(pool.slice(key, version, len)),
                             };
-                            (version, check)
+                            (info, check)
                         });
-                        let alike = *first == version && identity.key == key_bytes(key);
                         let bytes = chunk.bytes();
+                        let start = reading.seen as u64;
+                        let end = start.checked_add(bytes.len() as u64);
+                        let placed = range.start == start && Some(range.end) == end;
+                        let alike =
+                            *first == info && info.identity().key == key_bytes(key) && placed;
                         let (matched, read) = match (check, pool) {
                             (Check::Drawn(pattern), _) => (pattern.matches(bytes), bytes.len()),
                             (Check::Pooled(Some(slice)), Some(pool)) => {
@@ -977,20 +984,20 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `Mismatched` takes precedence over checks on `info` and `status`.
+/// `judge` returns `Mismatched` at every `status` when a chunk failed its compare, the chunks hold more bytes than the class, or `info` differs from the first chunk's `info`.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
-    if !reading.matched || reading.seen > length {
+    let first = reading.first.as_ref().map(|(first, _)| *first);
+    let relabeled = first.zip(info).is_some_and(|(first, info)| first != info);
+    if !reading.matched || reading.seen > length || relabeled {
         return Outcome::Mismatched;
     }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
     };
     let identity = info.identity();
-    let first = reading.pattern.as_ref().map(|(version, _)| *version);
-    let mut held = [first, reading.asked].into_iter().flatten();
-    let version = held.all(|version| version == identity.version);
+    let version = (reading.asked).is_none_or(|asked| asked == identity.version);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
