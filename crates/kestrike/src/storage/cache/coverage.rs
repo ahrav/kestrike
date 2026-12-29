@@ -73,6 +73,10 @@ mod crash_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]
+mod pair;
+#[cfg(test)]
+mod pair_tests;
+#[cfg(test)]
 mod saturated_tests;
 #[cfg(test)]
 mod tests;
