@@ -67,6 +67,9 @@ fn a_step_of_the_wave_starts_the_count_and_a_handoff_or_a_host_that_rolls_does_n
     let held = read(&mut gate, &mut world, BOUND - 1, vec![]);
     assert_eq!(held, waits(false), "one microsecond short of the bound");
     assert_eq!(read(&mut gate, &mut world, 1, vec![]), waits(true));
+    let (mut beside, mut at) = (gate.clone(), world.clone());
+    let another = vec![start(A, release(2, NEW))];
+    assert_eq!(read(&mut beside, &mut at, 1, another), waits(false));
     world.entry(4).roll_active = None;
     world.entry(3).roll_active = None;
     let steps = (State::Admitting, None, false);
@@ -77,8 +80,34 @@ fn a_step_of_the_wave_starts_the_count_and_a_handoff_or_a_host_that_rolls_does_n
     let operator = |alarm| (State::Held, Some(Reason::OperatorHold), alarm);
     assert_eq!(read(&mut gate, &mut world, 20, vec![]), operator(false));
     assert_eq!(read(&mut gate, &mut world, BOUND, vec![]), operator(true));
+    world.inputs.operator = false;
     let another = vec![start(A, release(2, NEW))];
-    assert_eq!(read(&mut gate, &mut world, 1, another), operator(false));
+    assert_eq!(read(&mut gate, &mut world, 1, another), steps);
+}
+
+#[test]
+fn a_hold_counts_from_its_first_tick_and_no_step_under_it_sets_the_count_back() {
+    for installed in [true, false] {
+        let (mut gate, mut world) = (gate_with(2, 1), World::new());
+        let action = canary(&mut gate, &mut world);
+        if !installed {
+            let log = gate.logged();
+            gate = Gate::new(bounds());
+            gate.rebuild(log, [], None, world.now_us).unwrap();
+        }
+        world.inputs.operator = true;
+        let held = |alarm| (State::Held, Some(Reason::OperatorHold), alarm);
+        assert_eq!(read(&mut gate, &mut world, 20, vec![]), held(false));
+        world.complete(&action);
+        let short = read(&mut gate, &mut world, BOUND - 1, vec![]);
+        assert_eq!(short, held(false), "installed {installed}");
+        assert_eq!(gate.unreleased().count(), 0, "installed {installed}");
+        let due = read(&mut gate, &mut world, 1, vec![]);
+        assert_eq!(due, held(true), "installed {installed}");
+        let another = vec![start(A, release(2, NEW))];
+        let taken = read(&mut gate, &mut world, 1, another);
+        assert_eq!(taken, held(true), "installed {installed}");
+    }
 }
 
 #[test]
