@@ -281,7 +281,6 @@ const RATE_WAITS: &str = "no owner starts from a stated rate of its volume: the 
                           take both keys out of the configuration, and the owner starts with the shape of its kind";
 /// Fragments of a PUT's window, and of a session's.
 const WINDOW: u32 = 16;
-const AHEAD: u32 = 1;
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
 const CUT_AN_ENTRY: usize = 88;
@@ -781,7 +780,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             copy_bytes: ((batch + 1) * FRAGMENT_LEN) as usize,
             publish_tries: 4,
             publish_work: 1 << 12,
-            ahead: AHEAD,
+            ahead: 0,
         },
         follow: FollowConfig {
             followers: 0,
