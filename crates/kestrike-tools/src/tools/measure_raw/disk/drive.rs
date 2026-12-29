@@ -115,9 +115,17 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
     }
 }
 
-pub(super) fn held_name(file: &File) -> io::Result<PathBuf> {
-    let own = Path::new("/proc").join(fs::read_link("/proc/self")?);
-    Ok(own.join("fd").join(file.as_raw_fd().to_string()))
+/// `inherited` clears close-on-exec on `pin` and returns the name of `pin` under `/proc/self/fd`.
+/// A child that inherits `pin` at the same descriptor number reaches the file of `pin` by that name
+/// across `exec` while that descriptor stays open in the process that resolves the name.
+pub(super) fn inherited(pin: &File) -> io::Result<PathBuf> {
+    let number = pin.as_raw_fd();
+    // SAFETY: `fcntl` with `F_SETFD` takes a descriptor and a word of flags and reads no memory of
+    // the caller.
+    match unsafe { libc::fcntl(number, libc::F_SETFD, 0) } {
+        0 => Ok(Path::new("/proc/self/fd").join(number.to_string())),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
@@ -249,7 +257,7 @@ impl Drive {
         let unopened = |error: io::Error| format!("{path:?} does not open: {error}");
         let pin = fs::canonicalize(path).and_then(|place| pinned(&place));
         let pin = pin.map_err(unopened)?;
-        let name = held_name(&pin).map_err(unopened)?;
+        let name = inherited(&pin).map_err(unopened)?;
         let facts = Facts::of(host, path, &name)?;
         if facts.serial != serial {
             return Err(format!(

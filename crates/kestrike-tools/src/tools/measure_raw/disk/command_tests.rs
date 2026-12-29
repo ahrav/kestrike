@@ -557,6 +557,42 @@ flock -sn \"$dir/drive1\" true; echo $? > \"$dir/lock\"
 }
 
 #[test]
+fn fio_starts_and_reads_each_drive_through_a_name_of_its_own_descriptors() {
+    let cell = Cell::new("measure-raw-name");
+    for minor in 0..2 {
+        let drive = OpenOptions::new()
+            .write(true)
+            .open(cell.at(&format!("drive{minor}")));
+        let mark = format!("the made drive {minor}\n");
+        drive
+            .expect("the drive")
+            .write_all(mark.as_bytes())
+            .expect("its mark");
+    }
+    let read = "echo \"$0\" >> \"$dir/names\"
+for word in \"$@\"; do
+  [[ $word = --filename=* ]] || continue
+  echo \"${word#*=}\" >> \"$dir/names\"
+  head -n 1 \"${word#*=}\" >> \"$dir/marks\"
+done
+";
+    cell.write("behavior", read);
+    let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
+    cell.run(Word::Point, &line).expect("the point is taken");
+    assert_eq!(kept(&cell, "marks"), "the made drive 0\nthe made drive 1\n");
+    let names = kept(&cell, "names");
+    let numbers = names
+        .lines()
+        .map(|name| name.strip_prefix("/proc/self/fd/")?.parse::<u32>().ok());
+    let numbers: Vec<Option<u32>> = numbers.collect();
+    assert!(
+        matches!(numbers[..], [Some(fio), Some(first), Some(second)]
+            if fio != first && fio != second && first != second),
+        "{names}"
+    );
+}
+
+#[test]
 fn a_load_of_one_side_states_the_other_as_null_on_a_drive_that_takes_no_discard() {
     for (load, asked, other, condition, ran) in [
         (

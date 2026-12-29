@@ -17,7 +17,7 @@ use super::super::bounded::{unfinished, within};
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
 use super::climb::{Bound, climbed, reaches, rises};
-use super::drive::{Counts, Drive, Host, held_name};
+use super::drive::{Counts, Drive, Host, inherited};
 use super::rung::{Block, Group, Job, Load, Side, groups};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
 use super::split::Split;
@@ -946,7 +946,7 @@ fn admitted<'c>(
         .custom_flags(libc::O_NONBLOCK)
         .open(&asked.fio)
         .map_err(unheld)?;
-    let fio = held_name(&held).map_err(unheld)?;
+    let fio = inherited(&held).map_err(unheld)?;
     (host.program)(&fio)?;
     let mut command = Command {
         host,
