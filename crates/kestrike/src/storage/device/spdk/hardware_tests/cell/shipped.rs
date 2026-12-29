@@ -1692,7 +1692,12 @@ where
                         device.contain(owner);
                         (Err(Cut::unproven("the owner")), None)
                     }
-                    Held::Transport(transport) => (device.untaken(), Some(transport)),
+                    // A connect that refused kept no controller: what it opened it stopped, and the device's own
+                    // record says where such a stop stayed unproven. What is left is the controller that stands
+                    // attached ahead of the records.
+                    Held::Transport(transport) | Held::Refused(transport) => {
+                        (device.untaken(), Some(transport))
+                    }
                     Held::Unwound(transport) => {
                         (Err(Cut::unproven("a release that unwound")), transport)
                     }
