@@ -8754,7 +8754,7 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         arm,
         tenure,
         body("\npub(crate) fn end_published_by("),
-        body("\nfn usage("),
+        body("\npub(crate) fn usage("),
         body("\nimpl Deferred {"),
     ];
     for span in spans {
@@ -22424,7 +22424,7 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
         "measure.rs"
     );
     assert_eq!(source.matches("stderr").count(), 0, "measure.rs");
-    let usage = body("\nfn usage(");
+    let usage = body("\npub(crate) fn usage(");
     let sent = "super::said::said(format_args!(\"measure: {why}\\n{USAGE}\"));";
     assert_eq!(usage.matches(sent).count(), 1, "{usage}");
 }

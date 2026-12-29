@@ -548,7 +548,7 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
     ] {
         assert_eq!(entries.matches(entry).count(), 1, "{entry}");
     }
-    assert_eq!(entries.matches("gated::run(").count(), 10);
+    assert_eq!(entries.matches("gated::run(").count(), 11, "ten cases and the subcommand");
     assert_eq!(
         super::super::PARKS,
         OWNER_CASE,
