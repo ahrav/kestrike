@@ -82,6 +82,44 @@ fn a_lane_in_a_checkout_at_one_commit_records_that_commit_and_passes_its_check()
 }
 
 #[test]
+fn a_new_commit_s_record_stands_beside_no_result_of_a_run_on_another_commit() {
+    let lane = Lane::new();
+    let another = format!("{}\n", "a".repeat(40));
+    for (name, own, earlier, kept) in [
+        ("same", true, None, true),
+        ("another", false, Some(another.as_str()), false),
+        ("unrecorded", false, None, false),
+    ] {
+        let root = checkout(&lane, name);
+        let head = format!("{}\n", git(&lane, &root, &["rev-parse", "HEAD"]));
+        let evidence = root.join("evidence");
+        if let Some(earlier) = own.then_some(head.as_str()).or(earlier) {
+            fs::write(evidence.join("commit.txt"), earlier).expect("an earlier run's record");
+        }
+        for file in ["exit.txt", "report.json", "run.txt"] {
+            fs::write(evidence.join(file), "an earlier run's\n").expect("an earlier run's file");
+        }
+        let step = ran(&lane, &root, ":");
+        assert_eq!((step.code, step.stdout.as_str()), (Some(0), ""), "{name}");
+        assert_eq!(record(&root), Some(head), "{name}");
+        let stands =
+            ["exit.txt", "report.json", "run.txt"].map(|file| evidence.join(file).exists());
+        assert_eq!(stands, [kept, kept, true], "{name}");
+    }
+
+    let held = checkout(&lane, "held");
+    made(&held.join("evidence/report.json"));
+    let step = ran(&lane, &held, ":");
+    let reason = "failed: the lane could not unlink exit.txt or report.json in the evidence, the result of a run on another commit\n";
+    assert_eq!((step.code, step.stdout.as_str()), (Some(1), reason));
+    assert_eq!(
+        record(&held),
+        None,
+        "no new commit beside an earlier result"
+    );
+}
+
+#[test]
 fn a_head_that_moves_or_a_tracked_file_that_changes_during_the_lane_fails_its_check() {
     let lane = Lane::new();
     let moved = checkout(&lane, "moved");
