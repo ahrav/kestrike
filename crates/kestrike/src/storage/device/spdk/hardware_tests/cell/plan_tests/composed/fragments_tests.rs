@@ -403,6 +403,59 @@ fn with_the_word_unset_the_run_lays_no_fragment_and_the_fixture_s_run_writes_the
 }
 
 #[test]
+fn a_turn_that_checks_a_fragment_or_hands_one_over_is_at_work_for_fills() {
+    let (shape, scratch) = (shape(), Scratch::new());
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    let storages = Storages::default();
+    let (record, tenure) = {
+        let mut rig = Composed::over(&mut sim, &shape, member(ENGINE_BUDGET));
+        open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()))
+    };
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let one = Turn {
+        fragments: 1,
+        copy_bytes: FRAGMENT,
+    };
+    let pool = laid_under(6, &shape.classes, one);
+    let arrival = pool.arrival.as_ref().expect("an arrival");
+    let mut local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
+    local.pool = Some(&pool);
+    let request = Request {
+        op: Op::Fill,
+        key: 1,
+        version: 1,
+        class: 1,
+    };
+    assert_eq!(local.start(1, request), None);
+    let (mut ended, mut turns, mut now) = (Vec::new(), Vec::new(), 1_000u64);
+    while ended.is_empty() && turns.len() < 64 {
+        now += 100;
+        let before = arrival.counts().fragments;
+        local.turn(now);
+        local.step(&mut ended);
+        let [_, fill] = local.worked();
+        turns.push((arrival.counts().fragments - before, fill));
+    }
+    assert_eq!(ended, [(1, Outcome::Acked)]);
+    let object: usize = 256 + 200_000;
+    assert_eq!(
+        (FRAGMENT, object.div_ceil(FRAGMENT)),
+        (8_192, 25),
+        "premise"
+    );
+    let checks = [(1, true); 25];
+    let copies = [(0, true); 24];
+    assert_eq!(turns[..25], checks, "a turn that checks a fragment");
+    assert_eq!(turns[25..49], copies, "a turn that hands a fragment over");
+    assert_eq!(
+        turns[49..],
+        [(0, false)],
+        "the turn of the fill's end, which the loop counts"
+    );
+}
+
+#[test]
 fn under_the_planned_turn_a_fill_in_fragments_whose_start_finds_every_fill_record_held_stays_in_flight_and_is_acknowledged()
  {
     let (shape, scratch) = (shape(), Scratch::new());

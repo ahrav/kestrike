@@ -236,6 +236,10 @@ impl Fragments {
     pub(crate) fn slice(&self) -> Slice {
         self.slice
     }
+
+    pub(crate) fn handed(&self) -> (usize, usize) {
+        (self.copied, self.offset)
+    }
 }
 
 /// A fill that is through its checks: with its fragments where the last of them passed, and with none where a fragment differed from its laid checksum.

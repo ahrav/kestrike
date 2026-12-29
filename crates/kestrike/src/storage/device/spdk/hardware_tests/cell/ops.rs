@@ -488,6 +488,10 @@ enum Stage {
 }
 
 impl<'s, 'a> Filling<'s, 'a> {
+    fn handed(&self) -> (usize, Option<(usize, usize)>) {
+        (self.taken, self.arrived.as_ref().map(Fragments::handed))
+    }
+
     fn stage<D: crate::storage::Disk>(
         &mut self,
         volume: &mut RigVolume<'s, 'a, D>,
@@ -1136,7 +1140,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             return;
         };
         let mut through = std::mem::take(&mut self.through);
+        let folded = arrival.counts().fragments;
         arrival.check(pool, &mut through);
+        self.filled |= arrival.counts().fragments != folded;
         for Checked { id, fragments } in through.drain(..) {
             let Some(fragments) = fragments else {
                 ended.push((id, Outcome::Mismatched));
@@ -1173,9 +1179,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.checked(ended);
         let (mut at, pool) = (0, self.pool);
         while at < self.fills.len() {
-            let taken = self.fills[at].taken;
+            let taken = self.fills[at].handed();
             let stage = self.fills[at].stage(self.volume, pool);
-            self.filled |= self.fills[at].taken != taken;
+            self.filled |= self.fills[at].handed() != taken;
             if matches!(stage, Stage::Pending) {
                 at += 1;
                 continue;
