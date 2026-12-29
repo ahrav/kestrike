@@ -265,6 +265,7 @@ enum End {
     Cutoff,
     Loss,
     Tenure,
+    LossBesideTerminals,
 }
 
 #[test]
@@ -276,19 +277,35 @@ fn a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_wit
         (End::Cutoff, Some(Refusal::Closed), false),
         (End::Loss, Some(Refusal::DeviceLost), true),
         (End::Tenure, Some(Refusal::Closed), false),
+        (End::LossBesideTerminals, Some(Refusal::DeviceLost), true),
     ];
-    for (end, refusal, device_failed) in ends {
-        let storage = deep_storage(JOIN);
+    let forms = [(false, "by count"), (true, "at no room")];
+    let rows = (forms.iter()).flat_map(|&form| ends.iter().map(move |&end| (form, end)));
+    for ((full, form), (end, refusal, device_failed)) in rows {
+        let storage = if full {
+            full_storage(JOIN)
+        } else {
+            deep_storage(JOIN)
+        };
         let arena = deep_arena();
-        let (mut volume, control) = deep(&storage, &arena);
+        let (mut volume, control) = if full {
+            wide(&storage, &arena)
+        } else {
+            deep(&storage, &arena)
+        };
+        if full {
+            volume.bound_open_writes(HOLD_WRITES + 1);
+        }
         let mut units = vec![1; CASE];
         units.extend([1, 1]);
         let sets = adjacent(&storage, &mut volume, &units);
+        let free = arena.report(PoolKind::ReceiveWrite).free;
         occupy(&mut volume, &arena, &control, &sets, HOLD);
-        let first = start(&storage, &sets, CASE) as usize;
+        let run = [CASE - 1, CASE];
+        let first = start(&storage, &sets, run[0]) as usize;
         let before = control.device(first, 2 * UNIT as usize);
-        for index in [CASE, CASE + 1] {
-            let paint = index - CASE + 1;
+        for index in run {
+            let paint = index - run[0] + 1;
             assert_eq!(
                 segment(&mut volume, &arena, sets[index].1, paint, 1),
                 Ok(())
@@ -300,7 +317,12 @@ fn a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_wit
         assert_eq!(
             (accepted_writes(&control).len(), newest(&volume)),
             (HOLD, (RunState::Open, 2, 2 * UNIT)),
-            "{end:?}: premise: the run is held through three flushes"
+            "{form}: {end:?}: premise: the run is held through three flushes"
+        );
+        assert_eq!(
+            volume.write_room() == 0,
+            full,
+            "{form}: {end:?}: premise: the hold at no room stands with no room left, the hold by count with room"
         );
         match end {
             End::Close => {
@@ -324,43 +346,102 @@ fn a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_wit
                 volume.serve_later_tenure();
                 volume.flush_writes();
             }
+            End::LossBesideTerminals => {
+                control.tick(64);
+                control.set_gone();
+                volume.table.poll(&mut volume.scratch);
+                assert!(
+                    volume.scratch.len() == HOLD && volume.table.recorded_loss() && !volume.lost,
+                    "{form}: premise: the table's poll took the terminals of the commands at the device and recorded the loss, and the volume has read neither"
+                );
+                assert_eq!(
+                    (
+                        (volume.write_held as usize).checked_sub(volume.open_runs.len()),
+                        volume.write_room() == 0,
+                        newest(&volume)
+                    ),
+                    (Some(HOLD), full, (RunState::Open, 2, 2 * UNIT)),
+                    "{form}: premise: beside the taken terminals the commands still count at the device and the run is open, so the hold's own test still keeps the run"
+                );
+                volume.flush_writes();
+                assert!(
+                    volume.scratch.len() == HOLD && volume.lost,
+                    "{form}: the flush reads the recorded loss and applies no taken terminal"
+                );
+            }
         }
         assert!(
             volume.open_runs.is_empty(),
-            "{end:?}: the run ends at the flush or the close"
+            "{form}: {end:?}: the run ends at the flush or the close"
         );
         if matches!(end, End::Withdrawal | End::Cutoff | End::Tenure) {
             assert_eq!(
                 control.outstanding(),
                 HOLD,
-                "{end:?}: the count still stands at the device"
+                "{form}: {end:?}: the count still stands at the device"
             );
             drain(&mut volume, &control);
         }
-        assert_eq!(accepted_writes(&control).len(), HOLD, "{end:?}");
+        assert_eq!(
+            accepted_writes(&control).len(),
+            HOLD,
+            "{form}: {end:?}: the flush sends nothing"
+        );
         assert_eq!(
             control.device(first, 2 * UNIT as usize),
             before,
-            "{end:?}: no byte of the run reaches the device"
+            "{form}: {end:?}: no byte of the run reaches the device"
         );
-        for index in [CASE, CASE + 1] {
+        for index in run {
             let set = sets[index].1;
             let progress = volume.write_progress(set).expect("live");
             assert!(
                 progress.failed
                     && progress.outstanding_commands == 0
                     && progress.completed_units == 0,
-                "{end:?}: set {index}: {progress:?}"
+                "{form}: {end:?}: set {index}: {progress:?}"
             );
             assert_eq!(
                 (volume.write_refusal(set), volume.write_terminal_failed(set)),
                 (refusal, Some(device_failed)),
-                "{end:?}: set {index}"
+                "{form}: {end:?}: set {index}"
             );
             assert_eq!(
                 slot_refs(&storage, &sets[index].0),
                 0,
-                "{end:?}: set {index}"
+                "{form}: {end:?}: set {index}"
+            );
+        }
+        if end == End::LossBesideTerminals {
+            poll(&mut volume, &mut out);
+            assert!(
+                volume.scratch.is_empty(),
+                "{form}: the next poll applies the taken terminals"
+            );
+            for index in (0..HOLD).map(|at| 2 * at) {
+                let set = sets[index].1;
+                let progress = volume.write_progress(set).expect("live");
+                assert!(
+                    progress.failed
+                        && progress.outstanding_commands == 0
+                        && progress.completed_units == 0,
+                    "{form}: a command's set behind its terminal on the lost device: set {index}: {progress:?}"
+                );
+                assert_eq!(
+                    (
+                        volume.write_terminal_failed(set),
+                        slot_refs(&storage, &sets[index].0)
+                    ),
+                    (Some(true), 0),
+                    "{form}: set {index}"
+                );
+            }
+            assert_eq!(volume.write_held, 0, "{form}: no set keeps a command");
+            held_matches_census(&volume, "the terminals behind the loss");
+            assert_eq!(
+                arena.report(PoolKind::ReceiveWrite).free,
+                free,
+                "{form}: no set, run or command keeps a buffer"
             );
         }
     }

@@ -909,6 +909,23 @@ fn a_refused_visit_carries_the_side_list_mark_its_guard_read() {
     let got =
         cases.map(|(stood, standing, _)| (stood, standing, pass_standing(stood, standing, visit)));
     assert_eq!(got, cases);
+    let unsettled = [
+        (Stood::Active, Clear, Ok(0)),
+        (Stood::Overflowed, Overflowed, Err(Abandoned)),
+        (Stood::Unwound, Clear, Err(Abandoned)),
+    ];
+    for (stood, mark, cursor) in unsettled {
+        let left = pass_standing(stood, Standing::CapturePoisoned, |s, counter| {
+            let visits = [visit(s, counter), visit(s, counter)];
+            let found = s.pool().capture_membership_lock().unwrap();
+            (visits, found.cursor(), s.pool().capture.is_poisoned())
+        });
+        assert_eq!(
+            left,
+            ([refused(Poisoned, mark); 2], cursor, true),
+            "{stood:?}: a refused visit leaves the pass and the mutex as it found them"
+        );
+    }
     let later = pass_standing(Stood::Overflowed, Standing::Free, |s, counter| {
         visit(s, counter + 1)
     });

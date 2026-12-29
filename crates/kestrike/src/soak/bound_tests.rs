@@ -2642,7 +2642,7 @@ fn serving_arena() -> BufferArena<TestPlatform> {
         .expect("the soak's arena")
 }
 
-fn smoke_storage() -> Storage<TestPlatform> {
+pub(super) fn smoke_storage() -> Storage<TestPlatform> {
     soak_storage(&SMOKE, TestPlatform::heap(4096))
 }
 
@@ -4629,7 +4629,7 @@ fn the_concluded_line_states_the_outcome_of_a_run_that_wrote_to_its_receipt_and_
 
 #[test]
 fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_exit_1() {
-    use super::bound::{Begun, concluded, soak_status};
+    use super::bound::{Begun, COMPLAINED, concluded, soak_status};
     use crate::failover::records::Reach;
     let refused = |outcome| {
         let receipt = Begun {
@@ -4638,8 +4638,15 @@ fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_
         };
         concluded(receipt, outcome, PATIENT.patience)
     };
+    COMPLAINED.set(Some(Vec::new()));
     let ended = refused(Ok(None));
     assert_eq!(ended, Ok(Some(no_space())));
+    assert_eq!(
+        COMPLAINED.take().unwrap_or_default(),
+        [
+            "kestrike-soak: the receipt's last line failed behind a run that recorded no failure: a run on a shared reach had removed its registration by then"
+        ]
+    );
     let (status, lines) = soak_status(
         ended.map(|failure| failure.map(|at| (at, Reach::Shared))),
         Path::new("receipts/soak"),
