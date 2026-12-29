@@ -6674,21 +6674,31 @@
     {
       "id": "body-check-burst-reaches-the-thread-whole-and-an-end-returns-each-verdict",
       "property": "body-check-burst-reaches-the-thread-whole-and-an-end-returns-each-verdict",
-      "transition": "one thread writing a burst of two values into a ring of one slot and publishing once, the full ring cutting the burst, while another pops them; and a body checker's owner pushing a burst of two jobs and ending the checker with the burst unpublished, racing the checking thread's read of the stop, its pops, its passes and its verdict pushes",
-      "invariant": "a pop reads no slot at or past the shared tail and returns each written value whole and in write order; and the end of a checker returns the verdict of each job pushed ahead of it",
+      "transition": "one thread writing a burst of two values into a ring of one slot and publishing once, the full ring cutting the burst, while another pops them; one thread writing two bursts of two values into a ring of two slots while another takes each burst and releases its slots once; a body checker's owner pushing a burst of two jobs and ending the checker with the burst unpublished, racing the checking thread's read of the stop, its takes, its passes and its verdict writes; and an owner pushing a second job into a checker of one slot behind the first job's taken verdict, racing the thread's release of the job's slot and its publish of the verdict",
+      "invariant": "a pop reads no slot at or past the shared tail and returns each written value whole and in write order; a write reuses a slot only behind the release that covers its read; the end of a checker returns the verdict of each job pushed ahead of it; and a checker whose verdict was taken has a job slot for the next push",
       "job": "loom",
       "module": "body_check_model",
       "tests": [
         "net::body_check::body_check_model::a_burst_cut_by_a_full_ring_reaches_the_pop_whole_and_in_write_order",
+        "net::body_check::body_check_model::a_burst_taken_and_released_once_is_read_whole_ahead_of_its_slots_next_writes",
+        "net::body_check::body_check_model::a_push_behind_a_taken_verdict_finds_its_job_slot_in_every_schedule",
         "net::body_check::body_check_model::an_end_behind_a_burst_returns_each_job_s_verdict_in_every_schedule"
       ],
       "controls": [
+        {
+          "test": "net::body_check::body_check_model::negative_control_a_head_stored_ahead_of_the_slot_read_lets_a_write_race_the_read",
+          "violation": "a slot written again ahead of its read"
+        },
+        {
+          "test": "net::body_check::body_check_model::negative_control_a_verdict_published_ahead_of_its_job_slot_s_release_refuses_the_next_push",
+          "violation": "a verdict taken ahead of its job slot's release"
+        },
         {
           "test": "net::body_check::body_check_model::negative_control_a_stop_stored_ahead_of_the_burst_s_publish_ends_the_thread_with_jobs_out",
           "violation": "a job written ahead of the stop without its verdict"
         }
       ],
-      "reference": "the loom model over the production ring write, publish and pop, Checker::push, Checker::end, Checker::take, Worker::run and pass; a ring of one slot cuts the burst of two values at its first value"
+      "reference": "the loom model over the production ring write, publish, take, release and pop, Checker::push, Checker::end, Checker::take, Worker::run and pass; a ring of one slot cuts the burst of two values at its first value, and the control of the last clause runs a worker loop of the model's own that publishes each verdict ahead of its job slot's release"
     },
     {
       "id": "body-check-hold-outlives-the-pass-and-an-old-epoch-counts-nothing",

@@ -664,3 +664,110 @@ fn an_end_behind_a_burst_that_was_not_published_returns_each_job_s_verdict() {
         assert_eq!(pool.report().free, 4, "form {cpu:?}");
     }
 }
+
+#[test]
+fn a_take_returns_its_slot_at_the_release_and_a_consumer_s_drop_releases() {
+    let (mut producer, mut consumer) = ring::<u32, Std>(2).expect("two slots");
+    assert_eq!((producer.write(1), producer.write(2)), (Ok(()), Ok(())));
+    producer.publish();
+    let first = (consumer.seen(), consumer.take(), consumer.seen());
+    assert_eq!(first, (0, Some(1), 1));
+    assert_eq!(consumer.take(), Some(2));
+    assert_eq!(
+        producer.write(3),
+        Err(3),
+        "a slot written ahead of its release"
+    );
+    consumer.release();
+    assert_eq!(producer.write(3), Ok(()));
+
+    let drops = Arc::new(AtomicU32::new(0));
+    let counted = || Counted(Arc::clone(&drops));
+    let (mut producer, mut consumer) = ring::<Counted, Std>(2).expect("two slots");
+    assert!(producer.write(counted()).is_ok());
+    assert!(producer.write(counted()).is_ok());
+    producer.publish();
+    let taken = consumer.take().expect("the first value");
+    drop(consumer);
+    drop(producer);
+    assert_eq!(
+        drops.load(Ordering::Relaxed),
+        1,
+        "the value left in the ring"
+    );
+    drop(taken);
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn the_thread_publishes_a_burst_s_verdicts_behind_its_last_pass_and_behind_eight_at_the_latest() {
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(16, 1).unwrap();
+    let (gate, passes) = (
+        Arc::new(AtomicU32::new(u32::MAX)),
+        Arc::new(AtomicU32::new(0)),
+    );
+    let (held, passed) = (Arc::clone(&gate), Arc::clone(&passes));
+    let gated = move |keys: &_, job: &Job<u32>| {
+        while held.load(Ordering::Acquire) == job.place {
+            std::hint::spin_loop();
+        }
+        // SAFETY: the checker keeps the job's hold until this case takes the verdict.
+        let verdict = unsafe { pass(keys, job) };
+        passed.fetch_add(1, Ordering::AcqRel);
+        verdict
+    };
+    let mut checker: BodyChecker<'static, u32> =
+        Checker::started(16, thread_cpu(), &ring, gated, Empty).expect("the checker starts");
+    let held_at = |checker: &mut BodyChecker<'static, u32>, jobs: u32, done: u32| {
+        gate.store(jobs - 1, Ordering::Release);
+        let leases = burst(checker, &pool, &ring, jobs);
+        checker.publish();
+        within("every pass ahead of the held one", || {
+            passes.load(Ordering::Acquire) == done + jobs - 1
+        });
+        leases
+    };
+
+    let leases = held_at(&mut checker, 3, 0);
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(
+        checker.take().is_none(),
+        "a verdict ahead of its burst's end"
+    );
+    gate.store(u32::MAX, Ordering::Release);
+    for place in 0..3 {
+        assert_eq!(taken(&mut checker).place, place);
+    }
+    drop(leases);
+
+    let leases = held_at(&mut checker, 10, 3);
+    for place in 0..8 {
+        assert_eq!(taken(&mut checker).place, place, "the first eight");
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(
+        checker.take().is_none(),
+        "the ninth ahead of its burst's end"
+    );
+    gate.store(u32::MAX, Ordering::Release);
+    for place in 8..10 {
+        assert_eq!(taken(&mut checker).place, place);
+    }
+    drop(leases);
+
+    let leases = held_at(&mut checker, 3, 13);
+    let open = Arc::clone(&gate);
+    let opener = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        open.store(u32::MAX, Ordering::Release);
+    });
+    let rest: Vec<_> = checker.end().iter().map(|v| v.place).collect();
+    assert_eq!(
+        rest,
+        [0, 1, 2],
+        "a stop with two jobs taken and their verdicts unpublished"
+    );
+    opener.join().expect("the opener");
+    drop(leases);
+}
