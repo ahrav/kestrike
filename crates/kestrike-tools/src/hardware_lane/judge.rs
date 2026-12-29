@@ -305,12 +305,18 @@ const OPTIONS: [Opt; 5] = [
 /// episode, profile, role and case of such a recorded event, another exit event that does not
 /// equal it, or a start event that does not equal the one the case records, or two start events
 /// that do not equal each other where it records none, as another attempt of the case
-/// leaves them. Those reasons come in the order of the roles' names, whatever the order of the
+/// leaves them; or a log beside it that holds two `end` events of the episode, profile and role
+/// of one of those receipts that do not equal each other, as another attempt of the role leaves
+/// its own, also one that the lane refused ahead of its first start. Those reasons come in the
+/// order of the roles' names, whatever the order of the
 /// receipt paths. No directory and no log's identity is compared, so the receipts of one run
 /// credit under one artifacts directory and under two, each with the run's log beside it. A rerun
 /// under the first run's episode whose roles append to the first run's log is not told apart
-/// where the other attempt left no start and no exit event of a judged role and case; a whole
-/// pair whose log holds another attempt's start or exit event of such a case is refused; nor is a
+/// where the other attempt left no start and no exit event of a judged role and case and no
+/// `end` event of a judged role; a whole
+/// pair whose log holds another attempt's start or exit event of such a case, or its `end` event
+/// of such a role, is refused, so a role that was refused ahead of its first start and started
+/// again under the same episode earns no credit beside a peer's receipt; nor is a
 /// log written or joined by hand told apart; and a receipt handed over beside a copy of the log
 /// that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
 /// role's lines, is refused, though its run was whole. The rule holds the exit events the

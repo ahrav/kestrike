@@ -3648,7 +3648,8 @@ fn on_a_host_of_its_own(value: &Value) -> Value {
 /// events and `end` events. The pair keeps its credit with the owner's receipt from the one
 /// directory and the
 /// client's from the other. It keeps the credit, in both orders of the receipts, where the
-/// client's log then holds six events more: an event of kind `end` of the client's role; the
+/// client's log then holds six events more: the `end` event of the client's role once more,
+/// which equals the planted one and is no second attempt; the
 /// start and the readiness event the owner's case records and the start event the client's case
 /// records, which are no exit events; and the owner's recorded exit event twice more, once under
 /// another profile and once under a role that no receipt of the judgment holds, which are exit
@@ -3685,11 +3686,7 @@ fn one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ() {
         "the client's exit event has the lower ordinal and the higher reading: {stamps:?}"
     );
     let starts = [event_line(&both[0], "start"), event_line(&both[1], "start")];
-    let more = [
-        r#"{"episode": "e1", "kind": "end", "profile": "host-pair", "role": "client"}"#.to_owned(),
-        event_line(&both[0], "ready"),
-    ];
-    let (_written, head, [[owner, _], [_, client]]) = laid_twice([both.clone(), both]);
+    let (_written, head, [[owner, _], [_, client]]) = laid_twice([both.clone(), both.clone()]);
     let credited = (0, CREDITED.to_owned(), String::new());
     assert_eq!(
         judged_over(&head, [&owner, &client]),
@@ -3698,6 +3695,10 @@ fn one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ() {
     );
     let log = log_beside(&client);
     let events = planted_log(&log);
+    let ended =
+        |line: &&str| line.contains(r#""kind": "end""#) && line.contains(r#""role": "client""#);
+    let ended = events.lines().find(ended).expect("the client's end event");
+    let more = [ended.to_owned(), event_line(&both[0], "ready")];
     for host in ["node.recorded", "node.client"] {
         let named = format!(r#""host": "{host}""#);
         assert!(events.contains(&named), "{host}: {events}");
