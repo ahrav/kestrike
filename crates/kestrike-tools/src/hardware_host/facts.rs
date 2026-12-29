@@ -254,19 +254,24 @@ pub(crate) fn read_within(path: &Path, most: usize) -> Result<Option<Text>, TooL
 
 /// Why [`text_within`] has no text of a path that it does not find absent.
 enum Unread {
-    /// The target is no regular file, or its status, open, read or close failed.
+    /// The target is no regular file, its lookup ended in `ELOOP`, or its status, open, read or
+    /// close failed.
     Failed,
     TooLong,
 }
 
 /// The module's one reader, from which [`read`] and [`read_within`] answer. `Ok(None)` is a path
-/// absent by [`Opened::Absent`] alone, so a caller tells an absent file from one it could not read.
+/// that [`Opened::Absent`] reports and whose lookup does not end in `ELOOP`, so a caller tells an
+/// absent file from one it could not read: the kernel gives `ELOOP` for a chain of links past its
+/// bound as for a link to itself, and such a chain can end at a file.
 fn text_within(path: &Path, most: usize) -> Result<Option<Text>, Unread> {
     let pure = paths::pure_bytes(path.as_os_str().as_bytes());
-    let file = match open_regular(Path::new(OsStr::from_bytes(&pure))) {
+    let pure = Path::new(OsStr::from_bytes(&pure));
+    let looped = |error: io::Error| error.raw_os_error() == Some(libc::ELOOP);
+    let file = match open_regular(pure) {
         Ok(Opened::File(file)) => file,
-        Ok(Opened::Absent) => return Ok(None),
-        Ok(Opened::Other) | Err(_) => return Err(Unread::Failed),
+        Ok(Opened::Absent) if !fs::metadata(pure).is_err_and(looped) => return Ok(None),
+        Ok(Opened::Absent | Opened::Other) | Err(_) => return Err(Unread::Failed),
     };
     let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
@@ -406,9 +411,11 @@ fn optional(text: Option<Text>) -> Value {
 /// `meminfo`, and `hugepages` every line that starts with `HugePages_` or `Hugepagesize`.
 /// `iommu_groups` counts the entries of `<sys>/kernel/iommu_groups` where it is a directory;
 /// `vfio` is read from `<sys>/module/vfio/parameters/enable_unsafe_noiommu_mode`: `noiommu` for a
-/// text of `Y`, else `unreadable` where that file could not be read and is not absent by
-/// [`Opened::Absent`], as a link to itself or to nothing is, else `iommu` for a count above 0,
-/// else `unavailable`. A null `vfio_noiommu` is an absent or an unread file, and `vfio` tells the
+/// text of `Y`, else `unreadable` where that file could not be read and is not absent, as a
+/// missing entry or a link to nothing is, else `iommu` for a count above 0,
+/// else `unavailable`. A lookup of the parameter that ends in `ELOOP` did not read it: a link to
+/// itself gives that error, and so does a chain of links past the kernel's bound that ends at a
+/// file. A null `vfio_noiommu` is an absent or an unread file, and `vfio` tells the
 /// two apart. `vfio_pci_loaded` is whether `<sys>/module/vfio_pci` exists.
 ///
 /// `host_facts` normalizes each root lexically: it drops empty and `.` components and preserves `..`

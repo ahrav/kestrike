@@ -16,7 +16,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{FactsError, Kernel, device_identities, host_facts, read, word};
+use super::{FactsError, Kernel, device_identities, host_facts, read, read_within, word};
 use crate::cpuinfo::cpu_model;
 use crate::hardware_host::registry::recording;
 use crate::hardware_host::within::{fifo, partner, released};
@@ -803,25 +803,39 @@ enum Parameter {
     Closed,
     /// A link to `/proc/self/mem`, which opens as a regular file and fails its first read with `EIO`.
     Failing,
+    /// The last of a chain of 41 links, each to the one made ahead of it, whose first names a
+    /// regular file that holds `Y`: one link more than the kernel follows in a lookup.
+    Chained,
+    /// A link to itself.
+    Looped,
+    /// A link to a name that holds no entry.
+    Dangling,
 }
 
 /// A parameter that stands and was not read may hold `Y`, so `vfio` is `unreadable` for it, beside
 /// an IOMMU group and beside none, and `vfio_noiommu` is null. A directory and a FIFO at the
 /// parameter's name give no user a text. A file of mode 0 gives none to a user whom its mode bits
 /// bind; a user who passes them, as root does, reads its `Y`, and the row then holds `noiommu`. A
-/// link to `/proc/self/mem` opens for every user and gives none its first read. The control rows
-/// hold the facts of an absent parameter and of each text. A read that waited for the FIFO's
+/// link to `/proc/self/mem` opens for every user and gives none its first read. A chain of 41
+/// links that ends at a file holding `Y` gives the lookup `ELOOP`, as a link to itself does: the
+/// lookup read no parameter, and a reader that takes `ELOOP` for an absent path records `iommu`
+/// or `unavailable` there. The plain readers still give none for the chain. The control rows
+/// hold the facts of an absent parameter, of a link to nothing and of each text. A read that
+/// waited for the FIFO's
 /// writer fails the case at the bound.
 #[test]
 fn a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable() {
-    use Parameter::{Absent, Closed, Directory, Failing, Fifo, Holds};
+    use Parameter::{Absent, Chained, Closed, Dangling, Directory, Failing, Fifo, Holds, Looped};
     // What stands, `vfio` beside an IOMMU group and beside none, and `vfio_noiommu`.
-    let rows: [(Parameter, [&str; 2], Option<&str>); 8] = [
+    let rows: [(Parameter, [&str; 2], Option<&str>); 11] = [
         (Directory, ["unreadable", "unreadable"], None),
         (Fifo, ["unreadable", "unreadable"], None),
         (Closed, ["unreadable", "unreadable"], None),
         (Failing, ["unreadable", "unreadable"], None),
+        (Chained, ["unreadable", "unreadable"], None),
+        (Looped, ["unreadable", "unreadable"], None),
         (Absent, ["iommu", "unavailable"], None),
+        (Dangling, ["iommu", "unavailable"], None),
         (Holds("N"), ["iommu", "unavailable"], Some("N")),
         (Holds("Y"), ["noiommu", "noiommu"], Some("Y")),
         (Holds(""), ["iommu", "unavailable"], Some("")),
@@ -850,6 +864,27 @@ fn a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable() {
                 Directory => fs::create_dir(&parameter).expect("the directory is made"),
                 Fifo => fifo(&parameter),
                 Failing => symlink("/proc/self/mem", &parameter).expect("the link is made"),
+                Looped => symlink(&parameter, &parameter).expect("the link is made"),
+                Dangling => symlink(above.join("gone"), &parameter).expect("the link is made"),
+                Chained => {
+                    let mut to = above.join("held");
+                    fs::write(&to, "Y").expect("the chain's file is written");
+                    for link in 0..41 {
+                        let at = match link {
+                            40 => parameter.clone(),
+                            _ => above.join(format!("link-{link}")),
+                        };
+                        symlink(&to, &at).expect("the link is made");
+                        to = at;
+                    }
+                    let held = fs::read_to_string(above.join("link-39"));
+                    assert_eq!(held.expect("40 links are followed"), "Y");
+                    let lookup = fs::metadata(&parameter).expect_err("41 links are not");
+                    assert_eq!(lookup.raw_os_error(), Some(libc::ELOOP));
+                    assert_eq!(read(&parameter), None, "the reader with no bound");
+                    let bounded = read_within(&parameter, 8);
+                    assert!(matches!(bounded, Ok(None)), "the bounded reader");
+                }
                 Closed => {
                     fs::write(&parameter, "Y").expect("the parameter is written");
                     fs::set_permissions(&parameter, fs::Permissions::from_mode(0o000))
