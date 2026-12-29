@@ -171,9 +171,9 @@ pub(super) fn lent<'b, 'e, P, S, C, E, R>(
     port: EnaPort<'e>,
     over: Over<'b, '_, P>,
     ran: &mut Vec<ReleaseStage>,
-    caller: &mut C,
+    caller: &'b mut C,
     told: fn(&mut C, Stage),
-    body: impl FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
+    body: impl FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (Returned<'b, 'e>, R),
 ) -> (Result<R, StartError<E>>, EnaPort<'e>)
 where
     P: Platform,

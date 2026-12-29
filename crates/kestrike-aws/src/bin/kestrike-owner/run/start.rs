@@ -864,7 +864,6 @@ impl Start<'_> {
                         inputs,
                         client,
                         local,
-                        metadata,
                         storage,
                         cpus,
                         stop: stop.flag(),

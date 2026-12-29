@@ -549,9 +549,9 @@ fn fixture_rules() {
 
 /// The lab client test uses this string as the expected refusal for a single-reach mapping.
 fn single(kind: &str, reach: Reach) -> String {
-    let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
+    let code = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
     format!(
-        "the mappings record kind {kind} on reach {reach:?}, which a lab owner does not open since it fences through reservations: {code}"
+        "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: {code}"
     )
 }
 
