@@ -1070,8 +1070,11 @@ commands the other 48. It holds 176 request slots, gives each of two
 clients a share of 88, 24 of them for the client's puts, and a session 88
 slots, and at most 49 writes stand open at the device at once. Its arena
 holds 2,136 receive buffers where the smaller volume's holds 1,624:
-134,217,728 bytes, 64 pages of 2 MiB. From 67,584 slots on a volume keeps
-more than its 64 spare slots free, and the count rises with them, a put for
+134,217,728 bytes, 64 pages of 2 MiB. Its retired allowance is the
+units of two objects of the largest size for each put, and one unit, beside
+the units of a plan with no stated byte rate. Its low-unit mark is that
+allowance, one such object for each put and one unit. From 67,584 slots on a
+volume keeps more than its 64 spare slots free, and the count rises with them, a put for
 each 2,048 slots, to the 48 of 98,304 slots. A volume's layout is the same
 under each count: every layout holds its 64 spare slots. Where the table
 leaves the writes fewer commands than that, the commands bind. The 48 puts
