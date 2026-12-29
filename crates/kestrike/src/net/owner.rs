@@ -779,6 +779,10 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     serve: ServeCore,
     put: PutCore<'m>,
     checks: BodyCheckers<'a, Place>,
+    /// Bytes that `check_bodies_on` charged for the queues of the checking threads beyond the first.
+    checks_beyond: usize,
+    /// Bytes that `check_bodies_on` charged for the rings of the hits' chunks.
+    hit_queues: usize,
     hits_apart: bool,
     hits_told: Vec<std::sync::Arc<super::hit_walk::Hashed>>,
     ring: KeyRing,
@@ -2047,6 +2051,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             serve,
             put,
             checks,
+            checks_beyond: 0,
+            hit_queues: 0,
             hits_apart: false,
             hits_told: Vec::new(),
             ring,
@@ -6103,13 +6109,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub(crate) fn start_bytes(&self) -> Option<usize> {
         let peers = u16::try_from(self.ownership.len()).ok()?;
         let owner = Self::charges(&self.config, &self.volume, peers)?.total()?;
-        match self.checks.threads() {
-            0 => Some(owner),
-            threads => {
-                let hits = self.volume.read_shape().hit_checks(threads);
-                owner.checked_add(hits.unwrap_or(0))
-            }
-        }
+        owner
+            .checked_add(self.hit_queues)?
+            .checked_add(self.checks_beyond)
     }
 
     pub(crate) fn admit_reserving(
@@ -6964,10 +6966,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy));
         }
         let capacity = checks_capacity(&self.config.put);
+        let a_checker = Checker::<NicHold<'a>, Place>::charge(capacity, self.ownership.len());
+        let beyond = a_checker.and_then(|bytes| bytes.checked_mul(cpus.len().saturating_sub(1)));
+        let more = beyond.map_or(usize::MAX, |bytes| bytes.saturating_sub(self.checks_beyond));
+        if let Err(refused) = budget.charge(more) {
+            let refused = format!(
+                "the queues of {} checking threads beyond the first: {refused:?}",
+                cpus.len().saturating_sub(1)
+            );
+            return Err(std::io::Error::other(refused));
+        }
+        self.checks_beyond = self.checks_beyond.saturating_add(more);
         let hits = match cpus {
             [] => None,
             _ => match self.volume.check_hits_apart(cpus.len(), budget) {
-                Ok(takers) => Some(takers.into_iter().map(|taker| Hits::new(taker, self.crc))),
+                Ok(takers) => {
+                    let charged = self.volume.read_shape().hit_checks(cpus.len());
+                    self.hit_queues = charged.unwrap_or(0);
+                    Some(takers.into_iter().map(|taker| Hits::new(taker, self.crc)))
+                }
                 Err(ChecksApartRefusal::Given) => None,
                 Err(refusal) => {
                     let refused = format!("a hit's checks on the checking thread: {refusal:?}");
