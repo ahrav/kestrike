@@ -10,6 +10,7 @@ use super::attach_tests::{CONFIG, configure_with, script, stop};
 use super::disk::{SCRIPTED_QPAIR, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, register};
 use super::limits::{Limits, NamespaceFacts, Slice};
+use super::native::Pointers;
 use crate::bind::DeviceKind;
 use crate::native::{Environment, registration_tests};
 use crate::storage::volume_fixture::facts_for;
@@ -1061,19 +1062,22 @@ fn a_write_list_that_crosses_the_namespace_s_optimal_boundary_is_refused_ahead_o
 }
 
 #[test]
-fn a_write_list_is_refused_where_the_controller_has_no_sgl_or_takes_no_more_segments_than_the_list_holds()
+fn a_write_list_is_refused_where_the_controller_s_page_is_larger_or_its_sgl_takes_no_more_segments_than_the_list_holds()
  {
-    for (segments, taken) in [
-        (0_u16, [false, false]),
-        (2, [true, false]),
-        (3, [true, true]),
+    for ((sgl, sges, page), taken) in [
+        ((false, 0_u16, 8192), [false, false]),
+        ((false, 0, 4096), [true, true]),
+        ((true, 2, 4096), [true, false]),
+        ((true, 3, 8192), [true, true]),
     ] {
         let mut memory = vec![0u8; 6 * PAGE];
         let skew = memory.as_ptr().align_offset(PAGE);
         let pages = &mut memory[skew..skew + 4 * PAGE];
         SCRIPT.take();
-        SCRIPT.with_borrow_mut(|script| script.segments = Some(segments));
-        let address = format!("scripted:pairs-list-sgl-{segments}");
+        SCRIPT.with_borrow_mut(|script| {
+            script.pointers = Some(Pointers { sgl, sges, page });
+        });
+        let address = format!("scripted:pairs-list-{sgl}-{sges}-{page}");
         let mut disk = SpdkDisk::<Scripted>::scripted_pairs(&address, limits_of(8, 10, 1), 1);
         let len = u32::try_from(pages.len()).unwrap();
         disk.mark_verified(DmaRange::new(NonNull::from(&mut *pages).cast(), 0, len));
@@ -1098,7 +1102,7 @@ fn a_write_list_is_refused_where_the_controller_has_no_sgl_or_takes_no_more_segm
             assert_eq!(
                 answer.map_err(|refusal| refusal.reason),
                 expected,
-                "a controller of {segments} segments and a list of {}",
+                "a controller of {sges} segments and pages of {page} bytes, lists {sgl}, and a list of {}",
                 list.len()
             );
         }
@@ -1106,9 +1110,13 @@ fn a_write_list_is_refused_where_the_controller_has_no_sgl_or_takes_no_more_segm
         assert_eq!(
             SCRIPT.with_borrow(|script| script.submits.len()),
             sent,
-            "{segments} segments: a refused list reaches no native call, so the library forms no child of it"
+            "lists {sgl}, {sges} segments, pages of {page} bytes: a refused list reaches no native call"
         );
-        assert_eq!(pick(&mut disk, 4).len(), sent, "{segments} segments");
+        assert_eq!(
+            pick(&mut disk, 4).len(),
+            sent,
+            "lists {sgl}, {sges} segments"
+        );
     }
 }
 

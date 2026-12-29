@@ -168,7 +168,9 @@ extern "C" {
  * enables and resets the function, and touched no function.
  * KESTRIKE_START_STAGE_ENVIRONMENT: this call did not enter that
  * initialization, or the function's bus mastering read off with no
- * request of its own pending, by reads where the library made no write.
+ * request of its own pending: by the library's own clear read back where
+ * that initialization returned and the start then refused its
+ * environment, and otherwise by reads where the library made no write.
  * KESTRIKE_START_STAGE_REGISTRATION through
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
  * mastering read off with no request of its own pending, by a proven stop
@@ -833,8 +835,11 @@ uint32_t kestrike_version(void);
  *                               may end: this call did not enter that
  *                               initialization, or the network function's
  *                               bus mastering read off with no request of
- *                               its own pending, by reads where the
- *                               library made no write. Where neither
+ *                               its own pending: by the library's own
+ *                               clear read back where that initialization
+ *                               returned and the start then refused its
+ *                               environment, and otherwise by reads where
+ *                               the library made no write. Where neither
  *                               holds, the call returns KESTRIKE_PANICKED
  *     KESTRIKE_START_STAGE_REGISTRATION through
  *     KESTRIKE_START_STAGE_DRIVER, by their numbers

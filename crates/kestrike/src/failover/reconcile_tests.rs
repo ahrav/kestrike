@@ -30,6 +30,8 @@ use crate::storage::store_tests::{
     OWNER, SPARE, UNKNOWN, client, committed, record, shard as sid, stored,
 };
 
+#[path = "acts_tests.rs"]
+mod acts;
 #[path = "creation_replay_tests.rs"]
 pub(in crate::failover) mod creation_replay;
 #[path = "endbind_replay_tests.rs"]
@@ -38,6 +40,8 @@ mod endbind_replay;
 mod loss_replay;
 #[path = "reconcile_reach_tests.rs"]
 mod reach;
+#[path = "operator_release_tests.rs"]
+mod release;
 #[path = "replay_driver_tests.rs"]
 pub(in crate::failover) mod replay_driver;
 #[path = "reconcile_settle_tests.rs"]

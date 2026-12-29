@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 88 |
+| Revision | 91 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1189,6 +1189,7 @@
       file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
       repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
       above `report_period_us`), `DetachSettle` (`detach_settle_us` at or below 120 s plus `tick_us`),
+      `WindowSettle` (the owners' `window` times 1,226,000 at or above `detach_settle_us` times 774,000),
       `Bounds(WindowTooShort { ... })` (the owners' `window` at or below the line's `needed_above`, which is
       the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`; a
       `window` that an earlier executable admitted can read so),
@@ -1440,8 +1441,10 @@
     leave the unit running and escalate to `{escalation_owner}` and `{escalation_security}` with the document and
     both paths. Where it reads `{directory_file}`, act on the `directory_read` of a document whose `tick` reads two
     or more above the baseline, and on nothing else. `admitted`: repair nothing and release `{directory_lock}`.
-    `refused`: the approved restore. `unread`: no restore and no rewrite on a running unit, whatever its `kind`
-    reads, so change nothing, release `{directory_lock}` and escalate to `{escalation_owner}`. The
+    `refused` whose `check` reads `Owner`, `Writable` or `Zone`: no restore, since the file takes no repair here, so
+    change nothing, release `{directory_lock}`, leave the unit running and escalate as the case above of that check
+    says. Every other `refused`: the approved restore. `unread`: no restore and no rewrite on a running unit,
+    whatever its `kind` reads, so change nothing, release `{directory_lock}` and escalate to `{escalation_owner}`. The
     journal's line of that `tick` is evidence of the cause: it decides nothing, and the repair waits for none. With
     no such document at the deadline, repair nothing, release `{directory_lock}`, leave the unit running
     and escalate to `{escalation_owner}` with the baseline and the last document. The lock is held through the
@@ -1997,7 +2000,7 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 `status_schema=<n>` line, which a run prints once ahead of its first status line.
 
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick published its status late by its
-  own length. Behind those words the line holds
+  own length, and that alone is no ground for a stop, a start or a repair of the unit. Behind those words the line holds
   the time of each source's reads on the loop's clock,
   `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`,
   and it ends with `, store calls: <c>`
@@ -2123,7 +2126,12 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   the same action, as step 2's Action runs it, `describe-instance-status` for `<i>` and the two volume
   listings for `<v>`: where it is slow or fails as well, with no denial or throttle of the read profile,
   escalate to `{escalation_provider}`, and in every other case to `{escalation_owner}`, each with the lines
-  and the CLI listing's time, as step 2's item on `failed at Exchange` goes.
+  and the CLI listing's time, as step 2's item on `failed at Exchange` goes. `<i>` holds the one call of
+  the report source too, which asks for each host of the zone that `{directory_file}` lists, the retired
+  ones among them, at most 16 at a time
+  ([the reconciler guide](../../agents/reconciler.md#the-reports-a-tick-reads)). Where the CLI listing is
+  fast and `<i>` stays the greatest, count the hosts that the file lists in the zone and send the count to
+  `{escalation_owner}` with the lines.
   Where `<s>` is the greatest, the store's reads took the time, and `<s>` divided by `<c>` is the mean time
   of one store call of that tick, which sends up to 16 reads at once; on a line of an earlier build, which
   prints no `<c>`, divide by `<k>`. Escalate to `{escalation_store}` with the lines and that mean, as
