@@ -11,12 +11,14 @@
 //!   no link followed, sets a regular file there to 0600 through that descriptor and reads the mode back,
 //!   and renames only behind a mode that reads 0600; where it cannot, the write ends with that error ahead
 //!   of the rename, and nothing is published. Its open and its rename each take whatever entry the staging
-//!   name links by then, on the premise that only the directory's user or root can write an entry of the
-//!   caller's directory, each of whom can replace the record itself: where one of them puts another entry
+//!   name links by then. The form checks no directory: it rests on its caller's premise that, from the
+//!   caller's check of the directory to the end of the write, only the directory's user or root can write
+//!   an entry of it, each of whom can replace the record itself. Where one of them puts another entry
 //!   under the staging name behind the shared body's match, the rename can publish that entry, at whatever
-//!   mode it has where it took the name behind the read-back; the write then refuses at its look behind
-//!   the rename (`Unconfirmed::Installed`) and leaves the entry under the record's name, where the
-//!   record's reader holds it to its own rule of owner and mode.
+//!   mode it has where it took the name behind the read-back, and the writer does not undo the rename.
+//!   Where the look behind the rename finds another file under the record's name, the write returns
+//!   `Unconfirmed::Installed`; the form promises nothing of what the name links once the write has
+//!   returned, and what a reader of the record then accepts is that reader's own rule.
 //! - STAGED-PRIVATE: the staging file has mode 0600 before its first byte and before any name links it.
 //!   The shared body sets the mode through the descriptor that created the unnamed file and reads it back.
 //!   If the write stops after linking, the staging file retains mode 0600 so its owner can open it for
