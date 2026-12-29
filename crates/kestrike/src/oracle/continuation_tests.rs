@@ -548,7 +548,7 @@ fn a_tied_regression_names_the_whole_checks_operation() {
         Verdict::Violation(super::verdict::Violation {
             obligation: Obligation::History,
             op: regressed,
-            rule: "a clock sample regressed behind an earlier one",
+            rule: rule!("a clock sample regressed behind an earlier one"),
         })
     );
 }
@@ -1252,7 +1252,7 @@ fn a_hit_behind_a_retry_of_a_dropped_member_agrees_at_every_cut() {
         match whole {
             Verdict::Violation(violation) => {
                 assert_eq!(
-                    (violation.obligation, violation.rule),
+                    (violation.obligation, violation.rule.text()),
                     (Obligation::Restart, revived)
                 );
                 failed += 1;

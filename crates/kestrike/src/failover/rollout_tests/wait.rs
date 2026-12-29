@@ -10,7 +10,7 @@ const WAITING: (State, Option<Reason>) = (State::Held, Some(Reason::Rebuilding))
 const LOAD_DAMAGE: (State, Option<Reason>) = (State::Halted, Some(Reason::LoadDamage));
 
 /// A refused rebuild puts a previously seeded gate back into the rebuild wait.
-fn refuse_a_rebuild(gate: &mut Gate, world: &World) {
+pub(super) fn refuse_a_rebuild(gate: &mut Gate, world: &World) {
     let moves = [1, 2].map(|id| (host(1), MoveId::new([id; 16])));
     let refused = gate.rebuild([], moves, None, world.now_us);
     assert_eq!(refused, Err(RebuildError::Move(host(1))));
@@ -163,7 +163,7 @@ fn a_seeded_gate_reads_the_progress_bound_behind_its_rebuild_wait() {
     assert_eq!(read(&waiting), WAITING);
     assert_eq!(gate.halt(), None);
     world.later(1);
-    let commanded = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let commanded = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(
         (commanded.decisions, gate.halt()),
         (vec![Decision::Accepted], None),

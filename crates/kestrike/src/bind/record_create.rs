@@ -10,7 +10,15 @@
 //!   and the directory's default access rules leave of it. So the publication opens the staging entry with
 //!   no link followed, sets a regular file there to 0600 through that descriptor and reads the mode back,
 //!   and renames only behind a mode that reads 0600; where it cannot, the write ends with that error ahead
-//!   of the rename, and nothing is published.
+//!   of the rename, and nothing is published. Its open and its rename each take whatever entry the staging
+//!   name links by then. The form checks no directory: it rests on its caller's premise that, from the
+//!   caller's check of the directory to the end of the write, only the directory's user or root can write
+//!   an entry of it, each of whom can replace the record itself. Where one of them puts another entry
+//!   under the staging name behind the shared body's match, the rename can publish that entry, at whatever
+//!   mode it has where it took the name behind the read-back, and the writer does not undo the rename.
+//!   Where the look behind the rename finds another file under the record's name, the write returns
+//!   `Unconfirmed::Installed`; the form promises nothing of what the name links once the write has
+//!   returned, and what a reader of the record then accepts is that reader's own rule.
 //! - STAGED-PRIVATE: the staging file has mode 0600 before its first byte and before any name links it.
 //!   The shared body sets the mode through the descriptor that created the unnamed file and reads it back.
 //!   If the write stops after linking, the staging file retains mode 0600 so its owner can open it for
@@ -84,10 +92,7 @@ impl Mappings {
     pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
-        let directory = HeldDirectory::open(parent)?;
-        let file = Self::published_in(&directory, name, bytes, true, None, left_standing)?;
-        let installed = directory.links(name, &file);
-        Self::settled(directory, installed)
+        Self::create_bytes_in(HeldDirectory::open(parent)?, name, bytes)
     }
 
     /// Writes the entry `name` of `directory` with `bytes` only where the name links nothing, as
@@ -101,13 +106,14 @@ impl Mappings {
         )
     )]
     pub(crate) fn create_bytes_in(
-        directory: &HeldDirectory,
+        directory: impl std::borrow::Borrow<HeldDirectory>,
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::published_in(directory, name, bytes, true, None, left_standing)?;
-        let installed = directory.links(name, &file);
-        Self::confirmed(installed, Self::sync_in(directory))
+        let held = directory.borrow();
+        let file = Self::published_in(held, name, bytes, true, None, left_standing)?;
+        let installed = held.links(name, &file);
+        Self::settled(directory, installed)
     }
 
     pub(crate) fn create_kept_in(
@@ -148,10 +154,7 @@ const PRIVATE: u32 = 0o600;
 /// it and reads the mode back. The descriptor is opened by the staging name with no link followed, for
 /// reading and, where the mode the creation left withholds that from its owner, for writing: a change of
 /// mode needs a descriptor that names an open file, and the shared body keeps the one it created the file
-/// through. The shared body matched the staging name to the file it wrote just ahead of this call, and the
-/// caller's look behind the rename holds the record's name to that file, so an entry that the directory's
-/// user or root exchanged under the staging name between the two is closed to group and others here and
-/// then refused there.
+/// through.
 ///
 /// # Errors
 ///

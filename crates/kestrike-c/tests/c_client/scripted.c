@@ -1,15 +1,25 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
- * A stand-in for the library, for the ready line's case alone: the twelve
- * calls the service makes, with no runtime behind them, and `poll`, which
- * the service calls for room on standard output ahead of a line's write. The
- * case builds it under the library's file name, links the service against it
- * and reads what a `serve` does behind a `READY` line that went out inside
- * its bound and behind one that went out past it.
+ * A stand-in for the library, for the cases that run a `serve` to its end:
+ * the twelve calls the service makes, with no runtime behind them, and
+ * `poll`, which the service calls for room on standard output ahead of a
+ * line's write. A case builds it under the library's file name and links the
+ * service against it. The ready line's case reads what a `serve` does behind
+ * a `READY` line that went out inside its bound and behind one that went out
+ * past it, and the signals' case reads which signals a `serve` that is up
+ * ignores.
+ *
+ * The stand-in sets the actions of SIGPIPE, of SIGXFSZ and of SIGTTOU to the
+ * default when it is loaded, ahead of the service's `main`, so a case reads
+ * what the service set and nothing that the process was started with.
  *
  * The start, the handle and the stop answer as a runtime does that came up
  * and stopped with nothing held. The nine calls of a request refuse: the case
- * sends no request line.
+ * sends no request line. Under the script `contained`, the word of
+ * KESTRIKE_SCRIPT_STOP, the stop answers as one that contained its runtime: a
+ * release held at the header pool beside the contained outcome. The stand-in
+ * tells a hold itself: its `pause`, the call a service stays in, writes one
+ * word on the error stream and then stays.
  *
  * `poll` returns the C library's answer. Under a script, the word of
  * KESTRIKE_SCRIPT_READY, it first holds back its first answer that standard
@@ -35,14 +45,31 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
 #define SCRIPTED_UNFILLED 79
+/* The status of a process whose word of the hold the error stream refused. */
+#define SCRIPTED_UNTOLD 78
+/* The word the stand-in writes on the error stream where the service stays. */
+#define SCRIPTED_HELD "scripted: held"
 /* How long the script `inside` holds its answer back, in milliseconds. */
 #define INSIDE_MS 100
+
+/*
+ * The three actions at the default from the load of this library on. A
+ * process begins with the actions it was started with, and an ignore among
+ * them would answer a case's read for a service that set none.
+ */
+__attribute__((constructor)) static void defaulted(void)
+{
+	signal(SIGPIPE, SIG_DFL);
+	signal(SIGXFSZ, SIG_DFL);
+	signal(SIGTTOU, SIG_DFL);
+}
 
 int32_t kestrike_start(const kestrike_config *config,
 		       kestrike_start_result *result)
@@ -64,11 +91,18 @@ int32_t kestrike_handle(kestrike_runtime_token runtime,
 int32_t kestrike_stop(kestrike_runtime_token runtime,
 		      kestrike_stop_report *report)
 {
+	const char *script = getenv("KESTRIKE_SCRIPT_STOP");
+
 	(void)runtime;
 	memset(report, 0, sizeof *report);
 	report->held_present = KESTRIKE_ABSENT;
 	report->outcome_present = KESTRIKE_PRESENT;
 	report->outcome = KESTRIKE_OUTCOME_STOPPED;
+	if (script != NULL && strcmp(script, "contained") == 0) {
+		report->held_present = KESTRIKE_PRESENT;
+		report->held = KESTRIKE_RELEASE_HEADER_POOL;
+		report->outcome = KESTRIKE_OUTCOME_CONTAINED;
+	}
 	return KESTRIKE_OK;
 }
 
@@ -225,4 +259,28 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 		}
 	}
 	return ready;
+}
+
+/*
+ * The call in which a service that keeps itself alive stays, which tells the
+ * hold itself: the first call writes SCRIPTED_HELD and a line feed on the
+ * error stream, by one write that passes no buffer of the C library, and each
+ * call then stays as the C library's `pause` does, until a signal's handler
+ * returns. So a case reads the word from a process that stays, and from no
+ * process that wrote a line of its own and ended. A word the stream refuses
+ * ends the process with SCRIPTED_UNTOLD.
+ */
+int pause(void)
+{
+	static const char word[] = SCRIPTED_HELD "\n";
+	static int told;
+	sigset_t none;
+
+	if (!told) {
+		told = 1;
+		if (write(STDERR_FILENO, word, sizeof word - 1) < 0)
+			_exit(SCRIPTED_UNTOLD);
+	}
+	sigemptyset(&none);
+	return sigsuspend(&none);
 }

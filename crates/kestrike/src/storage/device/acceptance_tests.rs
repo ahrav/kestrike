@@ -11,8 +11,10 @@ use super::identify::{
     AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot, ReadShare,
 };
 use super::identify_fixture::{
-    EBS, Fields, HDD_8061, HDD_CD02, MULTI_ATTACH_IO2, NVME_CD01, edited, facts, shared,
+    EBS, Fields, HDD_8061, HDD_CD02, MULTI_ATTACH_IO2, NVME_CD01, edited, facts, facts_sized,
+    shared,
 };
+use super::identify_saved_pages_tests::{page as saved_page, sha256};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::admission::AdmissionError;
@@ -347,6 +349,53 @@ fn the_table_accepts_the_nvme_row_with_no_selection_and_serves_kind_refuses_it_t
     assert!(!serves_kind(DeviceKind::Hdd, CD02) && !attaches_kind(DeviceKind::Hdd, CD02));
     let _selected = assume_label(DeviceKind::Hdd);
     assert!(serves_kind(DeviceKind::Hdd, CD02) && attaches_kind(DeviceKind::Hdd, CD02));
+}
+
+#[test]
+fn the_soak_s_rule_accepts_the_nvme_row_of_instance_reach_and_the_st1_row_of_attached_reach_alone_whatever_the_thread_selects()
+ {
+    use super::acceptance::{assume_label, assume_supplies, serves_kind, soaks_kind};
+    let rows = [
+        (DeviceKind::Ebs, EBS_PCI, false),
+        (DeviceKind::Nvme, CD01, true),
+        (DeviceKind::Hdd, EBS_PCI, true),
+        (DeviceKind::Hdd, CD02, false),
+        (DeviceKind::Nvme, EBS_PCI, false),
+        (DeviceKind::Nvme, CD02, false),
+        (DeviceKind::Ebs, CD01, false),
+    ];
+    let read = move || rows.map(|(kind, pci, _)| soaks_kind(kind, pci));
+    let expected = rows.map(|(_, _, soaked)| soaked);
+    assert_eq!(
+        read(),
+        expected,
+        "a rule that reads the thread's selection, as `serves_kind` does, refuses nvme and the st1 row here"
+    );
+    assert_eq!(
+        std::thread::spawn(read).join().unwrap(),
+        expected,
+        "another thread"
+    );
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        for select in [assume_supplies, assume_label] {
+            let _selected = select(kind);
+            assert!(
+                kind != DeviceKind::Hdd || attaches_kind(kind, CD02),
+                "premise: under its selection the device table attaches hdd on the instance pair"
+            );
+            assert_eq!(
+                read(),
+                expected,
+                "{kind} selected: a rule that follows the table and the reach takes hdd on the instance pair"
+            );
+        }
+    }
+    for (kind, pci) in [(DeviceKind::Nvme, CD01), (DeviceKind::Hdd, EBS_PCI)] {
+        assert!(
+            attaches_kind(kind, pci) && !serves_kind(kind, pci),
+            "{kind}: the device table attaches the row the soak's rule accepts, and the serving rule refuses it"
+        );
+    }
 }
 
 #[test]
@@ -1135,7 +1184,7 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
                     assert_eq!(
                         reading == Observation::Undecodable(IdentifyMalformed::SectorSize(8)),
                         lbads == 8,
-                        "{name}"
+                        "{name}: the decode refuses a 256-byte logical block and no other"
                     );
                     let unit_bytes = match reading {
                         Observation::Read(AtomicReading {
@@ -1146,18 +1195,33 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
                         Observation::Read(_) | Observation::Undecodable(_) => None,
                     };
                     if lbads == 13 {
-                        assert_eq!(unit_bytes, None, "{name}");
+                        assert_eq!(
+                            unit_bytes, None,
+                            "{name}: an 8,192-byte logical block derives no unit"
+                        );
                     }
                     let sealed = record.block_write() == BlockWrite::Sealed;
-                    assert_eq!(sealed, record.verdicts()[1] == SEALED, "{name}");
+                    assert_eq!(
+                        sealed,
+                        record.verdicts()[1] == SEALED,
+                        "{name}: the block-write mode is Sealed exactly where S2 accepts the sealed mechanism"
+                    );
                     let credited = unit_bytes
                         .is_some_and(|bytes| (512..4096).contains(&bytes) && bytes % 512 == 0);
-                    assert_eq!(sealed, kind != DeviceKind::Ebs && credited, "{name}");
+                    assert_eq!(
+                        sealed,
+                        kind != DeviceKind::Ebs && credited,
+                        "{name}: S2 is Sealed exactly for a unit of whole 512-byte sectors below 4,096 bytes on nvme and hdd"
+                    );
                     if sealed {
                         sealed_units.insert(unit_bytes.unwrap());
                     }
                     if unit_bytes == Some(4096) && kind != DeviceKind::Ebs {
-                        assert_eq!(record.verdicts()[1], ACCEPTED_S2, "{name}");
+                        assert_eq!(
+                            record.verdicts()[1],
+                            ACCEPTED_S2,
+                            "{name}: a unit of 4,096 bytes takes the atomic mechanism"
+                        );
                         atomic_at_boundary = true;
                     }
                 }
@@ -1809,6 +1873,41 @@ fn the_readings_of_a_multi_attach_volume_reserve_under_ebs_and_end_an_hdd_attach
     );
 }
 
+/// `st1_namespace.hex` holds the Identify Namespace page of one `st1` volume of 4,194,304,000 blocks. The
+/// case pairs the saved namespace page with the [`HDD_8061`] controller page. An `hdd` attach at the EBS
+/// identity reads NMIC bit 0 clear and accepts S3 by single reach. The reading and verdict assertions
+/// precede the byte and digest assertions, so a page with NMIC bit 0 set fails at the sharing reading.
+#[test]
+fn the_saved_page_of_an_st1_volume_reads_the_sharing_bit_clear_and_an_hdd_attach_accepts_single_reach()
+ {
+    let page = saved_page(include_str!(
+        "identify_saved_pages_fixtures/st1_namespace.hex"
+    ));
+    assert_eq!(page.len(), 4096);
+    let read = edited(facts_sized(HDD_8061, 4_194_304_000), |_, namespace| {
+        namespace.copy_from_slice(&page);
+    });
+    let _label = super::acceptance::assume_label(DeviceKind::Hdd);
+    let hdd = record_at(DeviceKind::Hdd, EBS_PCI, &read, true);
+    let shared = match hdd.ownership().reading() {
+        Observation::Read(reading) => Some(reading.shared_namespace),
+        Observation::Undecodable(_) => None,
+    };
+    assert_eq!(shared, Some(false), "{hdd}");
+    assert_eq!(
+        hdd.verdicts(),
+        [ACCEPTED_S1, ACCEPTED_S2, SINGLE_REACH, LABEL_AT_OPEN],
+        "{hdd}"
+    );
+    assert!(hdd.accepted() && !hdd.unsupplied(), "{hdd}");
+    let nmic = offset_of!(spdk_sys::spdk_nvme_ns_data, nmic);
+    assert_eq!((nmic, page[nmic]), (30, 0), "NMIC");
+    assert_eq!(
+        sha256(&page),
+        "d628ef25bb8c5c6137fabf6aec514dd995a060e77bd904def9a61030bc09f685"
+    );
+}
+
 #[test]
 fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied() {
     let shared_namespace = SupplyVerdict::Refused(SupplyRefusal::SharedNamespace);
@@ -1838,7 +1937,11 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
         }
         assert_eq!(clear.ownership().verdict(), SINGLE_REACH, "{at}");
         assert!(clear.accepted() && !clear.unsupplied(), "{at}: {clear}");
-        assert_eq!(set.ownership().verdict(), shared_namespace, "{at}");
+        let verdict = set.ownership().verdict();
+        assert_eq!(
+            verdict, shared_namespace,
+            "{at}: with the sharing bit set S3 reads {verdict:?}"
+        );
         assert!(set.unsupplied(), "{at}: the attach ends unsupplied");
         assert_eq!(
             [0, 1, 3].map(|slot| set.verdicts()[slot]),
@@ -1857,6 +1960,63 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
 
 fn single_reach_rows() -> impl Iterator<Item = (DeviceKind, (u16, u16))> {
     (identities().into_iter()).filter(|(kind, _)| *kind != DeviceKind::Ebs)
+}
+
+/// A cold bootstrap reads slot B at the recorded unit offset after slot A verifies. With units up to 262,144
+/// bytes, both slots end within 524,288 bytes.
+#[test]
+fn a_single_reach_disk_below_524288_bytes_refuses_s2_and_ends_the_attach_unsupplied() {
+    for (kind, pci) in identities() {
+        let at = format!("{kind} on {}", crate::bind::format_pci(pci));
+        let quiet = Fields {
+            vwc: 0,
+            ..fields_of(kind, pci)
+        };
+        let [short, whole] =
+            [1023, 1024].map(|sectors| record_at(kind, pci, &facts_sized(quiet, sectors), true));
+        let sector = u64::from(whole.identity().sector_size);
+        assert_eq!(
+            (short.identity().capacity, whole.identity().capacity),
+            (524_288 - sector, 524_288),
+            "{at}: one sector below 524,288 bytes, and 524,288 bytes"
+        );
+        if kind == DeviceKind::Ebs {
+            assert_eq!(
+                short.verdicts(),
+                whole.verdicts(),
+                "{at}: control, the capacity changes no verdict of a reserving row"
+            );
+            assert!(!short.unsupplied(), "{at}");
+            continue;
+        }
+        let below = SupplyRefusal::BelowRootSpan {
+            capacity: 524_288 - sector,
+            least: 524_288,
+        };
+        let verdict = short.atomic().verdict();
+        assert_eq!(verdict, SupplyVerdict::Refused(below), "{at}");
+        assert!(
+            short.unsupplied() && !short.accepted(),
+            "{at}: the attach ends unsupplied"
+        );
+        let atomic = whole.atomic().verdict();
+        assert!(
+            [ACCEPTED_S2, SEALED].contains(&atomic),
+            "{at}: at 524,288 bytes S2 reads {atomic}"
+        );
+        assert_eq!(
+            [0, 2, 3].map(|slot| short.verdicts()[slot]),
+            [0, 2, 3].map(|slot| whole.verdicts()[slot]),
+            "{at}: the capacity refuses S2 alone"
+        );
+        let line = short.to_string();
+        let s2 = line.lines().find(|line| line.starts_with("S2 ")).unwrap();
+        let stated = format!(
+            "S2 SupplyRefusal::BelowRootSpan capacity={} least=524288 ",
+            524_288 - sector
+        );
+        assert!(s2.starts_with(&stated), "{at}: {s2}");
+    }
 }
 
 /// `assume_label` gives S4 of a single-reach row its label at open and leaves every other verdict to its mechanism. On a device without a volatile write cache S1 to S3 read the verdicts they read with no selection, the record is supplied and the kind attaches. The selection covers its own kind on its own thread until the guard drops, and `ebs` keeps its table under it.
@@ -2675,4 +2835,57 @@ fn the_direct_seek_disk_on_1d0f_cd02_stays_refused_by_s1_with_and_without_the_la
         "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true"
     );
     assert!(text.ends_with("verdict=refused"), "{text}");
+}
+
+#[test]
+fn an_area_on_the_shared_reach_is_atomic_at_every_atomic_unit() {
+    use crate::failover::records::Reach;
+    let below = |fields: Fields| Fields {
+        nsfeat: 0,
+        awun: 0,
+        awupf: 0,
+        nawun: 0,
+        nawupf: 0,
+        nabo: 0,
+        nabspf: 0,
+        vendor: None,
+        ..fields
+    };
+    let write = |key: Key, fields: Fields, assumed: bool| {
+        let _assumed = assumed.then(|| super::acceptance::assume_supplies(key.0));
+        record_at(key.0, key.1, &facts(fields), true).block_write()
+    };
+    let (mut shared, mut sealed) = (Vec::new(), Vec::new());
+    for key in identities() {
+        let fields = fields_of(key.0, key.1);
+        let at_floor = Fields {
+            awun: 7,
+            awupf: 7,
+            ..below(fields)
+        };
+        if crate::bind::identity_reach(key.0, key.1) != Reach::Shared {
+            sealed.push(write(key, below(fields), true) == BlockWrite::Sealed);
+            continue;
+        }
+        shared.push(key);
+        for (name, fields) in [
+            ("below", below(fields)),
+            ("floor", at_floor),
+            ("own", fields),
+        ] {
+            for assumed in [false, true] {
+                let area = write(key, fields, assumed);
+                assert_eq!(area, BlockWrite::Atomic, "{key:?} {name} {assumed}");
+            }
+        }
+    }
+    assert_eq!(
+        shared,
+        [(DeviceKind::Ebs, EBS_PCI)],
+        "the rows of shared reach"
+    );
+    assert!(
+        sealed.iter().any(|&sealed| sealed),
+        "a row of single reach reads Sealed under the same facts below the unit: {sealed:?}"
+    );
 }

@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use super::authority_tests::{hold_files, hold_path, owner_records, owner_setup};
 use super::behind_open::{BehindOpen, STAND_IN_READ};
-use super::binder::{BindError, BindRequest, EniRequest, mappings_path};
-use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, untouched};
-use super::fixture::{ENI, ENI_BDF, FakeMetadata, Fixture};
+use super::binder::{BindError, mappings_path};
+use super::binder_tests::{new_binder, observed, request, untouched};
+use super::fixture::{ENI_BDF, FakeMetadata, Fixture, owner_dir, record_at};
 use super::held_directory::HeldDirectory;
 use super::mappings::{MAPPINGS_BYTES, MAPPINGS_NAME, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
@@ -94,7 +94,7 @@ fn behind(operation: &'static str, opened: &str) -> Cause {
 
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(
-        &super::fixture::temp_base(),
+        &super::fixture::disk_temp_base(),
         &format!("behind-{name}"),
         0o700,
     )
@@ -230,17 +230,7 @@ fn bind_eni_beside(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
-    binder.bind(&BindRequest {
-        device: None,
-        eni: Some(EniRequest {
-            id: ENI,
-            peers: &PEERS,
-            metadata: &metadata,
-        }),
-        posture: ALLOWLISTED,
-        wc: &manifest,
-        others,
-    })
+    binder.bind(&request(false, true, &metadata, &manifest, others))
 }
 
 #[test]
@@ -311,10 +301,10 @@ fn a_bind_refuses_where_a_read_of_another_owner_s_record_answers_not_found_behin
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
         let other = fixture.root.join("owner-2");
-        fs::create_dir_all(&other).unwrap();
+        owner_dir(&other).unwrap();
         let record = mappings_path(&other);
         if stands {
-            fs::write(&record, "format=4\n").unwrap();
+            record_at(&record, "format=4\n").unwrap();
         }
         let acted = Rc::new(std::cell::Cell::new(0_usize));
         let ahead = phase.map(|phase| {
@@ -323,7 +313,7 @@ fn a_bind_refuses_where_a_read_of_another_owner_s_record_answers_not_found_behin
                 counted.set(counted.get() + 1);
                 let changed = match stands {
                     true => fs::remove_file(&name),
-                    false => fs::write(&name, "format=4\n"),
+                    false => record_at(&name, "format=4\n"),
                 };
                 changed.unwrap();
             })

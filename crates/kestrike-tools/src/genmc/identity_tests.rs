@@ -807,12 +807,12 @@ fn the_entry_holds_every_composed_row() {
 
 /// `CENSUS` gives the expected row count for each `differs` value; `-` counts rows that omit `differs`.
 const CENSUS: [(&str, usize); 7] = [
-    ("-", 80),
+    ("-", 78),
     ("o", 1),
     ("p", 4),
     ("t", 6),
     ("u", 7),
-    ("v", 12),
+    ("v", 14),
     ("w", 11),
 ];
 

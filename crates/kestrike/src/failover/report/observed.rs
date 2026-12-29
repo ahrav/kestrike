@@ -1,20 +1,22 @@
 //! The values an owner's driver holds and the owner does not, which [`Owner::report_entry`] reads beside the owner's
 //! own state, and conversions into the entry's labels and counts from both: the driver's alarm, tally and enumeration
-//! check, and the owner's registrant judgment, hold, unit damage, recovery report, suffix backlog and read counts. A
+//! check, and the owner's registrant judgment, hold, unit damage, recovery report, suffix backlog, read counts and
+//! the volume domain's members, free slots and free units. A
 //! part the driver lacks reads unavailable (NO-INVENTED-VALUES).
 //!
 //! [`Owner::report_entry`]: crate::net::owner::Owner::report_entry
 
 use super::{
-    Backlog, Captures, Damage, Enumeration, Gauge, Hold, RecoveryStatus, RecoveryTimes,
-    Registrants, Retention, StoreOutcomes, Watermark,
+    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Gauge, Hold, Holdings,
+    RecoveryStatus, RecoveryTimes, Registrants, Retention, StoreOutcomes, Watermark, wide_count,
 };
 use crate::failover::attachments::Mismatch;
 use crate::storage::checkpoint::UnitDamage;
 use crate::storage::portable::{Absent, AbsentCounts};
 use crate::storage::store::{Alarm, Tallied, Tally};
 use crate::storage::{
-    HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment, SuffixBacklog, VolumeReport,
+    DomainReport, HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment, SuffixBacklog,
+    VolumeReport,
 };
 
 /// The driver's part of one owner's entry.
@@ -168,19 +170,39 @@ impl Retention {
     /// restored.
     pub fn of(report: &RecoveryReport) -> Self {
         let warm = &report.warm;
+        let disputed = |count: u64| {
+            Some(u16::try_from(count).map_or(DISPUTED_MOST, |count| count.min(DISPUTED_MOST)))
+        };
+        let expired = warm.expired.min(EXPIRED_MOST);
         Self {
             first_damage: warm.first_damage.as_ref().map(Damage::from),
-            installed: warm.installed,
-            omitted: warm.left_out(),
+            installed: Some(warm.installed),
+            omitted: Some(warm.omitted),
+            expired: Some(expired),
             held_units: report.held_units,
             failed_units: warm.failed_units,
             unread_units: warm.unread_units,
+            disputed_units: disputed(warm.disputed_units.into()),
+            disputed_blocks: disputed(warm.disputed_blocks),
             suffix_damage: warm.suffix_damage,
             suffix_tails: warm.suffix_tails,
             suffix_dropped: warm.suffix_dropped,
             suffix_unread: warm.suffix_unread,
+            suffix_wide: Some(warm.suffix_wide.min(EXPIRED_MOST)),
             slot_superseded: warm.slot_superseded,
             slot_withheld: warm.slot_withheld,
+        }
+    }
+}
+
+impl Holdings {
+    pub fn of(domain: &DomainReport) -> Self {
+        let payload_units = domain.used_units.saturating_add(domain.free_units);
+        Self {
+            members: Some(wide_count(domain.members as u64)),
+            free_slots: Some(wide_count(domain.free_slots as u64)),
+            free_units: Gauge::known(domain.free_units, payload_units),
+            slots_floor: Some(domain.free_slots <= domain.min_free_slots),
         }
     }
 }

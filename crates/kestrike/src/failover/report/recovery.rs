@@ -2,6 +2,8 @@
 //! [`RecoveryStatus::recovery`] into the entry's recovery part. The host composition marks each recovery attempt's
 //! start and end on it: [`recover`](crate::host::recover::recover) for the restart or fresh sequence it runs and
 //! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
+//! [`begin`](crate::host::incarnation::begin) marks its own refusals over a single-reach record: the kind is the
+//! role's sequence, which `begin` refused before it ran.
 
 use super::{
     Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
@@ -89,7 +91,17 @@ impl RecoveryStatus {
         }
     }
 
-    pub fn settle(&mut self, pair: Pair, stage: Barrier) {
+    /// After `settle`, `barrier(pair)` returns `stage`, and `barrier` returns `Barrier::Unread` for every other pair.
+    ///
+    /// ```compile_fail,E0624
+    /// use kestrike::failover::evidence::Pair;
+    /// use kestrike::failover::report::{Barrier, RecoveryStatus};
+    ///
+    /// fn settle(status: &mut RecoveryStatus, pair: Pair) {
+    ///     status.settle(pair, Barrier::Settled);
+    /// }
+    /// ```
+    pub(crate) fn settle(&mut self, pair: Pair, stage: Barrier) {
         self.barrier = Some((pair, stage));
     }
 
@@ -151,6 +163,14 @@ impl RecoveryStatus {
             attempt.outcome == Outcome::Running && attempt.kind == RecoveryKind::Restart
         }) {
             attempt.kind = RecoveryKind::Lineage;
+        }
+    }
+
+    pub(crate) fn unresumed(&mut self) {
+        if let Some(attempt) = self.last.as_mut().filter(|attempt| {
+            attempt.outcome == Outcome::Running && attempt.kind == RecoveryKind::Fresh
+        }) {
+            attempt.kind = RecoveryKind::Restart;
         }
     }
 
@@ -351,6 +371,7 @@ fn single_reach_check(
         C::Records(error) => (R::Records, Some(error)),
         C::Deposed => (R::Deposed, None),
         C::Reach(_) | C::PastLimit(_) => (R::Records, None),
+        C::Window(_) => (R::Window, None),
         C::Fresh => (R::Fresh, None),
         C::Restart => (R::Restart, None),
         C::Volume(_) | C::AttachPending => (R::Volume, None),
@@ -441,6 +462,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::SecondReport(_) => (R::SecondReport, None),
         C::NotSole(_) => (R::NotSole, None),
         C::Coverage(refused) => (R::Coverage, fence_store(refused)),
+        C::Confirm(error) => (R::Confirm, Some(error)),
     }
 }
 
@@ -451,7 +473,7 @@ fn takeover_check(check: &takeover::Check) -> (RecoveryCheck, Option<&StoreError
         C::Records(error) => (R::Records, Some(error)),
         C::Stale => (R::Stale, None),
         C::Restart => (R::Restart, None),
-        C::PastLimit(_) => (R::Records, None),
+        C::PastLimit(_) | C::Unvetted(_) => (R::Records, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::Volume(_) => (R::Volume, None),
         C::Predecessor => (R::Predecessor, None),

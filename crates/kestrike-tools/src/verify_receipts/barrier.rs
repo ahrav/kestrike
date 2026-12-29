@@ -13,6 +13,8 @@ use super::credit::Refused;
 use super::domains::BARRIERS;
 use super::evidence::{named, opened, read_open};
 use super::fault::Fault;
+use super::lane_end::end_gap;
+use super::receipt::recorded_commit;
 use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, json_of, same_json, unopened, unreadable};
 use super::starts::{Limit, Starts};
 use super::values::{listed, member, members, said};
@@ -39,8 +41,10 @@ pub type Callers<'a> = dyn Fn(&[Text]) -> Result<Vec<Text>, Crash> + 'a;
 ///
 /// # Errors
 ///
-/// `callers_gaps` returns the crashes of [`Starts::output`], and a crash where the tool prints
-/// anything other than one JSON array of texts.
+/// `callers_gaps` returns the crashes of [`Starts::json`], and a crash where the tool prints
+/// anything other than one JSON array of texts. A parse of the tool's output that finds no
+/// room is the crash of [`Starts::json`] that names the reservation: such a read says nothing
+/// of the gaps, so it is no list of another form.
 pub fn callers_gaps(starts: &Starts, evidence: &Path, names: &[Text]) -> Result<Vec<Text>, Crash> {
     let mut option = OsString::from("--evidence=");
     option.push(evidence);
@@ -51,14 +55,12 @@ pub fn callers_gaps(starts: &Starts, evidence: &Path, names: &[Text]) -> Result<
                 .ok_or_else(|| Crash::new(text!("the caller ", name.repr(), " is no argument")))?,
         );
     }
-    let printed = starts.output("scan-tag-compare", &words, CALLERS, &[])?;
     let unread = || {
         Crash::new(Text::from(
             "scan-tag-compare callers-gaps printed no list of gaps",
         ))
     };
-    let text = str::from_utf8(&printed).map_err(|_| unread())?;
-    let Ok(Value::Array(gaps)) = json::parse(text.trim_end_matches('\n')) else {
+    let Ok(Value::Array(gaps)) = starts.json("scan-tag-compare", &words, CALLERS, &[])? else {
         return Err(unread());
     };
     gaps.into_iter()
@@ -105,12 +107,20 @@ fn record(evidence: &Path, name: &str) -> Result<Record, Fault> {
 /// `barrier_scan` judges the lane's `extents.json` against the committed declaration and
 /// returns the scan's members of [`SCAN_FIELDS`], or the reason no judgment ran: an extents
 /// record that cannot be read, or one the judge finds malformed.
+///
+/// # Errors
+///
+/// `barrier_scan` returns the crash of an extents record whose read found no room
+/// ([`Crash::found_no_room`]): such a read says nothing of the record, so it is no record that
+/// cannot be read. It returns a `RecursionError` fault for a record the judge cannot walk and
+/// a fault for a record that lacks `sha256` or `machine`.
 fn barrier_scan(
     sites: &[Site],
     extents: &Result<Value, Crash>,
 ) -> Result<Result<Object, Text>, Fault> {
     let extents = match extents {
         Ok(extents) => extents,
+        Err(crash) if crash.found_no_room() => return Err(crash.clone().into()),
         Err(crash) => {
             return Ok(Err(text!(
                 "the lane holds no extents.json to judge its scan from: ",
@@ -176,6 +186,13 @@ fn held<'a>(members: &'a Object, name: &str) -> &'a Value {
 /// identity's, an `identity.json` that cannot be read or differs from the report's identity, a
 /// build identity whose `sha256` is null or differs from the extents record's, and a build
 /// identity that names another executable than the report.
+///
+/// # Errors
+///
+/// `barrier_receipt` returns a fault for a `report.json` that cannot be read or holds no
+/// object, for a declaration the scan refuses, for the callers' crash and for a member of a
+/// kind its rule cannot read. An `extents.json` or an `identity.json` whose read found no room
+/// ([`Crash::found_no_room`]) is that read's crash and earns no refusal.
 pub fn barrier_receipt(
     top: &Path,
     evidence: &Path,
@@ -275,6 +292,7 @@ pub fn barrier_receipt(
     }
     let built = record(evidence, "identity.json")?;
     match &built.value {
+        Err(crash) if crash.found_no_room() => return Err(crash.clone().into()),
         Err(crash) => refuse(text!(
             "the lane left no build identity to read: ",
             crash.sentence()
@@ -345,9 +363,7 @@ pub fn barrier_receipt(
 }
 
 /// `barrier_judgment` returns the receipt [`barrier_receipt`] derives and the refusals credit
-/// gives it: the scan's refusals, `unbound-input` where a `saved` receipt differs from the
-/// derived one by [`same_json`], and `unbound-revision` where the scan's revision is another
-/// than `revision`.
+/// gives it.
 ///
 /// # Errors
 ///
@@ -360,6 +376,11 @@ pub fn barrier_judgment(
     callers: &Callers<'_>,
 ) -> Result<(Value, Vec<Refused>), Fault> {
     let (derived, mut refusals) = barrier_receipt(top, evidence, callers)?;
+    if refusals.is_empty()
+        && let Some(why) = end_gap("barriers", false, evidence)?
+    {
+        refusals.push(refused("tool-failure", Value::String(why.into())));
+    }
     if saved.is_some_and(|saved| !same_json(saved, &derived)) {
         let reason = "the receipt differs from the receipt derived from the evidence";
         refusals.push(refused("unbound-input", Value::String(reason.into())));
@@ -372,6 +393,10 @@ pub fn barrier_judgment(
             ", expected ",
             revision
         );
+        refusals.push(refused("unbound-revision", Value::String(reason)));
+    }
+    if let Err(why) = recorded_commit(evidence, revision.as_bytes())? {
+        let reason = text!("the lane run is held to no commit it ran on: ", why);
         refusals.push(refused("unbound-revision", Value::String(reason)));
     }
     Ok((derived, refusals))

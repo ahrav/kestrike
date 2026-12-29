@@ -44,6 +44,8 @@ fn a_clean_file_gives_its_header_its_distinct_rows_and_the_saturation_s_hits() {
     );
     assert_eq!(found.gets, 3);
     assert_eq!(found.hit_us, [10, 3, 1]);
+    assert_eq!(found.hit_bytes, 15_743 + 8_192 + 15_743);
+    assert_eq!((found.fills, found.span_us), (2, [1, 2, 14, 3, 3]));
     let counts = found.distinct.each_ref().map(|kinds| kinds.len());
     assert_eq!(counts, [2, 3, 2, 1, 2]);
     assert!(found.distinct[2].contains(&("get", 1, 15743, "hit")));
@@ -58,7 +60,32 @@ fn a_saturation_get_that_is_no_hit_counts_as_a_get_alone() {
     );
     let found = samples(&text);
     assert_eq!((found.gets, found.hit_us.len()), (3, 2));
+    assert_eq!(found.hit_bytes, 15_743 + 15_743, "the miss's 8,192 bytes");
     assert!(found.distinct[2].contains(&("get", 0, 8192, "miss")));
+}
+
+#[test]
+fn saturation_hits_whose_bytes_sum_to_the_last_number_of_64_bits_or_past_it_are_refused() {
+    let hit = "[6,7,10,\"get\",0,8192,\"hit\"]";
+    assert_eq!(CLEAN.matches(hit).count(), 1);
+    // The saturation's two other hits hold 15,743 bytes each, one ahead of this row and one behind it.
+    let others = 2 * 15_743;
+    let with = |bytes: u64| CLEAN.replace(hit, &format!("[6,7,10,\"get\",0,{bytes},\"hit\"]"));
+    let below = u64::MAX - 1 - others;
+    assert_eq!(samples(&with(below)).hit_bytes, u64::MAX - 1);
+    let fault = "of the samples file: saturation hits of 18446744073709551615 bytes or more";
+    for (bytes, line) in [(below + 1, 14), (u64::MAX - 15_743, 13), (u64::MAX, 13)] {
+        assert_eq!(refused(with(bytes)), format!("line {line} {fault}"));
+    }
+}
+
+#[test]
+fn a_fill_of_the_load_that_is_not_acknowledged_is_left_out_of_the_fills() {
+    let text = CLEAN.replace(
+        "[1,1,2,\"fill\",0,8192,\"acked\"]",
+        "[1,1,2,\"fill\",0,8192,\"refused\"]",
+    );
+    assert_eq!(samples(&text).fills, 1);
 }
 
 #[test]
@@ -98,6 +125,11 @@ fn a_file_of_another_form_is_refused_by_the_line_and_its_fault() {
             "{\"phase\":\"load\",\"end_us\":2}",
             "{\"phase\":\"load\",\"end_us\":2,\"more\":1}",
             "a phase line of no known form",
+        ),
+        (
+            "{\"phase\":\"load\",\"end_us\":2}",
+            "{\"phase\":\"load\",\"end_us\":0}",
+            "line 5 of the samples file: a phase that ends before it begins",
         ),
         (
             "{\"phase\":\"load\",\"end_us\":2}",
@@ -147,6 +179,11 @@ fn a_file_of_another_form_is_refused_by_the_line_and_its_fault() {
         (
             "[3,4,5,\"fill\",7,8076,\"acked\"]",
             "[3,4,5,\"fill\",7,8076,\"hit\"]",
+            "a line of no known form",
+        ),
+        (
+            "[3,4,5,\"fill\",7,8076,\"acked\"]",
+            "[3,4,5,\"fill\",7,8076,\"mismatched\"]",
             "a line of no known form",
         ),
         (

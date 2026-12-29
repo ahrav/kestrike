@@ -279,6 +279,7 @@ fn two_restored_restarts_of_one_host_are_each_refused_for_the_other_and_neither_
                 "{digest:?}"
             );
         }
+        resumed_in_place(&mut world, &restored, restored.id);
         let abandoned = tick(
             &mut gate,
             &mut world,
@@ -318,7 +319,7 @@ fn restored_beside_a_host_with_no_build(hosts: u32) -> (World, Gate, [Action; 2]
 /// long as the row: once host 1's row is abandoned, host 2's row is refused `Stale` for host 1's build.
 #[test]
 fn a_rebuilt_gate_s_restored_rows_exempt_their_hosts_within_the_host_cap_and_the_progress_bound() {
-    let (mut world, gate, [other, unverified]) = restored_beside_a_host_with_no_build(1);
+    let (mut world, mut gate, [other, unverified]) = restored_beside_a_host_with_no_build(1);
     let answers = [other, unverified].map(|row| gate.deliverable(row.id, &world.observation()));
     assert_eq!(answers, [Err(Reason::HostCap), Err(Reason::Stale)]);
 
@@ -356,10 +357,6 @@ fn a_rebuilt_gate_s_restored_rows_exempt_their_hosts_within_the_host_cap_and_the
     );
 }
 
-/// An unreleased transfer exempts neither of its hosts, since a transfer replaces no process on its outgoing owner
-/// and the gate reads no report of its target for a build. With every host naming its build the wave's restart
-/// beside the transfer is deliverable and the next candidate, the transfer's outgoing owner, waits `Busy`. With the
-/// outgoing owner or the target naming none, the delivery is refused `Stale` and the wave holds `Stale`.
 #[test]
 fn an_unreleased_transfer_exempts_neither_its_outgoing_owner_nor_its_target() {
     for silent in [None, Some(2), Some(4)] {

@@ -969,7 +969,7 @@ fn a_verdict_prints_labeled_words_with_its_checksums_in_hex() {
             },
             "magic found 3143455243474d58",
         ),
-        (H::Version { found: 2 }, "version found 2"),
+        (H::Version { found: 2 }, "version expected 3 found 2"),
         (
             H::Lengths {
                 metadata_len: 64,
@@ -1069,6 +1069,44 @@ fn a_verdict_prints_labeled_words_with_its_checksums_in_hex() {
         assert_eq!(verdict.to_string(), words);
         let line = named(keyed(b""), verdict).to_string();
         assert!(line.ends_with(&format!("chunk-crcs [] {words}")), "{line}");
+    }
+}
+
+#[test]
+fn a_record_of_another_header_version_names_the_version_read_and_what_the_scan_left_unchecked() {
+    let (mut image, offsets) = image();
+    for &offset in &offsets {
+        let at = offset as usize + 8;
+        assert_eq!(
+            image[at..at + 4],
+            [3, 0, 0, 0],
+            "premise: a golden record of header version 3"
+        );
+        image[at] = 4;
+    }
+    let scan = scan(&image, 0, image.len() as u64);
+    assert_eq!(
+        (scan.report.candidates, scan.report.valid),
+        (VECTORS.len() as u64, 0)
+    );
+    for finding in &scan.findings {
+        let line = finding.to_string();
+        assert!(
+            line.ends_with(" failed header version expected 3 found 4"),
+            "{line}"
+        );
+    }
+    let report = scan.report.to_string();
+    let failed = report
+        .lines()
+        .find(|line| line.starts_with("failed: "))
+        .expect("a report with a failed record holds the failed: line");
+    for words in [
+        "a line with `header version` is of a record under another header version than this inspector reads, as another build's format writes it",
+        "the scan checked none of that record's bytes, so it shows no damage there and rules none out",
+        "an inspector's --version prints the version it reads behind family=RecordHeader",
+    ] {
+        assert!(failed.contains(words), "failed: lacks {words:?}: {failed}");
     }
 }
 

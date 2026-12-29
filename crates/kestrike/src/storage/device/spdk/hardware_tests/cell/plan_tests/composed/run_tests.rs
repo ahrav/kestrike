@@ -288,9 +288,9 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
     let restart = phased(&ran, "restart");
     let open = count(&restart["open"]) as usize;
     assert_eq!(ran.cell.opens[open].open, Opened::Warm);
-    let in_progress: u64 = (refused(&restart).iter())
+    let ahead: u64 = (refused(&restart).iter())
         .map(|(cause, times)| {
-            assert_eq!(cause, "begin InProgress", "{restart}");
+            assert_eq!(cause, "reserve Bootstrapping", "{restart}");
             times
         })
         .sum();
@@ -298,7 +298,7 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
         .map(|word| count(&restart["ended"][word]["refused"]))
         .sum();
     let history = count(&restart["history"]);
-    assert!(history > 0 && history + in_progress == unacked, "{restart}");
+    assert!(history > 0 && history + ahead == unacked, "{restart}");
     let acked = MUTATIONS.map(|word| count(&restart["ended"][word]["acked"]));
     let absent = count(&restart["absent"]);
     assert_eq!(acked, [0, 0, absent], "{restart}");
@@ -616,6 +616,26 @@ fn a_run_charges_each_attach_for_the_population_s_history_where_the_tape_s_keys_
         plan.shape.keys
     );
     assert_eq!(under.len(), 3);
+}
+
+#[test]
+fn a_run_s_record_states_the_count_that_its_phases_held_in_flight() {
+    use super::cell::measure_tests::{inputs, provenance, released};
+    use super::cell::record::{Attached, Unjudged, cell_ended};
+    let (plan, ran) = full_run(895, 531, 8);
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!((plan.shape.concurrency, ran.cell.concurrency), (8, 8));
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let run = (&inputs, "made-composed");
+    let stated = |ran: Result<&phases::Ran, String>| {
+        let judge = || Ok::<_, Unjudged>(Vec::new());
+        let scripted = Attached::scripted();
+        let end = cell_ended(run, ran, released(), judge, provenance(), scripted);
+        end.record["concurrency"].clone()
+    };
+    assert_eq!(stated(Ok(&ran.cell)), serde_json::json!(8));
+    assert_eq!(stated(Err("no tenure".to_owned())), Value::Null);
 }
 
 #[test]
@@ -951,7 +971,7 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
  {
     use super::file::seal;
     let mut text = GOLDEN_COMPOSED.to_owned();
-    let samples = "dd15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd";
+    let samples = "f47b2ad7bab593a49f0a9b6826f9f8a9233b091610f05d0215fb79b02fd84b33";
     assert_eq!(sha256_of(GOLDEN_SAMPLES.as_bytes()), samples);
     assert_eq!(seal(&mut text, samples), Ok(()));
     assert_eq!(text, include_str!("fixtures/composed-sealed.jsonl"));
@@ -977,7 +997,7 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
     );
     assert_eq!(of_a_whole_run, text);
     let line = text.strip_prefix(GOLDEN_COMPOSED).unwrap();
-    let composed = "57be633baa9c062e6960938f1c41eda0493dc49d6d098cf01d1729bfc1ec4dbd";
+    let composed = "738ac727d50fb2a0acbb62f431158d9cc1b81768cbbfcf7490731be716cd97c7";
     let stated =
         format!("{{\"composed_sha256\":\"{composed}\",\"samples_sha256\":\"{samples}\"}}\n");
     assert_eq!(line, stated);

@@ -22,6 +22,7 @@ use super::bootstrap_tests::{arena_maintaining, submitted};
 use super::checkpoint::{UnitDone, UnitRefused};
 use super::journal_tests::{poll, prefixed_storage_with, published};
 use super::placement_tests::test_layout;
+use crate::failover::planned::Writes;
 
 /// Controller rounds a scenario waits for a unit command's result: one disk tick and one volume poll each.
 const ROUNDS: usize = 64;
@@ -72,6 +73,7 @@ struct Seen {
     next_staged: Result<(), UnitRefused>,
     /// Every result of the next unit's write.
     next: Vec<UnitDone>,
+    writes: [Writes; 3],
 }
 
 /// Stages a write of unit [`UNIT`], or its read-back with `read`, lets the device accept it, ends it with a failed
@@ -94,7 +96,9 @@ fn unit_command(read: bool, fail: bool) -> Result<Seen, String> {
         dev.volume.stage_unit_write(&possible, &mut stage, UNIT)
     };
     staged.map_err(|refusal| format!("premise: the unit command stages: {refusal:?}"))?;
+    let staged = dev.volume.tenure_writes();
     poll(&mut dev);
+    let at_the_device = dev.volume.tenure_writes();
     let accepted = submitted(&dev.control, operation);
     if accepted.len() != before + 1 {
         return Err(format!(
@@ -109,6 +113,7 @@ fn unit_command(read: bool, fail: bool) -> Result<Seen, String> {
             .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
     }
     let ended = results(&mut dev);
+    let writes = [staged, at_the_device, dev.volume.tenure_writes()];
     let submissions = submitted(&dev.control, operation).len() - before;
     let outcome = dev.volume.metadata_outcome();
     let next_staged = dev
@@ -121,6 +126,7 @@ fn unit_command(read: bool, fail: bool) -> Result<Seen, String> {
         outcome,
         next_staged,
         next,
+        writes,
     })
 }
 
@@ -193,6 +199,7 @@ fn the_same_unit_commands_without_the_fault_end_once_as_written_and_read() {
             UnitDone::Read {
                 slot: SLOT,
                 unit: UNIT,
+                count: 1,
             },
         ),
     ] {
@@ -324,4 +331,19 @@ fn a_unit_write_that_ended_before_the_close_yields_nothing_at_the_close() {
         "sibling: a unit write that already ended yields nothing at the close: {:?}",
         closed.through
     );
+}
+
+#[test]
+fn a_unit_write_reads_open_from_its_staging_and_a_failed_one_leaves_the_tenure_strayed() {
+    use Writes::{Ended, Open, Strayed};
+    let rows = [
+        ((false, false), [Open, Open, Ended]),
+        ((false, true), [Open, Open, Strayed]),
+        ((true, false), [Ended; 3]),
+        ((true, true), [Ended; 3]),
+    ];
+    for ((read, fail), writes) in rows {
+        let seen = unit_command(read, fail).unwrap_or_else(|premise| panic!("{premise}"));
+        assert_eq!(seen.writes, writes, "read {read}, failed {fail}");
+    }
 }

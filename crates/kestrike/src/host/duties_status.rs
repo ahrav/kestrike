@@ -129,7 +129,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// neither a foreign nor a duplicate record: a clean result would claim that no other record is listed. `alarm`
     /// is the client's alarm after the last adopted lane job, and `store` that copy's tally gain over the baseline
     /// taken when the tenure open started; each is unavailable before its sources exist. `roll_due` is unavailable
-    /// until a suffix step sampled the signals, unless a capture refusal set it. `publication_due` reads true while
+    /// until a suffix step sampled the signals, unless [`Duties::roll_due`] returns true. `publication_due` reads true while
     /// the capture holds a publication due and otherwise the publication bit of the last step's signal, so it is
     /// unavailable while the capture holds none due and the last step sampled no signal.
     pub fn observed(&self) -> Observed {
@@ -274,7 +274,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let observed = self.observed();
         let authority = owner.authority_report();
         let volume = owner.volume_report();
-        let retained = owner.report().retained;
+        let report = owner.report();
+        let retained = report.retained;
         let status = Status {
             tenure: Some(authority.tenure),
             target: self.target,
@@ -286,6 +287,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             // that Report beside the payload and metadata commands.
             pending: u64::from(retained.commands - retained.reservations)
                 + u64::from(owner.census().live()),
+            other_version_frames: report.other_version_frames(),
             entry: owner.report_entry_at(authority, now, &observed),
             ended: label,
             ..Status::idle(

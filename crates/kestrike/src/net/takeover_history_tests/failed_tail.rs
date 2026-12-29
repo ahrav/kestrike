@@ -620,7 +620,12 @@ fn sides(later: (&Hits, &[u8]), d: (&Hits, &[u8])) -> String {
 }
 
 #[test]
-fn control_with_the_closed_suffix_read_on_a_later_start_serves_a_fill_its_writer_replaced() {
+fn control_with_the_closed_suffix_read_a_later_start_serves_a_replacement_from_the_blocks_that_read_whole_again()
+ {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the reading under the planted replay holds while no retired slot returns",
+    );
+    later_starts_serve_what_d_served(Later::OwnerRestartTwice);
     let failed = failure_under(DeltaReplayPlant::OpenTail, || {
         later_starts_serve_what_d_served(Later::OwnerRestartTwice);
     });
@@ -632,15 +637,15 @@ fn control_with_the_closed_suffix_read_on_a_later_start_serves_a_fill_its_writer
          one ahead of its reservation: {failed}"
     );
     let replacement = (REPLACED, relabelled(REPLACED, REPLACEMENT_VERSION).0);
-    let mut stale = vec![replacement];
-    stale.extend(firsts(&[3, 4, BELOW_THE_END, 6, FILLED]));
+    let mut applied = vec![replacement];
+    applied.extend(firsts(&[3, 4, BELOW_THE_END, 6]));
     let d = firsts(&[REPLACED, 3, 4, BELOW_THE_END, 6]);
-    let read = sides((&stale, &[IN_CHECKPOINT]), (&d, &[IN_CHECKPOINT, FILLED]));
+    let lost = [IN_CHECKPOINT, FILLED];
+    let read = sides((&applied, &lost), (&d, &lost));
     assert!(
         failed.contains(&read),
-        "D answers C's fill missing, and the later start serves the fill's first publication, whose \
-         acknowledged REPLACE stands in the block that still fails, and the replacement the block that reads \
-         whole again holds: {read}: {failed}"
+        "D answers the replaced object by its first publication, and the later start serves the replacement \
+         that a block that reads whole again holds; both answer C's fill missing: {read}: {failed}"
     );
     assert!(
         failed.contains("| opens [Err(\"Store(Successor(Ancestry))\"), "),
@@ -658,15 +663,16 @@ fn control_with_the_closed_suffix_read_a_later_start_applies_the_failed_blocks_t
         each_tenure_serves_what_d_served(BASE);
     });
     let replacement = (REPLACED, relabelled(REPLACED, REPLACEMENT_VERSION).0);
-    let mut stale = vec![replacement];
-    stale.extend(firsts(&[3, 4, BELOW_THE_END, 6, FILLED]));
+    let mut applied = vec![replacement];
+    applied.extend(firsts(&[3, 4, BELOW_THE_END, 6]));
     let d = firsts(&[REPLACED, 3, 4, BELOW_THE_END, 6]);
-    let read = sides((&stale, &[IN_CHECKPOINT]), (&d, &[IN_CHECKPOINT, FILLED]));
+    let lost = [IN_CHECKPOINT, FILLED];
+    let read = sides((&applied, &lost), (&d, &lost));
     assert!(
         failed.contains("each tenure behind the failed blocks serves what D served")
             && failed.contains(&read),
-        "the first later start serves C's fill and C's replacement, which D answered missing and by its first \
-         publication: {read}: {failed}"
+        "the first later start serves C's replacement, which D answered by its first publication, and both \
+         answer C's fill missing: {read}: {failed}"
     );
     assert!(
         failed.contains("| opens [Err(\"Store(Successor(Ancestry))\"), "),

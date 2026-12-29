@@ -13,7 +13,7 @@ use super::super::allocation::AllocationId;
 use super::super::attempt_tests::{departed, records, service};
 use super::super::budget::WorkBudget;
 use super::super::device::sim::{Attempt, Captured, Fault};
-use super::super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation, PoolKind};
+use super::super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation, PoolKind, Refusal};
 use super::super::extent::ExtentLocator;
 use super::super::fill::Record;
 use super::super::free::WINDOW;
@@ -262,6 +262,82 @@ fn the_first_command_installs_one_right_and_the_next_command_adds_none() {
     settle(&mut volume, &control);
     assert_eq!(volume.write_outstanding(set), Some(0));
     assert_eq!(pool.word(slot), clean);
+    volume.end_fill(set);
+    drop(reservation);
+}
+
+/// Slot reuse tests whether the ended handle can write to the live set.
+/// A write through the ended handle leaves the live set's progress, both reservation slot words, the write-set count, and the device's accepted-write count unchanged.
+#[test]
+fn a_write_through_an_ended_set_is_refused_closed_with_its_buffer() {
+    use super::volume_tests::BUFFER;
+    let storage = storage(1);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (first, ended) = write_set(&storage, &mut volume, 12);
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let written = write(&mut volume, ended, buffer, 0).map_err(|(_, refusal)| refusal);
+    assert_eq!(written, Ok(BUFFER), "the live set takes its write");
+    settle(&mut volume, &control);
+    volume.end_fill(ended);
+    let (second, live) = write_set(&storage, &mut volume, 12);
+    assert_eq!(live.slot, ended.slot, "the slot of the ended set");
+    let pool = storage.live_pool().expect("live");
+    let slots = [first.id().slot_index(), second.id().slot_index()];
+    let standing = |volume: &TestVolume<'_, '_>| {
+        (
+            volume.write_progress(live),
+            volume.write_sets(),
+            control.accepted(Operation::Write),
+            slots.map(|slot| pool.word(slot)),
+        )
+    };
+    let before = standing(&volume);
+
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let index = buffer.index();
+    let refused = volume
+        .write_at(ended, buffer, 0)
+        .map_err(|(buffer, refusal)| (buffer.index(), refusal));
+    assert_eq!(refused, Err((index, Refusal::Closed)));
+    assert_eq!(standing(&volume), before);
+    volume.end_fill(live);
+    drop((first, second));
+}
+
+/// The set's extent starts on the volume's last payload unit and spans twelve, so its first segment ends past the volume.
+/// The refusal returns the caller's buffer and leaves the slot's word, the set's progress and the device's accepted-write count unchanged.
+#[test]
+fn a_segment_that_ends_past_the_volume_is_refused_out_of_capacity_with_its_buffer() {
+    use super::volume_tests::{ATTEMPT, ATTEMPT_SERIAL};
+    let storage = storage(1);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (reservation, inside) = write_set(&storage, &mut volume, 12);
+    volume.end_fill(inside);
+    let last = storage.pool().descriptor().geometry.payload_units() - 1;
+    let past = ExtentLocator::new(last, 12).expect("a locator");
+    let set = volume
+        .begin_fill(reservation.id(), past, 12, &ATTEMPT, ATTEMPT_SERIAL)
+        .expect("a set");
+    let pool = storage.live_pool().expect("live");
+    let slot = reservation.id().slot_index();
+    let standing = |volume: &TestVolume<'_, '_>| {
+        (
+            volume.write_progress(set),
+            control.accepted(Operation::Write),
+            pool.word(slot),
+        )
+    };
+    let before = standing(&volume);
+
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let index = buffer.index();
+    let refused = volume
+        .write_at(set, buffer, 0)
+        .map_err(|(buffer, refusal)| (buffer.index(), refusal));
+    assert_eq!(refused, Err((index, Refusal::OutOfCapacity)));
+    assert_eq!(standing(&volume), before);
     volume.end_fill(set);
     drop(reservation);
 }
@@ -626,6 +702,8 @@ enum Mode {
     Reuse,
     /// Steps 1 to 8: the recorded attempt also lands again on the reused extent.
     Landing,
+    /// In steps 1 to 8, the repeated attempt writes only the payload.
+    PayloadLanding,
     /// A control: the slot's count is set to zero while the held command is outstanding.
     ZeroCount,
     /// A control: steps 1 to 8, where the read after the landing expects the stale image's identity, as an index
@@ -849,8 +927,9 @@ impl Ended {
     }
 }
 
-/// What the scenario read after the held command's recorded attempt landed again on the reused extent.
 struct Landing {
+    /// `landed_at` pairs the attempt's offset within the extent with the number of payload bytes preceding that offset.
+    landed_at: (usize, usize),
     /// How the read of fill B's object ended, and the count of payload bytes it delivered: the read through a
     /// duplicate of the lease fill B's publication returned, or the stale-identity control's raw read.
     read: (ReadStatus, usize),
@@ -1526,20 +1605,33 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         "behind the refill and its reads",
     );
 
-    // Step 8 runs under the two modes that land, where the held command recorded an attempt.
-    let lands = matches!(mode, Mode::Landing | Mode::StaleIdentity);
-    let Some(attempt) = (ended.late.attempt.as_ref()).filter(|_| lands) else {
+    let recorded = match mode {
+        Mode::Landing | Mode::StaleIdentity => ended.late.attempt.as_ref(),
+        Mode::PayloadLanding => {
+            (ended.siblings.iter()).find_map(|sibling| sibling.attempt.as_ref())
+        }
+        _ => None,
+    };
+    let Some(attempt) = recorded else {
         return Run {
             hold,
             ended: Some(ended),
             landing: None,
         };
     };
-    let unit = dev.control.device(extent.start, IO_UNIT);
+    let first = attempt.start as usize;
+    let ahead = (0..len)
+        .find(|&at| {
+            let rest = attempt.bytes.strip_prefix(&stale_payload[at..]);
+            rest.is_some_and(|padding| padding.iter().all(|byte| *byte == 0))
+        })
+        .unwrap_or(0);
+    let landed_at = (first - extent.start, ahead);
+    let unit = dev.control.device(first, IO_UNIT);
     dev.control.land_attempt(attempt);
     assert!(
-        dev.control.device(extent.start, IO_UNIT) != unit,
-        "premise: the landing changes the bytes of the extent's first unit"
+        dev.control.device(first, IO_UNIT) != unit,
+        "premise: the landing changes the bytes of the first unit it covers"
     );
     let mut keyed = None;
     let read = if mode == Mode::StaleIdentity {
@@ -1558,8 +1650,15 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     } else {
         let op = (dev.volume).read_key(&mut reader, &refill, RETRIES, &mut budget(), u64::MAX);
         let found = op.map(|op| drive(&mut dev.volume, &dev.control, op));
+        let leased = read_back(&mut dev.volume, &dev.control, &lease);
+        for read in found.iter().chain([&leased]) {
+            assert!(
+                payload.starts_with(&read.bytes),
+                "behind the landing a read of fill B's object delivered a byte that is not fill B's"
+            );
+        }
         keyed = Some(found.map(|read| (read.status, read.bytes.len())));
-        read_back(&mut dev.volume, &dev.control, &lease)
+        leased
     };
     let near_read = read_back(&mut dev.volume, &dev.control, &neighbour);
     let mut held = Vec::new();
@@ -1570,6 +1669,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     );
     held.retain(|held| shares(held.bytes.start as usize..held.bytes.end as usize));
     let landing = Landing {
+        landed_at,
         read: (read.status, read.bytes.len()),
         keyed,
         neighbour: (near_read.status, near_read.bytes == near_payload),
@@ -2146,6 +2246,34 @@ fn a_stale_attempt_on_an_extent_reused_under_its_key_is_refused_by_allocation_an
             found: landing.stale,
         };
         refused_by_identity(landing, refusal);
+        gains_no_owner(landing);
+    });
+}
+
+#[test]
+fn a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on()
+ {
+    const CHUNK: usize = 8192;
+    under_each_layout(|layout| {
+        let run = held_write(
+            layout,
+            Late::Written,
+            key(A_KEY),
+            Sibling::AfterEnd,
+            Mode::PayloadLanding,
+        );
+        let landing = landed(&run);
+        let (offset, ahead) = landing.landed_at;
+        assert!(
+            offset.is_multiple_of(CHUNK) && ahead > CHUNK,
+            "premise: the landing starts at a chunk's first byte behind {ahead} payload bytes"
+        );
+        let refusal = ReadStatus::ChunkMismatch {
+            index: (offset / CHUNK) as u32,
+        };
+        let ended = (refusal, ahead);
+        assert_eq!(landing.read, ended, "the read through the lease");
+        assert_eq!(landing.keyed, Some(Ok(ended)), "the keyed read");
         gains_no_owner(landing);
     });
 }

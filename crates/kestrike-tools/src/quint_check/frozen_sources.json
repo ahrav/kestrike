@@ -21,7 +21,7 @@
   "quint/creation_fixtures.py": "6065753fef520ebdcdb62800fa447c7e67889092",
   "quint/custody.qnt": "0c5d968ab7ed7945249a71abeb4f3d011d5f1f0e",
   "quint/custody_check.py": "ef26dbf54343b1038f769933d89d88b35936eb8b",
-  "quint/detect.qnt": "87096e5f6ec9f79d4bf68e8a94b140530f4d0e62",
+  "quint/detect.qnt": "67afc968791921383c8f44c19f06d0f15f7babaa",
   "quint/detect_route_check.py": "4571b4ef941722c12c9a1c50514ec695976b6dd0",
   "quint/detect_witness_fixtures.py": "a613c3304348b533af08cbedb88526e14965f080",
   "quint/episode.qnt": "8866225339432ba6a804a9d2b01e86a121bc94fb",
@@ -36,7 +36,7 @@
   "quint/gate_check.py": "c2908b0dcd85ae5126c7c2bb7b6becf99cd8a827",
   "quint/grace.qnt": "b18527190ebd60e1b79694a2b7ca51aeabf3eb04",
   "quint/grace_check.py": "5c78f27fe29e5a99162246d34716f14dd97e1e3c",
-  "quint/identity.qnt": "185255f61ea5f2409c7ec5e6e4c5ff9ee50d7277",
+  "quint/identity.qnt": "5ae28ba05026c294230d906077ee7d7b817a9136",
   "quint/identity_check.py": "b60b5a6f652f91fdf0ce13b56424cae30e00560f",
   "quint/join_check.py": "88f1df6c29bf1ad017d9c3200af495b98b33b59f",
   "quint/joins.qnt": "33a49f389b9b47c02d69d0727ec39ffdd4bf167a",
@@ -93,7 +93,7 @@
   "quint/watchdog_check.py": "b759a56f35bc1a810793f0a06845b41ab3742197",
   "quint/watermark.qnt": "518ea2b7be48e9b150cc43834cce63ad3f2d98be",
   "quint/watermark_check.py": "28f7b2e46f1ae3bb8be1e7d6bc89430a4876f075",
-  "quint/window.qnt": "3c0ed3e76c7c788db5d8e61f54493f69d9b61e3e",
+  "quint/window.qnt": "f2ccebb86ca3bc02dd2ebd07b53a3190c154d4b7",
   "quint/window_check.py": "33773d5af23c384a0954c8fc4727bd5607cfe60a"
  },
  "over": {
@@ -115,7 +115,7 @@
    "quint/preserve_check.py": "5a68f5d4ecce2706de7169b62ccec3b2192ac13b",
    "quint/suffix.qnt": "54790127e25dac81b54c3fdfbb7812527b3c68bd",
    "quint/suffix_check.py": "470c4c1ec6b82bcc86154e779538364ed708b53b",
-   "quint/watermark.qnt": "e174c902233aac63b89e3c2f6dc6d0d3325da280",
+   "quint/watermark.qnt": "f9f99cce8e8f11864d31a1a64f658a356e453b2e",
    "quint/watermark_check.py": "33ebf1e48b7f30cc9c94fb583cecc835092b12b3"
   },
   "changed": [

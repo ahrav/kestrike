@@ -27,6 +27,25 @@ use spdk_sys as sys;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::certify::{self, Record};
 
+const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
+
+const PINS: usize = 256;
+
+pub(crate) const LIST_PIECES: usize = crate::storage::device::LIST_HOLDS + 2;
+
+/// The driver holds an accepted read pending native submission.
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    pub(crate) index: u32,
+    pub(crate) pair: usize,
+    pub(crate) lba: u64,
+    pub(crate) count: u32,
+    pub(crate) payload: *mut c_void,
+}
+
+/// `UNSENT` encodes the generic NVMe Invalid Field in Command status with Do Not Retry set.
+const UNSENT: u16 = 0x8000 | (0x02 << 1);
+
 /// The staging state. Native callbacks reach it through the pointers in the
 /// per-record contexts while the driver is inside a native call, so the
 /// driver reaches it only between native calls and through [`Slots::staging`].
@@ -37,6 +56,23 @@ pub(crate) struct Staging {
     len: usize,
     certified: usize,
     free: Vec<u32>,
+    placed: Box<[u32]>,
+    out: Box<[u32]>,
+    ranges: Box<[(u64, u64)]>,
+    commands: u32,
+    pieces: Box<[(*mut c_void, u32)]>,
+    listed: Box<[u8]>,
+    cursors: Box<[(u8, u32)]>,
+    pins: Box<[((u32, u64), u32)]>,
+    /// The cell retains accepted reads pending native submission so `drop_held` can release their records.
+    pub(crate) held: Vec<Held>,
+    /// `failed_write` is `true` once a write accepted since the last `discard` staged an error status.
+    pub(crate) failed_write: bool,
+    /// `polled` identifies the active completion poll's qpair.
+    polled: Option<usize>,
+    /// `crossed` counts terminals staged during an active completion poll whose qpair differs from the terminal
+    /// record's qpair in `placed`.
+    pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
@@ -64,7 +100,15 @@ pub(crate) struct Slots {
 
 impl Slots {
     /// Staging for `depth` accepted commands, with each record's stable callback context.
+    #[cfg(test)]
     pub(crate) fn new(depth: u32) -> Self {
+        Self::over(depth, 1, depth)
+    }
+
+    /// Staging for `depth` accepted commands over `pairs` qpairs that hold `commands` each, with `depth` at most
+    /// `pairs * commands`.
+    pub(crate) fn over(depth: u32, pairs: u32, commands: u32) -> Self {
+        debug_assert!(u64::from(depth) <= u64::from(pairs) * u64::from(commands));
         let staging = Staging {
             records: vec![Record::Free; depth as usize].into_boxed_slice(),
             fifo: vec![0; depth as usize].into_boxed_slice(),
@@ -72,6 +116,19 @@ impl Slots {
             len: 0,
             certified: 0,
             free: (0..depth).rev().collect(),
+            placed: vec![0; depth as usize].into_boxed_slice(),
+            out: vec![0; pairs as usize].into_boxed_slice(),
+            ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
+            commands,
+            pieces: vec![(std::ptr::null_mut(), 0); depth as usize * LIST_PIECES]
+                .into_boxed_slice(),
+            listed: vec![0; depth as usize].into_boxed_slice(),
+            cursors: vec![(0, 0); depth as usize].into_boxed_slice(),
+            pins: vec![((u32::MAX, u64::MAX), 0); PINS].into_boxed_slice(),
+            held: Vec::with_capacity(depth as usize),
+            failed_write: false,
+            polled: None,
+            crossed: 0,
             strays: 0,
             timeouts: 0,
             last_timeout: None,
@@ -111,6 +168,15 @@ impl Slots {
         }
     }
 
+    /// A second handle to the same cell and contexts. The holders of the two handles agree which one of
+    /// them uses the cell at a time.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            cell: self.cell,
+            contexts: self.contexts,
+        }
+    }
+
     /// The timeout callback argument.
     pub(crate) fn timeout_arg(&self) -> *mut c_void {
         self.cell.as_ptr().cast()
@@ -138,19 +204,133 @@ impl Staging {
 
     /// Takes a free record for `token`, or `None` when every record is accepted.
     pub(crate) fn accept(&mut self, token: u64) -> Option<u32> {
+        let pair = match self.out[0] < self.commands {
+            true => 0,
+            false => self.least(),
+        };
+        self.accept_on(token, pair)
+    }
+
+    /// `accept_write` reuses a lane's qpair while its pin matches. On a pin mismatch, it chooses a qpair with the fewest outstanding commands. It returns `None` if the chosen qpair has at least `commands` outstanding commands or all records are in use. For `lane == None`, it delegates to `accept`.
+    pub(crate) fn accept_write(&mut self, token: u64, lane: Option<(u32, u64)>) -> Option<u32> {
+        let Some(lane) = lane else {
+            return self.accept(token);
+        };
+        let at = lane.0 as usize % PINS;
+        let (pinned, kept) = self.pins[at];
+        let pair = match pinned == lane {
+            true => kept as usize,
+            false => self.least(),
+        };
+        if self.out[pair] >= self.commands {
+            return None;
+        }
+        let index = self.accept_on(token, pair)?;
+        self.pins[at] = (lane, pair as u32);
+        Some(index)
+    }
+
+    pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
+        let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
+        let beside = (self.ranges.iter().zip(&self.placed))
+            .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
+        let pair = beside.map_or_else(|| self.least(), |(_, &pair)| pair as usize);
+        self.accept_on(token, pair)
+    }
+
+    pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
+        self.ranges[index as usize] = range;
+    }
+
+    pub(crate) fn list(&mut self, index: u32, pieces: impl Iterator<Item = (*mut c_void, u32)>) {
+        let first = index as usize * LIST_PIECES;
+        let mut count = 0;
+        for (place, piece) in self.pieces[first..first + LIST_PIECES]
+            .iter_mut()
+            .zip(pieces)
+        {
+            *place = piece;
+            count += 1;
+        }
+        self.listed[index as usize] = count;
+        self.cursors[index as usize] = (0, 0);
+    }
+
+    fn reset(&mut self, index: u32, offset: u32) {
+        let Some(&count) = self.listed.get(index as usize) else {
+            return;
+        };
+        let first = index as usize * LIST_PIECES;
+        let (mut piece, mut within) = (0, offset);
+        while piece < count && within >= self.pieces[first + usize::from(piece)].1 {
+            within -= self.pieces[first + usize::from(piece)].1;
+            piece += 1;
+        }
+        self.cursors[index as usize] = (piece, within);
+    }
+
+    fn next(&mut self, index: u32) -> Option<(*mut c_void, u32)> {
+        let (piece, within) = *self.cursors.get(index as usize)?;
+        if piece >= self.listed[index as usize] {
+            return None;
+        }
+        let (address, len) = self.pieces[index as usize * LIST_PIECES + usize::from(piece)];
+        self.cursors[index as usize] = (piece + 1, 0);
+        Some((address.wrapping_byte_add(within as usize), len - within))
+    }
+
+    /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
+    /// `pairs * commands` commands are out, so this qpair holds fewer than `commands`.
+    fn least(&self) -> usize {
+        let mut least = 0;
+        for pair in 1..self.out.len() {
+            if self.out[pair] < self.out[least] {
+                least = pair;
+            }
+        }
+        least
+    }
+
+    fn accept_on(&mut self, token: u64, pair: usize) -> Option<u32> {
         let index = self.free.pop()?;
         debug_assert!(
             certify::takes(self.records[index as usize]),
             "a free-list record holds no command"
         );
+        debug_assert!(self.out[pair] < self.commands, "the qpair has room");
         self.records[index as usize] = Record::Accepted { token };
+        self.placed[index as usize] = pair as u32;
+        self.out[pair] += 1;
         Some(index)
+    }
+
+    pub(crate) fn placed(&self, index: u32) -> usize {
+        self.placed[index as usize] as usize
+    }
+
+    pub(crate) fn out(&self, pair: usize) -> u32 {
+        self.out[pair]
+    }
+
+    pub(crate) fn poll(&mut self, pair: Option<usize>) {
+        self.polled = pair;
     }
 
     /// Returns a record whose submission the native layer refused.
     pub(crate) fn refuse(&mut self, index: u32) {
+        if matches!(self.records[index as usize], Record::Accepted { .. }) {
+            self.out[self.placed[index as usize] as usize] -= 1;
+        }
         self.records[index as usize] = Record::Free;
+        self.ranges[index as usize] = NO_READ;
         self.free.push(index);
+    }
+
+    /// `drop_held` releases records for reads pending native submission.
+    pub(crate) fn drop_held(&mut self) {
+        while let Some(read) = self.held.pop() {
+            self.refuse(read.index);
+        }
     }
 
     /// Stages a terminal for `index`; called from the completion callback.
@@ -163,10 +343,19 @@ impl Staging {
             self.strays += 1;
             return;
         };
+        if status == UNSENT {
+            // The record stays accepted until a proven stop.
+            self.event.get_or_insert(ControllerEvent::Reset);
+            return;
+        }
         *record = staged;
         if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
-            self.note_event(status);
+            self.note_event(index, status);
         }
+        self.ranges[index as usize] = NO_READ;
+        let pair = self.placed[index as usize] as usize;
+        self.crossed += u64::from(self.polled.is_some_and(|polled| polled != pair));
+        self.out[pair] = self.out[pair].saturating_sub(1);
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {
             slot -= self.fifo.len();
@@ -175,9 +364,11 @@ impl Staging {
         self.len += 1;
     }
 
+    /// `stage` calls `note_event` before clearing the range so `note_event` can use `NO_READ` to identify a failed write.
     #[cold]
     #[inline(never)]
-    fn note_event(&mut self, status: u16) {
+    fn note_event(&mut self, index: u32, status: u16) {
+        self.failed_write |= self.ranges[index as usize] == NO_READ;
         self.event = self
             .event
             .or(ControllerEvent::of_status(DeviceStatus::Nvme(status)));
@@ -221,6 +412,10 @@ impl Staging {
         self.records.fill(Record::Free);
         self.free.clear();
         self.free.extend((0..self.records.len() as u32).rev());
+        self.out.fill(0);
+        self.ranges.fill(NO_READ);
+        self.held.clear();
+        self.failed_write = false;
         (self.head, self.len, self.certified) = (0, 0, 0);
     }
 }
@@ -246,6 +441,48 @@ pub(crate) unsafe extern "C" fn complete(arg: *mut c_void, cpl: *const sys::spdk
             return;
         };
         staging.stage(context.index, cpl.__bindgen_anon_1.status_raw);
+    }
+}
+
+/// SPDK calls `reset_list` to set the read position to byte `offset` in the write list identified by `arg`.
+///
+/// # Safety
+///
+/// `arg` is a [`Slots::context`] whose slots are alive. The driver is inside the native call that runs this callback and holds no reference into the staging.
+pub(crate) unsafe extern "C" fn reset_list(arg: *mut c_void, offset: u32) {
+    // SAFETY: `arg` points at a live context, its staging cell is alive, and the driver holds no reference into the cell during the native call.
+    unsafe {
+        let Some(context) = arg.cast::<Context>().as_ref() else {
+            return;
+        };
+        (*(*context.staging).get()).reset(context.index, offset);
+    }
+}
+
+/// On success, `next_piece` stores the address at the read position and the number of bytes remaining in that piece, advances to the next piece, and returns 0. It returns -1 if any pointer argument is null or the cursor identifies no piece.
+///
+/// # Safety
+///
+/// `arg` meets the requirements of [`reset_list`], and `address` and `length` are null or valid for one write each.
+pub(crate) unsafe extern "C" fn next_piece(
+    arg: *mut c_void,
+    address: *mut *mut c_void,
+    length: *mut u32,
+) -> std::ffi::c_int {
+    // SAFETY: `arg` points at a live context whose staging cell the driver leaves unreferenced during the native call, and the null checks precede the two writes.
+    unsafe {
+        let Some(context) = arg.cast::<Context>().as_ref() else {
+            return -1;
+        };
+        if address.is_null() || length.is_null() {
+            return -1;
+        }
+        let Some((piece, len)) = (*(*context.staging).get()).next(context.index) else {
+            return -1;
+        };
+        address.write(piece);
+        length.write(len);
+        0
     }
 }
 

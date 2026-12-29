@@ -139,6 +139,18 @@ const PROJECTIONS: &[Row] = &[
                     "action fallback = all { joint(",
                 )],
             ),
+            (
+                "acknowledged-entry-stays-live",
+                "InvalidationNotReinstated",
+                "witnessAckedExcludedRetained",
+                &[(
+                    "P::drop(r.k - 1, \"invalidate\")",
+                    concat!(
+                        "P::issuing, P::tick(\"invalidate\"), ",
+                        "P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }"
+                    ),
+                )],
+            ),
         ],
     },
     Row {
@@ -172,6 +184,84 @@ const PROJECTIONS: &[Row] = &[
                 &[(
                     "P::capture(1), keepS, took' = took,",
                     "P::capture(1), S::publish(S::log.head), took' = took,",
+                )],
+            ),
+        ],
+    },
+    Row {
+        name: "coverage-replacement",
+        module: "coverageReplacement",
+        sources: ["coverage.qnt", "preserve.qnt"],
+        reductions: &[(
+            "coverage.qnt",
+            "pure val REQUESTS = 6",
+            "pure val REQUESTS = 13",
+        )],
+        prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
+        step: "step",
+        bound: "51",
+        witnesses: &[
+            "witnessOldDiskReopened",
+            "witnessNewDiskReopened",
+            "witnessReturnThenServes",
+            "witnessReturnBehindLabel",
+            "witnessLateReply",
+            "witnessLateReplyBehindReturn",
+            "witnessUnknownCommit",
+        ],
+        mutants: &[
+            (
+                "generation-write-clears-the-pages",
+                "NoCoveredBytes",
+                "witnessReturnThenServes",
+                &[(
+                    "keepC, base' = P::st.ten,",
+                    concat!(
+                        "keepRequests, C::pages' = C::PAGES.mapBy(p => ",
+                        "{ ...C::pages.get(p), entries: Set(), sat: false }), base' = P::st.ten,"
+                    ),
+                )],
+            ),
+            (
+                "warm-load-keeps-covered-entries",
+                "NoCoveredBytes",
+                "witnessOldDiskReopened",
+                &[(
+                    "acked: P::st.acked.union(omitted(P::st, C::extend(C::cov.get(r.t), r.page, r.value))) }",
+                    "acked: P::st.acked }",
+                )],
+            ),
+            (
+                "refused-write-acknowledged",
+                "NoCoveredBytes",
+                "witnessLateReply",
+                &[(
+                    "all { due(r), joined, C::replyId(i),",
+                    concat!(
+                        "all { due(r), joint, keepRecord, away' = away, C::replyId(i), ",
+                        "observed' = if (r.kind == \"cover\") observed.union(Set((r.t, r.k, r.v))) else observed,"
+                    ),
+                )],
+            ),
+            (
+                "generation-write-keeps-the-label",
+                "OldDiskStaysClosed",
+                "witnessReturnThenServes",
+                &[("label' = 0, disk' = 2,", "label' = label, disk' = 2,")],
+            ),
+            (
+                "label-compare-admits-any-disk",
+                "OldDiskStaysClosed",
+                "witnessReturnBehindLabel",
+                &[("label == d or (label == 0 and d == 2)", "true")],
+            ),
+            (
+                "displaced-fill-ignores-coverage",
+                "NoCoveredBytes",
+                "witnessLateReply",
+                &[(
+                    "not(C::covered(C::cov.get(away.srv), k + 1, 1)), joint,",
+                    "joint,",
                 )],
             ),
         ],
@@ -276,17 +366,23 @@ fn texts(
 ) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let joins = read("joins.qnt")?;
+    let source = |name: &str| {
+        read(name).map(|mut text| {
+            text.truncate(forms::opening_end(text.as_bytes()));
+            text
+        })
+    };
     if f.command == Command::Typecheck {
         let mut texts = vec![("joins.qnt".into(), joins)];
         for name in sources(rows) {
-            texts.push((name.into(), read(name)?));
+            texts.push((name.into(), source(name)?));
         }
         return Ok(texts);
     }
     let row = row_of(case, rows)?;
     let mut texts = Vec::new();
     for name in row.sources {
-        texts.push((name.to_owned(), read(name)?));
+        texts.push((name.to_owned(), source(name)?));
     }
     for &(file, old, new) in row.reductions {
         let Some((_, text)) = texts.iter_mut().find(|(name, _)| name == file) else {

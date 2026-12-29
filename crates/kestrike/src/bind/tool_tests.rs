@@ -3,10 +3,11 @@
 //! filter runs in a fresh process so its settings cannot affect other
 //! cases.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::ops::Range;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -14,11 +15,13 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::descriptor;
 use super::fixture::answered;
 use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
 use super::walk::{Directory, shares_leader_table};
+use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
 use crate::exact_child;
 use crate::oracle::guard_tests::{sources, test_source, tokens};
 use crate::seccomp_tests::reporting;
@@ -121,7 +124,7 @@ fn a_run_whose_error_read_fails_still_returns_the_tool_s_output() {
 /// status 0, for a listing in which the kernel flagged a reply as
 /// interrupted: what the listing reads changed between two of its replies,
 /// and an entry that stood throughout may be missing from it. The words
-/// are those of iproute2 from 6.1.0 to 6.10.0.
+/// are those of iproute2 from 6.2.0 to 6.10.0.
 pub(crate) const DUMP_INTERRUPTED: &str = "Dump was interrupted and may be inconsistent.";
 
 /// The words `ip` prints on its standard error where a listing's dump
@@ -1068,8 +1071,310 @@ fn a_status_that_arrives_inside_the_last_pause_of_a_wait_for_an_exit_is_taken() 
     );
 }
 
-/// The waits that do not block never follow one another with no call
-/// that sleeps or yields. Where the `poll` of the pause between two of
+/// The run's wait for a tool's exit gives the tool up at its deadline only
+/// behind one more wait, and takes what that wait finds: a tool that ended
+/// ahead of its deadline, while the runner's thread was held between a
+/// wait and the reading of the clock, gives the run its own result. The
+/// tool here reads its fed line and ends, and the run's deadline is an
+/// instant behind that end, so the wait's first reading of the clock finds
+/// the deadline passed. The case's hook answers the run's first wait as a
+/// tool that still runs, as a wait made ahead of the tool's end does; the
+/// drop of a second runner sends the signal the hook counts from, and its
+/// wait, which blocks, takes none of the count. The case holds the tool's
+/// output pipes itself, so the capture ends with no reading of the deadline.
+/// The run returns the tool's empty output behind the held wait and one
+/// wait that found the exit, with no signal. A wait that returned at the
+/// passed deadline with no further wait refuses this run as past its
+/// deadline, and so does one that makes the further wait and drops its
+/// status. A stall of this thread at any place only moves the reading
+/// further behind the deadline, so the case rests on no schedule.
+#[test]
+fn a_tool_that_ended_ahead_of_its_deadline_gives_the_run_its_output_behind_a_wait_held_past_it() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_ended_ahead_of_its_deadline_gives_the_run_its_output_behind_a_wait_held_past_it",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("read line");
+            let pid = child.id();
+            let _unread = (child.stdout.take(), child.stderr.take());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("go\n");
+            await_state(pid, None, 'Z');
+            tool::hold_behind_signal(1);
+            drop(Running::new(spawn_sh("exec sleep 60")));
+            assert_eq!(
+                tool::acts(),
+                [
+                    OPENED,
+                    RUNNING,
+                    BY_DESCRIPTOR,
+                    blocked(By::Descriptor, Found::Exited)
+                ],
+                "premise: the second runner's drop sends the signal and holds no wait"
+            );
+            let mut running = running.ending_by(Instant::now());
+            let output = running
+                .run()
+                .map_err(|error| (error.kind(), error.to_string()));
+            assert_eq!(output, Ok(String::new()), "the run's answer");
+            assert_eq!(
+                tool::acts(),
+                [
+                    polled(By::Descriptor, Found::Running),
+                    polled(By::Descriptor, Found::Exited)
+                ],
+                "the run's waits: the held one, and the one behind the passed deadline"
+            );
+            assert!(!is_child(pid), "the run left {pid} unreaped");
+        },
+    );
+}
+
+/// The stop's wait in `poll` for a killed tool's reap gives the tool up at
+/// the cleanup bound only behind one more wait, and records the reap that
+/// wait makes. The tool here reads its fed line and ends, and the run's
+/// deadline is an instant behind that end, so the capture stops the run at
+/// its first reading of the clock and the stop's signal goes to a tool
+/// that has ended. The case's hooks answer the stop's first wait behind
+/// that signal as a tool that still runs, and return it 200 ms behind the
+/// cleanup bound: the runner's thread is held between that wait and its
+/// reading of the clock until the bound has passed. The stop records the
+/// tool as reaped, behind its signal, the held wait and one wait that
+/// found the exit, and the tool is no child of this process any more. A
+/// wait that returned at the passed bound with no further wait records
+/// the reap as incomplete and leaves the ended tool unreaped. The case
+/// reads as its premise that the run took the cleanup bound at the least:
+/// behind a held wait that returned at once, the wait in `poll` finds the
+/// exit inside the bound, whatever follows the bound's passing. A stall of
+/// this thread at any place only lengthens the hold, so the case rests on
+/// no schedule.
+#[test]
+fn a_tool_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_wait_in_poll_held_past_it() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_wait_in_poll_held_past_it",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("read line");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("go\n");
+            await_state(pid, None, 'Z');
+            tool::hold_behind_signal(1);
+            tool::lengthen_last_held_wait(Some(LIMITS.cleanup + Duration::from_millis(200)));
+            let mut running = running.ending_by(Instant::now());
+            let started = Instant::now();
+            let error = running.run().expect_err("the run past its deadline");
+            let took = started.elapsed();
+            tool::lengthen_last_held_wait(None);
+            assert!(
+                took >= LIMITS.cleanup,
+                "premise: the held wait returns behind the cleanup bound; the run took {took:?}"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                tool::acts(),
+                [
+                    BY_DESCRIPTOR,
+                    polled(By::Descriptor, Found::Running),
+                    polled(By::Descriptor, Found::Exited)
+                ],
+                "the stop's signal, its held wait and the wait behind the passed bound"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
+/// The stop's waits that do not block, for a tool it killed by PID, give
+/// the tool up at the cleanup bound only behind one more wait by PID, and
+/// record the reap that wait makes. The tool here sleeps for a minute
+/// under a deadline that has passed, with `pidfd_open` refused, so the
+/// capture stops the run, the stop kills the tool by PID and waits for it
+/// with no `poll`. The case's hooks answer the stop's first two waits
+/// behind that signal as a tool that still runs, the wait of the refused
+/// retry and the first of the waits that do not block, and return the
+/// second 200 ms behind the cleanup bound: the runner's thread is held
+/// between that wait and its reading of the clock until the bound has
+/// passed, and the kernel ends the killed tool inside the hold. The stop
+/// records the tool as reaped by one more wait by PID, and the tool is no
+/// child of this process any more. Waits that ended at the passed bound
+/// with no further wait record the reap as incomplete, also where the
+/// wait in `poll` makes its further wait. The case reads as its premise
+/// that the run took the cleanup bound at the least: behind a held wait
+/// that returned at once, a wait inside the bound finds the exit. A stall
+/// of this thread at any place only lengthens the hold, so the case rests
+/// on no schedule of it: it rests on the kernel's end of a killed tool
+/// inside the hold, as each case here that requires a reap behind a kill
+/// does.
+#[test]
+fn a_tool_killed_by_pid_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_held_wait() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_killed_by_pid_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_held_wait",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_pidfd_open, libc::ENOSYS);
+            let child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let running = Running::new(child);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            tool::hold_behind_signal(2);
+            tool::lengthen_last_held_wait(Some(LIMITS.cleanup + Duration::from_millis(200)));
+            let mut running = running.ending_by(Instant::now());
+            let started = Instant::now();
+            let error = running.run().expect_err("the run past its deadline");
+            let took = started.elapsed();
+            tool::lengthen_last_held_wait(None);
+            assert!(
+                took >= LIMITS.cleanup,
+                "premise: the held wait returns behind the cleanup bound; the run took {took:?}"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                tool::acts(),
+                [
+                    UNOPENED, RUNNING, BY_PID, UNOPENED, RUNNING, RUNNING, EXITED
+                ],
+                "the stop: its kill by PID behind a wait, the refused retry's held wait, the held wait \
+                 with no `poll`, and the wait behind the passed bound"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
+/// The cleanup bound still ends the stop's waits: a tool that the wait
+/// behind the passed bound finds running is given up, and its reap is
+/// recorded as incomplete. The tool, its deadline and the refused
+/// `pidfd_open` are those of the case above. The case's hooks answer the
+/// stop's first four waits behind its signal as a tool that still runs,
+/// and lengthen each pause between two waits past the cleanup bound, so
+/// the bound passes in the first pause and the hook answers each wait the
+/// stop makes inside the bound and at once behind it. The stop records the
+/// tool as killed with its reap incomplete, no wait of its log found an
+/// exit, and the tool is still a child of this process. Waits that went on
+/// behind the passed bound until the tool's end reap the tool once the
+/// hook's count is spent, and record it as reaped.
+#[test]
+fn a_tool_that_the_wait_behind_the_cleanup_bound_finds_running_is_left_with_its_reap_incomplete() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_the_wait_behind_the_cleanup_bound_finds_running_is_left_with_its_reap_incomplete",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_pidfd_open, libc::ENOSYS);
+            let child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let running = Running::new(child);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            tool::hold_behind_signal(4);
+            tool::lengthen_pauses_behind_signal(Some(LIMITS.cleanup + Duration::from_millis(200)));
+            let mut running = running.ending_by(Instant::now());
+            let error = running.run().expect_err("the run past its deadline");
+            tool::lengthen_pauses_behind_signal(None);
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: false,
+                }),
+                "{error}"
+            );
+            let text = error.to_string();
+            assert!(
+                text.ends_with("killed, its reap incomplete; its host effect is unknown"),
+                "{text}"
+            );
+            let acts = tool::acts();
+            let exit = |act: &Act| {
+                matches!(
+                    act,
+                    Act::Wait {
+                        found: Found::Exited,
+                        ..
+                    }
+                )
+            };
+            assert!(!acts.iter().any(exit), "a wait found an exit: {acts:?}");
+            assert!(is_child(pid), "a wait outside the log reaped {pid}");
+        },
+    );
+}
+
+/// The run's wait for a tool's exit returns the error of the wait it makes
+/// behind a deadline that has passed, as it returns each other wait's: the
+/// run answers that error in the deadline's place, and the tool gets no
+/// signal. The tool, the held wait, the second runner and the deadline are
+/// those of the case of the run's own wait above. Behind the second
+/// runner's drop a filter answers each wait through a descriptor on this
+/// thread with `EINVAL`, so the one wait behind the passed deadline fails.
+/// The run returns `EINVAL` behind the held wait and the wait that failed,
+/// with no signal, and the tool is still a child of this process. A wait
+/// that answered a failed further wait as a tool that still runs refuses
+/// this run as past its deadline, with an error that carries no OS code.
+#[test]
+fn a_wait_behind_a_passed_deadline_that_fails_ends_the_run_with_its_error_and_no_signal() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_behind_a_passed_deadline_that_fails_ends_the_run_with_its_error_and_no_signal",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("read line");
+            let pid = child.id();
+            let _unread = (child.stdout.take(), child.stderr.take());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("go\n");
+            await_state(pid, None, 'Z');
+            tool::hold_behind_signal(1);
+            drop(Running::new(spawn_sh("exec sleep 60")));
+            assert_eq!(
+                tool::acts(),
+                [
+                    OPENED,
+                    RUNNING,
+                    BY_DESCRIPTOR,
+                    blocked(By::Descriptor, Found::Exited)
+                ],
+                "premise: the second runner's drop sends the signal and holds no wait"
+            );
+            refuse_first(libc::SYS_waitid, libc::P_PIDFD, libc::EINVAL);
+            let mut running = running.ending_by(Instant::now());
+            let error = running.run().expect_err("the run whose last wait fails");
+            assert_eq!(error.raw_os_error(), Some(libc::EINVAL), "{error}");
+            assert_eq!(
+                tool::acts(),
+                [
+                    polled(By::Descriptor, Found::Running),
+                    polled(By::Descriptor, EINVAL)
+                ],
+                "the run's waits: the held one, and the one behind the passed deadline, which failed"
+            );
+            assert!(is_child(pid), "a wait reaped {pid}");
+        },
+    );
+}
+
+/// A call that sleeps or yields stands between each two of the waits that
+/// a run makes a millisecond apart once `poll` on the tool's descriptor
+/// has failed or none opens, but for the one wait behind a bound that has
+/// passed, which follows at once and is the last. Where the `poll` of the pause between two of
 /// them fails, the pause sleeps its millisecond in `nanosleep` in its
 /// place, so a run that waits on for a killed tool behind a `poll` that
 /// keeps failing does not spin through its cleanup bound. The case's
@@ -1747,6 +2052,17 @@ fn declared_under_test(source: &str, tokens: &[&str], name: &str) -> bool {
     gated.iter().any(|range| range.contains(&declared))
 }
 
+/// [`wrapper_sites`] over the crate's sources and over `outside`, the files
+/// that a binary takes from outside the `src` trees by a followed `path`
+/// attribute (`clients_closed_tests::reached`), each under its path from
+/// the workspace's root.
+fn sites_with<'a>(
+    scanned: &'a [(String, String)],
+    outside: &'a [(String, String)],
+) -> Vec<(&'a str, String)> {
+    [wrapper_sites(scanned), wrapper_sites(outside)].concat()
+}
+
 /// The cases' seccomp filter installer, whose module `mod.rs` declares
 /// under `cfg(test)`, calls the `syscall` wrapper.
 const INSTALLER: (&str, &str) = ("seccomp.rs", "install");
@@ -1760,7 +2076,7 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
     scanned.sort();
     let site = |(path, holder): (&'static str, &str)| (path, holder.to_owned());
     let standing = [site(("bind/tool.rs", "raw")), site(INSTALLER)];
-    assert_eq!(wrapper_sites(&scanned), standing);
+    assert_eq!(sites_with(&scanned, reached()), standing);
     let (_, tree) = scanned
         .iter()
         .find(|(path, _)| path == "mod.rs")
@@ -1832,10 +2148,13 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
         scanned.push((path.to_owned(), text));
         expected.extend(holder.map(|holder| (path, holder.to_owned())));
     }
+    let taken = reached_outside(&reaching(CALL));
+    expected.push((REACHED, "planted".to_owned()));
     assert_eq!(
-        wrapper_sites(&scanned),
+        sites_with(&scanned, &taken),
         expected,
-        "each planted site outside a test module, and none inside one or in text"
+        "each planted site outside a test module, the one in a file that a binary takes from outside `src` \
+         among them, which a scan of the crate's `src` alone passes, and none inside one or in text"
     );
 }
 
@@ -1963,6 +2282,23 @@ fn a_live_confirmed_tool_is_signalled_through_its_descriptor_alone_and_reaped() 
                 "the drop"
             );
             assert!(!is_child(pid), "the drop left {pid} unreaped");
+
+            // A listing run that is dropped unfinished is killed as every run is, and reaped in waits that
+            // do not block where its tool exits on the kill.
+            let listed = spawn_sh("exec sleep 60");
+            let pid = listed.id();
+            let listed = Running::new(listed).listing();
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            drop(listed);
+            let dropped = tool::acts();
+            assert!(
+                dropped.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&dropped[1..]),
+                "the drop of a listing run: {dropped:?}"
+            );
+            assert!(
+                !is_child(pid),
+                "the drop of a listing run left {pid} unreaped"
+            );
 
             let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
             let pid = past.id();
@@ -3168,43 +3504,120 @@ fn a_wait_of_a_second_and_a_fraction_sleeps_in_three_polls_at_most() {
     );
 }
 
+fn asked(memory: &File, call: &libc::seccomp_data) -> Option<(i64, i64)> {
+    let mut words = [0; 16];
+    if call.args[2] == 0 || memory.read_exact_at(&mut words, call.args[2]).is_err() {
+        return None;
+    }
+    let (seconds, nanos) = words.split_at(8);
+    Some((
+        i64::from_ne_bytes(seconds.try_into().ok()?),
+        i64::from_ne_bytes(nanos.try_into().ok()?),
+    ))
+}
+
 #[test]
-fn a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more() {
+fn a_poll_asks_for_the_whole_milliseconds_left_one_at_the_least_and_a_second_at_the_most() {
     exact_child::run(
-        "bind::tool_tests::a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more",
+        "bind::tool_tests::a_poll_asks_for_the_whole_milliseconds_left_one_at_the_least_and_a_second_at_the_most",
         CHILD_DEADLINE,
         || {
-            let silent = Duration::from_millis(5500);
             let rows = [
-                ("open", spawn_sh("read line; exec sleep 5.5")),
+                (Duration::ZERO, (0, 1_000_000)),
+                (Duration::from_nanos(1), (0, 1_000_000)),
+                (Duration::from_micros(999), (0, 1_000_000)),
+                (Duration::from_millis(1), (0, 1_000_000)),
+                (Duration::from_micros(1999), (0, 1_000_000)),
+                (Duration::from_millis(250), (0, 250_000_000)),
+                (Duration::from_micros(999_999), (0, 999_000_000)),
+                (Duration::from_secs(1), (1, 0)),
+                (Duration::new(1, 1), (1, 0)),
+                (Duration::from_millis(1001), (1, 0)),
+                (Duration::from_millis(5500), (1, 0)),
+                (Duration::MAX, (1, 0)),
+            ];
+            let memory = File::open("/proc/self/mem").expect("this process's memory");
+            let mut timeouts = Vec::new();
+            let polled = answered(
+                &reporting(&[POLL]),
+                || {
+                    rows.map(|(left, _)| {
+                        descriptor::poll::<0>([], left).map_err(|error| error.to_string())
+                    })
+                },
+                |call| {
+                    timeouts.push(asked(&memory, call));
+                    Some(Ok(0))
+                },
+            );
+            assert_eq!(
+                (polled, timeouts),
+                (
+                    rows.map(|_| Ok([])),
+                    rows.map(|(_, timeout)| Some(timeout)).to_vec()
+                ),
+                "(each poll's answer, the timeout each `ppoll` asked for) over the times left \
+                 {:?}",
+                rows.map(|(left, _)| left)
+            );
+        },
+    );
+}
+
+#[test]
+fn a_run_whose_tool_is_silent_past_a_second_asks_each_poll_for_a_second_at_the_most() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_tool_is_silent_past_a_second_asks_each_poll_for_a_second_at_the_most",
+        CHILD_DEADLINE,
+        || {
+            let silent = Duration::from_millis(1500);
+            let rows = [
+                ("open", spawn_sh("read line; exec sleep 1.5")),
                 (
                     "closed",
-                    spawn_sh("read line; exec >&- 2>&-; exec sleep 5.5"),
+                    spawn_sh("read line; exec >&- 2>&-; exec sleep 1.5"),
                 ),
             ];
-            let replies = Mutex::new(Replies::default());
-            let seen = scripted(&replies, &[POLL], || {
-                rows.map(|(pipes, tool)| {
-                    Replies::set(&replies, &[]);
-                    let pid = tool.id();
-                    let mut running = Running::new(tool);
-                    let fed = Instant::now();
-                    running.feed("go\n");
-                    await_state(pid, Some("sleep"), 'S');
-                    let ran = running.run().map_err(|error| error.to_string());
-                    (pipes, ran, fed.elapsed(), Replies::seen(&replies, POLL))
-                })
-            });
+            let memory = File::open("/proc/self/mem").expect("this process's memory");
+            let timeouts = Mutex::new(Vec::new());
+            let seen = answered(
+                &reporting(&[POLL]),
+                || {
+                    rows.map(|(pipes, tool)| {
+                        let pid = tool.id();
+                        let mut running = Running::new(tool);
+                        let fed = Instant::now();
+                        running.feed("go\n");
+                        await_state(pid, Some("sleep"), 'S');
+                        let ran = running.run().map_err(|error| error.to_string());
+                        let asked = std::mem::take(
+                            &mut *timeouts.lock().unwrap_or_else(PoisonError::into_inner),
+                        );
+                        (pipes, ran, fed.elapsed(), asked)
+                    })
+                },
+                |call| {
+                    (timeouts.lock().unwrap_or_else(PoisonError::into_inner))
+                        .push(asked(&memory, call));
+                    None
+                },
+            );
+            let sliced = |timeout: &Option<(i64, i64)>| {
+                matches!(timeout, Some((0, 1..=999_999_999) | (1, 0)))
+            };
             let wrong: Vec<_> = (seen.iter())
-                .filter(|(_, ran, took, polls)| {
-                    ran.as_deref() != Ok("") || *took < silent || *polls < 4
+                .filter(|(_, ran, took, asked)| {
+                    ran.as_deref() != Ok("")
+                        || *took < silent
+                        || asked.is_empty()
+                        || !asked.iter().all(sliced)
                 })
                 .collect();
             assert!(
                 wrong.is_empty(),
-                "(the output pipes, the run's answer, its time from the input, its polls): a \
-                 run whose tool stays silent for {silent:?} makes four polls or more, each of \
-                 which waits a second at most: {wrong:?}"
+                "(the output pipes, the run's answer, its time from the input, the timeout each \
+                 `ppoll` asked for): a run whose tool stays silent for {silent:?} polls once or \
+                 more and asks each poll for a positive time of a second at the most: {wrong:?}"
             );
         },
     );

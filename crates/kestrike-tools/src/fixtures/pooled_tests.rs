@@ -969,7 +969,7 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     let failure = outcome.expect_err("the job ran past its limit");
     assert_eq!(
         failure.to_string(),
-        "Quint ran past 2 seconds; its process group was stopped"
+        "Quint ran past 2 seconds; its leader ended and its process group was sent the stop's signals"
     );
     assert!(
         elapsed >= limit && elapsed < Duration::from_secs(20),
@@ -1001,7 +1001,7 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
     let failure = outcome.expect_err("the job ran past its limit");
     assert_eq!(
         failure.to_string(),
-        "Quint ran past 2 seconds; its process group was stopped"
+        "Quint ran past 2 seconds; its leader ended and its process group was sent the stop's signals"
     );
     let Failure::Group { cause, .. } = failure else {
         panic!("{failure:?}");
@@ -1284,6 +1284,65 @@ fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
     assert!(status.success(), "{status}");
 }
 
+/// A seccomp filter fails `waitid` with `EACCES` on the case's thread, so the case runs in a
+/// process of its own. A listener counts the thread's `kill` calls.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_stop_behind_a_failed_read_of_the_leader_sends_no_signal() {
+    use super::super::quint::stopped;
+    use crate::process_support::{Pinned, answering, call_answered, continued};
+    use crate::restart::{case_id, rerun, started_alone};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const NAME: &str = "a_refused_stop_behind_a_failed_read_of_the_leader_sends_no_signal";
+    const START: &str = "KESTRIKE_POOL_REFUSED_UNREAD";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        return rerun(command, module_path!(), NAME, START);
+    }
+    let scratch = Scratch::new("pool-refused-unread");
+    let quint = scratch.0.join("quint");
+    let token = format!("refused-unread-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let mut child = leader(&quint, &scratch.0);
+    let held = Pinned::child(&child);
+    let pinned = member(&scratch.0.join("member"), &token);
+    let kills = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&kills);
+    let _answers = answering(libc::SYS_kill, move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        continued()
+    });
+    call_answered(libc::SYS_waitid, libc::EACCES);
+    let unread = crate::process::held(child.id());
+    let mut refuse = |_: u32| Err(io::Error::from_raw_os_error(libc::EPERM));
+    let outcome = stopped(&mut child, &mut refuse);
+    let sent = kills.load(Ordering::SeqCst);
+    let left = child.try_wait();
+    let member_runs = pinned.as_ref().map(|member| !member.ended());
+    let own = child.kill();
+    let counted = kills.load(Ordering::SeqCst);
+    let _ = child.wait();
+    drop(held);
+    assert_eq!(
+        unread.as_ref().err().and_then(io::Error::raw_os_error),
+        Some(libc::EACCES),
+        "premise: the read of the leader fails: {unread:?}"
+    );
+    assert_eq!(member_runs, Ok(true), "the member ran behind the stop");
+    assert_eq!(sent, 0, "kill calls of the stop: {outcome:?}");
+    assert!(
+        matches!(left, Ok(None)),
+        "the leader ran behind the stop: {left:?}"
+    );
+    own.expect("the case ends its leader");
+    assert_eq!(counted, 1, "premise: the listener counts the case's kill");
+    let error = outcome.expect_err("the refused stop is the result");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+}
+
 /// The leader exits with status 0 and remains unreaped while its group member runs. The stop's
 /// open returns a descriptor for `/dev/null`, so the stop's first `waitid` on that descriptor
 /// fails. The group member exits within 10 seconds, and `stopped` returns the stop's error.
@@ -1398,6 +1457,46 @@ fn a_failed_read_of_a_running_leader_stops_its_group() {
         .expect("the handle reads")
         .expect("the stop reaped the leader");
     assert!(status.signal().is_some(), "{status}");
+}
+
+/// `led_by` treats `EINTR` as `Held::Running`, so retries share the original job deadline.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_of_the_leader_that_a_signal_interrupts_is_taken_again_under_the_job_s_limit() {
+    use super::super::quint::{Cause, Failure, led_by};
+    use std::os::unix::process::ExitStatusExt;
+
+    let scratch = Scratch::new("pool-interrupted-read");
+    let quint = scratch.0.join("quint");
+    let token = format!("interrupted-read-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let mut child = leader(&quint, &scratch.0);
+    let pinned = member(&scratch.0.join("member"), &token);
+    let mut reads = 0;
+    let mut interrupted = |_: u32| {
+        reads += 1;
+        Err(io::Error::from_raw_os_error(libc::EINTR))
+    };
+    let limit = Duration::from_millis(300);
+    let open = &mut crate::process::pidfd;
+    let outcome = led_by(&mut child, limit, &|| None, open, &mut interrupted);
+    let member_ended = pinned
+        .as_ref()
+        .is_ok_and(|pinned| ends_within(pinned, Duration::from_secs(10)));
+    let left = child.try_wait();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(reads >= 2, "{reads} reads: the first one ended the wait");
+    assert!(member_ended, "the member outlived the limit: {outcome:?}");
+    let Err(Failure::Group { cause, end }) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(matches!(cause, Cause::Limit(passed) if passed == limit));
+    let status = end
+        .expect("the stop succeeds")
+        .expect("the stop reaped the leader");
+    assert!(status.signal().is_some(), "{status}");
+    assert!(matches!(left, Ok(Some(_))), "{left:?}");
 }
 
 #[cfg(target_os = "linux")]

@@ -171,7 +171,8 @@ impl EndpointConfig {
             return Err(EndpointConfigError::MissingKind(kind));
         }
         let stride = arena.pool(PoolKind::PacketReceive).buffer_len as usize;
-        let receive = PacketLayout::of(stride).map_or(0, |layout| layout.data_room);
+        let private = PacketLayout::private(PoolKind::PacketReceive);
+        let receive = PacketLayout::of(stride, private).map_or(0, |layout| layout.data_room);
         if receive < FRAME_OVERHEAD + MAX_DATAGRAM {
             return Err(EndpointConfigError::ReceiveRoom { data_room: receive });
         }
@@ -221,6 +222,10 @@ impl<T> ValidEndpointConfig<T> {
     /// Bytes one request table of this configuration costs: what each [`request_table`](Self::request_table) call charges, the one inside [`initialize`](Self::initialize) included.
     pub fn charge(&self) -> usize {
         self.charge
+    }
+
+    pub fn request_slots(&self) -> u32 {
+        self.config.request_slots
     }
 
     /// Allocates a request table of the validated slots, peers and peer share after charging [`charge`](Self::charge) bytes to a copy of `budget`, then writes the copy back.
@@ -336,7 +341,12 @@ pub enum SourcesError {
     Budget(EngineBudgetExceeded),
 }
 
-/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots after charging `count * size_of::<SourceSlot>()` bytes, which are the bytes the slots allocate, to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned to `budget` when the slots drop. A slot holds its buffer until it drops; the buffer returns to the pool's free stack only after the device's last reference to it.
+/// Bytes [`sources`] charges for `count` source slots: the bytes the slots allocate.
+pub fn sources_charge(count: u32) -> usize {
+    count as usize * size_of::<SourceSlot<'_>>()
+}
+
+/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots after charging [`sources_charge`] of `count` bytes, which are the bytes the slots allocate, to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned to `budget` when the slots drop. A slot holds its buffer until it drops; the buffer returns to the pool's free stack only after the device's last reference to it.
 ///
 /// # Errors
 ///
@@ -355,7 +365,7 @@ pub fn sources<'a, P: Platform>(
     }
     let mut staged = *budget;
     staged
-        .charge(count as usize * size_of::<SourceSlot<'a>>())
+        .charge(sources_charge(count))
         .map_err(SourcesError::Budget)?;
     // A pool known to be short refuses before a buffer leaves it.
     if arena.pools().pool(PoolKind::ReadResponse).free_count() < count {

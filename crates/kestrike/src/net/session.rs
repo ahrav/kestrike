@@ -9,7 +9,7 @@
 //! - A client's HELLO and CONFIRM carry its bootstrap sequence, separate from session sequences, which rises by one per bootstrap frame; the owner's CHALLENGE and READY echo the sequence of the frame they answer. A client takes a CHALLENGE only where its last bootstrap frame is a HELLO and the CHALLENGE echoes it, and a READY activates only the pending handshake it names, with its caps, and only where it echoes one of that handshake's CONFIRMs, the first or a repeat. So a CHALLENGE to an earlier frame, or to a CONFIRM, is a counted `Stale` and leaves the handshake as it stands, and a handshake stands for a READY only until the HELLO that follows it, which drops it: a READY of an earlier or an abandoned opening, from this or an earlier owner boot, is a counted `Mismatch` or a copy of the standing session's READY.
 //! - An owner keeps a floor of the highest bootstrap sequence per client boot nonce for the active session's nonce and the most recent other nonce, and treats the nonce the last activation displaced as stale; a frame at or below its nonce's floor is dropped. A replayed HELLO from a client boot older than both can replace the pending handshake, which leaves the active session unchanged. A HELLO under such a nonce also replaces the other-nonce floor, so the replaced nonce's earlier bootstrap sequences pass again; each such HELLO leaves the active session and its floor unchanged.
 //! - The owner takes a HELLO under every nonce whose floor it passes, because client boot nonces are unordered and a rebooted client's HELLO looks like a stale one. A client therefore repeats the CONFIRM of one pending handshake at most [`CONFIRM_REPEATS`] times and then restarts with a fresh HELLO, so a stale HELLO that replaced the owner's pending handshake delays activation by those repeats and one HELLO round trip once delivery recovers.
-//! - A session's sequences start at 1 in each direction, and each frame staged for sending takes the next one, retransmissions included, so each GET frame of a packed datagram carries its own. A frame that a transport call was offered keeps its sequence, whatever the transport answered. A staged frame that fails to encode or tag keeps its sequence as well, unless the owner's send round returns it through [`Sessions::give_back`] ahead of any offer. The sequences a peer receives therefore rise with gaps. The receiver keeps the highest sequence accepted and a bitmap of `window_cap + 64` entries rounded up to whole words, charged at initialization: sequence 0 and a sequence at or below `highest` minus the bitmap's entry count are stale, a seen one is a duplicate, and either is dropped before any session or request state changes.
+//! - A session's sequences start at 1 in each direction, and each frame staged for sending takes the next one, retransmissions included, so each GET frame of a packed datagram carries its own. A frame that a transport call was offered keeps its sequence, whatever the transport answered, with one exception: an owner's frame whose one offer the transport refused as recovery due, an answer by which it guarantees that it posted no frame of the call, gives its sequence back through [`Sessions::give_back`]. A staged frame that fails to encode or tag keeps its sequence as well, unless the owner's send round returns it through [`Sessions::give_back`] ahead of any offer. The sequences a peer receives therefore rise with gaps. The receiver keeps the highest sequence accepted and a bitmap of `window_cap + 64` entries rounded up to whole words, charged at initialization: sequence 0 and a sequence at or below `highest` minus the bitmap's entry count are stale, a seen one is a duplicate, and either is dropped before any session or request state changes.
 //! - Activating a session for a client boot nonce other than the active one displaces the old session; the caller retires its matched work with drain custody, and the displacement is counted.
 //! - Re-key replaces the ring's keys and key epoch, retires every session and pending handshake and replaces the boot nonce in place, as one operation that runs only while no request is active or draining.
 
@@ -17,7 +17,7 @@ use std::num::NonZeroU64;
 
 use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
-use super::auth::{Authenticated, KeyEntry, KeyError, KeyRing};
+use super::auth::{Authenticated, HeaderAuthenticated, KeyEntry, KeyError, KeyRing};
 use super::datagram::PeerId;
 use super::frame::{BOOTSTRAP_BODY_LEN, Direction, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW};
 use super::requests::RequestCensus;
@@ -94,6 +94,13 @@ pub struct Admitted {
     pub peer: PeerId,
     pub epoch: u64,
     pub caps: Caps,
+}
+
+/// `Opened` identifies the active session under which [`Sessions::admit_header`] admitted a PUT DATA header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opened {
+    pub peer: PeerId,
+    pub epoch: u64,
 }
 
 /// An owner's answer to a CONFIRM: its READY reply and, for a new activation, the session it replaced.
@@ -720,11 +727,87 @@ impl Sessions {
     /// `Kind` for a bootstrap frame, an ownership frame other than PROBE and its WrongOwner answer, or one this role never receives, `Retired`, `Mismatch`, `Stale` or `Duplicate`.
     #[inline]
     pub fn admit(&mut self, frame: &Authenticated<'_, '_>) -> Result<Admitted, SessionReject> {
-        let header = frame.header();
+        self.admit_from(frame.peer(), &frame.header())
+    }
+
+    /// `admit_header` applies [`admit`](Self::admit)'s session and replay checks to a header-authenticated PUT DATA frame and leaves the replay window unchanged.
+    ///
+    /// # Errors
+    ///
+    /// As [`admit`](Self::admit).
+    #[inline]
+    pub fn admit_header(
+        &mut self,
+        frame: &HeaderAuthenticated<'_, '_>,
+    ) -> Result<Opened, SessionReject> {
+        let (peer, header) = (frame.peer(), frame.header());
+        let Admitted { peer, epoch, .. } = self.named(peer, &header)?;
+        let at = usize::from(peer.0);
+        let newest = self.peers[at].active.as_ref().map(|active| active.newest);
+        let bits = &self.bits[at * self.words..][..self.words];
+        match asks(bits, &newest.unwrap_or_default(), header.sequence) {
+            Ok(()) => Ok(Opened { peer, epoch }),
+            Err(reject) => Err(self.refused(reject)),
+        }
+    }
+
+    /// `admit_checked` applies [`admit`](Self::admit)'s session checks to a whole-authenticated PUT DATA frame and records its sequence in the replay window. It returns `Ok` without an entry for a nonzero sequence at or below the window's floor.
+    ///
+    /// # Errors
+    ///
+    /// `admit_checked` returns `Kind`, `Retired`, or `Mismatch` as in [`admit`](Self::admit), `Stale` for sequence 0, or `Duplicate` when the replay window already contains the sequence.
+    pub fn admit_checked(
+        &mut self,
+        frame: &Authenticated<'_, '_>,
+    ) -> Result<Admitted, SessionReject> {
+        let (peer, header) = (frame.peer(), frame.header());
+        let admitted = self.named(peer, &header)?;
+        let at = usize::from(peer.0);
+        let Some(active) = self.peers[at].active.as_mut() else {
+            return Err(SessionReject::Mismatch);
+        };
+        let bits = &mut self.bits[at * self.words..][..self.words];
+        match accept(bits, &mut active.newest, header.sequence) {
+            Ok(()) => Ok(admitted),
+            Err(SessionReject::Stale) if header.sequence != 0 => Ok(admitted),
+            Err(reject) => Err(self.refused(reject)),
+        }
+    }
+
+    /// `named` returns the active session of `peer` when this role admits `header`'s kind and the session's epoch and nonces match `header`.
+    ///
+    /// # Errors
+    ///
+    /// `named` returns `Kind`, `Retired`, or `Mismatch` as in [`admit`](Self::admit).
+    fn named(&mut self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject> {
         if !self.admitted[usize::from(header.kind as u8)] {
             return Err(SessionReject::Kind);
         }
-        let peer = frame.peer();
+        let state = (self.peers.get(usize::from(peer.0))).ok_or(SessionReject::Mismatch)?;
+        if state.retired {
+            return Err(SessionReject::Retired);
+        }
+        let active = state.active.as_ref();
+        let Some(active) = active.filter(|active| active.handshake.names(header)) else {
+            self.report.mismatched += 1;
+            return Err(SessionReject::Mismatch);
+        };
+        Ok(active.handshake.admitted(peer))
+    }
+
+    fn refused(&mut self, reject: SessionReject) -> SessionReject {
+        match reject {
+            SessionReject::Duplicate => self.report.duplicate += 1,
+            _ => self.report.stale += 1,
+        }
+        reject
+    }
+
+    #[inline(always)]
+    fn admit_from(&mut self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject> {
+        if !self.admitted[usize::from(header.kind as u8)] {
+            return Err(SessionReject::Kind);
+        }
         let at = usize::from(peer.0);
         let state = self.peers.get_mut(at).ok_or(SessionReject::Mismatch)?;
         if state.retired {
@@ -733,7 +816,7 @@ impl Sessions {
         let Some(active) = state
             .active
             .as_mut()
-            .filter(|active| active.handshake.names(&header))
+            .filter(|active| active.handshake.names(header))
         else {
             self.report.mismatched += 1;
             return Err(SessionReject::Mismatch);
@@ -820,7 +903,7 @@ impl Sessions {
 
     /// Returns `sequence` to `peer`'s active session when it is the newest sequence the session handed out, so the next take hands it out again. Any other `sequence` leaves the send cursor where it stands.
     ///
-    /// The caller must hold the table continuously from [`take_sequence`](Self::take_sequence) through `give_back` and return only sequences taken from the same session, before their first offer to any transport. A caller that returns several sequences of one session returns them newest first.
+    /// The caller must hold the table continuously from [`take_sequence`](Self::take_sequence) through `give_back` and return only sequences taken from the same session, before their first offer to any transport or behind a first offer that the transport refused as recovery due ([`DatagramError::RecoveryDue`](super::datagram::DatagramError::RecoveryDue)), an answer by which it guarantees that it posted no frame of the call. A caller that returns several sequences of one session returns them newest first.
     #[inline]
     pub(super) fn give_back(&mut self, peer: PeerId, sequence: u64) {
         if let Ok(state) = self.peer_mut(peer)
@@ -945,6 +1028,31 @@ pub(super) fn accept(
 /// The word after `word` in a bitmap of `words` words, wrapping to word 0.
 fn following(word: usize, words: usize) -> usize {
     if word + 1 == words { 0 } else { word + 1 }
+}
+
+/// `asks` returns [`accept`]'s result for `sequence` and leaves `bits` and `newest` unchanged.
+///
+/// # Errors
+///
+/// As [`accept`].
+pub(super) fn asks(bits: &[u64], newest: &Newest, sequence: u64) -> Result<(), SessionReject> {
+    let words = bits.len();
+    if sequence == 0 {
+        return Err(SessionReject::Stale);
+    }
+    if sequence > newest.sequence {
+        return Ok(());
+    }
+    if newest.sequence - sequence >= words as u64 * 64 {
+        return Err(SessionReject::Stale);
+    }
+    let back = (newest.sequence / 64 - sequence / 64) as usize;
+    let word = newest.word + words - back;
+    let word = if word >= words { word - words } else { word };
+    if bits[word] & (1 << (sequence % 64)) != 0 {
+        return Err(SessionReject::Duplicate);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

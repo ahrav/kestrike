@@ -9,6 +9,8 @@ fn unreadable(unit: u64) -> Option<Defect> {
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     })
 }
 
@@ -88,7 +90,7 @@ fn ends_unreadable(inc: &Inc, parks: bool, what: &str) {
     };
     assert!(ended, "{what}: {:?} {}", inc.end().outcome, inc.end().fell);
     let fired = firing(&inc.end().entries);
-    assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
+    assert_eq!(fired, held_rows(inc.end()), "{what}");
     assert!(inc.before.checkpoint.is_some(), "{what}");
     assert_eq!(inc.after.checkpoint, inc.before.checkpoint, "{what}");
 }
@@ -422,6 +424,8 @@ fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_e
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     });
     let mut world = base.world.fork();
     let incs = started(&mut world, every, (2, 1));
@@ -434,10 +438,7 @@ fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_e
         assert_eq!(inc.after.checkpoint, inc.before.checkpoint, "start {start}");
         assert_ne!(end.fell, "Dropped", "start {start}");
         let fired = firing(&end.entries);
-        assert!(
-            fired.contains(&("load-refused", 1)),
-            "start {start}: {fired:?}"
-        );
+        assert_eq!(fired, held_rows(end), "start {start}");
     }
 }
 

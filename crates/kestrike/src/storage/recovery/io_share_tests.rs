@@ -293,3 +293,26 @@ fn the_window_limit_is_the_part_plus_the_bucket_capacity() {
         u64::MAX
     );
 }
+
+/// Bulk bytes within the bulk room wait for no drain. Each byte above it waits for the part's drain less what
+/// other charges take: a share of 64 MiB a second drains 262,144 bytes in 3,907 ticks alone, in 5,432 beside 46
+/// blocks of 4,096 bytes per 10,000 ticks and in 8,118 beside 85, and 164 such blocks take the whole drain.
+#[test]
+fn bulk_bytes_above_the_bulk_room_wait_for_the_drain_that_other_charges_leave() {
+    const RUN: u64 = 64 * RESERVE;
+    let share = IoShare::of(host(64 << 20, 1_000_000, 1), RUN).unwrap();
+    let room = share.bulk_room();
+    assert_eq!(
+        room,
+        RUN + (64 << 20) / 64,
+        "the largest charge and the slack"
+    );
+    assert_eq!(share.span_beside(room, (0, 1)), 0);
+    assert_eq!(share.span_beside(room, (u64::MAX, 1)), 0);
+    let blocks = |blocks: u64| (blocks * RESERVE, 10_000);
+    assert_eq!(share.span_beside(room + RUN, (0, 0)), 3_907);
+    assert_eq!(share.span_beside(room + RUN, blocks(46)), 5_432);
+    assert_eq!(share.span_beside(room + RUN, blocks(85)), 8_118);
+    assert_eq!(share.span_beside(room + 2 * RUN, blocks(85)), 16_236);
+    assert_eq!(share.span_beside(room + RUN, blocks(164)), u64::MAX);
+}

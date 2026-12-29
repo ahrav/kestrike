@@ -52,6 +52,7 @@ pub enum FillPublishError {
     /// The platform gave no sample inside the bracket.
     ClockUnavailable,
     /// The attempt was revoked, its record, pool or shard no longer describes it, or the candidate's count was not idle.
+    /// An installation-state mismatch (`index.hasher.installed() != record.installed`) supersedes the attempt.
     Superseded,
     /// The shard is terminal or about to exhaust its sequence; the reservation's place is refunded.
     IndexFull,
@@ -129,6 +130,8 @@ impl From<FillReserveError> for FillPublishError {
             FillReserveError::Contended | FillReserveError::Bootstrapping => Self::Contended,
             FillReserveError::Corrupt => Self::Corrupt,
             FillReserveError::IndexFull => Self::IndexFull,
+            // The suffix log's answers to a PUT's reservation: a publication's own refusal by the log is `History`.
+            FillReserveError::HistoryUnready | FillReserveError::HistoryFull => Self::History,
             FillReserveError::TornDown
             | FillReserveError::Layout(_)
             | FillReserveError::ObjectSlotsFull
@@ -324,6 +327,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let authority = volume.serving_token();
         let storage = self.storage();
         let expiry = volume.portable_expiry(expires_at_ticks);
+        let (id, kept) = (self.id(), self.kept());
         let (reservation, record) = self.into_parts(volume);
         // The reservation's credits: returned by any refusal before custody
         // names them, an unwind included.
@@ -352,6 +356,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
         };
         let mut completed = ManuallyDrop::new(completed);
+        if let (Some(bytes), Some(pool)) = (kept.bytes(), storage.live_pool()) {
+            pool.kept().store(id, bytes);
+        }
         #[cfg(test)]
         if let Some(hook) = AFTER_BIND.with(|h| h.borrow_mut().take()) {
             hook();
@@ -391,6 +398,9 @@ fn install<'s, P: Platform>(
     // An early refusal only: the cutoff that decides is the `SeqCst` read under the gate and the one inside the bracket. `closed` never clears, so a `true` here is final and a stale `false` leaves the decision to those reads. On AArch64 a `Relaxed` load does not wait for the completion's pool gate release to drain.
     if storage.closed().load(Ordering::Relaxed) {
         return Err(refuse(FillPublishError::Closed));
+    }
+    if index.hasher.installed() != record.installed {
+        return Err(refuse(FillPublishError::Superseded));
     }
     let route = index
         .hasher
@@ -552,7 +562,7 @@ fn install<'s, P: Platform>(
         let replaced = if recording {
             let mut tables = access.tables();
             let copied = pool.capture_entry_into(&mut tables, id.slot_index(), &mut walk.0.scratch);
-            copied.map(|()| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
+            copied.map(|_| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
         } else {
             Ok(None)
         };
