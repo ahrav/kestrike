@@ -24,7 +24,7 @@ use super::binder::{
 use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed, stale_gateway};
 use super::fixture::{
     BDF, BOOT, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, VOLUME, answered,
-    group_of, listened, make_fifo, release as reader_of,
+    group_of, listened, make_fifo, owner_dir, record_at, release as reader_of,
 };
 use super::held_directory::HeldDirectory;
 use super::host::{INSTANCE_MARK, InstanceMark, Kernel};
@@ -97,7 +97,7 @@ impl World {
     /// `new` leaves owner A's volume [`V1`] at [`X`] on `nvme`, as [`Fixture::new`] lays it out.
     pub(super) fn new() -> Self {
         let fixture = Fixture::new(4096);
-        fs::create_dir_all(fixture.root.join("owner-b")).unwrap();
+        owner_dir(fixture.root.join("owner-b")).unwrap();
         Self {
             fixture,
             at: BTreeMap::from([(X, "nvme1".to_owned())]),
@@ -1460,7 +1460,7 @@ fn a_bind_refuses_a_volume_that_another_owner_s_record_of_an_earlier_boot_names_
     world.bound(Owner::A, true);
     let record = world.bytes(Owner::A);
     assert_eq!(world.release(Owner::A, true).answer, "ok");
-    fs::write(mappings_path(&world.dir(Owner::B)), &record).unwrap();
+    record_at(mappings_path(&world.dir(Owner::B)), &record).unwrap();
     world.restarted(&[(V1, Z)]);
     let before = world.records();
     let outcome = world.call(Op::Bind(Owner::A), true);
