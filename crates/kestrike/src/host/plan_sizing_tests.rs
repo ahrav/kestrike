@@ -2121,6 +2121,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A sealed block waits up to {held} milliseconds for more and goes at once when {run} blocks wait"
     ));
+    assert_eq!(crate::storage::device::AttachShape::suffix_wait_ns(Nvme), 0);
+    page.states(&format!(
+        "On an NVMe device one write command carries up to {} sealed blocks, and a sealed block waits for no \
+         further block: a command goes when the one before it ends, with the blocks that are sealed then",
+        crate::storage::device::AttachShape::suffix_run(Nvme)
+    ));
     page.states(&format!(
         "A plan on a rotating disk whose delta region holds {} blocks or more lets {} sealed blocks await their \
          write, where a plan on an EBS volume lets {}",
