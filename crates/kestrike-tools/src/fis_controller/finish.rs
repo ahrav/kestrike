@@ -44,8 +44,11 @@ struct Reading {
     data: Vec<u8>,
     credited: bool,
     failed: bool,
-    /// An entry holds `end` and no `summary`, as the lane leaves the entry of a case whose
-    /// transcript it could not read: no summary line says whether that case's test failed.
+    /// An entry holds `exit` and no `summary`. The lane records a case's exit, then appends its
+    /// exit event and records it as `end`, then reads the two transcripts for the summary. So
+    /// such an entry is of a case whose transcript the lane could not read, or whose exit event
+    /// it could not append, which ends the case ahead of that read: no summary line says
+    /// whether that case's test failed. An entry of a case that did not start holds no `exit`.
     unread: bool,
     /// The first negative `exit` among the entries, a death by a signal. The lane's own declared
     /// kill of a case whose result was not read is none: its `-SIGKILL` stands beside the
@@ -513,7 +516,7 @@ fn read_receipt(
 /// Whether `entry` is of a case whose result the lane did not read, as [`Reading::unread`]
 /// states it.
 fn unread(entry: &Object) -> bool {
-    entry.get("end").is_some() && entry.get("summary").is_none()
+    entry.get("exit").is_some() && entry.get("summary").is_none()
 }
 
 /// Whether `entry` holds the `killed` event the lane's observer appended for the entry's case

@@ -462,6 +462,46 @@ fn a_case_whose_transcript_the_lane_did_not_read_is_inconclusive_and_not_called_
     told.uncredited(0);
 }
 
+/// The lane records a case's exit ahead of its exit event and reads the transcripts behind that
+/// event. Where the event's append fails, the lane ends the case there: the entry holds its start
+/// event and an exit of 101, neither `end` nor `summary`, and the receipt holds the lane's
+/// sentence on the append, under a supervisor that exited 2. No transcript was read, the verdict
+/// is INCONCLUSIVE, and the reason says that the test's result was not read: a controller that
+/// takes a result for unread only beside the exit event says that the test passed. An entry of a
+/// case that did not start holds no exit, and its receipt keeps the words of a passing test.
+#[test]
+fn a_case_whose_exit_event_the_lane_could_not_append_is_not_called_passing() {
+    let rows = [
+        (
+            r#"[{"id": "case", "start": {"kind": "start"}, "exit": 101}]"#,
+            r#""the observer's log cannot be appended: no room""#,
+            2,
+            "the case's lane receipt is uncredited and its test's result was not read: the \
+             observer's log cannot be appended: no room",
+        ),
+        (
+            r#"[{"id": "case"}]"#,
+            r#""case lacks inputs ['KESTRIKE_MAPPINGS']""#,
+            1,
+            "the case's lane receipt is uncredited with its test passing: case lacks inputs \
+             ['KESTRIKE_MAPPINGS']",
+        ),
+    ];
+    for (cases, first, code, reason) in rows {
+        let close = |closing: &mut Closing| {
+            closing.credited = "false";
+            closing.first_failure = first;
+            closing.cases = Some(cases);
+            closing.exit = code;
+        };
+        let lane = LanePlan::default();
+        let plan = Plan::default();
+        let told = told("end-unappended", LATENCY, &[], plan, lane, close, vec![]);
+        assert_eq!(told.ended.verdict(), "INCONCLUSIVE", "{cases}");
+        assert_eq!(told.ended.failure(), reason, "{cases}");
+    }
+}
+
 /// A death by a signal stands ahead of an unread result, and the lane's own declared kill is no
 /// such death. Each receipt holds an entry with its exit event `end` and no `summary`, as the
 /// lane leaves a case whose transcript it could not read, under a supervisor that exited 1. An
