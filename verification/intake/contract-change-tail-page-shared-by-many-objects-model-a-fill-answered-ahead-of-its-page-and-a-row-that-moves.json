@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tail-page-shared-by-many-objects-model-a-fill-answered-ahead-of-its-page-and-a-row-that-moves",
+  "kind": "contract-change",
+  "changed": "The property, the transition and the invariant of tail-page-shared-by-many-objects-model. PageWaitsOneTurnAtMost leaves: a page no longer waits for the turns of a busy device, and leaves full or by its own time, which progress asks with no later fill. The invariant gains two properties. ReplacedVersionStaysOut: a recorded version that a later one took out comes back only where a cut took the removal queued with the later one's answer, or where the start reads that block as damaged. PlannedStopRecordsEach: a planned stop leaves each visible object in the journal or in the checkpoint. ListedIsWritten has two halves: what the journal or a checkpoint names has both of its pages on the drive, as before, and any other visible object is a fill that was answered ahead of its tail page, with its first page on the drive and its row in memory. EndedFillIsUnlisted asks as well that no INSERT comes for an answered fill that left the index. A mover can take an owner's row to another tail page, and HandedOutIsUnnamed, OtherOwnersStand and PoolIsFree ask their rule of each tail page at which a later load can find the object. The instances of one fill under a key of its own, with the answer behind the tail page and no mover, keep the number of their states. No code of the cache changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tail-page-shared-by-many-objects-model",
+    "reason": "The searches of the record check both added properties with the others in each instance. Nine controls break one rule each of the answer ahead of the page, and seven break one rule each of the moving record. The property that leaves asked for a rule that the form no longer has: a page that waits one turn at most leaves with one or two rows at the loads that are judged."
+  }
+}

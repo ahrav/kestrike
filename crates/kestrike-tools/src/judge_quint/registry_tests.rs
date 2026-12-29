@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 322] = [
+const CITED: [(&str, &str, &str); 337] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2178,13 +2178,88 @@ const CITED: [(&str, &str, &str); 322] = [
     ),
     (
         "tail-page-shared-by-many-objects-model",
-        "tail-control-page-waits-as-long-as-the-device-is-busy",
-        "violation PageWaitsOneTurnAtMost",
+        "tail-control-units-back-under-an-open-hit",
+        "violation OtherOwnersStand",
     ),
     (
         "tail-page-shared-by-many-objects-model",
-        "tail-control-units-back-under-an-open-hit",
+        "tail-control-answer-ahead-of-the-first-page",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-INSERT-ahead-of-the-tail-page-s-end",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-REMOVE-behind-the-tail-page-s-end",
+        "violation ReplacedVersionStaysOut",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-dropped-INSERT-that-still-comes",
+        "violation EndedFillIsUnlisted",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-checkpoint-lists-a-pending-fill",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-slot-used-again-ahead-of-the-tail-page-s-end",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-replaced-version-s-units-back-ahead-of-the-certified-end",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-failed-page-s-answered-fills-stay-visible",
+        "violation FailedPageIsKept",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-planned-stop-with-a-page-open",
+        "violation PlannedStopRecordsEach",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-moved-row-s-old-page-back-at-the-durable-end",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-moved-row-s-old-page-back-behind-an-equal-earlier-record",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-moving-record-installs-its-object",
         "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-skipped-moving-record-drops-the-rest-of-its-block",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-moving-record-ahead-of-the-new-page-s-end",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-old-page-back-under-a-hit-that-read-it",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-load-counts-a-moved-object-at-its-old-page",
+        "violation PoolIsFree",
     ),
     (
         "tail-page-shared-by-many-objects-model",
