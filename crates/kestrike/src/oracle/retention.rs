@@ -2587,16 +2587,43 @@ fn lands_one_of_each(
     labels: &[&[&Row]],
     search: KeySearch<'_>,
 ) -> Result<bool, Inconclusive> {
-    let mut choices: Vec<Vec<(&Row, Row)>> = vec![Vec::new()];
-    for publications in labels {
-        let copies = publications.iter().copied();
-        let copies = copies.filter_map(|row| Some((row, landed(live, log, row)?)));
-        let copies: Vec<(&Row, Row)> = copies.collect();
+    let labels: Vec<_> = (labels.iter())
+        .map(|publications| landings_of(live, log, publications))
+        .collect();
+    let labels: Vec<&[Explanation<'_>]> = labels.iter().map(Vec::as_slice).collect();
+    holds_one_of_each(live, log, &labels, search)
+}
+
+/// One way to explain a label: the rows that an order lands for it, each
+/// beside its copy ([`lands_together`]).
+type Explanation<'r> = Vec<(&'r Row, Row)>;
+
+/// Each of `publications` that can land ([`landed`]) as an explanation by
+/// itself.
+fn landings_of<'r>(
+    live: &[&Row],
+    log: &ActivationLog,
+    publications: &[&'r Row],
+) -> Vec<Explanation<'r>> {
+    (publications.iter())
+        .filter_map(|&row| Some(vec![(row, landed(live, log, row)?)]))
+        .collect()
+}
+
+/// Whether some legal order holds one explanation of each of `labels`
+/// together ([`lands_together`]). Each of `labels` holds the explanations of
+/// one label, all of one key.
+fn holds_one_of_each(
+    live: &[&Row],
+    log: &ActivationLog,
+    labels: &[&[Explanation<'_>]],
+    search: KeySearch<'_>,
+) -> Result<bool, Inconclusive> {
+    let mut choices: Vec<Explanation<'_>> = vec![Vec::new()];
+    for explanations in labels {
         choices = (choices.iter())
             .flat_map(|choice| {
-                copies
-                    .iter()
-                    .map(|copy| [&choice[..], std::slice::from_ref(copy)].concat())
+                (explanations.iter()).map(|explanation| [&choice[..], &explanation[..]].concat())
             })
             .collect();
     }
@@ -3109,7 +3136,7 @@ fn judge_cut(
 /// found and a search stops without an answer, whose reason `bound` keeps.
 ///
 /// What explains two labels of one key has to hold in one legal order
-/// ([`lands_one_of_each`]). A label counts where it is live-only and used,
+/// ([`holds_one_of_each`]). A label counts where it is live-only and used,
 /// and where the tenure restored it: the restore stands on a publication
 /// without the witness that the cut can hold ([`held`]). An attempt behind
 /// the capture explains no restore, since the capture shows that the label
@@ -3250,7 +3277,8 @@ fn judge_live_only(
         })
     });
     let used: Vec<Option<usize>> = used.collect();
-    let mut lands = |labels: &[&[&Row]]| lands_one_of_each(live, log, labels, &mut *search);
+    let mut lands =
+        |labels: &[&[Explanation<'_>]]| holds_one_of_each(live, log, labels, &mut *search);
     let mut credited: Vec<Credited<'_>> = Vec::new();
     let mut shows: Vec<usize> = Vec::new();
     for (&entry, at) in live_only.iter().zip(used) {
@@ -3260,6 +3288,7 @@ fn judge_live_only(
         let publications = publications(live, log, entry).into_iter();
         let of_tenure = publications.filter(|&(_, segment)| segment == tenure);
         let by: Vec<&Row> = of_tenure.map(|(row, _)| row).collect();
+        let by = landings_of(live, log, &by);
         match lands(&[&by]) {
             Ok(true) => {}
             Ok(false) => shows.push(at),
@@ -3286,7 +3315,8 @@ fn judge_live_only(
         let origins = reading(live, log, entry, &[]);
         if !origins.republished {
             let candidates = origins.candidates.into_iter().map(|(row, _)| row);
-            let by = candidates.filter(|row| row.provider.is_none()).collect();
+            let by: Vec<&Row> = candidates.filter(|row| row.provider.is_none()).collect();
+            let by = landings_of(live, log, &by);
             let restored = true;
             credited.push(Credited {
                 at,
@@ -3331,9 +3361,9 @@ struct Credited<'r> {
     /// The place of the first row that shows the label there.
     at: usize,
     entry: &'r Row,
-    /// The publications that can explain it: those of the tenure for a used
-    /// live-only label, and those without the witness that the cut can hold
-    /// for a restored one.
-    by: Vec<&'r Row>,
+    /// What can explain it: a publication of the tenure for a used live-only
+    /// label, and one without the witness that the cut can hold for a
+    /// restored one.
+    by: Vec<Explanation<'r>>,
     restored: bool,
 }
