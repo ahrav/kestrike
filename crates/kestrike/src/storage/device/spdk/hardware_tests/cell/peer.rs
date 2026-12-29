@@ -1,4 +1,4 @@
-//! The measuring cell's peer runs two product client sessions on a dedicated thread. Both use ports on the same owner's rings.
+//! [`Peer`] dispatches the load's planned sends to the owner over two sessions and returns one [`Answer`] per send.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -305,9 +305,16 @@ pub(super) struct Shared {
     state: AtomicU8,
     most: [AtomicU32; 3],
     mail: Mutex<Mail>,
+    #[cfg(test)]
+    early_ns: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
+    #[cfg(test)]
+    pub(super) fn planted(&self) -> u64 {
+        self.early_ns.swap(0, Ordering::Relaxed)
+    }
+
     fn mail(&self) -> std::sync::MutexGuard<'_, Mail> {
         self.mail.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -446,6 +453,15 @@ impl<'s> Peer<'s> {
         }
         self.failed()
     }
+
+    /// Plants a fault for the case of the frames written ahead: the first thread's first session aims the first frame of one send `early_ns` ahead of the send's planned instant.
+    #[cfg(test)]
+    pub(crate) fn plant(&self, early_ns: u64) {
+        self.threads[0]
+            .0
+            .early_ns
+            .store(early_ns, Ordering::Relaxed);
+    }
 }
 
 impl Drop for Peer<'_> {
@@ -480,6 +496,9 @@ struct Flight {
     /// The GET frames of a get, or the DATA frames of a fill, that the client handed over.
     frames: u32,
     acked: bool,
+    instant: u64,
+    /// The tapped frames of the send whose clock reading behind their hand-over lay ahead of `instant`.
+    written_ahead: u16,
 }
 
 /// One thread's sends of a phase: those of `sends` at the places `mine`.
@@ -675,6 +694,7 @@ const UNSENT: Answer = Answer {
     copied: false,
     waited: false,
     again: 0,
+    written_ahead: 0,
     end_kind: End::Unsent,
 };
 
@@ -963,6 +983,10 @@ impl Turn<'_, '_> {
                     Op::Fill => kind == Kind::PutData as u8,
                     _ => kind == Kind::Get as u8,
                 });
+                let out = TAPPED_OUT.iter().any(|tapped| *tapped as u8 == kind);
+                if out && event.at < flight.instant {
+                    flight.written_ahead = flight.written_ahead.saturating_add(1);
+                }
                 if kind == Kind::PutData as u8 {
                     if flight.first_data == 0 {
                         flight.first_data = event.at;
@@ -1037,6 +1061,8 @@ impl Turn<'_, '_> {
                 last_data: 0,
                 frames: 0,
                 acked: false,
+                instant: begin.saturating_add(planned.at),
+                written_ahead: 0,
             };
             let slot = self.free.pop().unwrap_or_else(|| {
                 self.flights.push(None);
@@ -1172,6 +1198,7 @@ impl Turn<'_, '_> {
                     Op::Fill => flight.supplied,
                     _ => 1,
                 }),
+                written_ahead: flight.written_ahead,
                 end_kind,
             },
         );

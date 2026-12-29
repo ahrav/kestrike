@@ -410,7 +410,10 @@ fn no_source_of_the_executor_names_the_host_gate() {
         assert!(tree.iter().any(|(path, _)| path == source), "{source}");
     }
     // The file that runs the product's own incarnation in a test build takes that build's gate.
-    assert_eq!(naming(&tree, "HostGate"), ["shipped.rs"]);
+    assert_eq!(
+        naming(&tree, "HostGate"),
+        ["lent.rs", "owners.rs", "shipped.rs"]
+    );
 
     let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
     let planted = [
@@ -1372,120 +1375,6 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     ran.samples.begin("load", 1, None).unwrap();
     assert!(!ran.samples.whole());
     assert!(unchanged(Ok(&ran)).is_null());
-}
-
-#[test]
-fn a_run_of_the_shipped_owner_ends_by_its_lives_words_and_the_old_cell_takes_no_peer_s_generator() {
-    use super::record::Shipped;
-    let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
-    let peer = || serde_json::json!({"share_ppm": 0, "threads": "the peer's"});
-    let ends = |generator: serde_json::Value, lives: Option<&[serde_json::Value]>| {
-        let ran = Ran {
-            shipped: lives.map(Shipped::of),
-            ..whole(&scratch)
-        };
-        let provenance = Provenance {
-            generator,
-            ..provenance()
-        };
-        let judge = || Ok::<_, Unjudged>(Vec::new());
-        let attached = Attached::scripted();
-        cell_ended(
-            (&inputs, "hdd"),
-            Ok(&ran),
-            released(),
-            judge,
-            provenance,
-            attached,
-        )
-    };
-    let null = serde_json::Value::Null;
-    for generator in [null.clone(), peer()] {
-        let old = ends(generator, None);
-        assert_eq!((old.exit, &old.record["cut"]), (1, &"generator".into()));
-        assert_eq!(old.record.get("owner_code"), None);
-    }
-
-    let phase = |begin: bool, end: bool| serde_json::json!({"begin": {"open": begin}, "end": {"open": end}});
-    let life = |generator: serde_json::Value, clock: &str, journal: &[serde_json::Value]| serde_json::json!({"generator": generator, "clock": clock, "journal": journal, "store": {"calls": 3}, "phases": [{"late_ns": 1_000_000}, {"late_ns": 1_000_000}]});
-    let open = [phase(true, true), phase(true, true)];
-    let mut wider = peer();
-    wider["pattern_us"] = 1.into();
-    let other = [
-        null.clone(),
-        stated_generator(),
-        serde_json::json!({"share_ppm": 1, "threads": "the peer's"}),
-        serde_json::json!({"share_ppm": 0, "threads": "the owner's"}),
-        serde_json::json!({"share_ppm": 0}),
-        wider,
-    ];
-    for generator in other {
-        let end = ends(
-            stated_generator(),
-            Some(&[life(generator.clone(), "segment", &open)]),
-        );
-        let record = &end.record;
-        assert_eq!(
-            (end.exit, &record["cut"]),
-            (1, &"generator".into()),
-            "{generator}"
-        );
-        assert_eq!(record["generator"], generator);
-    }
-
-    let unread = serde_json::json!({"begin": {"open": true}, "end": {"unread": "Busy"}});
-    let journals = [
-        (open.to_vec(), "open".into()),
-        (vec![phase(false, false)], "closed".into()),
-        (vec![phase(true, true), phase(true, false)], null.clone()),
-        (vec![phase(true, true), unread], null.clone()),
-        (Vec::new(), null.clone()),
-    ];
-    for (journal, word) in journals {
-        let end = ends(null.clone(), Some(&[life(peer(), "segment", &journal)]));
-        let record = &end.record;
-        assert_eq!((end.exit, record.get("cut")), (0, Some(&null)), "{record}");
-        assert_eq!(
-            (&record["journal"], &record["clock"]),
-            (&word, &"segment".into())
-        );
-        assert_eq!(
-            (&record["generator"], &record["store"]["calls"]),
-            (&peer(), &3.into())
-        );
-        assert_eq!(record["owner_record"], "cell-shipped");
-        assert_eq!(record["late_ns"], 1_000_000);
-        assert_eq!(record.get("gets_left_out"), None);
-    }
-    let apart = [
-        life(peer(), "segment", &open),
-        life(peer(), "scripted", &open),
-    ];
-    let end = ends(null.clone(), Some(&apart));
-    assert_eq!(
-        (end.record.get("clock"), end.record.get("clock_cause")),
-        (Some(&null), Some(&null))
-    );
-    let full = |lives: &[Option<bool>]| {
-        let lives: Vec<serde_json::Value> = (lives.iter())
-            .map(|full| {
-                let mut life = life(peer(), "segment", &open);
-                life["volume_full"] = serde_json::json!(full);
-                life
-            })
-            .collect();
-        ends(null.clone(), Some(&lives)).record["volume_full"].clone()
-    };
-    assert_eq!(full(&[Some(false), Some(false)]), false);
-    assert_eq!(full(&[Some(true), Some(false)]), true);
-    assert_eq!(full(&[Some(true), None]), null);
-    let unlived = ends(null.clone(), Some(&[]));
-    assert_eq!(unlived.record["volume_full"], null);
-    assert_eq!(
-        (unlived.exit, &unlived.record["cut"]),
-        (1, &"generator".into())
-    );
 }
 
 /// `ended` receives the probe's `generator` result through `provenance.generator`.
@@ -5113,7 +5002,6 @@ fn a_run_of_the_product_s_owner_reads_its_workload_under_the_engine_bytes_it_sta
     for kind in ["nvme", "hdd"] {
         for (owner, bytes) in [
             (&[][..], 268_435_456),
-            (&[("ENGINE_BYTES", "536870912")], 268_435_456),
             (&product, 268_435_456),
             (&stated("268439552"), 268_439_552),
         ] {

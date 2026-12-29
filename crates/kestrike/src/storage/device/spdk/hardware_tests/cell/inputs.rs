@@ -374,6 +374,65 @@ from the rates, and under either shape_selected, shape_run and shape_product are
 the product plans no start for takes no rate. RECORD states the two under volume_rates, as operations and
 bytes_per_s, beside shape_scope; unset, a run plans, attaches and records as it did, and its RECORD holds
 neither member.
+Optional: KESTRIKE_CELL_OWNER, the owner that the run turns: product, its one word. Another word, an empty one
+included, is refused at the input check, and so is product in a build without the lab cfg
+and beside a workload of another kind than ebs, nvme and hdd. Unset, the command turns the cell's own owner, and every
+word of the table below is refused by its name. The kinds' prepare command holds the words to the same rules.
+Under product the command starts the product's owner over the bound device by the product's plan and start, with
+its record store in memory and rings in memory in the network card's place. The first life opens fresh, lays the
+tape's load section and runs the phases that the words name. It stops, and a second life opens warm and sends hits.
+The words are read ahead of the workload file, and the product's plan of them is made ahead of the state
+directory. The words KESTRIKE_CELL_SHAPE, ENDS, FILLS_IN_FLIGHT, GETS_IN_FLIGHT, JOURNAL and BODIES, each behind
+KESTRIKE_CELL_, are the cell's own owner's and are refused beside product. KESTRIKE_CELL_VOLUME_IOPS and
+KESTRIKE_CELL_VOLUME_BYTES_PER_SEC reach the configuration of the product's owner.
+KESTRIKE_CELL_COMPARE takes the same two words here and reads edges where it is unset: the peer compares the first and
+the last 64 bytes of each hit and every byte of one hit in 64. Under whole it compares every byte of every hit. The
+words of a run under product:
+    KESTRIKE_CELL_SINCE_TRIM_BYTES  required: the bytes written to the device since its last trim
+    KESTRIKE_CELL_STORE_MS          the store's time for a call in milliseconds, 20 where unset
+    KESTRIKE_CELL_LISTING_MS        the time of the listing of the volume's attachments in milliseconds, 0 to 1000 and
+                                    0 where unset
+    KESTRIKE_CELL_SENDS             the sends of each phase that no other word counts, 1 to 268435456, 20000
+                                    where unset
+    KESTRIKE_CELL_LOADS             the phases behind the lay, apart by commas: hits:<pace>:<sends>,
+                                    fills:<pace>:<sends>:<passes> or mix:<pace>:<sends>:<lead>, with closed,
+                                    half:<rate> or nine-tenths:<rate> as the pace. Unset, SENDS hits and then
+                                    SENDS fills, both closed
+    KESTRIKE_CELL_PLAYS             a road in place of those phases; SENDS and LOADS are refused beside it.
+                                    restart:<fills> runs two lives: the lay, so many fills of new keys and a get of
+                                    each key, a planned stop, and behind it as many fills and the keys that had hit.
+                                    tape:<gets> or flood:<gets> plays the tape's three sections in one life, with
+                                    the raw program's hits a second as gets. The fill of a new key begins
+                                    behind its get's miss, and a tape whose open section asks no laid key plays
+                                    its fills alone; the record counts those gets as gets_left_out
+    KESTRIKE_CELL_YOUNG_KEYS        the gets ask the last so many keys laid, every laid key where unset
+    KESTRIKE_CELL_KEYS_ABOVE        the keys that the plan holds above the population, 0 where unset
+    KESTRIKE_CELL_ENGINE_BYTES      the owner's engine memory, 268435456 where unset
+    KESTRIKE_CELL_PEER              ahead, which an unset variable reads, where the peer lays each body ahead of
+                                    its fill, or client, where it runs the product's client
+    KESTRIKE_CELL_WATCH             who hands each datagram of the peers over at its instant: none, which an unset
+                                    variable reads, for the session's own thread, second for a thread on the second
+                                    peer's processor, or the number of a processor for a thread there
+    KESTRIKE_CELL_CAPACITY_BYTES    the volume's size, and
+    KESTRIKE_CELL_ATTACHED_HOSTS    the hosts it is attached to, 1 or more. A run of the kind ebs states both beside
+                                    KESTRIKE_CELL_ADMITTED_SERIAL
+    KESTRIKE_CELL_OWNERS            2 to 8 owners of one local drive in this process, 1 where unset, with
+    KESTRIKE_CELL_OWNERS_STATE      an absolute path from which each owner's state directory is named,
+    KESTRIKE_CELL_OWNERS_SEATS      each owner's processors, <turn>/<lane, recovery and checks>/<peers>, parted by
+                                    semicolons, and
+    KESTRIKE_CELL_OWNERS_RECORD     the file of the process's record, which the line cell-owners prints too. PLAYS
+                                    and YOUNG_KEYS are refused beside several owners
+    KESTRIKE_CELL_ANSWERS           an existing directory with no entry life-1 or life-2: each life makes its
+                                    own there and writes one file of answers a phase
+    KESTRIKE_CELL_ZEROED            a count that the record repeats as zeroed_prefix_bytes
+    KESTRIKE_CELL_BESIDE_RELEASE    a JSON value that the record repeats as beside_release
+The kinds' measure command moves its thread to the processor that KESTRIKE_CELL_TURN_CPU names, 0 to 127, ahead of
+the input check, and the owner turns there. A processor that the thread may not run on is refused.
+Each life ends in one line cell-shipped and its record, printed behind the release of the device, and cell-record
+holds those records, one a line. No RECORD line is printed and no judge starts. A record's exit is 1 where a
+phase failed or the life was cut, and the command exits 1 where one record's exit is 1. A refused release, a
+failed teardown and the command's limit stand as the last life's cut. A run that ends ahead of its first life
+prints the RECORD of a run that was cut.
 Optional: KESTRIKE_CELL_COMPARE, the source of a fill's body and the compare of a hit's bytes: whole or edges,
 and whole where the variable is unset. Another word, an empty one included, is refused at the input check.
 RECORD states the word under compare.

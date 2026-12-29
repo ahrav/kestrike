@@ -102,7 +102,7 @@ pub(crate) struct Ran {
     pub(crate) concurrency: u32,
     pub(crate) fills: u32,
     pub(crate) journal: Journaled,
-    pub(crate) shipped: Option<super::record::Shipped>,
+    pub(crate) lives: Vec<serde_json::Value>,
     pub(crate) cut: Option<Cut>,
 }
 
@@ -257,7 +257,16 @@ impl End {
     pub(crate) fn named(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
         use super::inputs::Reader;
         match Reader(var).set(Self::VARIABLE)?.as_deref() {
-            None => Ok(Self::Refill),
+            None => {
+                let mut end = Self::Refill;
+                super::binding::head_form! {
+                    // Several owners give no samples of a restart or a refill, so no judge of samples is asked.
+                    if super::counted::several_named(var)? {
+                        end = Self::Saturation;
+                    }
+                }
+                Ok(end)
+            }
             Some("saturation") => Ok(Self::Saturation),
             Some(other) => Err(Reader::refused(Self::VARIABLE, other, Self::RULE)),
         }
@@ -1351,7 +1360,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
             concurrency: plan.shape.concurrency,
             fills: plan.fills.unwrap_or(plan.shape.concurrency),
             journal: Journaled::default(),
-            shipped: None,
+            lives: Vec::new(),
             cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
@@ -1401,7 +1410,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         concurrency: plan.shape.concurrency,
         fills: plan.fills.unwrap_or(plan.shape.concurrency),
         journal: runner.journals.stated,
-        shipped: None,
+        lives: Vec::new(),
         cut,
     }
 }

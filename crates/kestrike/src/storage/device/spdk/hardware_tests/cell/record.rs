@@ -14,7 +14,6 @@ pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
 pub(crate) const RECORD: &str = "cell-record";
 pub(crate) const SHIPPED: &str = "cell-shipped";
-pub(crate) const OWNER_CODE: &str = "of the product";
 pub(crate) const LOAD_SOURCE: &str = "/proc/loadavg";
 const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays bound: \
                               reboot the host before the next bind";
@@ -40,91 +39,6 @@ fn probe_form(generator: &Value) -> bool {
         members.len() == GENERATOR.len()
             && (GENERATOR.iter()).all(|name| members.get(*name).is_some_and(Value::is_u64))
     })
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Shipped {
-    generator: Value,
-    clock: Value,
-    journal: Value,
-    store: Value,
-    late_ns: Value,
-    compare: Value,
-    turn: Value,
-    bodies: Value,
-    gets_left_out: Value,
-    volume_full: Value,
-    phases: Vec<Value>,
-}
-
-impl Shipped {
-    pub(crate) fn generator() -> Value {
-        json!({"share_ppm": 0, "threads": "the peer's"})
-    }
-
-    pub(crate) fn of(lives: &[Value]) -> Self {
-        let agreed = |name: &str| {
-            let stated = lives.first().map(|life| &life[name]);
-            let stated = stated.filter(|stated| lives.iter().all(|life| life[name] == **stated));
-            stated.cloned().unwrap_or_default()
-        };
-        let phased = |name: &str| {
-            let phases = lives.iter().map(|life| life[name].as_array().cloned());
-            let phases: Option<Vec<Vec<Value>>> = phases.collect();
-            phases.unwrap_or_default().concat()
-        };
-        let phases = phased("journal");
-        let ends = (phases.iter()).flat_map(|phase| [&phase["begin"], &phase["end"]]);
-        let ends: Option<Vec<bool>> = ends.map(|end| end["open"].as_bool()).collect();
-        let ends = ends.unwrap_or_default();
-        let journal = match (ends.contains(&true), ends.contains(&false)) {
-            (true, false) => json!(Word::Plan.word()),
-            (false, true) => json!(Word::Closed.word()),
-            _ => Value::Null,
-        };
-        let bounds = phased("phases");
-        let mut bounds = bounds.iter().map(|phase| &phase["late_ns"]);
-        let late = bounds
-            .next()
-            .filter(|first| bounds.all(|bound| bound == *first));
-        let full: Option<Vec<bool>> = lives
-            .iter()
-            .map(|life| life["volume_full"].as_bool())
-            .collect();
-        let full = full
-            .filter(|full| !full.is_empty())
-            .map(|full| full.contains(&true));
-        let kept = |life: &Value| -> Vec<Value> {
-            let phases = life["phases"].as_array().into_iter().flatten();
-            let kept = phases.map(|phase| {
-                json!({
-                    "life": life["life"],
-                    "phase": phase["phase"],
-                    "evicted": phase["evicted"],
-                    "standing_missed": phase["standing_missed"],
-                    "set_read": phase["set_read"],
-                })
-            });
-            kept.collect()
-        };
-        Self {
-            phases: lives.iter().flat_map(kept).collect(),
-            generator: agreed("generator"),
-            clock: agreed("clock"),
-            journal,
-            store: (lives.last()).map_or(Value::Null, |life| life["store"].clone()),
-            late_ns: late.cloned().unwrap_or_default(),
-            compare: agreed("compare"),
-            turn: json!({"word": agreed("turn")}),
-            bodies: json!({
-                "word": agreed("bodies"),
-                "begins": agreed("begins"),
-                "arrival": agreed("arrival"),
-            }),
-            gets_left_out: agreed("gets_left_out"),
-            volume_full: full.map_or(Value::Null, Value::from),
-        }
-    }
 }
 
 /// `width` counts the bytes `serde_json` writes for `one` inside a string.
@@ -332,6 +246,39 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
+impl Ended {
+    pub(crate) fn lines(&self) -> Vec<(&'static str, String)> {
+        match &self.record {
+            Value::Array(lives) => (lives.iter())
+                .map(|life| (SHIPPED, life.to_string()))
+                .collect(),
+            record => vec![("RECORD", record.to_string())],
+        }
+    }
+
+    pub(crate) fn text(&self) -> String {
+        let lines = self.lines().into_iter();
+        lines.map(|(_, line)| line + "\n").collect()
+    }
+
+    pub(crate) fn unsynced(&mut self, kind: std::io::ErrorKind) {
+        self.exit = 1;
+        self.measures.clear();
+        let record = match &mut self.record {
+            Value::Array(lives) => lives.last_mut(),
+            record => {
+                record["measures"] = 0.into();
+                record["verdict"] = Value::Null;
+                Some(record)
+            }
+        };
+        if let Some(record) = record {
+            record["exit"] = 1.into();
+            record["unsynced"] = format!("{kind:?}").into();
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
@@ -396,6 +343,9 @@ pub(crate) fn cell_ended(
     attached: Attached,
 ) -> Ended {
     let sets = super::binding::patch_sets();
+    if let Some(ran) = ran.as_ref().ok().filter(|ran| !ran.lives.is_empty()) {
+        return lived(&ran.lives, (inputs, kind), &provenance, &released, sets);
+    }
     ended_with(
         (inputs, kind),
         ran,
@@ -405,6 +355,93 @@ pub(crate) fn cell_ended(
         Ran::rows,
         sets,
     )
+}
+
+fn stood(
+    (inputs, kind): (&Inputs, &str),
+    provenance: &Provenance,
+    released: &Released,
+    (install_patches, commit_patches): (Option<&str>, &str),
+    limit_reached: bool,
+) -> serde_json::Map<String, Value> {
+    let stood = json!({
+        "run": inputs.run,
+        "cycle": inputs.cycle,
+        "kind": kind,
+        "seed": inputs.seed,
+        "class": inputs.class,
+        "commit": inputs.commit,
+        "executable_sha256": provenance.executable_sha256,
+        "tools_sha256": provenance.tools_sha256,
+        "rustc": env!("KESTRIKE_RUSTC_VERSION"),
+        "install_patches": install_patches,
+        "commit_patches": commit_patches,
+        "load_source": LOAD_SOURCE,
+        "load_start": provenance.load_start,
+        "load_end": provenance.load_end,
+        "workload_sha256": provenance.workload_sha256,
+        "wc_manifest_sha256": provenance.wc_manifest_sha256,
+        "samples_sha256": provenance.samples_sha256,
+        "cpus": {
+            "owner": provenance.cpus.owner(),
+            "recovery": provenance.cpus.recovery().len(),
+            "node": provenance.cpus.node(),
+            "arena_node": provenance.cpus.memory_node(),
+            "storage_node": provenance.cpus.memory_node(),
+        },
+        "warm": {"install_run": provenance.install_run},
+        "hugepages": provenance.hugepages,
+        "teardown": provenance.teardown.as_deref().map(clipped),
+        "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
+        "release": released.as_deref().err().map(|refused| clipped(refused)),
+        "kernel_read": released.as_deref().ok().map(clipped),
+        "limit": if limit_reached { Some(LIMIT_NOTE) } else { None },
+    });
+    match stood {
+        Value::Object(stood) => stood,
+        _ => serde_json::Map::new(),
+    }
+}
+
+pub(crate) fn lived(
+    lives: &[Value],
+    (inputs, kind): (&Inputs, &str),
+    provenance: &Provenance,
+    released: &Released,
+    sets: (Option<&str>, &str),
+) -> Ended {
+    let late = provenance.limit_reached;
+    let mut stood = stood((inputs, kind), provenance, released, sets, late);
+    // A life states the pages of its owner's arena under this name.
+    if let Some(share) = stood.remove("hugepages") {
+        stood.insert("unit_hugepages".to_owned(), share);
+    }
+    let mut lives = lives.to_vec();
+    for life in lives.iter_mut().filter_map(Value::as_object_mut) {
+        life.extend(stood.clone());
+    }
+    let teardown = (provenance.teardown.as_ref()).map(|why| format!("teardown: {why}"));
+    let behind = teardown
+        .or_else(|| (released.as_ref().err()).map(|why| format!("release: {why}")))
+        .or_else(|| late.then(|| "limit".to_owned()))
+        .or_else(|| {
+            provenance
+                .samples_sha256
+                .is_none()
+                .then(|| super::measure::UNPUBLISHED.to_owned())
+        });
+    if let Some((why, last)) = behind.zip(lives.last_mut()) {
+        if last["cut"].is_null() {
+            last["cut"] = clipped(&why).into();
+        }
+        last["exit"] = 1.into();
+    }
+    let failed = lives.iter().any(|life| life["exit"] != 0);
+    Ended {
+        exit: i32::from(failed),
+        measures: Vec::new(),
+        record: Value::Array(lives),
+    }
 }
 
 /// The record's `install_patches` is JSON `null` for an install patch set of `None`.
@@ -417,12 +454,7 @@ fn ended_with(
     rows: impl Fn(&Ran) -> Vec<Value>,
     (install_patches, commit_patches): (Option<&str>, &str),
 ) -> Ended {
-    let shipped = (ran.as_ref().ok()).and_then(|ran| ran.shipped.clone());
-    let generated = match &shipped {
-        Some(shipped) => shipped.generator == Shipped::generator(),
-        None => probe_form(&provenance.generator),
-    };
-    let ungenerated = |ran: &Ran| ran.samples.whole() && !generated;
+    let ungenerated = |ran: &Ran| ran.samples.whole() && !probe_form(&provenance.generator);
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
         Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit()))
@@ -476,56 +508,29 @@ fn ended_with(
     }
     let judged: Option<Unjudged> = verdict.and_then(Result::err);
     let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
-    let record = json!({
+    let sets = (install_patches, commit_patches);
+    let stood = stood((inputs, kind), &provenance, &released, sets, limit_reached);
+    let mut record = json!({
         "form": FORM,
-        "run": inputs.run,
-        "cycle": inputs.cycle,
-        "kind": kind,
-        "seed": inputs.seed,
-        "class": inputs.class,
-        "commit": inputs.commit,
-        "executable_sha256": provenance.executable_sha256,
-        "tools_sha256": provenance.tools_sha256,
-        "rustc": env!("KESTRIKE_RUSTC_VERSION"),
-        "install_patches": install_patches,
-        "commit_patches": commit_patches,
-        "load_source": LOAD_SOURCE,
-        "load_start": provenance.load_start,
-        "load_end": provenance.load_end,
-        "workload_sha256": provenance.workload_sha256,
-        "wc_manifest_sha256": provenance.wc_manifest_sha256,
-        "samples_sha256": provenance.samples_sha256,
         "targets_sha256": provenance.targets_sha256,
         "io": provenance.io,
         "shape": provenance.shape,
-        "cpus": {
-            "owner": provenance.cpus.owner(),
-            "recovery": provenance.cpus.recovery().len(),
-            "node": provenance.cpus.node(),
-            "arena_node": provenance.cpus.memory_node(),
-            "storage_node": provenance.cpus.memory_node(),
-        },
-        "warm": {"install_run": provenance.install_run},
-        "generator": shipped.as_ref().map_or(&provenance.generator, |said| &said.generator),
-        "hugepages": provenance.hugepages,
+        "generator": provenance.generator,
         "opens": opens,
         "gets_reported_from_draining": drained,
         "payload_writes": written,
         "restart_wait_us": ran.and_then(|ran| ran.restart_wait_us),
         "cut": cut.as_deref().map(clipped),
-        "teardown": provenance.teardown.as_deref().map(clipped),
-        "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
-        "release": released.as_deref().err().map(|refused| clipped(refused)),
-        "kernel_read": released.as_deref().ok().map(clipped),
         "judge": judged.as_ref().map(|cut| clipped(&cut.why)),
         "measures": measures.len(),
         "verdict": if exit == 0 && measures.is_empty() { Some("none") } else { None },
-        "limit": if limit_reached { Some(LIMIT_NOTE) } else { None },
         "authority": "fixture",
         "coverage": "harness",
         "exit": exit,
     });
-    let mut record = record;
+    if let Some(members) = record.as_object_mut() {
+        members.extend(stood);
+    }
     record["drive_seconds"] = json!(seconds);
     record["clock"] = json!(attached.clock);
     record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
@@ -553,7 +558,7 @@ fn ended_with(
         record["in_flight"] = json!(ran.map_or_else(Default::default, placed));
     }
     record["journal"] = json!(attached.journal.word());
-    if attached.journal == Word::Plan && shipped.is_none() {
+    if attached.journal == Word::Plan {
         let read = ran.map(|ran| &ran.journal);
         record["store"] = json!("memory");
         record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
@@ -562,23 +567,6 @@ fn ended_with(
     let (word, laid) = &attached.bodies;
     let (bodies, fragments) = laid.clone().unzip();
     record["bodies"] = bodies.unwrap_or_else(|| json!({"word": word.word()}));
-    if let Some(shipped) = shipped {
-        record["owner_code"] = json!(OWNER_CODE);
-        record["owner_record"] = json!(SHIPPED);
-        record["clock"] = shipped.clock;
-        record["clock_cause"] = Value::Null;
-        record["journal"] = shipped.journal;
-        record["store"] = shipped.store;
-        record["late_ns"] = shipped.late_ns;
-        record["compare"] = shipped.compare;
-        record["turn"] = shipped.turn;
-        record["bodies"] = shipped.bodies;
-        record["owner_phases"] = json!(shipped.phases);
-        record["volume_full"] = shipped.volume_full;
-        if !shipped.gets_left_out.is_null() {
-            record["gets_left_out"] = shipped.gets_left_out;
-        }
-    }
     if let Some(fragments) = fragments {
         record["fragments"] = fragments;
     }

@@ -40,7 +40,8 @@ fn a_composed_file_is_admitted_beside_the_words_of_the_played_road_alone() {
     let scratch = Scratch::new();
     let whole = given(&admitted(&scratch), &[("CLASS", "characterization")]);
     let path = scratch.path().join("composed.json");
-    std::fs::write(&path, composed(COMPOSITION)).expect("the composed file");
+    let owned = |text: &str| text.replace("made-warm", "nvme");
+    std::fs::write(&path, owned(&composed(COMPOSITION))).expect("the composed file");
     let path = path.to_str().expect("a path in UTF-8");
     let checked = |changes: &[(&str, &str)]| {
         let changed = given(&whole, changes);
@@ -49,7 +50,7 @@ fn a_composed_file_is_admitted_beside_the_words_of_the_played_road_alone() {
     let road = [("OWNER", "product"), ("PLAYS", "flood:611")];
     let trimmed = ("SINCE_TRIM_BYTES", "0");
     let (seed, plain) = (("SEED", "34"), scratch.path().join("plain.json"));
-    std::fs::write(&plain, PLAIN).expect("the plain file");
+    std::fs::write(&plain, owned(PLAIN)).expect("the plain file");
     let plain = plain.to_str().expect("a path in UTF-8");
     let full =
         checked(&[road[0], road[1], trimmed, seed, ("WORKLOAD", path)]).expect("the composed file");
@@ -57,13 +58,17 @@ fn a_composed_file_is_admitted_beside_the_words_of_the_played_road_alone() {
     let fresh =
         checked(&[road[0], road[1], trimmed, seed, ("WORKLOAD", plain)]).expect("the plain file");
     assert_eq!((fresh.plan.full, fresh.inputs.composed), (false, false));
-    for words in [&[][..], &road[..1], &road[1..]] {
-        let mut words = words.to_vec();
-        words.extend([trimmed, seed, ("WORKLOAD", path)]);
+    let alone = "KESTRIKE_CELL_PLAYS: a word beside KESTRIKE_CELL_OWNER=product alone";
+    for (words, named) in [
+        (&[][..], "composition"),
+        (&[road[0], trimmed], "composition"),
+        (&road[1..], alone),
+    ] {
+        let words = [words, &[seed, ("WORKLOAD", path)]].concat();
         let refused = checked(&words)
             .err()
             .expect("the member is no key of a plain file");
-        assert!(refused.contains("composition"), "{refused}");
+        assert!(refused.contains(named), "{refused}");
     }
 }
 

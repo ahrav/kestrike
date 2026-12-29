@@ -1,0 +1,134 @@
+//! The root directory holds the shared drive's record, and `owner.<k>` below it holds the record of owner `k`'s
+//! network function.
+//!
+//! - DRIVE-ALONE: while an `owner.<k>` holds a record, the root's record names a controller alone.
+//! - FUNCTION-ALONE: below a drive's record, `owner.<k>` names one network function alone.
+//! - ONE-DIRECTORY: two `owner.<k>` of one root record two different ENIs.
+//! - INSIDE-NO-OTHER: an ancestor may have a mappings entry only when the state directory is `owner.<k>` and
+//!   that ancestor is its parent with a controller record.
+//!
+//! [`check`] reads the other directories without their locks, so two concurrent binds in one root can each miss
+//! the other's record.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use super::binder::{BindError, BindRequest, OtherRecord, mappings_path};
+use super::host::Host;
+use super::lock::OwnerLock;
+use super::mappings::{Mappings, MappingsError};
+use crate::storage::AttachShape;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootRule {
+    DriveAlone,
+    FunctionAlone,
+    Inside,
+}
+
+pub struct OwnerPlace<'p> {
+    pub root: &'p Path,
+    pub index: u8,
+    /// The root's record, which names a controller.
+    pub drive: Mappings,
+}
+
+fn owner_index(directory: &Path) -> Option<u8> {
+    let name = directory.file_name().map(OsStr::as_bytes);
+    let index = name.and_then(|name| name.strip_prefix(b"owner."));
+    (index.and_then(super::canonical_number::<u8>))
+        .filter(|index| *index < AttachShape::NVME_OWNERS)
+}
+
+fn owners(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    (0..AttachShape::NVME_OWNERS).map(|index| root.join(format!("owner.{index}")))
+}
+
+fn record(directory: &Path) -> Result<Option<Mappings>, MappingsError> {
+    match Mappings::ruled_at(directory) {
+        Ok(record) => Ok(Some(record)),
+        Err(MappingsError::Io(absent)) if absent.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// `drive_above` returns the parent, `k`, and the parent's record when `directory` is named `owner.<k>`, `k` is
+/// a canonical `u8` below `AttachShape::NVME_OWNERS`, and the record names a controller.
+pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsError> {
+    let Some((root, index)) = directory.parent().zip(owner_index(directory)) else {
+        return Ok(None);
+    };
+    let drive = record(root)?.filter(|record| record.nvme.is_some());
+    Ok(drive.map(|drive| OwnerPlace { root, index, drive }))
+}
+
+/// # Errors
+///
+/// - `Root` with the directory whose record or request breaks the rule.
+/// - `OtherOwner` with the sibling directory that records the requested ENI.
+/// - `Mappings` propagates errors from reading records or inspecting ancestor mappings paths.
+pub(super) fn check(
+    host: &Host,
+    lock: &OwnerLock,
+    request: &BindRequest<'_>,
+) -> Result<(), BindError> {
+    let own = lock.state_dir();
+    let broken = |state_dir: &Path, rule| {
+        let state_dir = state_dir.to_owned();
+        Err(BindError::Root { state_dir, rule })
+    };
+    for owner in owners(own) {
+        match record(&owner).map_err(BindError::Mappings)? {
+            None => {}
+            Some(held) if held.nvme.is_some() => return broken(&owner, RootRule::FunctionAlone),
+            Some(_) if request.eni.is_some() => return broken(own, RootRule::DriveAlone),
+            Some(_) => {}
+        }
+    }
+    let drive = drive_above(own).map_err(BindError::Mappings)?;
+    let root = drive.as_ref().map(|place| place.root);
+    for above in own.ancestors().skip(1).filter(|above| Some(*above) != root) {
+        match fs::symlink_metadata(mappings_path(above)) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
+            Ok(_) => return broken(above, RootRule::Inside),
+        }
+    }
+    let Some(OwnerPlace { root, drive, .. }) = drive else {
+        return Ok(());
+    };
+    if drive.eni.is_some() {
+        return broken(root, RootRule::DriveAlone);
+    }
+    let Some(wanted) = request.eni.filter(|_| request.device.is_none()) else {
+        return broken(own, RootRule::FunctionAlone);
+    };
+    for sibling in owners(root).filter(|sibling| sibling != own) {
+        let held = record(&sibling).map_err(BindError::Mappings)?;
+        let Some((held, function)) = held
+            .as_ref()
+            .and_then(|held| Some((held, &held.eni.as_ref()?.eni)))
+            .filter(|(_, function)| function.id == wanted.id)
+        else {
+            continue;
+        };
+        let (instance, boot) = host.shown_instance_and_boot().ok_or(BindError::Host)?;
+        let record = match held.check_current(&instance, &boot) {
+            Ok(()) => OtherRecord::Running,
+            Err(MappingsError::Boot) => OtherRecord::Named {
+                boot: held.boot.clone(),
+                at: function.bdf.clone(),
+            },
+            Err(_) => OtherRecord::Other,
+        };
+        return Err(BindError::OtherOwner {
+            bdf: function.bdf.clone(),
+            state_dir: sibling,
+            record,
+        });
+    }
+    Ok(())
+}

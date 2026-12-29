@@ -778,7 +778,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     checks: BodyCheckers<'a, Place>,
     /// Bytes that `check_bodies_on` charged for the queues of the checking threads beyond the first.
     checks_beyond: usize,
-    /// Bytes that `check_bodies_on` charged for the rings of the hits' chunks.
+    /// Bytes that `check_bodies_on` charged for the rings of the hits' chunks and for the row that holds a hit's later results.
     hit_queues: usize,
     hits_apart: bool,
     hits_told: Vec<std::sync::Arc<super::hit_walk::Hashed>>,
@@ -5526,6 +5526,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
             }
         }
+        walks.forget_behind();
     }
 
     /// `send_replies` counts the `spent` ownership replies against both send limits and returns what the round left the batch. A reply whose send takes no frame and reports no error stays in its slot and costs its visit as a sent one does, and one refused as recovery due stays in its slot and ends the batch.
@@ -6852,6 +6853,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.format_id()
     }
 
+    /// The driver under the owner's volume, for a caller that tells its holder of the volume's roots.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn volume_disk(&self) -> Option<&D> {
+        self.volume.disk_reached()
+    }
+
     pub(crate) fn volume_label(&self) -> crate::storage::Labeled {
         self.volume.label()
     }
@@ -6939,6 +6946,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
+    pub(super) fn withhold_hits(&mut self, threads: usize) -> Vec<crate::storage::HitTaker> {
+        let mut budget = EngineBudget::new(1 << 24);
+        let takers = self.volume.check_hits_apart(threads, &mut budget);
+        takers.expect("the volume gives its takers once")
+    }
+
+    #[cfg(test)]
+    pub(super) fn uploads_and_hits_owed(&self) -> [Vec<u64>; 2] {
+        let hits = self.volume.hit_bytes_owed();
+        [self.checks.owes().collect(), hits.collect()]
+    }
+
+    #[cfg(test)]
     pub(super) fn hits_hashed_by_thread(&self) -> Vec<u64> {
         self.hits_told.iter().map(|told| told.read().1).collect()
     }
@@ -6982,18 +7002,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.checks_beyond = self.checks_beyond.saturating_add(more);
         let hits = match cpus {
             [] => None,
-            _ => match self.volume.check_hits_apart(cpus.len(), budget) {
-                Ok(takers) => {
-                    let charged = self.volume.read_shape().hit_checks(cpus.len());
-                    self.hit_queues = charged.unwrap_or(0);
-                    Some(takers.into_iter().map(|taker| Hits::new(taker, self.crc)))
+            _ => {
+                // The volume gives its takers once, so the row's charge stands ahead of them.
+                if self.hit_queues == 0 {
+                    self.hold_results(budget)?;
+                    self.hit_queues = Walks::behind_charge();
                 }
-                Err(ChecksApartRefusal::Given) => None,
-                Err(refusal) => {
-                    let refused = format!("a hit's checks on the checking thread: {refusal:?}");
-                    return Err(std::io::Error::other(refused));
+                match self.volume.check_hits_apart(cpus.len(), budget) {
+                    Ok(takers) => {
+                        let rings = self.volume.read_shape().hit_checks(cpus.len());
+                        self.hit_queues += rings.unwrap_or(0);
+                        Some(takers.into_iter().map(|taker| Hits::new(taker, self.crc)))
+                    }
+                    Err(ChecksApartRefusal::Given) => None,
+                    Err(refusal) => {
+                        let refused = format!("a hit's checks on the checking thread: {refusal:?}");
+                        return Err(std::io::Error::other(refused));
+                    }
                 }
-            },
+            }
         };
         self.hits_apart = hits.is_some();
         let started = match hits {
@@ -7006,6 +7033,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         drop(std::mem::replace(&mut self.checks, started).end());
         Ok(())
+    }
+
+    pub(super) fn hold_results(&mut self, budget: &mut EngineBudget) -> std::io::Result<()> {
+        self.walks.hold_behind(budget).map_err(|refusal| {
+            let refused = format!("a hit's later results on the owner's thread: {refusal:?}");
+            std::io::Error::other(refused)
+        })
     }
 
     /// This owner's boot nonce, which every session it activates carries.

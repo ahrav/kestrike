@@ -505,7 +505,7 @@ free of a `0x8005` root.
 **A disk bound under a range's name.** No stored form tells a build that a volume's name means a range of a disk:
 the volume record holds no base and no length. A build of an earlier revision that is bound under a range's name
 plans the whole disk from byte 0 under that range's label, and only its own `volume_bytes` bounds its writes. So a
-return to such a build binds no disk under a range's name: `vol-`, 15 digits, a count of 2 to 4 and an index below
+return to such a build binds no disk under a range's name: `vol-`, 15 digits, a count of 2 to 8 and an index below
 the count. No shipped program binds or serves a range, and the bind of this revision refuses such a name for the
 kind `nvme` ([RB-bind-volume](RB-bind-volume.md)).
 
@@ -585,6 +585,7 @@ The zone's answer is yes where every shard of the current directory's shard list
   Every host that owns a volume or stands by for it states the same `engine_bytes`, and under an artifact from before the key none of them states one.
   The warm load's guard holds a bit for each object slot and each payload unit, in words of 64, and an owner whose plan refuses its guard exits 2 ahead of the device. A volume of exactly 2 TiB that a build of this revision laid out is refused so from a `keys_max` of 17,044 on and at one of 16,984 to 17,031, which a sum with no rounding passes.
   The format sets hold no key of an owner's configuration. A build's loader refuses a file that holds a key it does not know (`ConfigError::Unknown`), so an earlier artifact that reads no `engine_bytes` refuses each owner's file that holds the key, and that owner starts no tenure under it.
+  The key `owners` stands under the same rule: an earlier artifact that reads no `owners` refuses each owner's file that holds the key, and a file without the key names one owner. Where the file states one owner, the line is taken out ahead of the host's restart, as the line `engine_bytes` is. Where it states more, each of its owners serves a range of the disk, and the return ends for that disk, as it does for a disk bound under a range's name.
   `kestrike-inspect plan` with no `--engine-bytes` plans under the 268,435,456 bytes of an absent key. Where it exits 1, the file without the key has no plan, and a start on it ends with status 2, which neither the supervisor nor the unit starts again, under the build that serves now as well.
   An earlier artifact that enters no processor in the host's table of owner budgets places each owner's memory on NUMA node 0, where a host of more than one node must hold the arena's hugepages for that owner's start ([RB-activation](RB-activation.md), step 9).
   Each of the two files is a set that a program of the build compared printed by its own word `format-set`, which [RB-activation](RB-activation.md) step 11 names for each program with its start.

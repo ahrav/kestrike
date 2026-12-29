@@ -652,6 +652,23 @@ fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
     assert_eq!(prepare_each(&direct, &host, unlaid), 2);
 }
 
+#[test]
+fn prepare_refuses_a_wrong_word_of_the_run_ahead_of_its_record() {
+    let host = Host::system();
+    let mut words = vec![
+        (VOLUME, "vol-0a1b2c3d4e5f60718"),
+        (SERIAL, "AWS1F2E3D4C5B6A7980"),
+        (KIND, "nvme"),
+        ("OWNER", "product"),
+        ("SINCE_TRIM_BYTES", "0"),
+    ];
+    let laid = |_: Var<'_>, _: Reach| 7;
+    assert_eq!(prepare_by(&var(&words), &host, laid), 7);
+    words.push(("LOADS", "hits:closed"));
+    let unlaid = |_: Var<'_>, _: Reach| -> i32 { panic!("a record is laid beside a wrong word") };
+    assert_eq!(prepare_by(&var(&words), &host, unlaid), 2);
+}
+
 /// A process whose wait status was collected ahead of the kill's read ends the kill with `PROCESS`, no
 /// counted kill and an exit of its own, so that a cell runs the cycle again. A kill that takes an absent
 /// status for its own signal's returns `Ok` here and exits 0.

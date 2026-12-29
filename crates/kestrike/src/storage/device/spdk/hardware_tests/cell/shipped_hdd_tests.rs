@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -869,4 +870,5 @@ fn a_tape_whose_fills_pass_the_whole_payload_is_refused_for_a_fresh_volume_and_p
     );
     let rests = (NARROW.volume_bytes / 4096).div_ceil(63);
     assert!(lived.evicted >= LAID + NEW - rests, "{}", lived.evicted);
+}
 }

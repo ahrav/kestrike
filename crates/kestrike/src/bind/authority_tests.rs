@@ -1212,6 +1212,8 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
         (fencer, "{ConnectError,FreshAdmission,SingleConnected}"),
         (spdk, "FreshAdmission{authority,config}"),
         (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "admitted:FreshAdmission,"),
         (spdk, "implFreshAdmission{"),
@@ -1224,7 +1226,8 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     assert_eq!(
         admissions, holders,
         "the fresh admission outside tests: the fencer's kept value, its admission's return and the connector's \
-         argument, and in the connect module the type, the admission that builds it and the connect that opens it"
+         argument, and in the connect module the type, the admissions of a whole volume and of \
+         a lent range that build it and the connect that opens it"
     );
     named.sort();
     let files: Vec<String> = holders.iter().map(|(file, _)| file.clone()).collect();

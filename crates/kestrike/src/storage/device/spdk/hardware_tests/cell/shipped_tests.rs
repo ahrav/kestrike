@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -6,15 +7,17 @@ use std::sync::atomic::Ordering;
 use super::super::super::statistics::StatisticsHandle;
 use super::cap::Capped;
 use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
+use super::inputs_tests::{admitted, given, refusal};
 use super::loads::{Ask, Load, Pace, Tenure};
-use super::loads_tape::restarted;
+use super::loads_tape::{Road, restarted};
+use super::measure::finished;
 use super::measure_tests::{inputs, provenance, released, whole};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
 use super::owner_tests::Scratch;
-use super::peer::Form;
+use super::peer::{Form, Watch};
 use super::phases::Ran;
-use super::record::{Attached, Provenance, Shipped, cell_ended};
+use super::record::{Attached, Provenance, cell_ended};
 use super::shipped::{
     Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, STORE_MS,
     Seats, Sign, Sizes, counts, life,
@@ -389,9 +392,8 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
                 "{phase}"
             );
         }
-        let (passed, record) = said(&turned, (incarnation as usize, Some(7), BOOT), tenure);
-        assert!(passed, "{record}");
-        assert_eq!(record["compare"], "edges", "{start}");
+        let record = said(&turned, (incarnation, Some(7), BOOT), tenure);
+        assert_eq!(record["exit"], i32::from(kill), "{record}");
         let held_back = record.get("held_back");
         assert_eq!(held_back, Some(&serde_json::Value::Null), "an nvme device");
         records.push(record);
@@ -399,65 +401,49 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
 
     let scratch = Scratch::new();
     let ran = Ran {
-        shipped: Some(Shipped::of(&records)),
+        lives: records,
         ..whole(&scratch)
-    };
-    let unprobed = Provenance {
-        generator: serde_json::Value::Null,
-        ..provenance()
     };
     let ended = cell_ended(
         (&inputs(scratch.path()), "nvme"),
         Ok(&ran),
         released(),
-        || Ok(Vec::new()),
-        unprobed,
+        || panic!("a judge started behind a shipped life"),
+        provenance(),
         Attached::scripted(),
     );
-    let of = |name: &str| ended.record.get(name).cloned();
-    assert_eq!(
-        (ended.exit, of("cut")),
-        (0, Some(serde_json::Value::Null)),
-        "{}",
-        ended.record
-    );
+    assert_eq!(ended.exit, 1, "the second life ended with a fault");
     let words = [
         (
             "generator",
             serde_json::json!({"share_ppm": 0, "threads": "the peer's"}),
         ),
         ("clock", "the caller's".into()),
-        ("journal", "open".into()),
-        ("store", records[2]["store"].clone()),
+        ("journal_from", "the owner".into()),
         ("owner_code", "of the product".into()),
-        ("owner_record", "cell-shipped".into()),
-        ("late_ns", 10_000.into()),
         ("compare", "edges".into()),
-        ("turn", serde_json::json!({"word": "plan"})),
-        (
-            "bodies",
-            serde_json::json!({
-                "word": "packets",
-                "begins": "at its BEGIN, every fragment ready",
-                "arrival": "in the turn",
-            }),
-        ),
+        ("turn", "plan".into()),
+        ("arrival", "in the turn".into()),
+        ("begins", "at its BEGIN, every fragment ready".into()),
+        ("bodies", "packets".into()),
         ("gets_left_out", 7.into()),
         ("volume_full", false.into()),
-        (
-            "owner_phases",
-            serde_json::json!([
-                {"life": 1, "phase": "lay", "evicted": 0, "standing_missed": 0, "set_read": "as laid"},
-                {"life": 1, "phase": "hits", "evicted": 0, "standing_missed": 0, "set_read": "as laid"},
-                {"life": 2, "phase": "hits", "evicted": 0, "standing_missed": 0, "set_read": "as the owner left it"},
-                {"life": 3, "phase": "hits", "evicted": 0, "standing_missed": 0, "set_read": "as the owner left it"},
-            ]),
-        ),
     ];
-    for (name, word) in words {
-        assert_eq!(of(name), Some(word), "{name}");
+    for (record, lived) in ended.record.as_array().unwrap().iter().zip(&ran.lives) {
+        for (name, word) in &words {
+            assert_eq!(&record[*name], word, "{name}");
+        }
+        for phase in record["phases"].as_array().unwrap() {
+            let kept = [&phase["evicted"], &phase["standing_missed"]];
+            assert_eq!(kept, [0, 0], "{phase}");
+        }
+        assert!(record["store"]["calls"].as_u64() > Some(0));
+        let members = lived.as_object().unwrap();
+        let changed = members
+            .iter()
+            .find(|(name, member)| &record[*name] != *member);
+        assert_eq!(changed, None, "a member of the run took the life's place");
     }
-    assert!(records[2]["store"]["calls"].as_u64() > Some(0));
 }
 
 /// The plan holds 1,024 keys, so the owner evicts at least 140 of the 1,164 that the first life fills. The owner behind the
@@ -499,8 +485,8 @@ fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_
                 assert_eq!((counts.0, counts.1), ("kept", answered), "{kind:?}");
                 assert_eq!(report.start, "warm", "{kind:?}");
             }
-            let (passed, record) = said(&turned, (incarnation as usize, None, BOOT), tenure);
-            assert!(passed, "{kind:?}: {record}");
+            let record = said(&turned, (incarnation, None, BOOT), tenure);
+            assert_eq!(record["exit"], 0, "{kind:?}: {record}");
         }
     }
 }
@@ -589,7 +575,7 @@ fn a_listing_above_a_second_is_refused_by_name() {
         asked(&words(&pairs)).err()
     };
     assert_eq!((said("0"), said("1000")), (None, None));
-    let refused = "KESTRIKE_CELL_LISTING_MS: a count of 0 to 1000";
+    let refused = "KESTRIKE_CELL_LISTING_MS: 1001: 0 to 1000";
     assert_eq!(said("1001").as_deref(), Some(refused));
 }
 
@@ -677,9 +663,15 @@ fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
         assert!(stood, "processor {cpu}");
         assert_eq!(CpuSet::current().ok(), Some(permitted), "processor {cpu}");
     }
-    for word in ["128", "-1", "two", ""] {
-        let refused = "KESTRIKE_CELL_TURN_CPU: a processor below 128";
-        assert_eq!(turn(word), Err(refused.to_owned()), "{word:?}");
+    let digits = "a whole number of digits alone, at most 18446744073709551615";
+    for (word, rule) in [
+        ("128", "0 to 127"),
+        ("-1", digits),
+        ("two", digits),
+        ("", digits),
+    ] {
+        let refused = format!("KESTRIKE_CELL_TURN_CPU: {word}: {rule}");
+        assert_eq!(turn(word), Err(refused));
     }
     let last = permitted.cpus().last().expect("a permitted processor");
     let others = permitted.cpus().filter(|cpu| *cpu != last && last < 128);
@@ -707,7 +699,8 @@ fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches
         phases: Vec::new(),
         cut: None,
     };
-    let (passed, record) = said(&turned, (1, None, BOOT), unmade);
+    let record = said(&turned, (1, None, BOOT), unmade);
+    assert_eq!(record.get("gets_left_out"), None);
     let build = record["build"].as_object().expect("the build is an object");
     let of = |name: &str| build.get(name).cloned().unwrap_or_default();
     assert_eq!(of("executable"), "test");
@@ -717,8 +710,246 @@ fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches
     let digest = <sha2::Sha256 as sha2::Digest>::digest(&program);
     let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(of("program_sha256"), digest);
-    assert!(!passed && build.len() == 5, "{record}");
+    assert_eq!((&record["exit"], build.len()), (&1.into(), 5), "{record}");
     assert_eq!(record["boot_id"], BOOT);
+}
+
+#[test]
+fn each_wrong_word_of_the_shipped_owner_is_refused_by_its_name_ahead_of_any_file() {
+    let scratch = Scratch::new();
+    let absent = scratch.path().join("absent.json");
+    let absent = absent.to_str().unwrap();
+    let whole = given(
+        &admitted(&scratch),
+        &[
+            ("OWNER", "product"),
+            ("SINCE_TRIM_BYTES", "0"),
+            ("CLASS", "characterization"),
+            ("WORKLOAD", absent),
+        ],
+    );
+    let read = refusal(&whole, &[]).expect("the absent workload");
+    assert!(read.starts_with("KESTRIKE_CELL_WORKLOAD: "), "{read}");
+
+    let answers = scratch.path().join("answers");
+    std::fs::create_dir_all(answers.join("life-2")).unwrap();
+    let (answers, beside) = (
+        answers.to_str().unwrap(),
+        "no word beside KESTRIKE_CELL_OWNER=product",
+    );
+    let digits = "a whole number of digits alone, at most 18446744073709551615";
+    let vacant = "an existing directory with no entry life-1 or life-2";
+    let words = [
+        ("OWNER", "", "the one word is product"),
+        ("OWNER", "Product", "the one word is product"),
+        ("SINCE_TRIM_BYTES", "", digits),
+        ("STORE_MS", "20ms", digits),
+        ("SENDS", "+5", digits),
+        ("SENDS", "0", "1 to 268435456"),
+        ("SENDS", "268435457", "1 to 268435456"),
+        ("LOADS", "hits:closed:10,", Ask::RULE),
+        ("PLAYS", "restart:0", Road::RULE),
+        ("YOUNG_KEYS", "0", "1 to 18446744073709551615"),
+        ("KEYS_ABOVE", "-1", digits),
+        ("ENGINE_BYTES", "1e9", digits),
+        ("PEER", "Client", "ahead or client"),
+        ("WATCH", "third", Watch::RULE),
+        ("CAPACITY_BYTES", "0", "1 to 18446744073709551615"),
+        ("ANSWERS", "answers", "an absolute path"),
+        ("ANSWERS", absent, vacant),
+        ("ANSWERS", answers, vacant),
+        ("ZEROED", "all", digits),
+        ("BESIDE_RELEASE", "{", "a JSON value"),
+        ("COMPARE", "half", "whole or edges"),
+        ("LISTING_MS", "1001", "0 to 1000"),
+    ];
+    for (name, word, rule) in words {
+        let refused = format!("KESTRIKE_CELL_{name}: {word}: {rule}");
+        assert_eq!(refusal(&whole, &[(name, word)]), Some(refused));
+    }
+    for (name, word) in [
+        ("SHAPE", absent),
+        ("ENDS", "saturation"),
+        ("FILLS_IN_FLIGHT", "plan"),
+        ("GETS_IN_FLIGHT", "plan"),
+        ("JOURNAL", "plan"),
+        ("BODIES", "whole"),
+    ] {
+        let refused = format!("KESTRIKE_CELL_{name}: {beside}");
+        assert_eq!(refusal(&whole, &[(name, word)]), Some(refused));
+    }
+    for counted in [("SENDS", "5"), ("LOADS", "hits:closed:10")] {
+        let refused = refusal(&whole, &[("PLAYS", "tape:9"), counted]);
+        let named = format!(
+            "KESTRIKE_CELL_{}: no word beside KESTRIKE_CELL_PLAYS, whose word states the sends",
+            counted.0
+        );
+        assert_eq!(refused, Some(named));
+    }
+
+    let mut unowned = whole.clone();
+    unowned.remove("KESTRIKE_CELL_OWNER");
+    let alone = "a word beside KESTRIKE_CELL_OWNER=product alone";
+    let refused = format!("KESTRIKE_CELL_SINCE_TRIM_BYTES: {alone}");
+    assert_eq!(refusal(&unowned, &[]), Some(refused));
+    let mut untrimmed = whole.clone();
+    untrimmed.remove("KESTRIKE_CELL_SINCE_TRIM_BYTES");
+    let refused = "KESTRIKE_CELL_SINCE_TRIM_BYTES is not set: the bytes written to the drive since its last trim";
+    assert_eq!(refusal(&untrimmed, &[]).as_deref(), Some(refused));
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_directory() {
+    let scratch = Scratch::new();
+    let whole = given(
+        &admitted(&scratch),
+        &[
+            ("OWNER", "product"),
+            ("SINCE_TRIM_BYTES", "0"),
+            ("CLASS", "characterization"),
+        ],
+    );
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap();
+    let made = std::fs::read_to_string(path).unwrap();
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"nvme\"");
+    let sized = kinded.replace("1048576", "253888");
+    std::fs::write(path, &sized).unwrap();
+    assert_eq!(refusal(&whole, &[]), None);
+    for (kind, refused) in [
+        (
+            "made",
+            "KESTRIKE_CELL_OWNER: product: the cell starts it on the kinds ebs, nvme and hdd alone",
+        ),
+        (
+            "ebs",
+            "KESTRIKE_CELL_ADMITTED_SERIAL: unset: a run of kind ebs states it",
+        ),
+    ] {
+        std::fs::write(path, sized.replace("nvme", kind)).unwrap();
+        assert_eq!(refusal(&whole, &[]).as_deref(), Some(refused));
+    }
+    std::fs::write(path, &sized).unwrap();
+    let laid = refusal(&whole, &[("YOUNG_KEYS", "9")]);
+    let rule = "KESTRIKE_CELL_YOUNG_KEYS: 9: at most the 8 keys that the workload lays";
+    assert_eq!(laid.as_deref(), Some(rule));
+    let names = "KESTRIKE_CELL_STORE_MS, KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_KEYS_ABOVE: ";
+    for (name, word) in [
+        ("STORE_MS", "3600000"),
+        ("KEYS_ABOVE", "18446744073709551615"),
+        ("KEYS_ABOVE", "1099511627776"),
+    ] {
+        let refused = refusal(&whole, &[(name, word)]).expect(name);
+        assert!(refused.starts_with(names), "{name}: {refused}");
+    }
+    let two = [
+        ("OWNERS", "2"),
+        ("OWNERS_STATE", "/var/lib/owners"),
+        ("OWNERS_SEATS", "4/5-10/11,12;13/14-19/20,21"),
+        ("OWNERS_RECORD", "/var/tmp/owners.json"),
+    ];
+    let split = refusal(&whole, &two).expect("a volume of 1 GiB gives two owners no whole GiB");
+    let names = "KESTRIKE_CELL_STORE_MS, KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_KEYS_ABOVE, KESTRIKE_CELL_OWNERS: ";
+    assert!(split.starts_with(names), "{split}");
+    let small = refusal(&whole, &[("ENGINE_BYTES", "4096")]).expect("4096 bytes");
+    let names = "KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_WORKLOAD: ";
+    assert!(small.starts_with(names), "{small}");
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn a_run_of_two_lives_ends_in_a_record_a_life_and_what_ends_behind_them_cuts_the_last() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let life = |life: u64, exit: i32| serde_json::json!({"life": life, "cut": null, "exit": exit});
+    let mut ran = whole(&scratch);
+    let mut ended = |exits: [i32; 2], released, provenance| {
+        ran.lives = vec![life(1, exits[0]), life(2, exits[1])];
+        let judge = || panic!("a judge started behind a shipped life");
+        let attached = Attached::scripted();
+        cell_ended(
+            (&inputs, "nvme"),
+            Ok(&ran),
+            released,
+            judge,
+            provenance,
+            attached,
+        )
+    };
+    let printed = |end, locked| {
+        let mut printed = Vec::new();
+        let exit = finished(&inputs, end, locked, &mut printed);
+        let lines = String::from_utf8(printed).unwrap();
+        let record = |line: &str| line.strip_prefix("cell-shipped ").map(str::to_owned);
+        let records: Option<Vec<String>> = lines
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(record)
+            .collect();
+        (exit, records.expect("the one tag of the run"))
+    };
+    let read = |line: &String| serde_json::from_str::<serde_json::Value>(line).unwrap();
+
+    let (exit, lines) = printed(ended([0, 0], released(), provenance()), true);
+    let kept = super::state::read(scratch.path(), "cell-record").unwrap();
+    assert_eq!(kept, Some(format!("{}\n", lines.join("\n"))));
+    let members = ["life", "run", "commit", "kernel_read", "exit"];
+    let stated: Vec<_> = (lines.iter().map(read))
+        .map(|record| members.map(|name| record[name].clone()))
+        .collect();
+    let owed = |life: u64| {
+        let (run, commit) = (inputs.run.as_str(), inputs.commit.as_str());
+        [
+            life.into(),
+            run.into(),
+            commit.into(),
+            "ok".into(),
+            0.into(),
+        ]
+    };
+    assert_eq!((exit, stated), (0, vec![owed(1), owed(2)]));
+
+    let behind = [
+        ("release: held", Err("held".to_owned()), provenance()),
+        (
+            "teardown: the arena",
+            released(),
+            Provenance {
+                teardown: Some("the arena".to_owned()),
+                ..provenance()
+            },
+        ),
+        (
+            "limit",
+            released(),
+            Provenance {
+                limit_reached: true,
+                ..provenance()
+            },
+        ),
+        (
+            "the samples file was not published",
+            released(),
+            Provenance {
+                samples_sha256: None,
+                ..provenance()
+            },
+        ),
+    ];
+    for (why, released, provenance) in behind {
+        let end = ended([0, 0], released, provenance);
+        let [first, last] = [0, 1].map(|at: usize| &end.record[at]);
+        assert_eq!(
+            (end.exit, &first["exit"], &first["cut"]),
+            (1, &0.into(), &().into())
+        );
+        assert_eq!((&last["exit"], &last["cut"]), (&1.into(), &why.into()));
+    }
+    assert_eq!(ended([1, 0], released(), provenance()).exit, 1);
+    let (exit, lines) = printed(ended([0, 0], released(), provenance()), false);
+    let last = read(&lines[1]);
+    assert_eq!((exit, &last["exit"]), (1, &1.into()));
+    assert_eq!(last["unsynced"], "WouldBlock");
 }
 
 #[test]
@@ -812,7 +1043,17 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 41] = [
+const REACHES: [(&str, &str, &str); 43] = [
+    (
+        "shipped.rs",
+        "owner.volume_disk",
+        "reads the driver under a shared borrow",
+    ),
+    (
+        "shipped.rs",
+        "owner.volume_format_id",
+        "reads the format of the roots",
+    ),
     (
         "shipped.rs",
         "counts(owner",
@@ -1089,4 +1330,5 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
     let quiet =
         "// owner.poll(now)\nconst NOTE: &str = \"owner.poll(now)\"; seats.owner.is_some();";
     assert_eq!(reaches(quiet), std::collections::BTreeSet::new());
+}
 }

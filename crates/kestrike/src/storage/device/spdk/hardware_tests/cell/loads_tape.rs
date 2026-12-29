@@ -156,10 +156,10 @@ impl Sections {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Round {
-    phase: u32,
-    begin: u64,
-    sends: Vec<Planned>,
-    answers: Vec<Answer>,
+    pub(super) phase: u32,
+    pub(super) begin: u64,
+    pub(super) sends: Vec<Planned>,
+    pub(super) answers: Vec<Answer>,
 }
 
 pub(super) struct Marked<'f, F> {

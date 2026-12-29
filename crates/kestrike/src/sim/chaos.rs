@@ -275,7 +275,8 @@ const UNDER_GATE: &str = "under the pool gate no other thread writes the word, s
 
 #[cfg(test)]
 const NO_START: &str = "no profile enters the function: by the callers in the source, only \
-                        `OwnerBudgets::enter_within` calls it, and `OwnerBudgets::running` calls \
+                        `OwnerBudgets::enter_within` calls it, and `OwnerBudgets::running`, \
+                        `OwnerBudgets::admits` and `OwnerBudgets::grow` call \
                         `table` and `standing` as well; only `OwnerBudgets::enter`, the word \
                         `owners` of `kestrike-inspect` and \
                         the crate's tests call those; `run` of a lab build of the owner binary \
@@ -294,7 +295,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 59] = [
+pub(crate) const DECLINED: [Candidate; 60] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -807,6 +808,17 @@ pub(crate) const DECLINED: [Candidate; 59] = [
              `update_after` and its point, and no sampled swept run lost that \
              exchange: 0 of 500 roots each of `upload`, `faulted` and `contended` \
              lost it",
+        ),
+    },
+    Candidate {
+        function: "Serial::try_hold",
+        file: "host/several.rs",
+        kind: Attempt::TryLock,
+        outcome: "`None`, and the drive's holder passes its turn over for one drain bound at the most",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only the holder that \
+             `several::guarded` wraps calls it, in a process of several owners of one drive, and \
+             no profile's plan runs such a process",
         ),
     },
     Candidate {

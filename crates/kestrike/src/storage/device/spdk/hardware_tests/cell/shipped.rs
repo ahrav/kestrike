@@ -6,6 +6,7 @@
 //!   `crates/kestrike-aws/src/bin/kestrike-owner/`. A change there reaches the cell by hand alone, so each record
 //!   states [`START_ORDER`].
 
+super::binding::head_form! {
 use std::cell::{Cell, RefCell};
 use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -73,11 +74,11 @@ use crate::storage::store::{
 };
 use crate::storage::{
     AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CpuSet, Disk, EngineBudget,
-    LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus, ReportCounts,
-    ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
+    FormatId, HeadSlots, LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus,
+    ReportCounts, ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
 };
 
-pub(super) use super::record::OWNER_CODE;
+pub(super) use super::loads::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
 const START_ORDER: &str = "the cell's, not the owner program's";
 pub(super) const STORE_MS: u64 = 20;
@@ -248,24 +249,37 @@ pub(super) struct Plan {
     mapped: NvmeBinding,
     seats: Seats,
     store_ms: u64,
+    shard: u32,
     /// What each listing waits, in milliseconds, and the listing period in microseconds.
-    listing: (u64, u64),
+    pub(super) listing: (u64, u64),
 }
 
 impl Plan {
     pub(super) fn of(
         sizes: &Sizes,
         mapped: &NvmeBinding,
+        placed: (&std::path::Path, InstanceId),
+        seats: Seats,
+        store_ms: u64,
+    ) -> Result<Self, String> {
+        let whole = (crate::host::config::OWNERS, 0);
+        Self::of_owner(sizes, mapped, placed, seats, store_ms, whole)
+    }
+
+    pub(super) fn of_owner(
+        sizes: &Sizes,
+        drive: &NvmeBinding,
         (state, instance): (&std::path::Path, InstanceId),
         seats: Seats,
         store_ms: u64,
+        (owners, index): (u8, u8),
     ) -> Result<Self, String> {
         use crate::failover::bounds::Bounds;
         use crate::host::config::RESERVATION_COMMANDS;
         use crate::storage::ReservationLimits;
         let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000)
             .map_err(|refusal| format!("reservation limits: {refusal:?}"))?;
-        let (retries, report_period_us) = match identity_reach(mapped.kind, mapped.pci) {
+        let (retries, report_period_us) = match identity_reach(drive.kind, drive.pci) {
             Reach::Shared => REPORTED,
             Reach::Instance | Reach::Attached => (3, 90_000),
         };
@@ -305,9 +319,10 @@ impl Plan {
             engine_bytes: sizes.engine_bytes,
             volume_iops: sizes.rates.map(|(operations, _)| operations),
             volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
+            owners,
             attachment: instance,
         };
-        let product = Product::starting(&config, seats.recovery, Some(mapped))
+        let product = Product::of_owner(&config, seats.recovery, Some(drive), index)
             .map_err(|refused| format!("the product's plan: {refused}"))?;
         let product = match seats.owner {
             Some(_) => {
@@ -322,12 +337,19 @@ impl Plan {
                 seats.recovery.remove(cpu);
             }
         }
+        let config = config.owner(index).ok_or("the owner's index")?;
+        let range = product.range().and_then(|range| range.name(&drive.volume));
+        let mapped = NvmeBinding {
+            volume: range.unwrap_or_else(|| drive.volume.clone()),
+            ..drive.clone()
+        };
         Ok(Self {
             product,
             config,
-            mapped: mapped.clone(),
+            mapped,
             seats,
             store_ms,
+            shard: SHARD + u32::from(index),
             listing: (0, LISTED_US),
         })
     }
@@ -358,6 +380,11 @@ impl Plan {
 
     pub(super) fn mapped(&self) -> &NvmeBinding {
         &self.mapped
+    }
+
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn state(&self) -> &std::path::Path {
+        &self.config.state
     }
 
     pub(super) fn seats(&self) -> &Seats {
@@ -420,14 +447,14 @@ impl Plan {
 pub(super) struct Control {
     pub live: AtomicBool,
     pub stop: AtomicBool,
-    /// While set, the stop ends the life with a fault.
+    /// While set, [`Flags::stop`] sets `fault` in place of `stop`. The owner's turn reads `stop` behind the hook, and would end the life clean ahead of the hook's fault.
     pub kill: AtomicBool,
+    pub fault: AtomicBool,
     pub phase: AtomicU32,
     pub taken: AtomicU32,
     pub journal: AtomicBool,
     pub looks: AtomicBool,
     pub evicts: AtomicBool,
-    #[cfg(test)]
     pub written: std::sync::atomic::AtomicU64,
 }
 
@@ -446,7 +473,11 @@ impl Flags for Control {
     }
 
     fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
+        let ends = match self.kill.load(Ordering::Acquire) {
+            true => &self.fault,
+            false => &self.stop,
+        };
+        ends.store(true, Ordering::Release);
     }
 
     fn evicts(&self) -> bool {
@@ -469,6 +500,13 @@ pub(super) trait Device<'a, P: Platform> {
     fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError>;
 
     fn connect(&mut self, kept: Kept, arena: &'a BufferArena<P>) -> SingleConnected<Self::Disk>;
+
+    fn head(&self) -> Option<HeadSlots> {
+        None
+    }
+
+    /// Takes the format of the roots that the serving owner wrote or loaded on `disk`, once a life.
+    fn rooted(&mut self, _format: FormatId, _disk: &Self::Disk) {}
 
     /// The driver of a volume that several hosts reach, with the authority of the owner's `role` installed on it.
     fn install(&mut self, _role: Option<Role>) -> Connected<Self::Disk> {
@@ -1121,6 +1159,8 @@ pub(super) fn build(commit: Option<&str>) -> serde_json::Value {
     })
 }
 
+pub(super) const STARTS: bool = cfg!(any(test, kestrike_lab));
+
 #[cfg(test)]
 fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     Ok((HostGate::serving(), StandbyGate::qualified()))
@@ -1149,7 +1189,7 @@ fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
 const UNSTARTED: &str = "the product's owner starts in a lab build of this program alone";
 
 fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Result<(), String> {
-    let shard = Shard::new(SHARD).ok_or("the shard")?;
+    let shard = Shard::new(plan.shard).ok_or("the shard")?;
     let unopened = |error: std::io::Error| format!("the store's client: {error}");
     let log = marks.log().map_err(unopened)?;
     let mut client = Client::open(store.clone(), log).map_err(unopened)?;
@@ -1264,14 +1304,20 @@ where
         instance: plan.config.attachment,
     };
     seeded(plan, (&store, &marks), &holder)?;
-    let shard = Shard::new(SHARD).ok_or("the shard")?;
-    let inputs = product
-        .inputs(shard, holder, (storage, Some(mapped)))
-        .ok_or("the reservation limits and the bounds disagree")?;
-    let caps = product.owner(storage)?;
+    let shard = Shard::new(plan.shard).ok_or("the shard")?;
     let unopened = |error: std::io::Error| format!("the store's client: {error}");
     let log = marks.log().map_err(unopened)?;
-    let client = Client::open(store.clone(), log).map_err(unopened)?;
+    let mut client = Client::open(store.clone(), log).map_err(unopened)?;
+    let head = device.borrow().head();
+    let inputs = match head {
+        Some(slots) => {
+            let places = (storage, mapped);
+            crate::host::ranges::inputs(product, &mut client, (shard, holder), places, slots)?
+        }
+        None => product.inputs(shard, holder, (storage, Some(mapped))),
+    };
+    let inputs = inputs.ok_or("the reservation limits and the bounds disagree")?;
+    let caps = product.owner(storage)?;
     let keyed = PRINCIPALS.map(peer_key);
     let entries: Vec<KeyEntry<'_>> = (PRINCIPALS.iter().zip(&keyed))
         .map(|(&principal, key)| KeyEntry { principal, key })
@@ -1412,6 +1458,7 @@ where
     let mut hashed_before = (0_u64, 0_u64);
     let evictions = RefCell::new(Vec::new());
     let mut evicted_before = 0_u64;
+    let mut rooted = false;
     let (passes, stood) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let driven = RefCell::new(Vec::new());
     let mut passed = Passed::default();
@@ -1463,6 +1510,11 @@ where
                     checkers.set(owner.body_check_threads());
                     held_back.replace(joined.page.take().map(HeldBack::over));
                     control.live.store(true, Ordering::Release);
+                }
+                let roots = owner.volume_format_id().zip(owner.volume_disk());
+                if let Some((format, disk)) = roots.filter(|_| !rooted) {
+                    rooted = true;
+                    device.borrow_mut().rooted(format, disk);
                 }
                 let mut works = sign.works(duties, counts(owner, moved()));
                 if owner.window_basis() == Some(Basis::Report) {
@@ -1554,16 +1606,17 @@ where
                     let (open, _) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                 }
-                #[cfg(test)]
-                control
-                    .written
-                    .store(owner.put_report().write_commands, Ordering::Release);
+                if cfg!(test) {
+                    let commands = owner.put_report().write_commands;
+                    control.written.store(commands, Ordering::Release);
+                }
                 if control.looks.load(Ordering::Acquire) {
                     let evicts = owner.report().maintenance_evicted > 0;
                     control.evicts.store(evicts, Ordering::Release);
                     control.looks.store(false, Ordering::Release);
                 }
-                let stopping = control.stop.load(Ordering::Acquire);
+                let killed = control.fault.load(Ordering::Acquire);
+                let stopping = killed || control.stop.load(Ordering::Acquire);
                 if stopping || now.saturating_sub(told) >= 1_000_000 {
                     (told, records) = (now, true);
                     let (base, serve) = (owner.report(), owner.serve_report());
@@ -1589,7 +1642,6 @@ where
                     false => 0,
                 };
                 heavy.set(heavy.get() + made);
-                let killed = stopping && control.kill.load(Ordering::Relaxed);
                 let exit = killed.then(|| Exit::Fault(KILLED.to_owned()));
                 counted.wall_ns = done.saturating_sub(began);
                 work.set(counted);
@@ -1783,6 +1835,12 @@ impl Card {
 
     pub(super) fn moved(&self) -> u64 {
         self.rings.moved()
+    }
+
+    /// Closes the rings of a life that has ended and says whether its peers left the owner's buffers.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn shut(&self) -> bool {
+        self.rings.shut()
     }
 
     pub(super) fn close(transport: Option<Memory<'_>>) -> Result<(), String> {
@@ -2248,4 +2306,5 @@ fn driven(
         Provider::Scripted => "scripted",
     };
     Ok(report)
+}
 }

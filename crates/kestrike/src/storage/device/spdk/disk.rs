@@ -77,6 +77,9 @@ const CANARY: CommandToken = CommandToken::from_raw(u64::MAX);
 
 #[path = "drive.rs"]
 pub(super) mod drive;
+#[cfg(any(test, kestrike_lab))]
+#[path = "held.rs"]
+pub(crate) mod held;
 
 /// A running driver samples its controller's PCI removal flag once per `PICKS_PER_REMOVAL_READ` picks with room in
 /// the sink.
@@ -2607,7 +2610,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     /// The stop proof for the registration, once a quiesce returned `Stopped`.
     pub fn stop_proof(&mut self) -> Option<DeviceStopped> {
         (self.state == State::Stopped)
-            .then(|| self.lease.take().map(DeviceLease::stopped))
+            .then(|| self.lease.take().map(|lease| self.holder.proof(lease)))
             .flatten()
     }
 
@@ -2992,7 +2995,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         memory: DmaRange,
         canary: bool,
     ) -> Result<(), SubmitRefusal> {
-        if self.state != State::Running {
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
             return Err(self.gone_refusal());
         }
         if self.medium_withheld {
@@ -3026,7 +3029,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 
     #[cold]
     #[inline(never)]
-    fn gone_refusal(&self) -> SubmitRefusal {
+    fn gone_refusal(&mut self) -> SubmitRefusal {
+        if let Some(event) = self.holder.loss_seen() {
+            self.failed(event, None);
+        }
         let code = match self.state {
             State::Gone(code) => code,
             _ => None,
@@ -3056,7 +3062,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if self.state != State::Running {
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
             return Err(self.gone_refusal());
         }
         if self.medium_withheld {
@@ -3418,8 +3424,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 // anything; one terminal per accepted token comes from its record; SPDK
 // transfers within the given range; a terminal is delivered only after a
 // healthy poll observed it; picks deliver at most the sink's room and keep
-// the rest staged; `Stopped` follows observed CC.EN = 0 and CSTS.RDY = 0
-// before the qpair is freed; status passes through raw; each value owns its
+// the rest staged; status passes through raw; each value owns its
 // qpair, and attach refuses a second driver on one controller; a submit that
 // unwinds after SPDK queued its command leaves it to the same disable proof,
 // and staging keeps its token, so later picks and quiesce run unchanged.
@@ -3429,6 +3434,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 // controller reads enabled and ready with CSTS.CFS and the failure flag
 // clear, and only for `own`, the pair `admit_medium` opens for.
 // I12: Each successful sink push counts as the token's sole report even if the pick later unwinds. On unwind, the driver retains the remaining queued terminals for a later pick.
+// When `H::DRIVER` is true, `quiesce` reports `Stopped` after observing `CC.EN = 0` and `CSTS.RDY = 0`.
 unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
@@ -3484,14 +3490,8 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if self.state != State::Running {
-            return Err(refusal(
-                RefusalReason::DeviceGone,
-                match self.state {
-                    State::Gone(code) => code,
-                    _ => None,
-                },
-            ));
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
+            return Err(self.gone_refusal());
         }
         if self.authority.as_ref().is_some_and(|a| match command {
             ReservationCommand::Report { .. } => false,
@@ -3635,7 +3635,7 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         pieces: &[DmaRange],
     ) -> Result<(), SubmitRefusal> {
         const PAGE: usize = super::super::config::IO_UNIT;
-        if self.state != State::Running {
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
             return Err(self.gone_refusal());
         }
         if self.medium_withheld {

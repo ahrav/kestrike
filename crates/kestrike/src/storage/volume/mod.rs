@@ -105,7 +105,7 @@ mod first_attach_tests;
 #[cfg(test)]
 mod first_format_tests;
 #[cfg(test)]
-mod label_tests;
+pub(crate) mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
 #[cfg(test)]
@@ -356,7 +356,8 @@ pub(crate) use helpers_tests::helpers_run_on_one_thread;
 #[cfg(test)]
 pub(crate) use helpers_tests::{Bomb, Dropped};
 pub use hit_checks::{
-    ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS, RESULT_WORDS,
+    CUT_EDGE, ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS,
+    RESULT_WORDS,
 };
 #[cfg(test)]
 pub(crate) use read::RawRead;

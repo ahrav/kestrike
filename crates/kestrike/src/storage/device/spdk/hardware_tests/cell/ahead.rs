@@ -1,4 +1,4 @@
-//! One session of the measuring cell's peer that lays each fill's body, digest and checksum before the fill's planned instant.
+//! One session of the measuring cell's peer that writes each fill's body, digest and checksum into the owner's buffers itself: under [`Form::Laid`] ahead of the fill's planned instant, and under [`Form::Unlaid`] once the owner granted the fill.
 //!
 //! The product's `Sessions`, `KeyRing` and frame encoders make every frame.
 
@@ -168,6 +168,8 @@ struct Flight {
     ready: u64,
     own: u64,
     ended: u64,
+    /// The frames of the send that were written into a posted buffer behind a clock reading ahead of `instant`.
+    written_ahead: u16,
 }
 
 pub(super) struct Ahead<'e> {
@@ -197,6 +199,9 @@ pub(super) struct Ahead<'e> {
     stood: VecDeque<(u64, u64)>,
     pub(super) held: [u32; 3],
     ended: Vec<(usize, Answer)>,
+    /// A planted fault: the session aims the first frame of its next send this far ahead of the send's planned instant.
+    #[cfg(test)]
+    pub(super) early_ns: u64,
 }
 
 fn status_end(status: u16) -> End {
@@ -260,6 +265,8 @@ impl<'e> Ahead<'e> {
             stood: VecDeque::new(),
             held: [0; 3],
             ended: Vec::new(),
+            #[cfg(test)]
+            early_ns: 0,
         })
     }
 
@@ -432,9 +439,29 @@ impl<'e> Ahead<'e> {
         }
     }
 
-    /// Hands over the due control frames, a run of gets in one datagram as the client packs them. Without a watcher a
-    /// frame stays in the session's own memory until the clock reaches its planned instant, so the owner's buffers hold
-    /// nothing of it ahead of that instant.
+    fn wait(&mut self, instant: u64) -> Result<u64, String> {
+        loop {
+            let now = loads::clock().ok_or("the load's clock gave no reading")?;
+            if now >= instant {
+                return Ok(now);
+            }
+            self.look()?;
+        }
+    }
+
+    /// Takes the planted advance for the first frame of the send in `slot`, 0 for any other frame.
+    #[cfg(test)]
+    fn planted(&mut self, slot: u16) -> u64 {
+        let flight = self.flights[usize::from(slot)].as_ref();
+        let first = flight.is_some_and(|flight| flight.sent == 0 && !flight.watched);
+        if first {
+            std::mem::take(&mut self.early_ns)
+        } else {
+            0
+        }
+    }
+
+    /// Hands over the due control frames, a run of gets in one datagram as the client packs them.
     pub(super) fn flush(&mut self, now: u64) -> Result<(), String> {
         while let Some(&slot) = self.due.front() {
             let mut slots = [0; MAX_PACKED_GETS];
@@ -458,6 +485,8 @@ impl<'e> Ahead<'e> {
                 return Ok(());
             }
             let instant = self.instant(slot);
+            #[cfg(test)]
+            let instant = instant.saturating_sub(self.planted(slot));
             let mut heads = [[0; HEADER_LEN]; MAX_PACKED_GETS];
             let mut made = 0;
             for &slot in &slots[..count] {
@@ -471,22 +500,9 @@ impl<'e> Ahead<'e> {
             if made == 0 {
                 continue;
             }
-            let Ok(inside) = self.port.enter() else {
-                return Ok(());
-            };
-            let watched = inside.watched();
-            drop(inside);
-            while !watched && loads::clock().is_some_and(|now| now < instant) {
-                self.look()?;
-            }
-            let Ok(mut inside) = self.port.enter() else {
-                return Ok(());
-            };
-            let mut to = posted(&mut self.spare, &mut inside).ok_or("a posted buffer")?;
-            let bytes = heads[..made].as_flattened();
-            inside.write(&mut to, 0, bytes);
+            let watched = self.port.watched();
+            let (mut marks, mut marked) = ([0; MAX_PACKED_GETS], 0);
             if watched {
-                let (mut marks, mut marked) = ([0; MAX_PACKED_GETS], 0);
                 for &slot in &slots[..count] {
                     if let Some(flight) = self.flights[usize::from(slot)].as_mut()
                         && !flight.watched
@@ -496,14 +512,31 @@ impl<'e> Ahead<'e> {
                         marked += 1;
                     }
                 }
-                inside.hand_at(to, bytes.len(), instant, &marks[..marked]);
+            }
+            // `opened` is this thread's clock reading before it writes the frames into a posted buffer. It is `None` for the first frames of a watched lane, which the watcher writes.
+            let opened = match (watched, marked) {
+                (false, _) => Some(self.wait(instant)?),
+                (true, 0) => loads::clock(),
+                (true, _) => None,
+            };
+            let Ok(mut inside) = self.port.enter() else {
+                return Ok(());
+            };
+            let mut to = posted(&mut self.spare, &mut inside).ok_or("a posted buffer")?;
+            let bytes = heads[..made].as_flattened();
+            if marked > 0 {
+                inside.hand_at(to, bytes, instant, &marks[..marked]);
             } else {
+                inside.write(&mut to, 0, bytes);
                 inside.hand(to, bytes.len());
             }
             drop(inside);
             let at = loads::clock().unwrap_or(now);
             for &slot in &slots[..count] {
                 if let Some(flight) = self.flights[usize::from(slot)].as_mut() {
+                    if opened.is_some_and(|opened| opened < flight.instant) {
+                        flight.written_ahead = flight.written_ahead.saturating_add(1);
+                    }
                     flight.due = false;
                     flight.moved = at.max(instant);
                     if !watched && flight.sent == 0 {
@@ -592,6 +625,7 @@ impl<'e> Ahead<'e> {
             ready: 0,
             own: 0,
             ended: 0,
+            written_ahead: 0,
         });
         self.owes(slot);
         true
@@ -614,6 +648,8 @@ impl<'e> Ahead<'e> {
         } else {
             flight.sent
         };
+        let wrote = self.port.wrote(slot);
+        let early = flight.watched && wrote != 0 && wrote < flight.instant;
         self.ended.push((
             flight.send,
             Answer {
@@ -624,6 +660,7 @@ impl<'e> Ahead<'e> {
                 waited: false,
                 copied,
                 again: flight.again,
+                written_ahead: flight.written_ahead.saturating_add(u16::from(early)),
                 end_kind,
             },
         ));
@@ -1307,6 +1344,10 @@ pub(super) fn run(
             phase = shared.offered();
             if phase.is_some() {
                 sessions.iter_mut().for_each(Ahead::begin);
+                #[cfg(test)]
+                {
+                    sessions[0].early_ns = shared.planted();
+                }
             }
         }
         let Some(here) = phase.as_mut() else {
@@ -1318,6 +1359,8 @@ pub(super) fn run(
         };
         for unit in 0..3 {
             let (now, begin) = (clock()?, here.begin);
+            #[cfg(test)]
+            let made_ns = made_ns.saturating_add(sessions[0].early_ns);
             here.admit(
                 (now, now.saturating_add(made_ns)),
                 |planned| wire.kind(classes, planned),

@@ -1,6 +1,6 @@
-//! [`Load`] plans sends from tape rows. Each peer runs on its own thread and returns one [`Answer`] per send. [`Stated`] tallies the answers for each phase. [`tenure`] runs the phases during one owner's lifetime; [`record`] combines the phase results and the owner's report into `cell-record`.
+//! [`Load`] plans each phase's sends from the rows of the workload's tape. A [`Peer`] sends them and returns one [`Answer`] per send. [`Stated`] tallies and judges the answers of a phase, [`phased`] runs the phases of one owner's life, and [`record`] joins them with the owner's report. Each owner has its own [`Load`], peer and flags.
 //!
-//! Each owner has its own [`Load`], peers and flags.
+//! A record's `exit` is 1 if the life has a cut or any phase fails, and 0 otherwise.
 
 use std::collections::BTreeMap;
 
@@ -92,6 +92,8 @@ pub(super) struct Answer {
     pub(super) waited: bool,
     /// The frames of a get, or the DATA fragments of a fill, that the peer handed over once more.
     pub(super) again: u32,
+    /// The frames of the send that the peer's end wrote into a posted buffer of the owner behind a clock reading ahead of the send's planned instant. A fill's body laid ahead is no frame.
+    pub(super) written_ahead: u16,
     pub(super) end_kind: End,
 }
 
@@ -166,13 +168,36 @@ pub(super) enum Ask<'r> {
     Held,
     /// `Kept` asks once for each key that the last `Held` kept.
     Kept,
+    /// One closed get of each standing key, in the order of the lay, whose every byte is compared.
+    #[cfg(any(test, kestrike_lab))]
+    Own,
+    /// Closed fills of this many new keys. A refused one is offered again, as a lay's is.
+    #[cfg(any(test, kestrike_lab))]
+    New(u64),
+    /// One closed get of each of these keys, which this load never filled.
+    #[cfg(any(test, kestrike_lab))]
+    Absent(&'r [u64]),
 }
 
 impl Ask<'_> {
+    /// Whether a refused fill of the phase is offered again.
+    fn again(&self) -> bool {
+        match self {
+            Self::Standing => true,
+            #[cfg(any(test, kestrike_lab))]
+            Self::New(_) => true,
+            _ => false,
+        }
+    }
+
     fn gets(&self) -> bool {
         match self {
             Self::Standing | Self::Fills { .. } | Self::Held | Self::Kept => false,
+            #[cfg(any(test, kestrike_lab))]
+            Self::Absent(_) | Self::New(_) => false,
             Self::Hits { .. } | Self::Mix { .. } => true,
+            #[cfg(any(test, kestrike_lab))]
+            Self::Own => true,
             Self::Given { sends, .. } => sends.iter().any(|row| row.request.op == Op::Get),
         }
     }
@@ -393,6 +418,17 @@ impl Load {
         self.evicting
     }
 
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn fresh(&self) -> u64 {
+        self.fresh
+    }
+
+    /// The next fills of new keys begin at `key`, or at the load's next new key where that one is higher.
+    #[cfg(any(test, kestrike_lab))]
+    pub(super) fn fresh_from(&mut self, key: u64) {
+        self.fresh = self.fresh.max(key);
+    }
+
     fn place(&self, key: u64, version: u64) -> u64 {
         let starts = u128::from(self.starts);
         let turned = u128::from(version % VERSIONS) * (starts / u128::from(VERSIONS));
@@ -442,6 +478,11 @@ impl Load {
         Some(self.send(at, Op::Fill, row, 1))
     }
 
+    #[cfg(any(test, kestrike_lab))]
+    fn unlaid(&self, key: u64) -> Option<Keyed> {
+        (key >= self.first).then(|| self.newly(key))
+    }
+
     fn given(&mut self, at: u64, request: super::ops::Request) -> Option<Planned> {
         let class = u8::try_from(request.class).ok();
         let class = class.filter(|&class| usize::from(class) < self.classes.len())?;
@@ -480,6 +521,12 @@ impl Load {
                 let pace = Pace::Given { flood };
                 (name, pace, Some(0), sends.len() as u64)
             }
+            #[cfg(any(test, kestrike_lab))]
+            Ask::Own => ("own", Pace::Closed, Some(0), laid),
+            #[cfg(any(test, kestrike_lab))]
+            Ask::New(keys) => ("new", Pace::Closed, Some(0), keys),
+            #[cfg(any(test, kestrike_lab))]
+            Ask::Absent(keys) => ("absent", Pace::Closed, Some(0), keys.len() as u64),
         };
         let worded = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
         if !(1..=32).contains(&name.len()) || !name.bytes().all(worded) {
@@ -546,6 +593,21 @@ impl Load {
                     }
                 }),
                 Ask::Kept => self.held.get(index as usize).copied(),
+                #[cfg(any(test, kestrike_lab))]
+                Ask::Own => {
+                    let row = self.standing[index as usize];
+                    let send = self.send(at, Op::Get, row, self.version);
+                    Some(Planned {
+                        compare: Compare::Whole,
+                        ..send
+                    })
+                }
+                #[cfg(any(test, kestrike_lab))]
+                Ask::New(_) => self.new_key(at),
+                #[cfg(any(test, kestrike_lab))]
+                Ask::Absent(keys) => {
+                    (self.unlaid(keys[index as usize])).map(|row| self.send(at, Op::Get, row, 1))
+                }
             };
             let unplanned = || {
                 format!(
@@ -737,6 +799,8 @@ pub(super) struct Stated {
     pub(super) again: [u64; 2],
     /// Fills whose whole body lay in the owner's posted buffers when the peer began them.
     pub(super) laid: u64,
+    /// The sum of the sends' [`Answer::written_ahead`].
+    pub(super) written_ahead: u64,
     pub(super) unanswered: u64,
     pub(super) unlike: u64,
     pub(super) fills_offered: u64,
@@ -841,6 +905,7 @@ impl Stated {
             copied: 0,
             again: [0; 2],
             laid: 0,
+            written_ahead: 0,
             unanswered: 0,
             unlike: 0,
             fills_offered: 0,
@@ -930,6 +995,13 @@ impl Stated {
             let due = begin.checked_add(send.at);
             let asked = (index.checked_sub(1)).filter(|_| send.behind);
             let asked = asked.map(|get| answers[get]);
+            if answer.written_ahead > 0 {
+                let frames = u64::from(answer.written_ahead);
+                self.written_ahead = self.written_ahead.saturating_add(frames);
+                self.fail(|| {
+                    format!("{frames} frames of send {index} were written into a posted buffer ahead of its planned instant")
+                });
+            }
             if answer.end_kind == End::Unsent {
                 let missed = asked.is_some_and(|get| get.end_kind.missed());
                 if began || asked.is_none() || missed && !self.full {
@@ -1164,6 +1236,7 @@ impl Stated {
             "copied": self.copied,
             "laid_ahead": {"fills": self.laid},
             "sent_again": {"gets": self.again[0], "puts": self.again[1]},
+            "frames_written_ahead": self.written_ahead,
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,
@@ -1230,8 +1303,9 @@ pub(super) struct Told {
     pub(super) index: usize,
 }
 
+pub(super) const OWNER_CODE: &str = "of the product";
 const OWNER_SAYS: [(&str, &str); 3] = [
-    ("owner_code", super::record::OWNER_CODE),
+    ("owner_code", OWNER_CODE),
     ("card", "left out"),
     ("network", "left out"),
 ];
@@ -1492,7 +1566,10 @@ pub(super) fn record(
         ("phases", json!(phases)),
         ("drive_seconds", json!(drive_seconds)),
         ("held_back", held_back),
-        ("generator", super::record::Shipped::generator()),
+        (
+            "generator",
+            json!({"share_ppm": 0, "threads": "the peer's"}),
+        ),
         ("conditioned", json!(CONDITIONED)),
         ("since_trim_bytes", json!(said.since_trim_bytes)),
         ("executable", json!(Said::executable())),
@@ -1553,7 +1630,7 @@ pub(super) trait Flags: Sync {
     fn evicts(&self) -> bool;
 }
 
-pub(super) trait Peer {
+pub(super) trait Peer: Send {
     fn ready(&mut self) -> Result<bool, String>;
     fn offer(&mut self, sends: &[Planned]) -> Result<u64, String>;
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String>;
@@ -1567,7 +1644,7 @@ pub(super) struct Tenure<R> {
 }
 
 pub(super) struct Waits<'c> {
-    pub(super) clock: &'c dyn Fn() -> Option<u64>,
+    pub(super) clock: &'c (dyn Fn() -> Option<u64> + Sync),
     pub(super) wait_ns: u64,
 }
 
@@ -1605,7 +1682,7 @@ fn refused_of(sends: &[Planned], answers: &[Answer]) -> Vec<Planned> {
         .collect()
 }
 
-pub(super) type Ended<'e> = &'e dyn Fn() -> Result<(), String>;
+pub(super) type Ended<'e> = &'e (dyn Fn() -> Result<(), String> + Sync);
 
 fn rounds(
     (peer, ended, waits): (&mut impl Peer, Ended<'_>, &Waits<'_>),
@@ -1649,94 +1726,153 @@ pub(super) struct Beside<'b> {
     pub(super) answers: Option<&'b std::path::Path>,
 }
 
-fn one(
-    (flags, ended): (&impl Flags, Ended<'_>),
-    peer: &mut impl Peer,
-    load: &mut Load,
-    ask: Ask<'_>,
-    waits: &Waits<'_>,
-    beside: &mut Beside<'_>,
-    phases: &mut Vec<Stated>,
-) -> Result<(), String> {
-    let Phase {
-        name,
-        pace,
-        mut sends,
-        lead,
-    } = load.phase(ask)?;
-    if let Some(step) = beside.step.as_deref_mut() {
-        let mut clock = || (waits.clock)().map(|ns| ns / 1_000);
-        let limit_us = beside.limit_ns / 1_000;
-        let gate = released(step, name, (&mut clock, limit_us), &mut || {});
-        gate.map_err(|cut| format!("{name}: the gate: {}", cut.what))?;
-    }
-    let index = u32::try_from(phases.len() + 1).map_err(|_| "the load: phases past u32")?;
-    let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns).of(load, ask);
-    if beside.answers.is_some() {
-        stated = stated.keeping();
-    }
-    flags.phase(index);
-    let ran = (|| {
-        let mut counted = (Vec::new(), 0);
-        if pace == Pace::Closed && lead > 0 {
-            counted.0 = sends.split_off(lead);
-            rounds((&mut *peer, ended, waits), &mut stated, (sends, lead), true)?;
-        } else {
-            counted = (sends, lead);
-        }
-        if stated.failed.is_some() {
-            return Ok(());
-        }
-        let again = ask == Ask::Standing;
-        rounds((&mut *peer, ended, waits), &mut stated, counted, again)?;
-        while again && load.full && stated.failed.is_none() && !flags.evicts() {
-            if stated.topped >= (load.standing.len() as u64).max(TOP_UP) {
-                let sent = stated.topped;
-                stated.fail(|| format!("the owner evicted nothing behind {sent} further new keys"));
-                break;
-            }
-            let further = load.top_up().ok_or("the load: no new key is left")?;
-            stated.topped += further.len() as u64;
-            rounds((&mut *peer, ended, waits), &mut stated, (further, 0), true)?;
-        }
-        Ok(())
-    })();
-    flags.phase(0);
-    if let Some(held) = stated.held.take() {
-        load.held = held;
-    }
-    stated.most = peer.most();
-    let ended = stated.failed.clone();
-    stated.judge();
-    let kept = beside.answers.map(|dir| stated.publish(dir, index));
-    phases.push(stated);
-    ran.and(kept.unwrap_or(Ok(())))?;
-    ended.map_or(Ok(()), |why| Err(format!("{name}: {why}")))
+/// `Running` holds the load's view of an owner's life that another thread runs.
+pub(super) struct Running<'l, F, P> {
+    pub(super) flags: &'l F,
+    pub(super) ended: Ended<'l>,
+    pub(super) peer: &'l mut P,
+    pub(super) load: &'l mut Load,
+    pub(super) answers: Option<&'l std::path::Path>,
+    pub(super) phases: Vec<Stated>,
 }
 
-pub(super) fn phased(
-    (flags, ended): (&impl Flags, Ended<'_>),
-    peer: &mut impl Peer,
-    load: &mut Load,
+impl<F: Flags, P: Peer> Running<'_, F, P> {
+    fn served(&mut self, waits: &Waits<'_>) -> Result<(), String> {
+        let Self {
+            flags, ended, peer, ..
+        } = self;
+        let until = waits.now()?.saturating_add(waits.wait_ns);
+        let unserved = "the owner reached no serving turn within the wait";
+        waits.until(until, unserved, || ended().map(|()| flags.live()))?;
+        let unready =
+            "the peer reached no READY, or the owner's journal stayed closed, within the wait";
+        waits.until(until, unready, || ended().and_then(|()| peer.ready()))
+    }
+
+    fn run(&mut self, planned: Phase, ask: Ask<'_>, waits: &Waits<'_>) -> Result<(), String> {
+        let Phase {
+            name,
+            pace,
+            mut sends,
+            lead,
+        } = planned;
+        let index = self.phases.len() + 1;
+        let index = u32::try_from(index).map_err(|_| "the load: phases past u32")?;
+        let (flags, ended) = (self.flags, self.ended);
+        let (peer, load) = (&mut *self.peer, &mut *self.load);
+        let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns).of(load, ask);
+        if self.answers.is_some() {
+            stated = stated.keeping();
+        }
+        flags.phase(index);
+        let ran = (|| {
+            let mut counted = (Vec::new(), 0);
+            if pace == Pace::Closed && lead > 0 {
+                counted.0 = sends.split_off(lead);
+                rounds((&mut *peer, ended, waits), &mut stated, (sends, lead), true)?;
+            } else {
+                counted = (sends, lead);
+            }
+            if stated.failed.is_some() {
+                return Ok(());
+            }
+            rounds(
+                (&mut *peer, ended, waits),
+                &mut stated,
+                counted,
+                ask.again(),
+            )?;
+            let full = ask == Ask::Standing && load.full;
+            while full && stated.failed.is_none() && !flags.evicts() {
+                if stated.topped >= (load.standing.len() as u64).max(TOP_UP) {
+                    let sent = stated.topped;
+                    stated.fail(|| {
+                        format!("the owner evicted nothing behind {sent} further new keys")
+                    });
+                    break;
+                }
+                let further = load.top_up().ok_or("the load: no new key is left")?;
+                stated.topped += further.len() as u64;
+                rounds((&mut *peer, ended, waits), &mut stated, (further, 0), true)?;
+            }
+            Ok(())
+        })();
+        flags.phase(0);
+        if let Some(held) = stated.held.take() {
+            load.held = held;
+        }
+        stated.most = peer.most();
+        let ended = stated.failed.clone();
+        stated.judge();
+        let kept = self.answers.map(|dir| stated.publish(dir, index));
+        self.phases.push(stated);
+        ran.and(kept.unwrap_or(Ok(())))?;
+        ended.map_or(Ok(()), |why| Err(format!("{name}: {why}")))
+    }
+}
+
+pub(super) type Gate<'g> = (Option<&'g mut Step>, u64);
+
+fn each<F: Flags, P: Peer>(
+    mut lives: Vec<&mut Running<'_, F, P>>,
+    ask: Ask<'_>,
+    waits: &Waits<'_>,
+    (step, limit_ns): &mut Gate<'_>,
+) -> Result<(), String> {
+    let planned = lives.iter_mut().map(|life| life.load.phase(ask));
+    let mut planned = planned.collect::<Result<Vec<_>, _>>()?;
+    let (Some(last), Some(phase)) = (lives.pop(), planned.pop()) else {
+        return Ok(());
+    };
+    if let Some(step) = step.as_deref_mut() {
+        let mut clock = || (waits.clock)().map(|ns| ns / 1_000);
+        let gate = released(
+            step,
+            phase.name,
+            (&mut clock, *limit_ns / 1_000),
+            &mut || {},
+        );
+        gate.map_err(|cut| format!("{}: the gate: {}", phase.name, cut.what))?;
+    }
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (lives.into_iter().zip(planned))
+            .map(|(life, phase)| scope.spawn(move || life.run(phase, ask, waits)))
+            .collect();
+        let ran = last.run(phase, ask, waits);
+        let others = others.into_iter().map(|other| {
+            let ended = other.join();
+            ended.unwrap_or_else(|_| Err("a phase's thread panicked".to_owned()))
+        });
+        others
+            .collect::<Vec<_>>()
+            .into_iter()
+            .chain([ran])
+            .collect()
+    })
+}
+
+/// All participating lives share one gate release when a gate is configured. `phase` runs their phases concurrently and waits for every started phase to finish, even if one returns an error.
+pub(super) fn phase<F: Flags, P: Peer>(
+    lives: &mut [Running<'_, F, P>],
+    ask: Ask<'_>,
+    waits: &Waits<'_>,
+    gate: &mut Gate<'_>,
+) -> Result<(), String> {
+    if ask.gets() {
+        let evicting = lives.iter_mut().filter(|life| life.load.evicting());
+        each(evicting.collect(), Ask::Standing, waits, gate)?;
+    }
+    each(lives.iter_mut().collect(), ask, waits, gate)
+}
+
+pub(super) fn phased<F: Flags, P: Peer>(
+    lives: &mut [Running<'_, F, P>],
     asks: &[Ask<'_>],
     waits: &Waits<'_>,
-    beside: &mut Beside<'_>,
-    phases: &mut Vec<Stated>,
+    gate: &mut Gate<'_>,
 ) -> Result<(), String> {
-    let until = waits.now()?.saturating_add(waits.wait_ns);
-    let unserved = "the owner reached no serving turn within the wait";
-    waits.until(until, unserved, || ended().map(|()| flags.live()))?;
-    let unready =
-        "the peer reached no READY, or the owner's journal stayed closed, within the wait";
-    waits.until(until, unready, || ended().and_then(|()| peer.ready()))?;
-    for &ask in asks {
-        if ask.gets() && load.evicting() {
-            let refill = Ask::Standing;
-            one((flags, ended), peer, load, refill, waits, beside, phases)?;
-        }
-        one((flags, ended), peer, load, ask, waits, beside, phases)?;
-    }
-    Ok(())
+    lives.iter_mut().try_for_each(|life| life.served(waits))?;
+    (asks.iter()).try_for_each(|&ask| phase(lives, ask, waits, gate))
 }
 
 #[cfg(test)]
@@ -1747,7 +1883,7 @@ pub(super) fn tenure<R: Send>(
     load: &mut Load,
     asks: &[Ask<'_>],
     waits: &Waits<'_>,
-    mut beside: Beside<'_>,
+    beside: Beside<'_>,
 ) -> Tenure<R> {
     std::thread::scope(|scope| {
         let owner = scope.spawn(life);
@@ -1755,9 +1891,17 @@ pub(super) fn tenure<R: Send>(
             true => Err("the owner's life ended ahead of the load's stop".to_owned()),
             false => Ok(()),
         };
-        let mut phases = Vec::new();
-        let on = (flags, &ended as Ended<'_>);
-        let cut = phased(on, peer, load, asks, waits, &mut beside, &mut phases).err();
+        let mut lives = [Running {
+            flags,
+            ended: &ended,
+            peer,
+            load,
+            answers: beside.answers,
+            phases: Vec::new(),
+        }];
+        let mut gate = (beside.step, beside.limit_ns);
+        let cut = phased(&mut lives, asks, waits, &mut gate).err();
+        let [Running { phases, .. }] = lives;
         flags.stop();
         let report = owner.join();
         let report = report.unwrap_or_else(|_| Err("the owner's thread panicked".to_owned()));

@@ -177,3 +177,47 @@ fn the_seam_keeps_the_last_register_read_and_the_controller_id_it_passed_on() {
         (3, 0, Counts::default())
     );
 }
+
+fn submitted(write: bool) -> i32 {
+    let ns = std::ptr::without_provenance_mut::<sys::spdk_nvme_ns>(0x2000);
+    let qpair = std::ptr::without_provenance_mut::<sys::spdk_nvme_qpair>(0x3000);
+    let payload = Box::leak(Box::new([0u8; 512])).as_mut_ptr().cast();
+    let none = std::ptr::null_mut();
+    // SAFETY: the scripted layer treats the namespace and the queue pair as opaque handles, the payload is live
+    // for the rest of the process, and the callback reads neither of its arguments.
+    unsafe {
+        match write {
+            true => Seam::<Scripted>::write(ns, qpair, payload, 0, 1, Some(ignored), none),
+            false => Seam::<Scripted>::read(ns, qpair, payload, 0, 1, Some(ignored), none),
+        }
+    }
+}
+
+#[test]
+fn a_plant_ends_its_thread_behind_the_chosen_accepted_read_or_write_and_not_behind_a_refused_one() {
+    SCRIPT.take();
+    seam::open_wide();
+    assert_eq!(seam::plant(2), 0);
+    assert_eq!(submitted(true), 0, "the first accepted command");
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+    assert_eq!(
+        submitted(false),
+        -libc::ENOMEM,
+        "a refused command counts for no plant"
+    );
+    let ended = std::panic::catch_unwind(|| submitted(false));
+    let said = ended.unwrap_err();
+    assert_eq!(
+        said.downcast_ref::<String>().map(String::as_str),
+        Some(seam::PLANTED)
+    );
+    assert_eq!(
+        calls(),
+        [Call::Submit, Call::Submit, Call::Submit],
+        "the layer below took the command ahead of the end"
+    );
+    assert_eq!(submitted(true), 0, "a plant ends its thread once");
+    assert_eq!(seam::plant(1), 0, "the plant that ended a thread is spent");
+    seam::open_wide();
+    assert_eq!(submitted(true), 0, "a tally opened anew holds no plant");
+}

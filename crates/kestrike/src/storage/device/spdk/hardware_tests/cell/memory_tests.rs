@@ -102,17 +102,20 @@ fn a_watched_datagram_leaves_at_its_instant_and_a_prompt_one_passes_it() {
         let mut inside = port.enter().expect("open rings");
         let mut timed = inside.acquire().expect("the first of two buffers");
         let mut prompt = inside.acquire().expect("the second of two buffers");
-        assert!(inside.write(&mut timed, 0, b"timed") && inside.write(&mut prompt, 0, b"prompt"));
-        inside.hand_at(timed, 5, 100, &[3]);
+        assert!(inside.write(&mut timed, 0, b"stale") && inside.write(&mut prompt, 0, b"prompt"));
+        let stands = timed.window(5);
+        inside.hand_at(timed, b"timed", 100, &[3]);
         inside.hand(prompt, 6);
         drop(inside);
         assert_eq!(waited(), [b"prompt"]);
-        assert_eq!(port.left(3), 0);
+        assert_eq!((port.left(3), port.wrote(3)), (0, 0));
+        // The watcher's clock reads 50 and the frame's instant is 100, so the buffer holds the bytes written before the frame was laid.
+        assert_eq!(stands.bytes(), b"stale");
         now.store(100, Ordering::SeqCst);
         assert_eq!(waited(), [b"timed"]);
-        assert_eq!(port.left(3), 100);
+        assert_eq!((port.left(3), port.wrote(3)), (100, 100));
         port.unmark(3);
-        assert_eq!(port.left(3), 0);
+        assert_eq!((port.left(3), port.wrote(3)), (0, 0));
     });
 }
 

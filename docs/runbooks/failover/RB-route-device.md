@@ -46,6 +46,12 @@ try, which sends the store no request and raises none of these counts: the lengt
 the store. Record the recovery line and the counts, and where a minute passes with no `fills-open` line, escalate to
 `{escalation_owner}`.
 
+On a drive that several owners share, which no shipped program starts, an alarm's volume is one owner's range: its name
+is the drive's `vol-` and 15 digits, then the count of the ranges and the range's index. The provider holds no volume of
+that name. One range's alarm speaks of one owner; alarms of every range of one drive together point at the drive. An
+owner that ended on hold beside others that serve goes to
+[RB-hold-device](RB-hold-device.md#one-owner-of-several-that-share-a-drive).
+
 ## Decision table
 
 | Alarm | Severity | Means | Read first | Procedure |
