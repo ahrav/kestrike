@@ -814,6 +814,10 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn follows_stated_rate(kind: DeviceKind) -> bool {
+        matches!(Self::facts(kind).follows, Follows::Stated)
+    }
+
     /// When `facts.bodies_out` is `Some`, `asked` requests `facts.queue` slots per driver queue pair.
     pub(crate) const fn asked(kind: DeviceKind) -> u32 {
         let facts = Self::facts(kind);
@@ -1155,9 +1159,8 @@ impl AttachShape {
                 // Large PUTs have priority. Small PUTs use the free slots above both the spare slots and the
                 // large PUTs' slots.
                 let large = HostGrant::SPARE_SLOTS.max(shaped.puts.saturating_mul(SLOTS_A_PUT));
-                // A client holds half the class, so a class of one place would admit no small PUT.
                 match room.min(free.saturating_sub(large) / SLOTS_A_PUT) {
-                    1 => 0,
+                    places if places < u32::from(host.clients).max(2) => 0,
                     places => places,
                 }
             }

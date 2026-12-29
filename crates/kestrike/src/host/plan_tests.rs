@@ -53,7 +53,9 @@ use crate::host::{Exit, HostGate, Rerun};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
 use crate::net::link::{Faults, LinkEnd, Net, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
+use crate::net::owner_tests::{
+    CROWD, Mux, OWNER, crowd_entries, sourced_client, sourced_client_of,
+};
 use crate::net::{
     Client, FRAGMENT_LEN, FragmentGeometry, Keys, Outcome as Fetched, Owner, PacketPool,
     PrepareRefused, Releases, RequestId, Status, UploadOutcome,
@@ -1748,20 +1750,6 @@ fn a_port_the_wire_refuses_is_refused_with_the_wires_keys() {
     );
 }
 
-/// The wire admits overlapping port ranges at distinct IP addresses, so the third client reaches the endpoint constructor's request-slot check.
-#[test]
-fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
-    let mut crowded = configured();
-    crowded.clients.push(Peer {
-        principal: 13,
-        address: "10.0.0.13:4102".parse().unwrap(),
-    });
-    let words = "endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table \
-        of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the \
-        configuration sets them";
-    assert_eq!(refusal(&crowded), (vec!["client"], words.to_owned()));
-}
-
 /// The dataplane's DMA policy admits a host without an IOMMU exactly where the configuration lists its host:
 /// with `no_iommu` unset the plan's policy is closed, and with it set the policy is open, each read from the
 /// plan with no second look at the configuration. A listed host plans as an unlisted one does, with the same
@@ -1863,15 +1851,6 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
     }
 }
 
-/// A client count that the write share does not cover is refused with the clients' key, behind the endpoint's
-/// constructor. The owner's start asks a write command of the attached volume for each of its peers, and the
-/// write share is what the table's depth of 16 leaves beside its eight read commands, its metadata command
-/// and the reservation commands. Six reservation commands leave one: one client plans, and the lab's two are
-/// refused in the plan's words, which name the share and say that no key sets the reservation commands'
-/// count. Five leave two, and the two clients plan. A plan that held the count to the attach's rule alone
-/// admits six commands beside two clients, and the owner's start then refuses its PUT slots. Three clients
-/// beside six commands pass the write share too, and are refused by the endpoint's constructor, whose check
-/// stands ahead: a plan that judged the write share first would answer in its own words.
 #[test]
 fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
     let sized = |commands, clients: usize| {
@@ -1879,10 +1858,12 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
             limits: ReservationLimits::new(8, commands, 100_000, 200_000).unwrap(),
             ..configured()
         };
-        config.clients.push(Peer {
-            principal: 13,
-            address: "10.0.0.13:4102".parse().unwrap(),
-        });
+        for principal in 13..16 {
+            config.clients.push(Peer {
+                principal,
+                address: format!("10.0.0.{principal}:4102").parse().unwrap(),
+            });
+        }
         config.clients.truncate(clients);
         config.put.truncate(clients);
         config
@@ -1895,15 +1876,26 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
         .expect("the arena validates")
         .pool(PoolKind::Reservation);
     assert_eq!(reports.count, 6);
-    assert!(planned(&sized(5, 2)).is_ok());
+    assert!(
+        planned(&sized(5, 2)).is_ok(),
+        "five reservation commands leave two write commands of the table's 16"
+    );
     let words = "2 clients pass the write share of 1 that the command table of 16 slots leaves beside its 8 \
         read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
         commands' count is the command reserve, which no key of the configuration sets";
-    assert_eq!(refusal(&sized(6, 2)), (vec!["client"], words.to_owned()));
-    let words = "endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table \
-        of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the \
-        configuration sets them";
-    assert_eq!(refusal(&sized(6, 3)), (vec!["client"], words.to_owned()));
+    assert_eq!(
+        refusal(&sized(6, 2)),
+        (vec!["client"], words.to_owned()),
+        "a plan that held the count to the attach's rule alone admits six commands beside two clients, and \
+         the owner's start then refuses its PUT slots"
+    );
+    let (keys, words) = refusal(&sized(6, 5));
+    assert_eq!(keys, ["client"]);
+    assert!(
+        words.starts_with("5 clients pass the 4 large PUTs "),
+        "the plan divides the large PUTs ahead of the write share, so a plan that judged the share first \
+         answers in the share's words: {words}"
+    );
 }
 
 #[test]
@@ -3088,7 +3080,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let kept = KEPT.get().unwrap_or(batch);
     let receive = PacketPool::new(arena, PoolKind::PacketReceive, kept);
     let receive = receive.expect("a view of the plan's receive pool");
-    let entries = entries();
+    let entries = crowd_entries();
     let slots = SLOTS.get();
     let window = WINDOW.get();
     let board = slots.unwrap_or(4);
@@ -3135,10 +3127,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let endpoint = Endpoint {
         config: caps,
         keys: Keys {
-            principals: &PRINCIPALS[..peers],
+            principals: &CROWD[..peers],
             entries: &entries[..peers],
             epoch: 1,
-            put: &PRINCIPALS[..peers],
+            put: &CROWD[..peers],
         },
         transport: Mux::new(owner_ends),
         receive: &receive,
@@ -4649,6 +4641,9 @@ mod ring;
 
 #[path = "plan_small_first_tests.rs"]
 mod small_first;
+
+#[path = "plan_clients_tests.rs"]
+mod clients;
 
 #[path = "plan_life_tests.rs"]
 mod life;
