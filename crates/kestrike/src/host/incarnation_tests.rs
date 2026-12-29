@@ -5632,6 +5632,73 @@ fn a_restart_whose_resumed_fresh_attempt_asks_to_retire_parks_on_the_status_of_i
     assert!(ending.unpublished.is_none());
 }
 
+/// A request to retire whose status its park would offer reaches nobody where the caller's stop fails. The
+/// history is the one of the case above, with a stop that is not proven behind each of its two starts: the fresh
+/// role whose connect refuses behind its bump, and the restart role's resumed first acquisition, whose
+/// activation write fails behind its own bump. Each start ends on a request to retire for which [`begin`] built a
+/// parked status, and the exit names the request's target, written out here at `E = 1` and at `E = 2`. No park
+/// follows a stop that failed, so nothing offers that status: the caller's park is never called, the cell still
+/// holds the run's `Starting` status, and the end hands no status back unpublished. A request with a status of its
+/// own goes to no intake either, whatever the stop answered: the caller's intake, which counts its calls and
+/// refuses, is never called, and the end holds no unreceived request. The case fails on a driver that parks
+/// behind a stop that failed, where the cell holds the request's parked status, and on one that hands such a
+/// request to the intake.
+#[test]
+fn a_request_that_is_its_park_s_reaches_nobody_behind_a_stop_that_is_not_proven() {
+    let world = World::fresh();
+    let read = Target::of(&shard_now(&world.store));
+    assert_eq!(
+        read.attempts, 0,
+        "premise: no bump ahead of the first start"
+    );
+    let holder = *inputs().holder();
+    let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
+    let log = fresh_tests::Log::default();
+    let first = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let resumed = Drive {
+        records: Some(fresh_tests::holding(&log, fresh_tests::local_record())),
+        faults: behind_the_look([Some(Fault::Status(DeviceStatus::Nvme(0x02 << 1)))]),
+        ..Drive::plain()
+    };
+    // Each start: the role its records name, its drive, and the `E` its own bump leaves, which its request names.
+    for (role, drive, attempts) in [(Role::Fresh, first, 1), (Role::Restart, resumed, 2)] {
+        let link = Link::default();
+        let (intake, calls) = counting_intake();
+        let drive = Drive {
+            intake,
+            unproven: true,
+            ..drive
+        };
+        let _resuming = (role == Role::Restart).then(Resuming::set);
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("the role runs its sequence");
+        let target = Target { attempts, ..read };
+        assert_eq!(
+            (ending.role, ending.exit),
+            (Some(role), Exit::Retire(target)),
+            "{role:?}: the exit names the request's target"
+        );
+        assert_eq!(
+            (&ran.events[..], ending.stopped, ending.left),
+            (&["told", "stop"][..], Stopped::Custody(Err(())), None),
+            "{role:?}: the stop runs once and fails, and no call of the park follows it"
+        );
+        assert_eq!(
+            (link.status.take(), ending.unpublished),
+            (Some(starting), None),
+            "{role:?}: no status of the request is offered to the cell or handed back"
+        );
+        assert_eq!(
+            (calls.get(), ending.unreceived),
+            (0, None),
+            "{role:?}: a request with a status of its own is handed to no intake"
+        );
+    }
+}
+
 /// The control of the restart's handover: a restart refused with no request to retire hands its caller nothing.
 /// The owner's attach has ended here, as a handoff's target finds it whose attach ended inside the transfer, so
 /// the restart refuses at its record reads and parks. The intake is never called and the end holds no request;
