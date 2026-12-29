@@ -14,6 +14,7 @@ use super::acceptance::{
 use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
 use super::inputs::Given;
 use super::output::{Descriptor, Output, Sink, Threaded};
+use crate::bind::fixture::device_acquired_once_free;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -3163,7 +3164,10 @@ fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
                     "{bdf}: at the step's one print, (the device lock is held, the record refuses the serial)"
                 );
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{bdf}");
-                assert!(!claimed(&locks, bdf), "{bdf}: the step released the lock");
+                assert!(
+                    device_acquired_once_free(&locks, bdf).is_ok(),
+                    "{bdf}: the step released the lock"
+                );
             }
         },
     );
@@ -3295,7 +3299,7 @@ fn an_attach_due_ahead_of_the_device_lock_parks_the_owner_with_no_lock_and_no_na
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{how}");
                 assert!(!scripted_attached(bdf), "{how}: no address is attached");
                 assert!(
-                    !claimed(&locks, bdf),
+                    device_acquired_once_free(&locks, bdf).is_ok(),
                     "{how}: the device lock is free for a second acquisition"
                 );
                 assert!(!attaching.is_finished(), "{how}: the owner stays parked");
@@ -4632,7 +4636,7 @@ fn a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thre
             assert_eq!(outcome, Ok(Ok(Judged::Accepted)));
             assert_eq!(calls().last(), Some(&Call::Detach));
             assert!(
-                !scripted_attached(BDF) && !claimed(&locks, BDF),
+                !scripted_attached(BDF) && device_acquired_once_free(&locks, BDF).is_ok(),
                 "the step detached its driver and released the lock"
             );
             assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
@@ -4753,7 +4757,7 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
             );
             let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
             assert!(
-                DeviceLock::acquire(&locks, BDF).is_ok(),
+                device_acquired_once_free(&locks, BDF).is_ok(),
                 "the refusal released the device lock"
             );
             let unprinted = claimed(setup.host(), provenance, device, &mut Closed).err();
@@ -4767,7 +4771,7 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 "the exit status of an undelivered record"
             );
             assert!(
-                DeviceLock::acquire(&locks, BDF).is_ok(),
+                device_acquired_once_free(&locks, BDF).is_ok(),
                 "the refusal whose print failed released the device lock"
             );
             stamp(nvme.pci.1);
@@ -4791,7 +4795,7 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 calls()
             );
             assert!(
-                DeviceLock::acquire(&locks, BDF).is_ok(),
+                device_acquired_once_free(&locks, BDF).is_ok(),
                 "the refusal of another mark released the device lock"
             );
             shows("41\n");
@@ -4853,7 +4857,7 @@ fn the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_
             );
             let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
             assert!(
-                DeviceLock::acquire(&locks, BDF).is_ok(),
+                device_acquired_once_free(&locks, BDF).is_ok(),
                 "the refusal released the device lock"
             );
             shows("41\n");
