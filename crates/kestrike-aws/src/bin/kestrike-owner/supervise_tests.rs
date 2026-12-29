@@ -1301,7 +1301,10 @@ const WAITS: usize = 1000;
 fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood {
     let ran = RefCell::new(Vec::new());
     let (looks, waits) = (Cell::new(0), Cell::new(0));
+    // A trace joins a command's words with spaces, so a word that holds one would read as two.
+    let spaced = |word: &str| word.contains(' ');
     let systemctl = |words: &[&str]| {
+        assert!(!words.iter().copied().any(spaced), "{words:?}");
         ran.borrow_mut()
             .push(format!("systemctl {}", words.join(" ")));
         match words {
@@ -1320,6 +1323,7 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
     let bind = |program: &OsStr, words: &[OsString]| {
         let mut command = vec![program.to_string_lossy()];
         command.extend(words.iter().map(|word| word.to_string_lossy()));
+        assert!(!command.iter().any(|word| spaced(word)), "{command:?}");
         ran.borrow_mut().push(format!("bind {}", command.join(" ")));
         match stand.bind {
             Some((status, line)) => Ok((ExitStatus::from_raw(status), line.as_bytes().to_vec())),
