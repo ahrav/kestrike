@@ -504,6 +504,7 @@ struct Lives {
     asked: usize,
     samples: Option<Samples>,
     left_out: Option<u64>,
+    boot: String,
 }
 
 type Asked<'g> = (&'g Phases, &'g Tape, Option<&'g mut Step>);
@@ -531,6 +532,7 @@ fn turn(
     let mappings = lock
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
+    let boot = mappings.boot;
     let mapped = turned.called.held(mappings.nvme, &tape.header().kind)?;
     let record = LocalSource::local(lock).map_err(|error| {
         format!(
@@ -676,6 +678,7 @@ fn turn(
         asked,
         samples: sampled,
         left_out: sections.as_ref().map(Sections::left_out),
+        boot,
     })
 }
 
@@ -702,7 +705,7 @@ pub(super) fn logged(report: &Report, phases: &mut [Stated]) {
 /// The record of one life. A life with no report, or with one that the record refuses, states why.
 pub(super) fn said(
     turned: &Turned,
-    (life, left_out): (usize, Option<u64>),
+    (life, left_out, boot): (usize, Option<u64>, &str),
     tenure: Tenure<Report>,
 ) -> (bool, serde_json::Value) {
     let Tenure {
@@ -722,6 +725,7 @@ pub(super) fn said(
         ("attached_hosts", hosts),
         ("life", life.into()),
         ("build", build),
+        ("boot_id", boot.into()),
         ("zeroed_prefix_bytes", zeroed),
         ("compare", turned.compare.word().into()),
         ("turn", "plan".into()),
@@ -770,7 +774,7 @@ pub(crate) fn ran(
             let left_out = lives.left_out;
             let mut whole = lives.lived.len() == lives.asked;
             for (at, (tenure, clean)) in lives.lived.into_iter().enumerate() {
-                let (passed, stated) = said(&turned, (at + 1, left_out), tenure);
+                let (passed, stated) = said(&turned, (at + 1, left_out, &lives.boot), tenure);
                 whole &= clean && passed;
                 let line = stated.to_string();
                 let _ = super::measure::tagged(&mut super::tools::Printed, SHIPPED, &line);

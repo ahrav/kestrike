@@ -16,7 +16,7 @@ use super::owner::{CellRig, Cut};
 use super::shipped::{
     Behind, Card, Control, Device, Drive, Marks, Parts, Plan, Report, STORE_MS, Seats, Sizes, life,
 };
-use super::shipped_tests::{bound, entry, words};
+use super::shipped_tests::{BOOT, bound, entry, words};
 use super::sim::Sim;
 use super::timed::Row;
 use crate::bind::authority_tests::{Placement, Setup, owner_records};
@@ -471,9 +471,12 @@ fn a_second_registrant_s_preempt_ends_the_run_by_name() {
         phases: lived.phases,
         cut: lived.cut,
     };
-    let (passed, record) = said(&turned, (1, None), tenure);
+    let (passed, record) = said(&turned, (1, None, BOOT), tenure);
     assert!(!passed, "{record}");
-    assert_eq!(record["attached_hosts"], 2);
+    assert_eq!(
+        (&record["attached_hosts"], &record["boot_id"]),
+        (&2.into(), &BOOT.into())
+    );
     let ended = record["ended_by"].as_str().expect("the end is named");
     assert!(ended.starts_with("Retire("), "{record}");
 }
