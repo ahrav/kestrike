@@ -1832,7 +1832,7 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
 /// functions of the binary's lab cases and, behind them, of the cases of its word `run` and of its words
-/// `supervise` and `status`, each file's in its
+/// `supervise`, `status` and `launch`, each file's in its
 /// order: a case of one of the three files that the list lacks fails here. The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
@@ -1987,7 +1987,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// the kernel crate: under the negation of the lab cfg it sets the three signals a write can be answered with
 /// ignored through the C library and returns status 2 where one cannot be set, and it then writes the refusal
 /// and returns status 2. `answered`, which
-/// answers the six lab words (`init`, `reset`, `format-set`, `run`, `supervise` and `status`), opens with the
+/// answers the seven lab words (`init`, `reset`, `format-set`, `run`, `supervise`, `status` and `launch`), opens with the
 /// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
 /// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
 /// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
