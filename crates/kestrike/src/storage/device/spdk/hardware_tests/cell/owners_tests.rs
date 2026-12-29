@@ -1074,43 +1074,43 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
  {
     let ground = ground();
     let two = [
-        placed(&ground, 2, 0, 4, (&[5, 6, 7, 8, 9], &[10, 11])),
-        placed(&ground, 2, 1, 12, (&[13, 14, 15, 16, 17], &[18, 19])),
+        placed(&ground, 2, 0, 4, (&[5, 6, 7, 8, 9, 10], &[11, 12])),
+        placed(&ground, 2, 1, 13, (&[14, 15, 16, 17, 18, 19], &[20, 21])),
     ];
-    let stated = seated(&two.iter().collect::<Vec<_>>(), 20).unwrap();
-    let owner = |turn: u32, lane: &[usize], checks: [usize; 2], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "node": 0});
-    let eight = serde_json::json!({
-        "custody": 20,
-        "processors": 17,
+    let stated = seated(&two.iter().collect::<Vec<_>>(), 22).unwrap();
+    let owner = |turn: u32, lane: &[usize], checks: &[usize], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "node": 0});
+    let nine = serde_json::json!({
+        "custody": 22,
+        "processors": 19,
         "owners": [
-            owner(4, &[5, 6, 7], [8, 9], &[10, 11]),
-            owner(12, &[13, 14, 15], [16, 17], &[18, 19]),
+            owner(4, &[5, 6, 7], &[8, 9, 10], &[11, 12]),
+            owner(13, &[14, 15, 16], &[17, 18, 19], &[20, 21]),
         ],
     });
-    assert_eq!(stated, eight);
+    assert_eq!(stated, nine);
     let four: Vec<Plan> = (0..4_u8)
         .map(|index| {
-            let first = 4 + 5 * usize::from(index);
-            let lane = [first + 1, first + 2, first + 3];
-            placed(&ground, 4, index, first as u32, (&lane, &[first + 4]))
+            let first = 4 + 4 * usize::from(index);
+            let recovery = [first + 1, first + 2];
+            placed(&ground, 4, index, first as u32, (&recovery, &[first + 3]))
         })
         .collect();
     let stated = seated(&four.iter().collect::<Vec<_>>(), 24).unwrap();
-    let five = serde_json::json!({
+    let four = serde_json::json!({
         "custody": 24,
-        "processors": 21,
+        "processors": 17,
         "owners": [
-            owner(4, &[5], [6, 7], &[8]),
-            owner(9, &[10], [11, 12], &[13]),
-            owner(14, &[15], [16, 17], &[18]),
-            owner(19, &[20], [21, 22], &[23]),
+            owner(4, &[5], &[6], &[7]),
+            owner(8, &[9], &[10], &[11]),
+            owner(12, &[13], &[14], &[15]),
+            owner(16, &[17], &[18], &[19]),
         ],
     });
-    assert_eq!(stated, five);
+    assert_eq!(stated, four);
     let both = two.iter().collect::<Vec<_>>();
     assert_eq!(
-        seated(&both, 12).unwrap_err(),
-        "processor 12 is named for the custody thread and for the turn of owner 1"
+        seated(&both, 13).unwrap_err(),
+        "processor 13 is named for the custody thread and for the turn of owner 1"
     );
     assert_eq!(
         seated(&both, 128).unwrap_err(),

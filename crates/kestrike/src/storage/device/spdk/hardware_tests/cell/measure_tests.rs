@@ -410,7 +410,7 @@ fn no_source_of_the_executor_names_the_host_gate() {
         assert!(tree.iter().any(|(path, _)| path == source), "{source}");
     }
     // The file that runs the product's own incarnation in a test build takes that build's gate.
-    assert_eq!(naming(&tree, "HostGate"), ["shipped.rs"]);
+    assert_eq!(naming(&tree, "HostGate"), ["owners.rs", "shipped.rs"]);
 
     let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
     let planted = [
