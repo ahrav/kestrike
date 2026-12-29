@@ -717,7 +717,9 @@ every reach:
   owner on an EBS volume writes 500 blocks a second at the most, so the
   16,387 blocks of 4,096 keys or more last about 33 s. Behind a
   crash the changes acknowledged inside the last two milliseconds and up
-  to two journal writes can be gone, and more where the blocks fill faster
+  to two journal writes can be gone, inside the last 10 milliseconds where
+  the pace of a long pass holds the block, as the entry on a block that
+  gathers states below, and more where the blocks fill faster
   than the volume writes them; the durability record states what a
   lost replacement serves. On a rotating disk the age is one nanosecond:
   the block is sealed at the poll behind its first record, so behind the
