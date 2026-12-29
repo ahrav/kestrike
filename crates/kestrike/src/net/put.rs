@@ -2120,6 +2120,11 @@ impl<'m> PutCore<'m> {
             self.report.class_waiters -= 1;
         }
         self.prepare(requests, serve, volume, table, session, header, now_us);
+        if let Some(put) = requests.put_mut(table)
+            && matches!(put.stage, Some(Stage::Standing(_)))
+        {
+            put.reply(serve, None, Kind::PutAuthority, None, 0);
+        }
     }
 
     #[cold]

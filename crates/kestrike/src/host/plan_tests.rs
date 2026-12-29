@@ -2522,6 +2522,7 @@ thread_local! {
     static MAINTAIN_TIMES: Cell<usize> = const { Cell::new(1) };
     /// The turns whose work the owner does in one turn of a round, for a load that an owner of shorter turns carries.
     static TURNS: Cell<u32> = const { Cell::new(1) };
+    static UPLOAD_RESENDS: Cell<u32> = const { Cell::new(20) };
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -3156,7 +3157,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         clients.push(match (slots, window) {
             (None, None) => sourced_client(peer, pool, releases, client_end, sources, nonce),
             _ => {
-                let caps = (board, window.unwrap_or(4));
+                let caps = (board, window.unwrap_or(4), UPLOAD_RESENDS.get());
                 sourced_client_of(peer, caps, pool, releases, client_end, sources, nonce)
             }
         });

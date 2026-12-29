@@ -4,8 +4,8 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    CLASSED_KEYS, Classed, DeviceKind, LAB, LARGEST, ROUND_US, Role, Round, SLOTS, SOURCES, Upload,
-    classed, hdd_facts, put_for, single_reach_served, turning_key,
+    CLASSED_KEYS, Classed, DeviceKind, LAB, LARGEST, ROUND_US, Role, Round, SLOTS, SOURCES,
+    UPLOAD_RESENDS, Upload, classed, hdd_facts, put_for, single_reach_served, turning_key,
 };
 use crate::host::Exit;
 use crate::net::link::LinkEnd;
@@ -102,9 +102,13 @@ fn an_owner_whose_large_places_are_held_publishes_1_000_a_second_beside_offers_r
 }
 
 /// One client holds its 16 large places with uploads of the largest body and offers a 17th with `deadline_us`
-/// microseconds to its deadline. The device answers no write until `silent_us` microseconds behind the 17th's BEGIN.
+/// microseconds to its deadline. Its frames are sent again `resends` times, 3 ms apart. The device answers no write until `silent_us` microseconds behind the 17th's BEGIN.
 /// Returns the 17th's end and the microseconds from its BEGIN to it.
-fn one_offer_above_the_places(silent_us: u64, deadline_us: u64) -> (UploadOutcome, u64) {
+fn one_offer_above_the_places(
+    silent_us: u64,
+    deadline_us: u64,
+    resends: u32,
+) -> (UploadOutcome, u64) {
     let (_, config, plan, volume) = classed(Classed::Hdd, CLASSED_KEYS);
     let put = plan.owner.put;
     assert_eq!(
@@ -113,6 +117,7 @@ fn one_offer_above_the_places(silent_us: u64, deadline_us: u64) -> (UploadOutcom
         "premise: the client's large places and the wait for a run"
     );
     SLOTS.set(Some(HELD as u32 + 1));
+    UPLOAD_RESENDS.set(resends);
     SOURCES.set(Some(16 * (HELD as u32 + 1)));
     let object = vec![0x5A_u8; LARGEST];
     let mut held: Vec<(Upload, bool)> = vec![(None, false); HELD];
@@ -144,6 +149,7 @@ fn one_offer_above_the_places(silent_us: u64, deadline_us: u64) -> (UploadOutcom
     let device = (DeviceKind::Hdd, hdd_facts(bytes));
     let fresh = (Role::Fresh, &volume);
     let exit = single_reach_served(device, &plan, bytes, fresh, (2, None), script);
+    UPLOAD_RESENDS.set(20);
     SLOTS.set(None);
     SOURCES.set(None);
     assert_eq!(exit, Exit::Stopped);
@@ -177,15 +183,30 @@ fn hold<'m>(
 
 #[test]
 fn an_offer_above_the_large_places_is_published_where_a_place_comes_free_within_30_ms() {
-    let (end, _) = one_offer_above_the_places(10_000, 2_000_000);
+    let (end, _) = one_offer_above_the_places(10_000, 2_000_000, 20);
     assert_eq!(end, UploadOutcome::Published);
+}
+
+/// The client sends each PREPARE again 3 times, 3 ms apart, so an owner that answers none of them ends the upload `Unknown` 12 ms behind the first. The place comes free no sooner than 20 ms behind the BEGIN. By hand: the owner holds the upload and says so at each resend, so the client waits for the place and the upload is published.
+#[test]
+fn a_client_of_three_resends_waits_past_them_for_a_place_of_its_class() {
+    let (end, after_us) = one_offer_above_the_places(20_000, 2_000_000, 3);
+    assert_eq!(
+        end,
+        UploadOutcome::Published,
+        "ended {after_us} us behind its BEGIN"
+    );
+    assert!(
+        after_us >= 20_000,
+        "premise: published {after_us} us behind its BEGIN"
+    );
 }
 
 #[test]
 fn an_offer_above_the_large_places_is_refused_30_ms_behind_its_begin_or_30_ms_ahead_of_its_deadline()
  {
     for (deadline_us, hold_us) in [(2_000_000, 30_000), (40_000, 10_000), (20_000, 0)] {
-        let (end, after_us) = one_offer_above_the_places(200_000, deadline_us);
+        let (end, after_us) = one_offer_above_the_places(200_000, deadline_us, 20);
         assert_eq!(
             end,
             UploadOutcome::Failed(Status::RequestPressure),
