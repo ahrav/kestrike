@@ -3798,7 +3798,10 @@ impl<'m> PutCore<'m> {
                 if taken > 0 && !count_lent(put, &self.lanes[lane]) {
                     return self.refute(requests, serve, table, now_us);
                 }
+                // The fill took each fragment that was held in turn, so the step has nothing left until the next one arrives.
+                let rests = put.consumed == end && end < most;
                 match result {
+                    Ok((_, None)) if rests => break,
                     Ok((_, wait)) => {
                         if let Some(wait) = wait {
                             let peer = put.peer;
