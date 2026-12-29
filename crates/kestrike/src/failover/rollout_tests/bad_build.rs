@@ -1,5 +1,3 @@
-use super::gate::admitted_pairs;
-use super::rules::handoff;
 use super::*;
 use crate::failover::report::Ended;
 
@@ -169,6 +167,7 @@ impl Zone {
         let (mut done, mut alarmed) = (0, false);
         for _ in 0..ticks {
             let read = self.tick(std::mem::take(&mut commands));
+            assert!((read.decisions.iter()).all(|decision| *decision == Decision::Accepted));
             alarmed |= read.hold_alarm;
             if read.state == State::Halted {
                 break;
