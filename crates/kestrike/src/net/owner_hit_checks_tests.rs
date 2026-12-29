@@ -139,6 +139,7 @@ fn a_get_through_two_threads(epochs: [u32; 2], ends: [u32; 2]) -> (u64, u64) {
         .expect("a taker for each thread");
     let (mut owner, control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    owner.hold_results(&mut budget).expect("a row of results");
     let mut threads = epochs.map(|epoch| {
         let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], epoch, &mut budget)
             .expect("the thread's copy of the keys");

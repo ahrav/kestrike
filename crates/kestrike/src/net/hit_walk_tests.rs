@@ -213,6 +213,8 @@ fn two_results_of_one_read_handed_ahead_of_both_takes_each_keep_their_own_fragme
     let first = folded(&mut walk, &keys, Some(&note), &bytes, &pieces[..4]);
     let second = folded(&mut walk, &keys, Some(&note), &bytes, &pieces[4..]);
     let mut walks = Walks::new(Crc32c::detect(), 4, 17);
+    let mut budget = crate::storage::EngineBudget::new(1 << 20);
+    walks.hold_behind(&mut budget).expect("a row of results");
     let ring = ring();
     let mut lent = Lent {
         walks: &mut walks,

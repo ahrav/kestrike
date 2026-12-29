@@ -7023,7 +7023,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             _ => match self.volume.check_hits_apart(cpus.len(), budget) {
                 Ok(takers) => {
                     let charged = self.volume.read_shape().hit_checks(cpus.len());
-                    self.hit_queues = charged.unwrap_or(0);
+                    self.hold_results(budget)?;
+                    self.hit_queues = charged.map_or(0, |rings| rings + Walks::behind_charge());
                     Some(takers.into_iter().map(|taker| Hits::new(taker, self.crc)))
                 }
                 Err(ChecksApartRefusal::Given) => None,
@@ -7044,6 +7045,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         drop(std::mem::replace(&mut self.checks, started).end());
         Ok(())
+    }
+
+    pub(super) fn hold_results(&mut self, budget: &mut EngineBudget) -> std::io::Result<()> {
+        self.walks.hold_behind(budget).map_err(|refusal| {
+            let refused = format!("a hit's later results on the owner's thread: {refusal:?}");
+            std::io::Error::other(refused)
+        })
     }
 
     /// This owner's boot nonce, which every session it activates carries.
