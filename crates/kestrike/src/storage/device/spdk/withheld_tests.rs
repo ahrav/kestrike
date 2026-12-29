@@ -1550,6 +1550,47 @@ fn a_grown_namespace_serves_on_inside_the_accepted_capacity_and_every_other_chan
 }
 
 #[test]
+fn a_drive_with_the_instance_store_s_mark_is_asked_for_its_changed_namespaces_alone() {
+    use super::statistics::{StatisticsError, StatisticsFailure};
+    let rig = rig("0000:bb:07.0");
+    let mut page = super::statistics_tests::page(3, &[]);
+    page[..4].copy_from_slice(&0xEC2C_0D7E_u32.to_le_bytes());
+    SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(page)));
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let mut disk = polling(&rig, &mut registration);
+    let handle = disk.statistics();
+    let asked = || {
+        let calls = calls();
+        [Call::LogPage, Call::ChangedList]
+            .map(|wanted| calls.iter().filter(|&&call| call == wanted).count())
+    };
+    let foreign = Err(StatisticsFailure::Parse(StatisticsError::Magic(
+        0xEC2C_0D7E,
+    )));
+    (0..2).for_each(|_| disk.service());
+    assert_eq!(asked(), [1, 1]);
+    assert!(handle.notes().instance_store);
+    for sequence in 2..=3 {
+        handle.request();
+        disk.service();
+        assert!(disk.service_waits(), "the list is outstanding");
+        disk.service();
+        let latest = handle.latest().expect("a published outcome");
+        assert_eq!((latest.sequence, latest.outcome), (sequence, foreign));
+        assert!(!disk.lost());
+    }
+    assert_eq!(asked(), [1, 3]);
+    handle.request();
+    disk.service();
+    super::disk_tests::notice_at_next_admin_poll(|script| {
+        script.facts.as_mut().unwrap().sectors -= 8;
+    });
+    disk.service();
+    assert!(disk.lost(), "the list's poll meets the changed namespace");
+    released(Handed::Driver(disk), registration);
+}
+
+#[test]
 fn an_install_refuses_a_controller_that_reads_not_ready_ahead_of_every_command() {
     let rig = rig("0000:b7:12.0");
     let record = rig.local();

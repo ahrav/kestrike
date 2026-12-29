@@ -24,6 +24,9 @@ mod statistics_model;
 pub(super) const LOG_PAGE: u8 = 0xD0;
 pub(super) const PAGE_LEN: usize = 4096;
 const MAGIC: u32 = 0x3C23_B510;
+const INSTANCE_STORE_MAGIC: u32 = 0xEC2C_0D7E;
+pub(super) const INSTANCE_STORE_PAGE: StatisticsFailure =
+    StatisticsFailure::Parse(StatisticsError::Magic(INSTANCE_STORE_MAGIC));
 pub const HISTOGRAM_BINS: usize = 64;
 const READ_HISTOGRAM_AT: usize = 512;
 const BIN_LEN: usize = 24;
@@ -153,6 +156,8 @@ pub fn parse(page: &[u8; PAGE_LEN]) -> Result<EbsStatistics, StatisticsError> {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DeviceNotes {
+    /// The device returned `INSTANCE_STORE_MAGIC` in the statistics page's magic field.
+    pub instance_store: bool,
     /// The raw NVMe status word with which the controller refused the Changed Namespace List.
     pub list_refused: Option<u16>,
     pub grown: Option<Grown>,
@@ -160,6 +165,11 @@ pub struct DeviceNotes {
 
 impl DeviceNotes {
     pub fn since(&self, told: &Self) -> impl Iterator<Item = String> {
+        let instance = (self.instance_store && !told.instance_store).then(|| {
+            "the device answers the statistics page as an instance's own drive: this owner reports no counts of \
+             its volume and asks for its list of changed namespaces alone"
+                .to_owned()
+        });
         let refused = self
             .list_refused
             .filter(|_| self.list_refused != told.list_refused);
@@ -170,8 +180,9 @@ impl DeviceNotes {
                  attach asks for that page no more and serves on"
             )
         });
-        refused
+        instance
             .into_iter()
+            .chain(refused)
             .chain(grown.map(|grown| grown.to_string()))
     }
 }
