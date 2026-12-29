@@ -1,11 +1,12 @@
 //! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
 use super::{
-    Case, CaseFields, Command, Declaration, Expected, InputTexts, Refusal, Settings, Trace,
+    Case, CaseFields, Command, Declaration, Depth, Expected, InputTexts, Refusal, Settings, Trace,
 };
 use crate::json::{Integer, Object, Value};
 use crate::{classes, fixtures, paths, python};
 use regex::Regex;
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -271,6 +272,55 @@ pub(super) fn checked<'w>(
     for &((row, recipe), outcome) in runs {
         let name = format!("{family}-run-{}", row.replace('_', "-"));
         cases.extend(directed(family, &name, recipe, outcome)?);
+    }
+    Ok(cases)
+}
+
+/// `bounded` selects cases by name. It sets the depth of `<family>-safety` to `Depth::after(bound)`, and the
+/// `after` of `<family>-reach-<witness>` to 1 for each name in `witnesses`. It returns every other case
+/// unchanged and keeps the order of `cases`.
+///
+/// # Errors
+///
+/// `bounded` returns a `Refusal` if a selected name repeats, if `Case::try_from` rejects the updated fields,
+/// or if the count of distinct selected names differs from `1 + witnesses.len()`.
+pub(super) fn bounded(
+    family: &str,
+    bound: &str,
+    witnesses: &[&str],
+    mut cases: Vec<Case>,
+) -> Result<Vec<Case>, Refusal> {
+    let bound: u64 = bound
+        .parse()
+        .expect("a family's bound is a decimal literal");
+    let safety = format!("{family}-safety");
+    let reach = format!("{family}-reach-");
+    let mut given = BTreeSet::new();
+    for case in &mut cases {
+        let mut fields = case.fields().clone();
+        let witness = fields.name.strip_prefix(&reach);
+        if fields.name == safety {
+            fields.depth = Some(Depth::after(&Integer::from(bound)));
+        } else if witness.is_some_and(|witness| witnesses.contains(&witness)) {
+            fields.after = Some(Integer::from(1u64));
+        } else {
+            continue;
+        }
+        if !given.insert(fields.name.clone()) {
+            return Err(Refusal(format!(
+                "{}: the case is listed twice",
+                fields.name
+            )));
+        }
+        *case = Case::try_from(fields)?;
+    }
+    if given.len() != 1 + witnesses.len() {
+        return Err(Refusal(format!(
+            "{family}: {} cases take a bound, not the safety case and the reach case of each of the {} \
+             witnesses",
+            given.len(),
+            witnesses.len()
+        )));
     }
     Ok(cases)
 }

@@ -1232,6 +1232,7 @@ fn gated_noted(stood: &Stood, ordinal: u64) {
         "first_publish": {"cause": "time-ceiling", "turn_us": 7},
         "seed": SEED,
         "keys": KEYS,
+        "queue": null,
     });
     stood.put("gated", ordinal, &format!("{noted}\n"));
 }
