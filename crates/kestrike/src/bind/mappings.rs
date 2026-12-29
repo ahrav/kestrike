@@ -1940,6 +1940,24 @@ impl Mappings {
         Self::read_pinned(name, &pin, accept)
     }
 
+    /// [`read_in_where`](Self::read_in_where) for a record that must stand on `directory`'s mount. A file
+    /// mounted at `name` answers for its own owner and mode and supplies its own bytes, so a read that decides
+    /// under a rule of owner and mode refuses it ahead of the rule.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`read_in_where`](Self::read_in_where), and `Io` of kind `InvalidData` that carries
+    /// [`Misplaced`](super::Misplaced) where the file stands on another mount than `directory` or the two
+    /// mounts cannot be read.
+    pub(crate) fn read_placed_where(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, MappingsError> {
+        let pin = directory.placed(name).map_err(MappingsError::Io)?;
+        Self::read_pinned(name, &pin, accept)
+    }
+
     pub(crate) fn read_pinned(
         name: &OsStr,
         pin: &File,
@@ -1950,19 +1968,23 @@ impl Mappings {
         Self::decoded(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
     }
 
-    /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
+    /// [`read_placed_where`](Self::read_placed_where) with the SHA-256 of the bytes that read decoded, as
     /// [`decoded`](Self::decoded) returns it. A release reads its record through this call under the owner
-    /// lock, so the digest it reports is of the bytes it decoded there (THE RELEASE'S RECORD).
+    /// lock, so the digest it reports is of the bytes it decoded there (THE RELEASE'S RECORD), and the
+    /// record is a file on the locked directory's mount.
     ///
     /// # Errors
     ///
-    /// The errors of [`read_in_where`](Self::read_in_where).
+    /// The errors of [`read_placed_where`](Self::read_placed_where).
     pub(crate) fn read_digested_in(
         directory: &HeldDirectory,
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<(Self, String), MappingsError> {
-        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept)
+        let file = directory
+            .regular_placed(name, false)
+            .map_err(MappingsError::Io)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept)
             .map_err(MappingsError::Io)?;
         Self::decoded(bytes)
     }

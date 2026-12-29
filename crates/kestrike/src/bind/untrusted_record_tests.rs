@@ -16,6 +16,7 @@ use super::binder_tests::{
 use super::fixture::{
     ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, euid, not_run, owner_dir,
 };
+use super::held_directory::{Misplaced, UNREAD};
 use super::lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 use super::mappings::MappingsError;
 use super::mappings_tests::sample;
@@ -312,6 +313,45 @@ fn a_consult_refuses_a_listed_path_that_its_walk_resolved_to_another_directory()
             "{call}: {tried:?}"
         );
         assert!(nothing, "{call} recorded, wrote or moved");
+    }
+}
+
+/// A record stands on its directory's mount. A file mounted at the record's name answers for its own
+/// owner and mode and supplies its own bytes, so the consult and the release pin the record through the
+/// held directory's comparison of the two mounts and refuse a record whose mount they cannot hold to
+/// the directory's. The comparison's stand-in fails once at each read. A reader that pinned the record
+/// with no look at its mount would leave the stand-in unread and go on.
+#[test]
+fn a_consult_and_a_release_read_a_record_on_its_directory_s_mount_alone() {
+    let misplaced = |tried: &Result<(), BindError>| match tried {
+        Err(BindError::Mappings(MappingsError::Io(error))) => {
+            matches!(Misplaced::of(error), Some(Misplaced::Unread(..)))
+        }
+        _ => false,
+    };
+    let unread = |phase| replay_control::ahead_of(phase, || UNREAD.set(Some(libc::EIO)));
+    for (row, phase, beside, bound_first) in [
+        ("the consult of a bind", "consultRead", true, false),
+        ("the consult of a release", "consultRead", true, true),
+        ("a release's own record", "readRecord", false, true),
+    ] {
+        let fixture = fixture();
+        let others: Vec<PathBuf> = (beside.then(|| other_owner(&fixture, "owner-2")))
+            .into_iter()
+            .collect();
+        let binder = match bound_first {
+            true => bound(&fixture),
+            false => binder(&fixture),
+        };
+        let ahead = unread(phase);
+        let (tried, nothing) = match bound_first {
+            true => tried_release(&fixture, &binder, &others),
+            false => tried_bind(&fixture, &binder, &others),
+        };
+        drop(ahead);
+        assert_eq!(UNREAD.take(), None, "{row}: the read met the stand-in");
+        assert!(misplaced(&tried), "{row}: {tried:?}");
+        assert!(nothing, "{row} recorded, wrote or moved");
     }
 }
 

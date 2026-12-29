@@ -772,13 +772,16 @@ impl OwnerLock {
     }
 
     /// [`mappings_where`](Self::mappings_where) with the SHA-256 of the bytes that read decoded, taken in
-    /// the call that decoded them. A release reads its record through this call, with the binder's rule of
-    /// owner and mode as `accept`, so the digest it reports is of the bytes it decoded under this lock, and
-    /// of no earlier and no later read (THE RELEASE'S RECORD).
+    /// the call that decoded them, for a record that stands on the locked directory's mount. A release reads
+    /// its record through this call, with the binder's rule of owner and mode as `accept`, so the digest it
+    /// reports is of the bytes it decoded under this lock, and of no earlier and no later read (THE RELEASE'S
+    /// RECORD).
     ///
     /// # Errors
     ///
-    /// The errors of [`mappings_where`](Self::mappings_where).
+    /// The errors of [`mappings_where`](Self::mappings_where), and `Io` of kind `InvalidData` that carries the
+    /// held directory's `Misplaced` where the record stands on another mount than the locked directory or
+    /// the two mounts cannot be read.
     pub(crate) fn mappings_digested(
         &self,
         accept: impl FnOnce(&fs::Metadata) -> bool,

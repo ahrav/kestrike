@@ -20,7 +20,10 @@
 //! file only where the state directory's rule admits it. A release reads its
 //! own record, and a bind and a release each other owner's, on a descriptor
 //! whose metadata `Trusted::admits_entry` judged: root or the binder's user
-//! owns the file, and neither group nor others can write it. Another owner's
+//! owns the file, and neither group nor others can write it. The file stands
+//! on its directory's mount: a file mounted at the record's name answers for
+//! its own owner and mode, so both reads refuse it as a record they cannot
+//! read. Another owner's
 //! directory passes the rule's walk of its path first. An entry that fails
 //! ends the call with `Untrusted` ahead of every driver write: a file that
 //! another user can write names no device to restore and shows no device as
@@ -612,7 +615,9 @@ fn ruled(trusted: Trusted, fault: &mut Option<PathFault>) -> impl FnOnce(&fs::Me
 
 /// `PathFault` names the check an entry failed of the state directory's rule:
 /// an entry on the way to a state directory, or a mappings file a bind or a
-/// release would decide from, which fails by its owner or its mode alone.
+/// release would decide from, which fails by its owner or its mode alone. A
+/// mappings file on another mount than its directory fails no check named
+/// here: its read refuses it as `Mappings(Io(..))`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathFault {
     /// The walk failed to open the entry, determine its file system type, or
@@ -1816,7 +1821,8 @@ impl<K: Kernel> Binder<K> {
     /// path that another user can redirect names no directory to skip. The directory the consult opened must be
     /// the one that walk ended at, or the check refuses with `Mappings(Format("state directory"))`: the directory
     /// skipped or read is the directory the walk judged, whatever the path named between the two. The record is
-    /// then read on the held directory under `trusted`'s rule on the file the read opened. The check refuses with
+    /// then read on the held directory, as a file on that directory's mount, under `trusted`'s rule on the file
+    /// the read opened. The check refuses with
     /// `Untrusted` and the entry the walk refused, or the directory's path as given joined with the record's name
     /// for a file the rule refused.
     ///
@@ -1856,7 +1862,7 @@ impl<K: Kernel> Binder<K> {
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
             let mut fault = None;
-            let read = Mappings::read_in_where(&held, name, ruled(trusted, &mut fault));
+            let read = Mappings::read_placed_where(&held, name, ruled(trusted, &mut fault));
             if let Some(fault) = fault {
                 let refused = Untrusted::at(&mappings_path(state_dir), fault);
                 return Err(BindError::Untrusted(refused));

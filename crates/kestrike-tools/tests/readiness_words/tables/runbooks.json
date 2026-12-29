@@ -3595,7 +3595,7 @@
              "checkpoint::step(\"consultRecords\", \"\", || { self.check_unrecorded(lock, &bdfs, request.others, trusted) })?;": 1,
              "checkpoint::step(\"releaseConsult\", \"\", || { self.check_unrecorded(&lock, &bdfs, others, trusted) })?;": 1,
              "let (_, judged) = trusted.walked(state_dir).map_err(BindError::Untrusted)?; if held.alias(&judged).map_err(io)? != Alias::Same { return Err(replaced()); }": 1,
-             "let read = Mappings::read_in_where(&held, name, ruled(trusted, &mut fault));": 1,
+             "let read = Mappings::read_placed_where(&held, name, ruled(trusted, &mut fault));": 1,
              "lock.mappings_digested(ruled(trusted, &mut fault))": 1,
              "if entry.mode() & 0o022 != 0 { return Err(PathFault::Writable(entry.mode() & 0o7777)); }": 1,
              "let own = lock.directory().metadata().map_err(io)?; let name = OsStr::new(MAPPINGS_NAME); for state_dir in others { let held = HeldDirectory::open(state_dir)": 1,

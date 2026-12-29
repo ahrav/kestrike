@@ -133,7 +133,11 @@ fails the bind or release before any driver write, with `Untrusted` and
 the entry's path: a record that another user can write shows no device
 as free. A release holds the mappings file of its own state directory to
 the same rule of owner and mode, and restores nothing from a file that
-fails it.
+fails it. Each of these mappings files is read only where it stands on
+its directory's mount: a file mounted at the record's name answers for
+its own owner and mode, so the tool refuses it as a record it cannot
+read, with `Mappings(Io(..))` of kind `InvalidData`, before any driver
+write.
 The manifest names the approved write-combining kernel and VFIO modules;
 `--wc-manifest` names the manifest file itself, which the tool opens with
 `O_NOFOLLOW`. The deployment that approves the host's kernel and VFIO
