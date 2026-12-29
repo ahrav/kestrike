@@ -1956,13 +1956,13 @@ The restart schedule alone steps `settle`: the searches of the other schedules
 run close to their time limit without it. So no search holds a settling start
 beside a second host's first acquisition at the next generation, which one
 directed run holds, beside a foreign attachment, or ahead of a standby's
-takeover. The restart schedule's six searches report 9,827,428 distinct states
-with the step, where they reported 6,327,461. Every other schedule keeps its
-counts.
+takeover. The step took the restart schedule's six searches from 6,327,461
+distinct states to 9,827,428, ahead of the step of a further ask. Every other
+schedule kept its counts.
 
 [The settlement's table](../crates/kestrike-tools/src/quint_check/tenure/settle.rs)
-declares six cases, which the family lists directly ahead of
-`tenure-handoff-replay`:
+declares six cases, which the family lists directly ahead of those of
+[a further ask](#a-further-ask-of-a-throttled-bump):
 
 | Case | Outcome |
 | --- | --- |
@@ -1982,6 +1982,32 @@ The model conditions a bump on the record's fields and holds no version, so a
 late copy that meets a changed spare at `E = 0` is a Rust test boundary
 (`failover/settled_bump_tests.rs`), as are the bound of the settlement and the
 retained refusal.
+
+### A further ask of a throttled bump
+
+A store that answers a restart's bump with a throttle may have committed it.
+`again(p)` sends the bump of attempt `p` once more: the request holds the
+generation, volume, owner and `E` of the attempt's own record read, and the
+attempt reads nothing between the two asks. The throttled ask goes on under the
+id `nextId`, whose attempt stands `refused`, so the store decides it at any
+later step and no reply of it reaches `p`. `p` activates on the acknowledged
+commit of the later ask alone. The action takes an attempt whose read held an
+`E` above 0. A first bump at `E = 0` settles in its place
+([above](#settlement-of-a-first-bump)), and a takeover's CAS takes no further
+ask. The model holds no deadline and no pause between two asks.
+
+The restart schedule alone steps `again`. Its six searches report 9,841,869
+distinct states with the step. The other schedules' counts stand.
+
+[The table](../crates/kestrike-tools/src/quint_check/tenure/again.rs) declares
+four cases, which the family lists directly ahead of `tenure-handoff-replay`:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-run-againCommitsAheadOfTheFirstAsk` | The later ask commits, the restart reaches FB and writes, and the store refuses the throttled ask. |
+| `tenure-run-againRefusesBehindItsOwnFirstAsk` | The throttled ask committed. The store refuses the later one, the restart activates nothing, and the host's next restart activates on its own bump. |
+| `tenure-run-againRefusesBesideAPausedTwin` | Another attempt of the same host that read the same `E` commits ahead of both asks. It alone activates. |
+| `tenure-run-againRefusesBesideAPausedTwin-goes-on-by-a-read` | The attempt reads the record between the two asks, takes the twin's `E` for its own bump and goes on, which breaks `NoEpochReuse`. |
 
 ### Reclaim schedule
 
