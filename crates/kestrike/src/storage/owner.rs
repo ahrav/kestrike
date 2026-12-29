@@ -329,6 +329,8 @@ pub struct Storage<P: Platform> {
     pub(super) maintain: super::maintain::MaintainCursor,
     /// The units and the slots of the storage's rest, stored and loaded under the pool gate, outside every mapping.
     pub(super) rest: [AtomicU64; 2],
+    /// The fills with a write set that ended without their volume, counted behind each one's departure, outside every mapping. [`Volume::return_ended_lent`](super::volume::Volume::return_ended_lent) looks over the lent pairs when the count moved.
+    pub(super) unlent: AtomicU64,
     /// The words of the return rule, read without the gate, outside every mapping.
     pub(super) returns: super::recovery::ReturnWords,
     pub(super) left: std::sync::Mutex<LeftOut>,

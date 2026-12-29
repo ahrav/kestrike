@@ -2216,7 +2216,7 @@ impl<P: Platform> WritableFill<'_, '_, P> {
         if self.reservation.rollback().is_ok() || self.reservation.abandon_in_place() {
             self.record.depart();
         }
-        drop(self.staging.take());
+        self.leave_set();
         return_fill_credits(self.storage);
     }
 
@@ -2231,7 +2231,16 @@ impl<P: Platform> WritableFill<'_, '_, P> {
         if ManuallyDrop::new(completed).abandon_in_place() {
             self.record.depart();
         }
+        self.leave_set();
         return_credits(self.storage, usize::from(self.bound));
+    }
+
+    /// Drops the staged buffers of a fill that ends without its volume and counts the end, behind the fill's departure, so the volume's next walk returns the packets lent to the set.
+    #[inline(always)]
+    fn leave_set(&mut self) {
+        if self.staging.take().is_some() {
+            self.storage.unlent.fetch_add(1, Ordering::Release);
+        }
     }
 }
 
@@ -2246,6 +2255,7 @@ impl<P: Platform> Drop for WritableFill<'_, '_, P> {
         // SAFETY: the reservation is taken exactly once, here, and `self` is not used as a whole afterwards.
         let reservation = unsafe { ManuallyDrop::take(&mut self.reservation) };
         end_parts(self.record.state, self.record.serial, reservation);
+        self.leave_set();
         return_fill_credits(self.storage);
     }
 }

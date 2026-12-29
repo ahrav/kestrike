@@ -84,6 +84,8 @@ pub(super) struct Lending<'a> {
     pairs: Box<[Pair<'a>]>,
     of: Box<[u16]>,
     live: u32,
+    /// The storage's count of fills that ended without their volume, as the last walk read it: while it stands, no pair's fill has ended.
+    seen: u64,
 }
 
 struct Pair<'a> {
@@ -140,6 +142,7 @@ impl Lending<'_> {
             pairs,
             of: vec![NO_PAIR; slots].into_boxed_slice(),
             live: 0,
+            seen: 0,
         }
     }
 }
@@ -829,22 +832,38 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(super) fn return_ended_lent(&mut self) {
+        let ended = self.storage.unlent.load(Ordering::Acquire);
+        if ended == self.lending.seen {
+            debug_assert!(
+                (0..self.lending.pairs.len()).all(|pair| self.lent_live(pair)),
+                "a fill with a lent pair ended uncounted"
+            );
+            return;
+        }
+        self.lending.seen = ended;
         let mut held = self.lending.live;
         for pair in 0..self.lending.pairs.len() {
             if held == 0 {
                 break;
             }
-            let Some(set) = self.lending.pairs[pair].set else {
+            if self.lending.pairs[pair].set.is_none() {
                 continue;
-            };
+            }
             held -= 1;
-            let live = (self.writes.get(set.slot, set.generation)).is_some_and(|record| {
-                !fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
-            });
-            if !live {
+            if !self.lent_live(pair) {
                 self.lending.release(pair);
             }
         }
+    }
+
+    /// Whether `pair` is free or its set's fill has not ended.
+    fn lent_live(&self, pair: usize) -> bool {
+        self.lending.pairs[pair].set.is_none_or(|set| {
+            let record = self.writes.get(set.slot, set.generation);
+            record.is_some_and(|record| {
+                !fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
+            })
+        })
     }
 
     pub(crate) fn write_list(

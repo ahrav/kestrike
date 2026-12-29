@@ -3760,49 +3760,54 @@ fn a_packet_that_another_fill_s_command_reads_takes_no_header_into_its_pad() {
 
 #[test]
 fn an_ended_fill_s_references_return_at_the_volume_s_next_poll_and_the_drive_s_at_the_terminal() {
-    let storage = wide(2, 8);
-    let buffers = arena_with(8, 4);
-    let mut dev = Device::new(&storage, &buffers);
-    dev.volume.lend_ahead(true);
-    let len = 2 * BUFFER as usize + 6000;
-    let payload = bytes(len, 94);
-    let crc = Crc32c::detect();
-    let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
-    let first = fill.lends(&dev.volume).unwrap();
-    let before = super::volume_fixture::writes(&dev.control);
-    let mut lent = Vec::new();
-    for range in cut(len, first).into_iter().take(4) {
-        let fragment = &payload[range];
-        let placed = (IO_UNIT, crc.checksum(fragment));
-        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+    for dropped in [false, true] {
+        let storage = wide(2, 8);
+        let buffers = arena_with(8, 4);
+        let mut dev = Device::new(&storage, &buffers);
+        dev.volume.lend_ahead(true);
+        let len = 2 * BUFFER as usize + 6000;
+        let payload = bytes(len, 94);
+        let crc = Crc32c::detect();
+        let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+        let first = fill.lends(&dev.volume).unwrap();
+        let before = super::volume_fixture::writes(&dev.control);
+        let mut lent = Vec::new();
+        for range in cut(len, first).into_iter().take(4) {
+            let fragment = &payload[range];
+            let placed = (IO_UNIT, crc.checksum(fragment));
+            lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+        }
+        let held = |lent: &[super::device::Buffer<'_>]| -> Vec<bool> {
+            lent.iter().map(|buffer| buffer.device_held()).collect()
+        };
+        assert_eq!(
+            (
+                super::volume_fixture::writes(&dev.control) - before,
+                held(&lent)
+            ),
+            (1, vec![false, true, true, true]),
+            "premise, dropped {dropped}: the second segment's two chunks are at the drive, chunk 1 waits with the header's segment, and chunk 0 was copied"
+        );
+        match dropped {
+            true => drop(fill),
+            false => fill.abort(),
+        }
+        let mut out = Vec::with_capacity(16);
+        let _ = dev.volume.poll_storage(0, &mut out);
+        assert_eq!(
+            held(&lent),
+            [false, false, true, true],
+            "dropped {dropped}: the volume's poll returns the reference the ended fill left with it, and the drive keeps its two"
+        );
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            held(&lent),
+            [false; 4],
+            "dropped {dropped}: the write's terminal returns the drive's references"
+        );
+        drop(lent);
+        service(&storage);
     }
-    let held = |lent: &[super::device::Buffer<'_>]| -> Vec<bool> {
-        lent.iter().map(|buffer| buffer.device_held()).collect()
-    };
-    assert_eq!(
-        (
-            super::volume_fixture::writes(&dev.control) - before,
-            held(&lent)
-        ),
-        (1, vec![false, true, true, true]),
-        "premise: the second segment's two chunks are at the drive, chunk 1 waits with the header's segment, and chunk 0 was copied"
-    );
-    fill.abort();
-    let mut out = Vec::with_capacity(16);
-    let _ = dev.volume.poll_storage(0, &mut out);
-    assert_eq!(
-        held(&lent),
-        [false, false, true, true],
-        "the volume's poll returns the reference the ended fill left with it, and the drive keeps its two"
-    );
-    settle(&mut dev.volume, &dev.control);
-    assert_eq!(
-        held(&lent),
-        [false; 4],
-        "the write's terminal returns the drive's references"
-    );
-    drop(lent);
-    service(&storage);
 }
 
 #[test]
