@@ -5575,7 +5575,7 @@ fn a_peer_takes_the_write_commands_an_idle_peer_leaves() {
 }
 
 /// `Feeding` tracks one upload's fragments across calls. `grant` starts at `total.min(4)` and grows when an ACK advertises a higher limit.
-struct Feeding<'o> {
+pub(super) struct Feeding<'o> {
     peer: usize,
     at: u64,
     upload: (u64, u8),
@@ -5586,7 +5586,7 @@ struct Feeding<'o> {
 }
 
 impl<'o> Feeding<'o> {
-    fn new(peer: usize, at: u64, upload: (u64, u8), object: &'o [u8]) -> Self {
+    pub(super) fn new(peer: usize, at: u64, upload: (u64, u8), object: &'o [u8]) -> Self {
         let total = FragmentGeometry::fragments(object.len() as u64) as u32;
         Self {
             peer,
@@ -5600,7 +5600,7 @@ impl<'o> Feeding<'o> {
     }
 
     /// `fill_to` returns if the upload has at least `held` outstanding write commands before a step. Each step sends at most one granted fragment, then calls `scene.polls(1)`. If every pre-step check falls short, `fill_to` panics immediately after step `4 * total + 1`.
-    fn fill_to(&mut self, scene: &mut Scene<'_, '_>, held: usize) {
+    pub(super) fn fill_to(&mut self, scene: &mut Scene<'_, '_>, held: usize) {
         for _ in 0..=4 * self.total {
             let outstanding = written_by(scene, self.upload.0)
                 .iter()
@@ -5617,7 +5617,7 @@ impl<'o> Feeding<'o> {
         );
     }
 
-    fn feed(&mut self, scene: &mut Scene<'_, '_>, steps: u32) {
+    pub(super) fn feed(&mut self, scene: &mut Scene<'_, '_>, steps: u32) {
         for _ in 0..steps {
             self.step(scene);
         }
@@ -5649,7 +5649,7 @@ pub(super) fn lending_storage(read_ops: u32, puts: u32, fills: usize) -> Storage
 }
 
 /// Fragments of peer 1's upload in the freed-command scene, whose segments outnumber the write commands the idle volume admits.
-const LENDING_FRAGMENTS: usize = 28;
+pub(super) const LENDING_FRAGMENTS: usize = 28;
 
 #[test]
 fn a_feeder_takes_the_put_acks_of_its_own_upload_alone() {
@@ -13955,7 +13955,10 @@ fn an_invalidate_while_a_cold_bootstrap_loads_holds_its_entry_and_queues_its_pai
 }
 
 /// The write commands upload `serial` has submitted, in device order.
-fn written_by(scene: &Scene<'_, '_>, serial: u64) -> Vec<crate::oracle::CommandEvidence> {
+pub(super) fn written_by(
+    scene: &Scene<'_, '_>,
+    serial: u64,
+) -> Vec<crate::oracle::CommandEvidence> {
     super::adapters::written_commands(scene.owner.volume_bound(), &scene.control.capture(), serial)
 }
 
