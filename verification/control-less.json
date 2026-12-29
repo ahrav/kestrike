@@ -188,7 +188,6 @@
   "unit-zero-verdict-requests-no-replacement",
   "v3-body-codec-symbolic-fields",
   "v3-whole-body-tag-and-version-refusal",
-  "volume-field-lane-check-verified",
   "volume-loss-provisions-only-on-isolated-permanent-loss",
   "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery",
   "watermark-decode-refuses-padding-duplicates-and-unknown-kinds",

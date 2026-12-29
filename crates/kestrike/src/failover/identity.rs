@@ -239,12 +239,8 @@ impl Key {
 mod verification {
     use super::{Field, IdentityError, Key, MAX_VOLUME_LEN, is_volume_field};
 
-    /// Over a symbolic length byte and 21 symbolic name bytes: the lane check admits exactly the fields whose first
-    /// `len` bytes, `len` in `5..=21`, are `vol-` and lowercase hexadecimal digits and whose later bytes are zero.
-    #[kani::proof]
-    #[kani::unwind(22)]
-    fn the_volume_field_check_admits_exactly_the_volume_grammar() {
-        let (len, name): (u8, [u8; MAX_VOLUME_LEN]) = (kani::any(), kani::any());
+    /// The volume grammar one byte at a time, separate from the lane arithmetic.
+    fn grammar(len: u8, name: &[u8; MAX_VOLUME_LEN]) -> bool {
         let used = usize::from(len);
         let mut bytewise = (5..=MAX_VOLUME_LEN).contains(&used) && name[..4] == *b"vol-";
         for (at, &c) in name.iter().enumerate().skip(4) {
@@ -253,10 +249,46 @@ mod verification {
                 false => c == 0,
             };
         }
+        bytewise
+    }
+
+    /// Over a symbolic length byte and 21 symbolic name bytes: the lane check admits exactly the fields whose first
+    /// `len` bytes, `len` in `5..=21`, are `vol-` and lowercase hexadecimal digits and whose later bytes are zero.
+    #[kani::proof]
+    #[kani::unwind(22)]
+    fn the_volume_field_check_admits_exactly_the_volume_grammar() {
+        let (len, name): (u8, [u8; MAX_VOLUME_LEN]) = (kani::any(), kani::any());
+        let used = usize::from(len);
+        let bytewise = grammar(len, &name);
         kani::cover!(bytewise && used == 5);
         kani::cover!(bytewise && used == MAX_VOLUME_LEN);
         kani::cover!(!bytewise && (5..=MAX_VOLUME_LEN).contains(&used) && name[..4] == *b"vol-");
         assert_eq!(is_volume_field(len, &name), bytewise);
+    }
+
+    /// A check that reads the low seven bits of each byte takes a byte past ASCII for a digit. One that leaves out the
+    /// last digit, and one that leaves out the bytes behind the name, admits any value there. One that counts the
+    /// digits one short refuses a name of the grammar.
+    #[kani::proof]
+    #[kani::unwind(22)]
+    fn each_planted_volume_check_differs_from_the_grammar() {
+        let (len, name): (u8, [u8; MAX_VOLUME_LEN]) = (kani::any(), kani::any());
+        let admitted = grammar(len, &name);
+        let low = name.map(|byte| byte & 0x7F);
+        kani::cover!(is_volume_field(len, &low) && !admitted);
+        let mut last = name;
+        if usize::from(len) == MAX_VOLUME_LEN {
+            last[MAX_VOLUME_LEN - 1] = b'0';
+        }
+        kani::cover!(is_volume_field(len, &last) && !admitted);
+        let mut cleared = name;
+        for (at, byte) in cleared.iter_mut().enumerate() {
+            if at >= usize::from(len) {
+                *byte = 0;
+            }
+        }
+        kani::cover!(is_volume_field(len, &cleared) && !admitted);
+        kani::cover!(!is_volume_field(len.wrapping_sub(1), &name) && admitted);
     }
 
     /// Over two symbolic raw keys: decode admits exactly the keys whose fields both lie in `1..=0xFFFF_FFFE`, round-trips each admitted key, names the epoch field first when both fields are out of range, and orders admitted keys as their raw values.

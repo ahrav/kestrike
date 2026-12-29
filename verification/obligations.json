@@ -33131,7 +33131,24 @@
       "tests": [
         "failover::identity::verification::the_volume_field_check_admits_exactly_the_volume_grammar"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "failover::identity::verification::each_planted_volume_check_differs_from_the_grammar",
+          "violation": "is_volume_field(len, &low) && !admitted"
+        },
+        {
+          "test": "failover::identity::verification::each_planted_volume_check_differs_from_the_grammar",
+          "violation": "is_volume_field(len, &last) && !admitted"
+        },
+        {
+          "test": "failover::identity::verification::each_planted_volume_check_differs_from_the_grammar",
+          "violation": "is_volume_field(len, &cleared) && !admitted"
+        },
+        {
+          "test": "failover::identity::verification::each_planted_volume_check_differs_from_the_grammar",
+          "violation": "!is_volume_field(len.wrapping_sub(1), &name) && admitted"
+        }
+      ],
       "reference": "the harness restates the grammar one byte at a time, separately from the lane arithmetic; unwind(22) covers its 21-byte loop; the pr and scheduled profiles both run this harness, and a qualifying receipt from either can credit this pr record"
     },
     {
