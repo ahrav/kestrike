@@ -455,6 +455,9 @@ mod other_format_tests;
 mod owner_budgets;
 #[cfg(test)]
 mod owner_budgets_tests;
+mod owners_root;
+#[cfg(test)]
+mod owners_root_tests;
 #[cfg(test)]
 mod peer_station_tests;
 #[cfg(test)]
@@ -640,6 +643,8 @@ pub(crate) use owner_budgets::node_of;
 pub use owner_budgets::{
     BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, Seat, Seating, Short,
 };
+pub use owners_root::RootRule;
+pub(crate) use owners_root::drive_above;
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
