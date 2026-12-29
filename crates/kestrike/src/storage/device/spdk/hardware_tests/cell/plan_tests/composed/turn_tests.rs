@@ -605,12 +605,14 @@ fn the_planned_watermarks_are_the_plan_s_for_the_shape_s_keys_the_turn_s_puts_an
     let (_, bare, _) = shape.plan(false).unwrap();
     let (largest, reserve) = (largest_units(), bare.volume().reserve_units);
     let (puts, requests) = (u64::from(TURN.puts), u64::from(TURN.requests));
-    let rest = bare.geometry().payload_units() / 32;
+    // The product rests one part in 16 of a small volume's units and of its slots.
+    let rest = bare.geometry().payload_units() / 16;
+    let kept = bare.volume().slot_count / 16;
     let retired = 2 * puts * largest + 1 + rest;
     let (made, stated) = planned(&shape, false, &TURN, 0).unwrap();
     let marks = json!({
         "low_units": reserve + puts * largest + retired,
-        "min_free_slots": 1,
+        "min_free_slots": 1 + kept,
         "retired_units": retired,
         "apart_units": (requests + 1) * largest,
         "read_units": largest,
@@ -656,8 +658,8 @@ fn the_word_reads_cell_where_it_is_unset_takes_plan_for_a_characterization_of_a_
         assert_eq!(Some(turn), owner_turn("ebs"));
         assert_eq!(
             (turn.maintain, turn.rest_us, turn.run_waiters, turn.requests),
-            (1, 1_000, turn.puts, 8 + turn.puts),
-            "an ebs volume with no stated rate: the least work, the owner's rest, a waiter for each PUT and a slot for each GET and PUT"
+            (4, 1_000, turn.puts, 8 + turn.puts),
+            "an ebs volume with no stated rate: four times the least work, the owner's rest, a waiter for each PUT and a slot for each GET and PUT"
         );
         let refused = named(&var(Some("plan")), ("made-full", read.1)).unwrap_err();
         assert!(refused.contains("the host plans no owner"), "{refused}");
