@@ -19289,6 +19289,7 @@
         "storage::device::arena_tests::a_failure_at_every_phase_releases_the_mapping_once"
       ],
       "controls": [],
+      "no_control": "the case's failing form is the stored plant i7-arena-rollback, a patch no crate compiles, which leaves the mapping's release out of the rollback of BufferArena::initialize and names the case as its proof: under it the case fails under Miri where it expects one unmap of the backing behind the failed call and the log holds none",
       "reference": "the heap platform's allocation log"
     },
     {
@@ -19327,7 +19328,12 @@
       "tests": [
         "storage::device::nic_tests::a_held_buffer_refuses_a_mutable_view"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "arena_control_tests::negative_control_a_reference_returned_ahead_of_the_read_lets_the_handle_change_the_bytes",
+          "violation": "the device reads a byte that the handle changed under it"
+        }
+      ],
       "reference": "the buffer's custody state"
     },
     {
@@ -19351,7 +19357,12 @@
       "tests": [
         "storage::device::pool_tests::a_forgotten_handle_blocks_release_without_an_unmap"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "arena_control_tests::negative_control_a_forgotten_holder_that_no_record_counts_lets_the_release_unmap_its_buffer",
+          "violation": "the release unmapped the buffer of a forgotten holder"
+        }
+      ],
       "reference": "the heap platform's unmap census"
     },
     {
@@ -19376,7 +19387,12 @@
       "tests": [
         "storage::device::pool_tests::bytes_written_through_one_buffer_never_appear_in_another"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "arena_control_tests::negative_control_a_buffer_freed_under_its_handle_reads_back_another_writer_s_bytes",
+          "violation": "a live writable buffer reads back another buffer's bytes"
+        }
+      ],
       "reference": "each buffer's distinct paint"
     },
     {
@@ -22103,7 +22119,20 @@
       "tests": [
         "failover::records::verification::prefix_floor_formula"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "failover_records_kani::verification::each_planted_prefix_floor_differs_from_the_formula",
+          "violation": "ceiling * UNIT_ENTRIES < entries"
+        },
+        {
+          "test": "failover_records_kani::verification::each_planted_prefix_floor_differs_from_the_formula",
+          "violation": "u128::from(floor) != exact"
+        },
+        {
+          "test": "failover_records_kani::verification::each_planted_prefix_floor_differs_from_the_formula",
+          "violation": "one_short.is_some() && exact > u128::from(u64::MAX)"
+        }
+      ],
       "reference": "the arithmetic of Layout::check_floor and prefix_floor through the private slotted helper; two covers reach an overflowing and a fitting nonzero slot count"
     },
     {
@@ -23895,6 +23924,7 @@
         "failover::records::verification::ancestry_codec_admits_exactly_ordered_bounded_chains"
       ],
       "controls": [],
+      "no_control": "the harness's failing form is the stored plant i12-ancestry-overlap, a patch no crate compiles, which drops suffix.start >= prior.end from the decoder's order rule: under it the harness fails at the assertions that a chain answered Ok, and one answered Flag, is one the predicate admits; the plant's proof is failover::records::tests::ancestry_decoding_refuses_impossible_chains, since the plant runner reruns a case of a test target and no Kani harness",
       "reference": "the decoder's bound on the cut, its last check, which refuses Version for bytes whose stored version is not the one stored_version chooses for the decoded record, and its mapping of a record length to that length's version stand outside the harness, which leaves the cut unconstrained and takes the length's version as a symbolic 2, 3 or 4; sampled cases of failover::records::width_tests hold those three at the three record lengths; the harness states each wide version as the length's version plus 3 and each bound as a literal, apart from the constants of failover/records.rs; a run of this harness alone with regular output reads 0 of 1396 checks failed, 11 of 11 covers satisfied and 7 checks unreachable, each of the seven an arithmetic check inside a library function and none in the harness or the codec: the subtraction of std::alloc::Global::grow_impl_runtime, the division of core::ub_checks::is_valid_allocation_size, the two subtractions of usize::abs_diff, the multiplication of alloc::raw_vec::RawVecInner::grow_amortized, the shift of std::fmt::Arguments::from_str and the subtraction of the const pointer's is_aligned_to; the harness parses suffixes with u64::from_be_bytes at fixed offsets, separately from Reader, and restates the counted-suffix conditions of BOUNDED-MANIFEST in its own predicate; the predicate and the decoder express the same counted-suffix rules separately, so their agreement checks that reading of the rules; the harness's own comparisons do not use the equality of Suffix, which the decoder's check of the unused slots uses: it reads the unused bytes as the four words of each slot past the count, compares the decoded chain with the parsed suffixes word by word, and compares the encoder's output with the input bytes at one symbolic index below the 129-byte wire length, which keeps every loop within unwind(10); the harness reaches the encoder through the Vec<u8> sink, and the Writer sink of the record encoder is outside it; the pr and scheduled profiles both run this harness, and a qualifying receipt from either can credit this pr record"
     },
     {
@@ -27925,6 +27955,7 @@
         "storage::device::spdk::record_tests::every_required_spdk_case_is_witnessed"
       ],
       "controls": [],
+      "no_control": "the failing form of both tests is the stored plant i8-spdk-case-inventory, a patch no crate compiles, which declares the case refusal/enxio as a second refusal/enomem and names the_spdk_case_inventory_is_frozen as its proof: under it that test finds a declared list other than REQUIRED, and every_required_spdk_case_is_witnessed finds no witness of refusal/enxio",
       "reference": "the frozen REQUIRED list in storage/device/spdk/record_tests.rs"
     },
     {
@@ -27938,6 +27969,7 @@
         "storage::device::spdk::record_tests::a_preflight_refusal_reaches_no_native_call"
       ],
       "controls": [],
+      "no_control": "the failing form of every_read_and_write_carries_its_exact_byte_range_to_spdk is the stored plant i9-slice-base, a patch no crate compiles, which places a command without the base of the driver's slice and names that test as its proof: under it the test fails where it compares the logged lba with (base + start) / sector; a_preflight_refusal_reaches_no_native_call passes under it and has no stored failing form",
       "reference": "the Scripted fixture's submit argument log against the case's own requested-range ledger, checked by division and wide products; the I/O flags are the literal 0 the Spdk wrapper passes, outside what the Native trait carries"
     },
     {
@@ -27999,6 +28031,7 @@
         "storage::device::spdk::record_tests::pending_records_in_sparse_slots_drain_in_ceil_m_over_room_calls"
       ],
       "controls": [],
+      "no_control": "the failing form of the six tests is the stored plant i10-free-ahead-of-proof, a patch no crate compiles, which frees the driver's queue pairs at each disable step ahead of the look at its register read and names a_started_disable_frees_after_its_proof_and_drains_every_abort as its proof: under it each of the six fails at its assertion that no free precedes the proving read",
       "reference": "the Scripted fixture's call log and handle log, register answers and Free-origin callbacks, judged by disable_proven, and the table's terminal ledger; planted mutations recorded outside the repository"
     },
     {
@@ -28040,6 +28073,7 @@
         "storage::device::spdk::record_tests::a_queued_refused_command_after_reuse_is_an_invalid_contract_control"
       ],
       "controls": [],
+      "no_control": "the failing form of the staged duplicate's rule is the stored plant i11-staged-duplicate, a patch no crate compiles, which stages a staged record again and names a_duplicate_callback_for_a_staged_command_is_a_stray as its proof: under it that test reads the second callback's status in place of the first's, and a_queued_refused_command_after_reuse_is_an_invalid_contract_control fails too; the other four tests pass under it and have no stored failing form",
       "reference": "the Scripted fixture's origin log, which fixes each callback's submission when it is queued or replayed, against the driver witness's stray count and delivered tokens"
     },
     {
