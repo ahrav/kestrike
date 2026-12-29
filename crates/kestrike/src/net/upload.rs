@@ -558,7 +558,9 @@ impl<'a> UploadCore<'a> {
 
     pub(super) fn owner_takes(&mut self, epoch: u64, put_ahead: u16) {
         if self.takes_ahead.0 != epoch {
-            self.takes_ahead = (epoch, put_ahead);
+            let (single, larger) = (put_ahead & 0xFF, put_ahead >> 8);
+            let formed = single <= 1 && larger <= single;
+            self.takes_ahead = (epoch, if formed { put_ahead } else { 0 });
         }
     }
 
@@ -702,13 +704,15 @@ impl<'a> UploadCore<'a> {
             body_len,
             ttl_ms,
         };
-        let (epoch, count) = self.takes_ahead;
-        let taken = self.slots.len() >= AHEAD_SLOTS
-            && upload.epoch == epoch
-            && count != 0
-            && shape.count(FRAGMENT_LEN) == 1;
+        let (epoch, stated) = self.takes_ahead;
+        let fragments = shape.count(FRAGMENT_LEN);
+        let told = upload.epoch == epoch;
+        let taken =
+            self.slots.len() >= AHEAD_SLOTS && told && stated & 0xFF != 0 && fragments == 1;
+        // A multi-fragment upload sends each fragment after PUT READY, in the cut that READY names.
+        let early = taken || (told && stated >> 8 != 0 && fragments >= 2);
         match (upload.phase, upload.shape) {
-            (Phase::Begin, _) if !taken => Err(PrepareRefused::Phase),
+            (Phase::Begin, _) if !early => Err(PrepareRefused::Phase),
             (_, Some(prepared)) if prepared == shape => Ok(()),
             (_, Some(_)) => Err(PrepareRefused::Mismatch),
             _ if ttl_ms == 0 => Err(PrepareRefused::Ttl),
