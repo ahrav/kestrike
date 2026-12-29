@@ -13,8 +13,8 @@ use super::capture::CaptureEntry;
 use super::delta::*;
 use super::delta_replay::*;
 use super::delta_tests::{
-    SESSION, block, packed, packed_as, packed_at, packed_in, packed_sectored, push, remove,
-    renamed, shard, wide,
+    SESSION, TAIL_UNIT, block, packed, packed_as, packed_at, packed_in, packed_sectored, placed,
+    placed_body, push, remove, renamed, shard, wide,
 };
 use super::load_guard::{LoadCause, LoadLimits};
 use super::unwritten_tests::{armed, hole as unwritten_hole, led_unit, seed};
@@ -5340,4 +5340,55 @@ fn a_successor_reads_a_torn_command_of_256_blocks_as_its_tail_and_the_start_behi
         issued, expected,
         "the third start reads the first suffix below its certified end, ahead of the landed part"
     );
+}
+
+fn placed_beside_a_removal(x: &CaptureEntry, member: &CaptureEntry, place: u64) -> Medium {
+    let mut packer = Packer::default();
+    push(&mut packer, 0, (4, &placed_body(member, place)));
+    let (kind, body) = remove(x, Cause::Invalidate).body().unwrap();
+    push(&mut packer, 1, (kind, &body));
+    packer.seal();
+    let payload = packer.sealed.pop_front().unwrap();
+    let mut medium = Medium::default();
+    let unit = seal(Crc32c::detect(), block(10), &payload);
+    medium.units.insert(10, unit);
+    medium
+}
+
+#[test]
+fn a_removal_in_a_block_beside_an_insert_with_a_place_excludes_its_entry() {
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, TAIL_UNIT);
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    assert_eq!(load.report.excluded, ids(std::slice::from_ref(&x)));
+    assert_eq!(load.entries, vec![member]);
+    assert!(load.report.tails.is_empty() && load.report.damage.is_empty());
+    assert!(load.installable());
+}
+
+#[test]
+fn negative_control_a_reader_of_kinds_1_to_3_misses_the_removal_and_names_the_block_as_damage() {
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, TAIL_UNIT);
+    KINDS_TO_REPLACE.with(|planted| planted.set(true));
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    KINDS_TO_REPLACE.with(|planted| planted.set(false));
+    assert_eq!(load.entries, vec![x]);
+    assert!(load.report.excluded.is_empty());
+    assert_eq!(
+        (load.report.tails.len(), lsns(&load.report.damage)),
+        (0, vec![10])
+    );
+    assert!(!load.installable(), "a load with damage installs nothing");
+}
+
+#[test]
+fn an_insert_whose_place_lies_outside_the_payload_is_no_live_entry_and_its_block_s_removal_applies()
+{
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, limits().payload_end);
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    assert_eq!(load.report.excluded, ids(std::slice::from_ref(&x)));
+    assert_eq!(load.entries, vec![]);
+    assert_eq!(lsns(&load.report.damage), vec![10]);
 }

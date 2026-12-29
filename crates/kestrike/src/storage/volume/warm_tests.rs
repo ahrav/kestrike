@@ -2823,7 +2823,7 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
     fn at(start: u64, units: u32) -> Vec<u64> {
         vec![super::ExtentLocator::new(start, units).unwrap().bits()]
     }
-    let cases: [(Planted, LoadRefusal); 8] = [
+    let cases: [(Planted, LoadRefusal); 9] = [
         (|entry, _| entry.lifetime_ms = 0, LoadRefusal::Unrestorable),
         (|entry, _| entry.deadline_ns = 0, LoadRefusal::Unrestorable),
         (
@@ -2845,6 +2845,10 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
         (|entry, _| entry.extents = at(5, 0), LoadRefusal::Bounds),
         (
             |entry, _| entry.tail = super::IO_UNIT as u16,
+            LoadRefusal::Bounds,
+        ),
+        (
+            |entry, _| entry.tail = super::IO_UNIT as u16 + 88,
             LoadRefusal::Bounds,
         ),
     ];
