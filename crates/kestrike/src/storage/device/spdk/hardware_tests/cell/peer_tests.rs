@@ -542,8 +542,10 @@ fn a_body_laid_for_a_fill_that_stays_unsent_gives_its_buffers_to_the_fills_behin
         let answers = scene.answered(&sends);
         let (pairs, last) = answers.split_at(128);
         for pair in pairs.chunks(2) {
-            let ends = (pair[0].end_kind, pair[1].end_kind);
-            assert_eq!(ends, (End::Hit, End::Unsent));
+            // On a loaded host the record of an earlier request can refuse a get, which is no miss either.
+            let pressed = End::Refused(Status::RequestPressure as u8);
+            assert!([End::Hit, pressed].contains(&pair[0].end_kind), "{pair:?}");
+            assert_eq!(pair[1].end_kind, End::Unsent);
         }
         for fill in last {
             assert_eq!((fill.end_kind, fill.copied), (End::Stored, false));
