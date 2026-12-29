@@ -63,6 +63,8 @@ pub(super) enum Owner {
     Metadata(u32),
     /// The `following` module maps the following-read token to `Owner::Following`.
     Following,
+    /// The `refresh` module maps a refresh write's token to the place where it keeps the write's right.
+    Refresh(u32),
 }
 
 /// Token bindings a volume keeps, reserved at attach so recording one allocates nothing.
@@ -271,6 +273,14 @@ pub struct VolumeReport {
     pub following_failed: u64,
     /// Following reads whose terminal the volume applied, on every outcome.
     pub following_ended: u64,
+    /// Refresh writes the table accepted.
+    pub refresh_sent: u64,
+    /// Refresh writes whose terminal reported `Failed`.
+    pub refresh_failed: u64,
+    /// Refresh writes whose terminal the volume applied, on every outcome.
+    pub refresh_ended: u64,
+    /// Whole reads the volume picked for a refresh that then found no room, no right or a refusing table.
+    pub refresh_skipped: u64,
     pub holder_refused: u64,
     /// Read commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
     pub read_errors: u64,
@@ -456,6 +466,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// The next `metadata_step` call consumes the pending `asked` sample.
     pub(super) asked: std::cell::Cell<super::metadata::Sample>,
     pub(super) following: Option<super::following::Following>,
+    /// `None` until [`refresh_every`](Self::refresh_every) or [`refresh_counted`](Self::refresh_counted) first turns refreshes on.
+    pub(super) refreshing: Option<super::refresh::Refreshing<'a>>,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -762,6 +774,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             sample_floor: std::cell::Cell::new(super::metadata::Sample::NONE),
             asked: std::cell::Cell::new(super::metadata::Sample::NONE),
             following,
+            refreshing: None,
         })
     }
 

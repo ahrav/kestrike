@@ -494,6 +494,31 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 }
                 _ => {}
             }
+            // REFRESH-VERIFIED: a read with a refresh picked sends its copy back once its stage reads `Complete`, which the header's and the last chunk's verification alone set. A verification the byte budget suspended keeps the copy for its next visit, and every other stage returns the buffer to its pool. The read's right is still counted here: the record frees below, in this visit.
+            let pending =
+                (self.refreshing.as_mut()).and_then(|refreshing| refreshing.pending_of(op));
+            let verifying = matches!(record.stage, Stage::Verifying(_));
+            let complete = matches!(record.stage, Stage::Ending(ReadStatus::Complete));
+            let record = match pending {
+                None => record,
+                Some(copy) if verifying => {
+                    if let Some(refreshing) = self.refreshing.as_mut() {
+                        refreshing.pending = Some((op, copy.0, copy.1));
+                    }
+                    record
+                }
+                Some((buffer, len)) if complete => {
+                    if let Some(id) = record.right {
+                        let start_unit = record.command.start_unit;
+                        self.submit_refresh(id, buffer, start_unit, len);
+                    }
+                    match self.reads.slot_mut(slot) {
+                        Some((_, record)) => record,
+                        None => continue,
+                    }
+                }
+                Some(_) => record,
+            };
             // A current command that handed off with chunks left hands the read to its oldest command ahead, which keeps the read's order.
             if matches!(record.stage, Stage::Next)
                 && let Some(ahead) = record.ahead.pop_front()
@@ -751,11 +776,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             Owner::Run(index) => self.apply_run(index, Ending::of(&terminal)),
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
             Owner::Following => self.apply_following(terminal),
+            Owner::Refresh(place) => self.apply_refresh(place, terminal),
         }
     }
 
     fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64) {
-        let Some((_, record)) = self.reads.slot_mut(slot) else {
+        // REFRESH-ROOM is read ahead of the record's borrow, and again at the refresh's submit.
+        let refresh_room = self.refreshing.is_some() && self.refresh_pick_room();
+        let Some((generation, record)) = self.reads.slot_mut(slot) else {
             return;
         };
         let token = terminal.token();
@@ -835,6 +863,21 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 // The read's last terminal subtracts its right from its object's slot word; the write hint requests that word's line ahead of the verification.
                 if let Some(id) = record.right {
                     self.storage.pool().prefetch_record(id.slot().0);
+                }
+                // A whole read that holds its object's right and that the volume picks takes the buffer its refresh copies into once the command verified.
+                if record.whole()
+                    && record.command.len <= self.write_max
+                    && let Some(id) = record.right
+                    && let Some(refreshing) = self.refreshing.as_mut()
+                    && refreshing.picks(id, refresh_room)
+                    && let Ok(mut buffer) =
+                        (self.table.pools()).acquire_unclaimed(super::refresh::POOL)
+                {
+                    // REFRESH-VERIFIED: the copy holds the bytes the verification below reads, since nothing writes the read's buffer between this terminal and its hand-off; it goes out only once that verification set the read `Complete`.
+                    let read = done.bytes();
+                    buffer.bytes_mut()[..read.len()].copy_from_slice(read);
+                    let op = ReadOp { slot, generation };
+                    refreshing.pending = Some((op, buffer, read.len() as u32));
                 }
                 record.stage = Stage::Verifying(Verifying {
                     done,
