@@ -3,7 +3,7 @@
 //! Peer 1 uses allocation 0 on both `PUT_AHEAD` frames because it sends PREPARE and fragment 0 before learning the owner's allocation.
 
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{CacheVersion, ExtentReservation, PoolKind, WorkBudget};
+use crate::storage::{CacheVersion, CommandToken, ExtentReservation, PoolKind, WorkBudget};
 
 use super::adapters::drive;
 use super::datagram::HEADER_LEN;
@@ -14,10 +14,12 @@ use super::owner::{DropReason, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
-    Scene, error, fenced_coverage, fragmentable_storage, lending_storage, pin_holes, prepare,
-    request, scene_over, scene_roomy_over, scene_with, three_extents, versions,
+    Feeding, LENDING_FRAGMENTS, Scene, error, fenced_coverage, fragmentable_storage,
+    lending_storage, pin_holes, prepare, ready_upload_from, request, scene_over, scene_roomy_over,
+    scene_with, three_extents, versions, written_by,
 };
 use super::put_turn_tests::{THREE, piece, ready};
+use super::serve::ServeConfig;
 use super::upload::UploadOutcome;
 
 const PEER: usize = 1;
@@ -719,6 +721,83 @@ fn the_hold_ends_at_run_wait_us_and_ready_then_leaves_without_the_flag() {
         );
         assert!(scene.visible(NAME));
     });
+}
+
+#[test]
+fn a_hold_behind_write_commands_no_device_answers_ends_at_run_wait_us_and_the_upload_publishes_behind_them()
+ {
+    const WAIT_US: u64 = 2_000;
+    let base = acting(WAIT_US);
+    let config = OwnerConfig {
+        request_slots: 6,
+        peer_requests: 3,
+        serve: ServeConfig {
+            slots: 6,
+            ..base.serve
+        },
+        put: PutConfig {
+            puts: 4,
+            peer_puts: 2,
+            ..base.put
+        },
+        ..base
+    };
+    scene_over(
+        lending_storage(6, 4, 6),
+        config,
+        &PRINCIPALS,
+        |mut scene| {
+            let room = scene.owner.volume_write_room();
+            let large = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 31);
+            let busy = request(1, 1);
+            let lender = ready_upload_from(&mut scene, 0, busy, 10, &large);
+            let mut lending = Feeding::new(0, busy, (lender, 10), &large);
+            lending.fill_to(&mut scene, room);
+            lending.feed(&mut scene, 4);
+            let held = written_by(&scene, lender);
+            assert_eq!(
+                (held.len(), scene.owner.volume_write_room()),
+                (room, 0),
+                "premise: peer 0's upload holds each write command the volume admits"
+            );
+            for command in &held {
+                scene.control.hold(CommandToken::from_raw(command.token));
+            }
+            let object = payload(1000, 72);
+            let at = request(1, 1);
+            let (begin, lengths, data, body) = set(&mut scene, at, &object);
+            let _ = scene.replies(PEER);
+            scene.inject(PEER, &begin);
+            scene.inject(PEER, &lengths);
+            scene.inject_edited(PEER, &data, &body, |_| {});
+            scene.polls(4);
+            let replies = scene.replies(PEER);
+            assert_eq!(kinds(&replies), [Kind::PutAuthority], "{replies:?}");
+            let serial = replies[0].allocation;
+            assert_eq!(ahead(&scene.owner.put_report()), (0, 1, 0, 0));
+            assert_eq!(scene.owner.put_report().run_waiters, 0);
+            scene.polls(WAIT_US / 100);
+            assert_eq!(
+                ahead(&scene.owner.put_report()),
+                (0, 1, 0, 1),
+                "the bound returns the fragment"
+            );
+            assert_eq!(scene.replies(PEER), [], "the upload stands");
+            for command in &held {
+                scene.control.release(CommandToken::from_raw(command.token));
+            }
+            scene.turns(6);
+            let replies = scene.replies(PEER);
+            assert_eq!(kinds(&replies), [Kind::PutReady], "{replies:?}");
+            assert_eq!((replies[0].flags, replies[0].offset), (0, 0));
+            let (named, body) = scene.fragment(at, serial, &object, 0);
+            scene.inject_edited(PEER, &named, &body, |_| {});
+            scene.turns(12);
+            let last = scene.replies(PEER).last().map(|reply| reply.kind);
+            assert_eq!(last, Some(Kind::PutResult));
+            assert!(scene.visible(NAME));
+        },
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
