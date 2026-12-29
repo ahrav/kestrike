@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::super::extent::tests::source;
+use super::super::keyops::tests::bound;
 use super::*;
 
 fn model() -> String {
@@ -116,5 +117,32 @@ fn a_case_binds_each_switch_and_bound_that_its_row_states() {
         let bound = format!("END_SELF = false, {ends}, {roads}, {bounds}");
         let wanted = format!("import displaced({bound}).* from \"./displaced\"");
         assert_eq!(import(name), wanted, "{name}");
+    }
+}
+
+#[test]
+fn the_replay_binds_its_committed_traces_to_runs_of_the_family() {
+    let cases = cases(None).unwrap();
+    let replay = cases.last().unwrap();
+    assert_eq!(replay.fields().name, "displaced-replay");
+    bound(replay, ("bound-and-roll", FAMILY_NAME, "displaced.qnt"));
+    let declared = declaration().unwrap();
+    assert_eq!(declared.traces().len(), REPLAYED.len());
+    for trace in declared.traces() {
+        let name = format!("displaced-reach-{}", trace.name());
+        let run = cases.iter().find(|case| case.fields().name == name);
+        let run = run.unwrap_or_else(|| panic!("no case is named {name}"));
+        let recipe = run.fields().recipe.iter();
+        let recipe = recipe.map(|action| Value::String(action.as_str().into()));
+        let constants = forms::bindings(CONSTANTS, run);
+        let metadata = trace.metadata();
+        assert_eq!(
+            metadata.get("recipe"),
+            Some(&Value::Array(recipe.collect()))
+        );
+        assert_eq!(
+            metadata.get("constants"),
+            Some(&Value::String(constants.as_str().into()))
+        );
     }
 }

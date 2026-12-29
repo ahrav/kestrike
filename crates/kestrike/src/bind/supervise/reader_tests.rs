@@ -15,12 +15,15 @@ fn volume() -> VolumeId {
     VolumeId::new("vol-0a").unwrap()
 }
 
+/// A start of a line that states no digest: each record of these cases holds its `start` lines in the form
+/// before the digest's field, which reads as a start whose digest is not stated.
 fn start(incarnation: u64, at_us: u64, pid: u32) -> Started {
     Started {
         volume: volume(),
         incarnation: Incarnation::new(incarnation).unwrap(),
         at_us,
         pid,
+        image: None,
     }
 }
 

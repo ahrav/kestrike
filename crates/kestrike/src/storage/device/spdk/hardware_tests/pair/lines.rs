@@ -14,6 +14,7 @@ pub(super) fn status_field(status: DeviceStatus) -> String {
     match status {
         DeviceStatus::Nvme(raw) => format!("{raw:#06x}"),
         DeviceStatus::Kernel(result) => format!("kernel:{result}"),
+        DeviceStatus::Unsent => "unsent".to_owned(),
     }
 }
 

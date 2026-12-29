@@ -3327,6 +3327,13 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "    Ok(Some((shaped.read_buffers, shaped.write_buffers)))\n",
             "}\n",
             "\n",
+            "pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(None);\n",
+            "    };\n",
+            "    Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))\n",
+            "}\n",
+            "\n",
             "/// # Errors\n",
             "///\n",
             "/// The refusal of [`planned`].\n",
@@ -3595,6 +3602,10 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "}\n",
             "\n",
             "pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {\n",
+            "    Ok(None)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn read_buffer(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
             "    Ok(None)\n",
             "}\n",
             "\n",
@@ -4978,12 +4989,13 @@ fn tick_uses(warm: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_five_uses_alone() {
+fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
     let named = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
         "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
+        "pub(super) const ORDER_RUN: usize = match INSTALL_RUN {",
         "let run = |at: usize| (entries - at).min(INSTALL_RUN);",
         "let mut left = INSTALL_RUN;",
         "let run = (extents(lane) - marks.marked).min(INSTALL_RUN);",
