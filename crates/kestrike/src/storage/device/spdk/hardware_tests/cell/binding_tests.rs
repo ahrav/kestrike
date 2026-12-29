@@ -2721,6 +2721,15 @@ const REPLACEMENTS: [(&str, &str, &str); 83] = [
     (
         ADAPTER,
         concat!(
+            "    fn start_listing<'k>(\n",
+            "        &'k self,\n",
+            "        program: &str,\n",
+            "        args: &[&str],\n",
+            "        stdout: Option<usize>,\n",
+            "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
+            "        self.kernel.start_listing(program, args, stdout)\n",
+            "    }\n",
+            "\n",
             "    fn start_settled_listing<'k>(\n",
             "        &'k self,\n",
             "        program: &str,\n",
@@ -16014,6 +16023,15 @@ impl Kernel for &Settled<'_> {
     }
 
     super::binding::head_form! {
+        fn start_listing<'k>(
+            &'k self,
+            program: &str,
+            args: &[&str],
+            stdout: Option<usize>,
+        ) -> io::Result<Box<dyn Started + 'k>> {
+            SysfsKernel.start_listing(program, args, stdout)
+        }
+
         fn start_settled_listing<'k>(
             &'k self,
             program: &str,

@@ -2302,6 +2302,15 @@ impl crate::bind::Kernel for Moved<'_> {
         SysfsKernel.start(program, args)
     }
 
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> std::io::Result<Box<dyn crate::bind::Started + 'k>> {
+        SysfsKernel.start_listing(program, args, stdout)
+    }
+
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,

@@ -1556,6 +1556,15 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         self.kernel.start(program, args)
     }
 
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start_listing(program, args, stdout)
+    }
+
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
