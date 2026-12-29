@@ -796,7 +796,8 @@ under a `report_deadline_us` of 100,000, the plan asks its driver for a table
 of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
 2 for the reservation commands. It holds 128 gets and 32 puts, 160 request
 slots, and gives each of two clients a share of 80 and a session 80 slots.
-At most 32 writes stand open at the device at once, one for each put. Its
+At most 62 writes stand open at the device at once: the 61 write slots and
+the metadata slot. Its
 arena holds 1,024 read buffers of 65,536 bytes and 96 write buffers of
 262,144 bytes, 16 maintenance buffers and 1,624 receive buffers: 125,829,120
 bytes, 60 pages of 2 MiB.
@@ -817,6 +818,13 @@ bytes and reads it in one command, as an owner with no stated rate does. The
 table's shares, the gets and the puts are those of whole buffers at each
 count, so a read's further commands take read commands that stand free and
 wait where none does.
+
+A put writes by the same cut: a record of more than 131,072 bytes leaves in
+write commands of 65,536 bytes on this volume, each once its own fragments are
+in and checked, and the one with the record's header leaves last. So each
+command of a get lies inside one write command. The writes take no read slot,
+and a turn of the owner submits at most 16 of them where one command carries
+a whole record and a turn submits 8.
 
 An owner whose file states more than 2,980,000,000 bytes and at least 100,000
 operations a second checks the bodies of its uploads and of its hits on one
@@ -878,7 +886,7 @@ writes, 1 for the metadata command and 2 for the reservation commands,
 since its 48 puts take 48 of the 96 write buffers and leave the write
 commands the other 48. It holds 176 request slots, gives each of two
 clients a share of 88, 24 of them for the client's puts, and a session 88
-slots, and at most 48 writes stand open at the device at once. Its arena
+slots, and at most 49 writes stand open at the device at once. Its arena
 holds 2,136 receive buffers where the smaller volume's holds 1,624:
 134,217,728 bytes, 64 pages of 2 MiB. From 67,584 slots on a volume keeps
 more than its 64 spare slots free, and the count rises with them, a put for
