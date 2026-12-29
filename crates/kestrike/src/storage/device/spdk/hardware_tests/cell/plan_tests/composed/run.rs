@@ -247,6 +247,12 @@ impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
     }
 }
 
+/// `past` returns the first fill key beyond the plan's keys and the keys that open rows name. An open row that names `u64::MAX` yields `u64::MAX`.
+pub(super) fn past(plan: &Plan, tape: &Taped) -> u64 {
+    let named = (tape.open().iter()).map(|row| row.request.key.saturating_add(1));
+    plan.shape.keys.max(named.max().unwrap_or(0))
+}
+
 fn fits(plan: &Plan, tape: &Taped) -> bool {
     let spans = plan.steady_s.max(plan.restart_span_s);
     let (load, open, saturation) = (tape.load(), tape.open(), tape.saturation());
@@ -925,7 +931,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         end,
         pool,
         step,
-        fresh: plan.shape.keys,
+        fresh: past(plan, tape),
         settings: None,
         commands: Vec::new(),
         clocks,
