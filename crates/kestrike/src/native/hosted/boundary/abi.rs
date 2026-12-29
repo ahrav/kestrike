@@ -409,7 +409,7 @@ pub fn release_stage(stage: ReleaseStage) -> u32 {
     }
 }
 
-/// The number of a pool kind, 1 to 6 in the order of `PoolKind::ALL`.
+/// `pool_kind` returns the 1-based position of `kind` in `PoolKind::ALL`.
 pub fn pool_kind(kind: PoolKind) -> u32 {
     match kind {
         PoolKind::ReadResponse => 1,
@@ -418,6 +418,7 @@ pub fn pool_kind(kind: PoolKind) -> u32 {
         PoolKind::PacketReceive => 4,
         PoolKind::PacketHeader => 5,
         PoolKind::Reservation => 6,
+        PoolKind::ReceiveSmall => 7,
     }
 }
 
@@ -430,7 +431,8 @@ pub fn pool_kind_of(word: u32) -> Option<PoolKind> {
         4 => Some(PoolKind::PacketReceive),
         5 => Some(PoolKind::PacketHeader),
         6 => Some(PoolKind::Reservation),
-        0 | 7..=u32::MAX => None,
+        7 => Some(PoolKind::ReceiveSmall),
+        0 | 8..=u32::MAX => None,
     }
 }
 

@@ -7187,11 +7187,23 @@ fn scripted_restoring(
     script: Vec<Episode>,
     at: usize,
 ) -> (Report, Option<crate::failover::records::NamedCheckpoint>) {
+    scripted_restoring_with(config, script, at, None)
+}
+
+/// When `fails` is `Some(tenure)` and `tenure` steps unfenced at cell `at`, [`Fleet::fail_metadata_write`] injects
+/// `-EIO` before one pending write executes if its starting unit lies in a checkpoint slot or delta block.
+fn scripted_restoring_with(
+    config: &Config,
+    script: Vec<Episode>,
+    at: usize,
+    fails: Option<Tenure>,
+) -> (Report, Option<crate::failover::records::NamedCheckpoint>) {
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
+    fleet.metadata_fails = fails.map(|tenure| (at, tenure));
     let _guards = super::guards(config);
     let mut restored = None;
     let played = fleet.play_script_with(draws, |fleet, live, slots| {
@@ -7689,7 +7701,9 @@ fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_n
         action: Action::Drop(Vec::new()),
         heal: None,
     });
-    let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
+    let fresh = Tenure { g: 4, a: 2 };
+    let config = Config::lost_alone(1);
+    let (report, _) = scripted_restoring_with(&config, script, hosts::FAULTED, Some(fresh));
     assert_eq!(hosts::checkpoint_outcome(&report), None);
     assert_eq!(hosts::unscripted_exit(&report), None);
     let shard = hosts::FAULTED as u32 + 1;
@@ -7775,8 +7789,8 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 /// volume is lost alone and H0's fresh activation serves the replacement cold at `E = 1`, with the scenario's
 /// script held open until the roll. The open of the cold tenure makes its first pass due (`Duties::settle`), and
 /// the capture policy's time ceiling places a later pass each time the tenure has served as long as the run had
-/// run then. The layout holds three checkpoint slots and a tenure writes each once,
-/// so the tenure publishes captures 1, 2 and 3 and its fourth start finds no free slot, which sets its roll due.
+/// run then. The tenure publishes captures 1, 2 and 3 and its fourth start finds no free slot, which sets its roll
+/// due.
 /// The duties hold a roll cap, so they roll: they end `Rerun(Planned)`, and H0's next incarnation restarts s3 in
 /// place at `E = 2` with a warm source of capture 3. The exit is scripted by the roll the duties read due and by
 /// the record's versions, which name the tenure's captures in all three slots, and the lone loss earns its credit.
@@ -7826,9 +7840,10 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
         action: Action::Drop(Vec::new()),
         heal: None,
     });
-    let (report, restored) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
-    let shard = hosts::FAULTED as u32 + 1;
     let (fresh, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    let config = Config::lost_alone(1);
+    let (report, restored) = scripted_restoring_with(&config, script, hosts::FAULTED, Some(fresh));
+    let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(
         checkpoints_on_the_replacement(&report),
         [

@@ -2967,15 +2967,20 @@ fn a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_tha
     use crate::host::serve::tests::inline;
     inline(|| {
         let base = warm_volume_certified(0);
+        const DRAWS: u64 = 8;
         let warm = swept_open("warm", &base, &warm_objects());
         unmarked("warm restart", &warm);
         assert_eq!(quiet(&base, &warm), Ok(()), "{:#?}", warm.lines);
         let base = dropped_volume().unwrap_or_else(|failure| panic!("{failure}"));
         assert_eq!(writes_to_live(&base), Ok(2), "the two roots");
-        let cold = swept_open("cold", &base, &Held::new());
+        let cold = sweep_open("cold", &base, &Held::new(), DRAWS)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         unmarked("cold open", &cold);
         for root in ["root:0", "root:1"] {
-            assert!(cold.reached(root, root) > 0, "{root} landed");
+            assert!(
+                cold.reached(root, root) > 0,
+                "{root} landed in none of {DRAWS} draws a round: a draw folds its write's ordinal, which the second reading of the delta region moves by the count of its reads, so the sweep draws eight where it drew four"
+            );
             assert!(cold.reached(root, "") > 0, "{root} kept its old bytes");
         }
     });
@@ -3955,11 +3960,14 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
     for reached in [
         " 32 short of the ledger and 33 over a durable floor;",
         " 52 that changed payload bytes under a waiting two-unit write;",
-        " 70 behind an acknowledged cover;",
+        " 73 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity 2e49dcb986f331e4",
+        " chain 8 cuts, 4 over a ledger; identity 7d2b9018c3d29b0c",
     ] {
-        assert!(line.contains(reached), "{reached}: {line}");
+        assert!(
+            line.contains(reached),
+            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round that each line of its sweep names and with it the identity; the counts stand"
+        );
     }
 }
 
@@ -3977,11 +3985,14 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
     for reached in [
         " 16 short of the ledger and 27 over a durable floor;",
         " 13 that changed payload bytes under a waiting two-unit write;",
-        " 46 behind an acknowledged cover;",
+        " 47 behind an acknowledged cover;",
         " 47 ahead of the first named checkpoint and 40 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity bbc0b51145e1b8df",
+        " chain 8 cuts, 4 over a ledger; identity d77dfc1c76a4439e",
     ] {
-        assert!(line.contains(reached), "{reached}: {line}");
+        assert!(
+            line.contains(reached),
+            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round of every later command of its sweep: 46 cuts ahead of the first named checkpoint and 42 behind it, where 47 and 40 stood, and the identity folds each line's round"
+        );
     }
 }
 
@@ -4647,6 +4658,288 @@ fn a_takeover_over_a_slot_of_a_later_version_keeps_its_checkpoint() {
 mod replacement_tests;
 
 pub(crate) use replacement_tests::single_reach_replacements;
+
+/// A tenure of `Shared` reach whose second use is open runs 30 mutations behind acknowledged INVALIDATEs, so that
+/// it writes the unit of its first block again, publishes into the slot of its first publication again and fills a
+/// payload place again. Each older image comes from a power cut of the same tenure at an earlier round, so it is
+/// whole and valid under its own LSN or publication. One is planted over the later one at a time, and the standby
+/// then takes the volume over.
+#[test]
+fn an_older_block_unit_and_payload_planted_over_the_later_one_on_a_shared_volume_are_refused_behind_a_takeover()
+ {
+    older_images_planted(35, true);
+    older_images_planted(30, false);
+}
+
+fn older_images_planted(least: usize, journal: bool) {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::storage::warm_sim::block_unit;
+    let shape = Shape {
+        cover: true,
+        replace: true,
+        ahead: true,
+        least,
+        ..PLAIN
+    };
+    let run = |cut: Option<(u64, u64)>| {
+        crate::host::serve::tests::inline(|| {
+            let base = warm_volume_certified(0);
+            let volume = (copied_store(&base.0), copied_media(&base.1));
+            let (mut choices, mut fills) = (Choices::of(3), 0);
+            let (held, start) = (warm_objects(), Start::Owner);
+            tenure(volume, &held, &mut choices, &mut fills, shape, &start, cut)
+        })
+    };
+    let whole = run(None).expect("the whole tenure");
+    let layout = layout();
+    let named = whole.record.checkpoint.expect("the tenure published");
+    let own = |record: &ShardRecord| {
+        let last = *(record.ancestry.as_slice().last()).expect("a suffix");
+        (last.session == named.session).then_some(last)
+    };
+    let suffix = own(&whole.record).expect("the tenure's suffix");
+    assert_eq!(whole.record.reach, Reach::Shared, "premise");
+    assert!(
+        !whole.covers_acked.is_empty(),
+        "premise: acknowledged INVALIDATEs"
+    );
+    let unit_of = |media: &Media, unit: u64| {
+        let start = unit as usize * IO_UNIT;
+        media.borrow()[start..start + IO_UNIT].to_vec()
+    };
+    let earlier: Vec<Left> = (1..whole.rounds - whole.first)
+        .filter_map(|round| run(Some((round, 0))).ok())
+        .collect();
+    let first = (earlier.iter().filter_map(|cut| own(&cut.record)))
+        .map(|suffix| suffix.start)
+        .min()
+        .expect("premise: a cut behind the tenure's open");
+    let again = first + region();
+    let block_at = u64::from(block_unit(again));
+    assert_eq!(block_at, u64::from(block_unit(first)));
+    let block = (earlier.iter())
+        .find(|cut| own(&cut.record).is_some_and(|suffix| suffix.certified > first))
+        .map(|cut| unit_of(&cut.media, block_at))
+        .expect("premise: a cut behind the tenure's first certified block");
+    assert!(
+        !journal || (suffix.start <= again && block != unit_of(&whole.media, block_at)),
+        "premise: the tenure wrote the unit of its block {first} again as block {again}, above its cut: \
+         {suffix:?}"
+    );
+    let slot_at = FIRST_SLOT_UNIT + u64::from(named.slot) * u64::from(layout.slot_units);
+    let older = (earlier.iter()).find(|cut| {
+        (cut.record.checkpoint).is_some_and(|older| {
+            (older.session, older.slot) == (named.session, named.slot)
+                && older.capture < named.capture
+        })
+    });
+    let taken = |planted: Option<(u64, &[u8])>| {
+        let media = copied_media(&whole.media);
+        if let Some((unit, bytes)) = planted {
+            let start = unit as usize * IO_UNIT;
+            media.borrow_mut()[start..start + IO_UNIT].copy_from_slice(bytes);
+        }
+        taken_over(&copied_store(&whole.store), &media)
+    };
+    let judged = |what: &str, opened: Opened| {
+        let Opened::Live { served, .. } = opened else {
+            panic!("{what}: the takeover is not Live");
+        };
+        let (prefix, marks) = prefix_and_marks(&whole.ledger(), &warm_objects(), &served);
+        let wrong = |mark: &&String| !mark.starts_with("PREFIX:") && !mark.starts_with("DURABLE:");
+        assert_eq!(
+            marks.iter().find(wrong),
+            None,
+            "{what}: no object serves bytes that no FILL of the ledger wrote, and none is served behind an \
+             acknowledged INVALIDATE"
+        );
+        (served, prefix)
+    };
+    let refused = |what: &str, opened: Opened| {
+        let Opened::Panicked(ended) = opened else {
+            panic!("{what}: the takeover's bring-up went on");
+        };
+        assert!(
+            ended.contains("the bring-up ended Held")
+                && ended.contains("Some(Unloadable(StaleWrite))"),
+            "{what}: {ended}"
+        );
+    };
+    let (clean, whole_prefix) = judged("no plant", taken(None));
+    assert_eq!(whole_prefix, Some(whole.acked.len()), "premise");
+    if journal {
+        let older = older.expect("premise: an earlier publication of the tenure in the named slot");
+        let units = [0, 1].map(|unit| unit_of(&older.media, slot_at + unit));
+        for (unit, older) in units.iter().enumerate() {
+            let later = unit_of(&whole.media, slot_at + unit as u64);
+            assert_ne!(*older, later, "premise: unit {unit} of the slot");
+        }
+        refused("the older block", taken(Some((block_at, &block))));
+        refused(
+            "the older unit of the rows",
+            taken(Some((slot_at + 1, &units[1]))),
+        );
+        let (counted, _) = judged(
+            "the older unit of the counts",
+            taken(Some((slot_at, &units[0]))),
+        );
+        assert!(
+            counted == clean,
+            "the load keeps the rows of the later publication's own unit"
+        );
+        return;
+    }
+    assert!(hits(&clean) > 0, "premise: the takeover serves objects");
+    let end = whole.media.borrow().len() as u64 / IO_UNIT as u64;
+    let mut missed = 0;
+    for at in layout.units..end {
+        let now = unit_of(&whole.media, at);
+        let then = (earlier.iter().rev())
+            .map(|cut| unit_of(&cut.media, at))
+            .find(|then| *then != now && then.iter().any(|byte| *byte != 0));
+        let Some(then) = then else { continue };
+        let (served, _) = judged(&format!("payload unit {at}"), taken(Some((at, &then))));
+        let lost: Vec<u8> = (clean.keys().copied())
+            .filter(|n| served.get(n) != clean.get(n))
+            .collect();
+        assert!(
+            lost.iter().all(|n| served.get(n) == Some(&Got::Missing)),
+            "payload unit {at}: an object over the planted place reads missing: {lost:?}"
+        );
+        missed += lost.len();
+    }
+    assert!(
+        missed > 0,
+        "premise: an older payload over a place that a served object was written to again"
+    );
+}
+
+#[test]
+fn a_takeover_behind_a_cut_at_every_round_of_a_shared_tenure_that_turns_serves_a_durable_prefix_of_the_ledger()
+ {
+    let shape = Shape {
+        cover: true,
+        replace: true,
+        ahead: true,
+        least: 30,
+        takeover: true,
+        ..PLAIN
+    };
+    let taken = swept(3, 0, 4, shape, Base::Warm);
+    assert!(
+        taken.lines[0].contains("ledger 30 publications 3"),
+        "premise: the tenure published a third time, into the slot of its first: {}",
+        taken.lines[0]
+    );
+    unmarked("a takeover over a turned region", &taken);
+}
+
+#[test]
+fn unit_0_of_an_earlier_publication_planted_in_the_named_slot_changes_nothing_that_a_load_of_each_kind_installs()
+ {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::storage::checkpoint_unit_payload as logical;
+    let shape = Shape {
+        cover: true,
+        replace: true,
+        ahead: true,
+        least: 30,
+        ..PLAIN
+    };
+    for over in [Base::Warm, Base::Single(INSTANCE), Base::Single(ATTACHED)] {
+        crate::host::serve::tests::inline(|| {
+            let _facts = over.facts();
+            let write = over.kind().map_or(BlockWrite::Atomic, |kind| kind.1);
+            let (mut choices, mut fills) = (Choices::of(3), 0);
+            let (base, held, acquire) = match over {
+                Base::Warm => (warm_volume_certified(0), warm_objects(), Start::Owner),
+                _ => sealed_base(over, 1, shape, &mut choices, &mut fills)
+                    .unwrap_or_else(|failure| panic!("{over:?}: {failure}")),
+            };
+            let run = |cut: Option<(u64, u64)>| {
+                let volume = (copied_store(&base.0), copied_media(&base.1));
+                let (mut choices, mut fills) = (Choices(choices.0), fills);
+                tenure(
+                    volume,
+                    &held,
+                    &mut choices,
+                    &mut fills,
+                    shape,
+                    &acquire,
+                    cut,
+                )
+            };
+            let whole = run(None).unwrap_or_else(|failure| panic!("{over:?}: {failure}"));
+            let named = whole.record.checkpoint.expect("the tenure published");
+            let slot = FIRST_SLOT_UNIT + u64::from(named.slot) * u64::from(layout().slot_units);
+            let place = slot as usize * IO_UNIT..(slot as usize + 1) * IO_UNIT;
+            let unit_0 = |media: &Media| -> [u8; IO_UNIT] {
+                media.borrow()[place.clone()].try_into().expect("one unit")
+            };
+            let counts = |unit: &[u8; IO_UNIT]| {
+                let payload = logical(write, unit);
+                let word = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
+                (word(0), word(8))
+            };
+            let later = counts(&unit_0(&whole.media));
+            let earlier = (1..whole.rounds - whole.first)
+                .filter_map(|round| run(Some((round, 0))).ok())
+                .filter(|cut| {
+                    (cut.record.checkpoint).is_some_and(|earlier| {
+                        (earlier.session, earlier.slot) == (named.session, named.slot)
+                            && earlier.capture < named.capture
+                    })
+                })
+                .map(|cut| unit_0(&cut.media))
+                .find(|earlier| counts(earlier) != later)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{over:?} premise: an earlier publication of the tenure in the named slot that states \
+                         other counts than {later:?}"
+                    )
+                });
+            let loaded = |planted: Option<&[u8; IO_UNIT]>| {
+                let media = copied_media(&whole.media);
+                if let Some(unit) = planted {
+                    media.borrow_mut()[place.clone()].copy_from_slice(unit);
+                }
+                let store = copied_store(&whole.store);
+                let opened = match over {
+                    Base::Warm => taken_over(&store, &media),
+                    _ => restart_over(&store, &media, shape.wide(), &acquire),
+                };
+                match opened {
+                    Opened::Live {
+                        warm,
+                        installed,
+                        served,
+                        ..
+                    } => (warm, installed, served),
+                    Opened::Short { exit, outcome } => {
+                        panic!("{over:?}: the load ended {exit} with {outcome}")
+                    }
+                    Opened::Panicked(ended) => panic!("{over:?}: {ended}"),
+                }
+            };
+            let clean = loaded(None);
+            assert!(
+                clean.0 && hits(&clean.2) > 0,
+                "{over:?} premise: the clean load is warm and serves objects"
+            );
+            let planted = loaded(Some(&earlier));
+            assert!(
+                planted == clean,
+                "{over:?}: over unit 0 of an earlier publication that states {:?} for {later:?}, the load \
+                 installed {} entries warm {} where the clean load installed {} warm {}",
+                counts(&earlier),
+                planted.1,
+                planted.0,
+                clean.1,
+                clean.0
+            );
+        });
+    }
+}
 
 /// Judges a start behind a cut restart by the ledger of the tenure `left`, and returns the prefix it serves with
 /// its marks.

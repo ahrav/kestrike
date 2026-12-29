@@ -12,11 +12,6 @@
 //!   so a block keeps its unit bytes across the attempts that carry it at the same distance. When the share cuts
 //!   an attempt shorter and it completes, the next command starts inside the failed one and its blocks name that
 //!   later start.
-//! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `floor + J`, `J` the layout's delta blocks and `floor` the
-//!   lowest LSN a replay of the settled record reads, so LSN `L` reuses the unit of `L - J`, below the floor. Under
-//!   `Ring::Once` they also lie below `start + J`: an earlier tenure wrote the unit of `L - J` and its fence ended
-//!   that write. Under `Ring::Turns`, `L - J < floor` permits the tenure to reuse the unit of one of its own blocks
-//!   when `L - J >= start`.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -89,6 +84,8 @@ pub struct SuffixLimits {
     /// Most blocks above the certified end: an append whose last block would lie at or past the certified end plus
     /// this is refused, so the acknowledged records a replay could count as an unflushed tail stay bounded.
     pub uncertified: u64,
+    /// `rest_ns` caps the pacing deadline in nanoseconds from the open block's first record.
+    pub rest_ns: u64,
 }
 
 impl SuffixLimits {
@@ -110,10 +107,6 @@ pub fn widest_span() -> u64 {
 pub const BOUND_VERSION: u32 = 2;
 
 const SPARE: u64 = 4;
-
-/// `REST_MOST_NS` caps the pacing deadline relative to the first record, in nanoseconds on the clock shared by
-/// `record` and `flush_due`.
-pub const REST_MOST_NS: u64 = 50_000_000;
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
 /// record on the clock the log's appends read: 0 when every block is durable, `None` when the clock sample failed or
@@ -397,14 +390,13 @@ impl SuffixLog {
 
     pub fn covered(&mut self, floor: u64) {
         #[cfg(test)]
-        let floor = if FLOORLESS.with(std::cell::Cell::get) {
-            u64::MAX
-        } else {
-            floor
-        };
+        let floorless = FLOORLESS.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let floorless = false;
         if let Some((_, j)) = self.open {
             let base = match self.ring {
-                Ring::Turns => floor,
+                Ring::Turns if floorless => u64::MAX,
+                Ring::Turns => floor.min(self.durable),
                 Ring::Once | Ring::Ended => floor.min(self.start),
             };
             let capacity = base.saturating_add(j);
@@ -548,7 +540,8 @@ impl SuffixLog {
         let (cost, lead) = self.pace;
         match self.ring == Ring::Turns && cost > 0 {
             true => {
-                let rested = opened.saturating_add(cost.min(REST_MOST_NS));
+                let rest = self.open.map_or(0, |(limits, _)| limits.rest_ns);
+                let rested = opened.saturating_add(cost.min(rest));
                 (self.paid_to.saturating_sub(lead)).min(rested)
             }
             false => 0,
@@ -624,9 +617,11 @@ impl SuffixLog {
     }
 
     fn exhausted(&self, j: u64) -> u64 {
+        let once = self.start.saturating_add(j);
         match self.ring {
             Ring::Turns => LSN_LIMIT + 1,
-            Ring::Once | Ring::Ended => self.start.saturating_add(j).min(LSN_LIMIT + 1),
+            Ring::Once => once.min(LSN_LIMIT + 1),
+            Ring::Ended => once.max(self.capacity).min(LSN_LIMIT + 1),
         }
     }
 
