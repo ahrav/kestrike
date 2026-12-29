@@ -762,10 +762,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     }
 
     /// The table over `disk` from the plan [`planned`](Self::planned) made for it: the plan's parts and the
-    /// driver, moved into the table. It calls nothing, neither a method of the driver nor an allocation, so a
-    /// caller that moved the driver out of its own state for this call meets no unwind before the table holds
-    /// it: the driver is stopped through the table or through the caller, and is dropped in no frame between
-    /// them.
+    /// driver, moved into the table. `disk` is the driver `planned` read for this plan: the plan's geometry and
+    /// reservation sizes are that driver's. It calls nothing, neither a method of the driver nor an allocation,
+    /// so a caller that moved the driver out of its own state for this call meets no unwind before the table
+    /// holds it: the driver is stopped through the table or through the caller, and is dropped in no frame
+    /// between them.
     pub(crate) fn assembled(disk: D, planned: Planned<'a>) -> Self {
         let Planned {
             pools,
