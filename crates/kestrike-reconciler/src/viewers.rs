@@ -14,11 +14,14 @@
 use std::path::Path;
 
 use kestrike::failover::report::{MAX_LEN, Reader};
+use kestrike::failover::zone_loop::config::ZoneConfig;
+use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 
 use crate::config::{self, ConfigError, Service};
+use crate::directory::{self, DirectoryError};
 use crate::file::{self, Access};
 use crate::part::{self, Field};
-use crate::{cli, directory, host_report, status};
+use crate::{cli, host_report, status};
 
 /// The service of the configuration at `config`. A refused configuration is named on standard error by the line
 /// `verdict` prints for it, and the word then ends [`cli::EXIT_CONFIG`].
@@ -63,24 +66,42 @@ pub fn sealed(config: &Path, field: Option<&Field>) -> u8 {
     cli::reported(text.as_bytes(), cli::EXIT_OK, format_args!(""))
 }
 
+/// The directory in the file that `service`'s configuration names, read again for its report keys, which a
+/// loaded configuration does not keep. The bytes of this read pass the loader's own check of a directory file
+/// (`config::listed`), so a file that was replaced behind the load by a valid listing of another zone is
+/// refused as the loader refuses it: no report verifies under a key of a listing that the loader would not
+/// admit beside this configuration.
+///
+/// # Errors
+///
+/// [`ConfigError::Directory`] for a file that cannot be read as a directory file or fails one of its checks,
+/// and [`ConfigError::DirectoryZone`] for a listing of another zone than the configuration's.
+fn reread(service: &Service) -> Result<Directory<ReconcilerProjection>, ConfigError> {
+    let ZoneConfig {
+        zone, directory, ..
+    } = service.bounds().config();
+    let bytes = file::read(directory, directory::LIMIT, Access::Private)
+        .map_err(|error| ConfigError::Directory(directory.clone(), DirectoryError::File(error)))?;
+    config::listed(directory, &bytes, *zone).map(|(directory, _)| directory)
+}
+
 /// Runs `report` over the configuration at `config` and the host report file at `file`: reads the directory
-/// file the configuration names, then the report file, an input file of at most the report's `MAX_LEN` bytes
-/// at an absolute path, and prints the report its bytes hold as the JSON of `host_report::view`. The reader
-/// takes the key the directory holds for the host in the report's header.
+/// file the configuration names once more ([`reread`]), then the report file, an input file of at most the
+/// report's `MAX_LEN` bytes at an absolute path, and prints the report its bytes hold as the JSON of
+/// `host_report::view`. The reader takes the key the directory holds for the host in the report's header.
 ///
 /// It ends [`cli::EXIT_OK`] for an accepted report it printed. It ends [`cli::EXIT_OPEN`] behind one line on
 /// standard error, `report file <path>: <cause>`, for a file that is absent, cannot be read or that the reader
 /// refuses, and where standard output refused the report. It ends [`cli::EXIT_CONFIG`] for a refused
-/// configuration and for a directory file that its second read refuses.
+/// configuration and for a directory file that its second read refuses, on the loader's line for that
+/// refusal.
 pub fn report(config: &Path, file: &Path) -> u8 {
     let Some(service) = loaded(config) else {
         return cli::EXIT_CONFIG;
     };
-    let listed = &service.bounds().config().directory;
-    let directory = match directory::read(listed) {
+    let directory = match reread(&service) {
         Ok(directory) => directory,
-        Err(error) => {
-            let refused = ConfigError::Directory(listed.clone(), error);
+        Err(refused) => {
             cli::report(format_args!("{}: {refused}", config.display()));
             return cli::EXIT_CONFIG;
         }
@@ -104,3 +125,7 @@ pub fn report(config: &Path, file: &Path) -> u8 {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "viewers_tests.rs"]
+mod tests;

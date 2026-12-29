@@ -24,6 +24,7 @@ use kestrike::failover::zone_loop::config::{
 };
 use serde::Deserialize;
 
+use crate::change::Keyed;
 use crate::directory::{self, DirectoryError, Object};
 use crate::file::{self, Access, FileError};
 use crate::state::{LockedState, StateError};
@@ -497,6 +498,28 @@ fn printable(field: &'static str, path: &Path) -> Result<(), ConfigError> {
     }
 }
 
+/// The directory that `bytes` hold, the bytes of the directory file at `path`, with its keys, for a
+/// configuration of `zone`. The loaders make this check of the directory file they read, and the word `report`
+/// makes it of the file it reads again for a report key, so the listing a key is taken from is one of the
+/// configuration's zone, whichever read gave its bytes.
+///
+/// # Errors
+///
+/// [`ConfigError::Directory`] for bytes that fail a check of a directory file, then
+/// [`ConfigError::DirectoryZone`] for a listing of another zone than `zone`.
+pub(crate) fn listed(path: &Path, bytes: &[u8], zone: Zone) -> Result<Keyed, ConfigError> {
+    let keyed = directory::checked(bytes)
+        .map_err(|error| ConfigError::Directory(path.to_owned(), error))?;
+    if keyed.0.zone() != zone {
+        return Err(ConfigError::DirectoryZone {
+            path: path.to_owned(),
+            config: zone,
+            directory: keyed.0.zone(),
+        });
+    }
+    Ok(keyed)
+}
+
 /// The service the configuration file at `path` describes, for `init` and `run`: each input is opened by one
 /// walk of its path (`file::read_passed`), which the service holds for [`Service::outside`].
 ///
@@ -551,16 +574,8 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         |path, error| ConfigError::Directory(path.to_owned(), DirectoryError::File(error));
     let (bytes, directory_passed) = read(&parsed.directory, directory::LIMIT, Access::Private)
         .map_err(|error| directory_file(&parsed.directory, error))?;
-    let (directory, _) = directory::checked(&bytes)
-        .map_err(|error| ConfigError::Directory(parsed.directory.clone(), error))?;
     let zone = Zone(parsed.zone);
-    if directory.zone() != zone {
-        return Err(ConfigError::DirectoryZone {
-            path: parsed.directory,
-            config: zone,
-            directory: directory.zone(),
-        });
-    }
+    let (directory, _) = listed(&parsed.directory, &bytes, zone)?;
     let Object(o) = &parsed.owner;
     let owner = OwnerBounds {
         registrant_max: o.registrant_max,
