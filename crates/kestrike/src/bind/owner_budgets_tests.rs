@@ -50,6 +50,7 @@ fn seated(
     let seating = Seating {
         permitted,
         standing: AWAY,
+        checks: 0,
         controller,
         arena: ARENA,
         bind: &unbound,
@@ -66,6 +67,7 @@ fn enter(
     let seating = Seating {
         permitted: &[0, 1, 2, 3],
         standing: AWAY,
+        checks: 0,
         controller: None,
         arena: ARENA,
         bind: &unbound,
@@ -244,6 +246,7 @@ fn a_start_waits_for_the_table_s_lock_up_to_its_bound() {
     let seating = Seating {
         permitted: &[0, 1],
         standing: AWAY,
+        checks: 0,
         controller: None,
         arena: ARENA,
         bind: &unbound,
@@ -272,6 +275,7 @@ fn an_owner_s_name_is_escaped_into_one_line_and_an_empty_or_overlong_one_is_refu
     let seating = Seating {
         permitted: &[0, 1, 2, 3],
         standing: AWAY,
+        checks: 0,
         controller: None,
         arena: ARENA,
         bind: &unbound,
@@ -502,6 +506,7 @@ fn a_start_weighs_a_node_by_the_bytes_of_its_entries_and_not_by_their_number() {
         let seating = Seating {
             permitted: &[0, 1, 2, 3, 4, 5, 6, 7],
             standing: AWAY,
+            checks: 0,
             controller: Some(CONTROLLER),
             arena: ARENA,
             bind: &unbound,
@@ -652,6 +657,7 @@ fn a_start_takes_the_processor_its_thread_stands_on_where_it_is_free_and_on_the_
         let seating = Seating {
             permitted: &[0, 1, 2, 3, 4, 5],
             standing,
+            checks: 0,
             controller,
             arena: ARENA,
             bind: &unbound,
@@ -694,6 +700,124 @@ fn a_start_takes_the_processor_its_thread_stands_on_where_it_is_free_and_on_the_
          controller's takes processor 0"
     );
     assert_eq!(e.said(), [seat_line("processor 4 of node 1", &[0])]);
+}
+
+fn checking(
+    host: &Host,
+    locks: &Path,
+    owner: &str,
+    permitted: &[u32],
+) -> Result<OwnerBudgets, BudgetsRefusal> {
+    let seating = Seating {
+        permitted,
+        standing: AWAY,
+        checks: 3,
+        controller: None,
+        arena: ARENA,
+        bind: &unbound,
+    };
+    OwnerBudgets::enter(host, locks, Path::new(owner), 1, &seating)
+}
+
+fn polls(entry: &OwnerBudgets) -> (u32, &[u32], &[u32]) {
+    let seat = entry.seat();
+    (seat.processor(), seat.checks(), seat.recovery())
+}
+
+#[test]
+fn two_owners_of_one_host_poll_and_check_bodies_on_eight_processors_and_an_ended_one_s_come_free() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted: Vec<u32> = (0..12).collect();
+    let line = |name: &str| fs::read_to_string(locks.join(name)).unwrap();
+    let a = checking(host, &locks, A, &permitted).expect("twelve free processors");
+    assert_eq!(
+        polls(&a),
+        (11, &[8, 9, 10][..], &[0, 1, 2, 3, 4, 5, 6, 7][..])
+    );
+    assert_eq!(
+        a.seat().said()[1],
+        "the owner's body checks run on processors [8, 9, 10], which the host's table names for it"
+    );
+    let entries = ["budgets.0", "budgets.1", "budgets.2", "budgets.3"].map(line);
+    let check = |processor: u32| format!("0 \"{processor}\" {A}\n");
+    assert_eq!(
+        entries,
+        [format!("1 \"11\" {A}\n"), check(8), check(9), check(10)]
+    );
+    assert_eq!(
+        earlier_read(&check(8)),
+        Some(((A.to_owned(), 0), Some(8))),
+        "a build whose entries stand alone refuses each start beside this owner"
+    );
+    let b = checking(host, &locks, B, &permitted).expect("eight free processors");
+    assert_eq!(
+        polls(&b),
+        (7, &[4, 5, 6][..], &[0, 1, 2, 3][..]),
+        "a start that reads the owners' own processors alone checks bodies where the first owner does"
+    );
+    let counted = OwnerBudgets::counted(&locks).unwrap();
+    let counted: Vec<(&str, u64, Option<u32>)> = (counted.iter())
+        .map(|owner| (owner.name.as_str(), owner.bytes, owner.processor))
+        .collect();
+    assert_eq!(counted, [(A, 1, Some(11)), (B, 1, Some(7))]);
+    drop(a);
+    let c = checking(host, &locks, C, &permitted).expect("the ended owner's processors");
+    assert_eq!(polls(&c), (11, &[8, 9, 10][..], &[0, 1, 2, 3][..]));
+    assert_eq!(
+        names(&locks).len(),
+        9,
+        "two owners' entries and the table's lock"
+    );
+}
+
+#[test]
+fn a_start_with_too_few_free_processors_checks_on_fewer_and_at_none_shares_a_checking_one() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted: Vec<u32> = (0..7).collect();
+    let a = checking(host, &locks, A, &permitted).expect("seven free processors");
+    assert_eq!(polls(&a), (6, &[3, 4, 5][..], &[0, 1, 2][..]));
+    let b = checking(host, &locks, B, &permitted).expect("three free processors");
+    assert_eq!(polls(&b), (2, &[1][..], &[0][..]));
+    let c = checking(host, &locks, C, &permitted).expect("one free processor");
+    assert_eq!(
+        polls(&c),
+        (0, &[][..], &[1, 2, 3, 4, 5, 6][..]),
+        "a start that takes its checks from its recovery set checks where running owners poll"
+    );
+    let d = checking(host, &locks, D, &permitted).expect(
+        "a start refused for the processors of body checks leaves its shard without an owner",
+    );
+    assert_eq!(polls(&d), (5, &[][..], &[1, 3, 4][..]));
+    assert_eq!(
+        d.seat().said()[1],
+        format!(
+            "every permitted processor below the environment's limit is named in the host's table: the owner \
+             shares processor 5 with a body check of the running owner {A}, and checks its own bodies on its \
+             own thread"
+        )
+    );
+    let rest = [(E, 4), ("/f.conf", 3), ("/g.conf", 1)].map(|(owner, processor)| {
+        let entry = checking(host, &locks, owner, &permitted).expect("a checking processor");
+        assert_eq!(entry.seat().processor(), processor);
+        entry
+    });
+    let eighth = checking(host, &locks, "/h.conf", &permitted).expect_err("seven owners on seven");
+    let owners = [
+        (A, 6),
+        (B, 2),
+        (C, 0),
+        (D, 5),
+        (E, 4),
+        ("/f.conf", 3),
+        ("/g.conf", 1),
+    ];
+    let held: String = (owners.iter())
+        .map(|(owner, processor)| format!(" {owner} holds processor {processor},"))
+        .collect();
+    assert_eq!(eighth.to_string(), unseated(7, 0, &held, "/h.conf"));
+    drop(rest);
 }
 
 #[test]
@@ -752,6 +876,7 @@ fn a_start_that_no_free_processor_meets_or_that_is_permitted_one_is_refused_with
     let seating = Seating {
         permitted: &[1, 0, 1],
         standing: 1,
+        checks: 0,
         controller: None,
         arena: ARENA,
         bind: &bind,
@@ -802,6 +927,7 @@ fn a_start_permitted_192_processors_takes_one_below_the_environment_s_limit_and_
         let seating = Seating {
             permitted: &permitted,
             standing: 191,
+            checks: 0,
             controller: None,
             arena: ARENA,
             bind: &bind,
@@ -912,6 +1038,7 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
     let seating = Seating {
         permitted: &[4, 9],
         standing: AWAY,
+        checks: 0,
         controller: None,
         arena: ARENA,
         bind: &bind,
@@ -929,6 +1056,7 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
     let refusing = Seating {
         permitted: &[0, 1, 2],
         standing: AWAY,
+        checks: 0,
         controller: None,
         arena: ARENA,
         bind: &|_| Err(io::Error::from(ErrorKind::PermissionDenied)),
@@ -951,6 +1079,7 @@ fn a_bind_whose_memory_policy_the_kernel_refused_seats_the_owner_and_its_seat_sa
     let seating = Seating {
         permitted: &[0, 1],
         standing: AWAY,
+        checks: 0,
         controller: None,
         arena: ARENA,
         bind: &|_| Ok(Some(io::Error::from_raw_os_error(libc::EPERM))),
@@ -1077,6 +1206,7 @@ fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_pr
     let restart = Seating {
         permitted: &[0, 1, 2, 3],
         standing: 3,
+        checks: 0,
         controller: None,
         arena: ARENA,
         bind: &unbound,
@@ -1471,6 +1601,7 @@ fn process<'a>(permitted: &'a [u32]) -> Seating<'a> {
     Seating {
         permitted,
         standing: AWAY,
+        checks: 0,
         controller: None,
         arena: ARENA,
         bind: &unbound,

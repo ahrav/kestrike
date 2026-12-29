@@ -29,10 +29,6 @@
 //!   the bytes of an entry that names no processor count for node 0. If any such node
 //!   reports enough free 2 MiB hugepages to cover [`Seating::arena`], `spread` drops each node whose count
 //!   reads below that. `spread` returns the free processors of the remaining nodes with the smallest sum.
-//! - RECOVERY-APART: a seat's recovery set contains the free processors remaining immediately after `enter`
-//!   selects the owner's processor. Processors in that recovery set remain available to later owners. A start
-//!   with at least two permitted processors and exactly one free takes the free processor; its recovery set
-//!   contains the caller's other permitted processors, each of which a locked entry names.
 //! - PROCESS-JUDGED: [`OwnerBudgets::admits`] performs a read-only admission check under [`TABLE_LOCK`] for a
 //!   process of several owners.
 //! - KEPT-COUNTED: [`OwnerBudgets::grow`] adds bytes to the caller's entry under [`TABLE_LOCK`].
@@ -99,6 +95,7 @@ pub struct OwnerBudgets {
     /// After [`names_held`] links the file beside the entry, `_held` keeps the file locked for the lifetime of
     /// `OwnerBudgets`.
     _held: Arc<OnceLock<File>>,
+    _checks: Vec<File>,
     seat: Seat,
     name: String,
     bytes: u64,
@@ -194,6 +191,7 @@ pub(super) fn names_held(dir: &Path) -> io::Result<()> {
 pub struct Seating<'a> {
     pub permitted: &'a [u32],
     pub standing: u32,
+    pub checks: usize,
     pub controller: Option<&'a str>,
     /// NODES-SPREAD: the length in bytes of the 2 MiB hugepages that the caller's arena maps.
     pub arena: u64,
@@ -206,6 +204,7 @@ pub struct Seat {
     processor: u32,
     node: Option<u32>,
     recovery: Vec<u32>,
+    checks: Vec<u32>,
     said: Vec<String>,
 }
 
@@ -220,6 +219,10 @@ impl Seat {
 
     pub fn recovery(&self) -> &[u32] {
         &self.recovery
+    }
+
+    pub fn checks(&self) -> &[u32] {
+        &self.checks
     }
 
     pub fn said(&self) -> &[String] {
@@ -583,6 +586,7 @@ impl OwnerBudgets {
         let Standing {
             owners: mut standing,
             mut processors,
+            checks,
             ..
         } = standing(&table, "").map_err(&at)?;
         let process = u128::from(bytes) * u128::from(owners);
@@ -592,6 +596,10 @@ impl OwnerBudgets {
                 standing,
                 bytes,
             }));
+        }
+        for (name, processor) in checks {
+            standing.push((name, 0));
+            processors.push(Some(processor));
         }
         let shares = (0..owners).map(|index| share(seating.permitted, owners, index));
         let shares: Vec<BTreeSet<u32>> = shares.map(|own| own.into_iter().collect()).collect();
@@ -713,6 +721,7 @@ impl OwnerBudgets {
             taken,
             ended,
             own,
+            checks,
         } = standing(&table, &name).map_err(&at)?;
         // WHAT-STANDS-COUNTS: an ended entry under this start's own name counts against every other start.
         let counted = standing.iter().zip(&own).filter(|(_, own)| !**own);
@@ -725,22 +734,31 @@ impl OwnerBudgets {
             });
         }
         let permitted: BTreeSet<u32> = seating.permitted.iter().copied().collect();
-        let free = permitted.iter().copied();
-        let free: Vec<u32> = free
-            .filter(|processor| {
-                let named = processors.iter().zip(&ended);
-                !named
-                    .into_iter()
-                    .any(|(named, ended)| !ended && *named == Some(*processor))
-            })
-            .collect();
-        let cores = free.iter().copied();
-        let cores: Vec<u32> = cores
-            .filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE)
-            .collect();
+        let running = processors.iter().zip(&ended).filter(|(_, ended)| !**ended);
+        let owned: BTreeSet<u32> = running.filter_map(|(processor, _)| *processor).collect();
+        let checked: BTreeSet<u32> = checks.iter().map(|(_, processor)| *processor).collect();
+        let unnamed = |named: &BTreeSet<u32>| {
+            let free: Vec<u32> = permitted.difference(named).copied().collect();
+            let cores = free.iter().copied();
+            let cores = cores.filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE);
+            (cores.collect::<Vec<u32>>(), free)
+        };
+        let (cores, free) = unnamed(&(&owned | &checked));
+        let shares = cores.is_empty();
+        let (cores, free) = match shares {
+            true => unnamed(&owned),
+            false => (cores, free),
+        };
         let sets = (&permitted, free.as_slice(), cores.as_slice());
         let pages = |node: u32| free_pages(host, node);
-        let Some(mut seat) = seat(host, seating, sets, &standing, &processors, &pages) else {
+        let asked = match shares {
+            true => &Seating {
+                checks: 0,
+                ..*seating
+            },
+            false => seating,
+        };
+        let Some(mut seat) = seat(host, asked, sets, &standing, &processors, &pages) else {
             let names = standing.into_iter().map(|(name, _)| name);
             return Err(BudgetsRefusal::Processors {
                 permitted: permitted.len(),
@@ -754,11 +772,24 @@ impl OwnerBudgets {
             });
         };
         let processor = seat.processor;
+        if let Some((other, _)) = checks.iter().find(|(_, held)| *held == processor) {
+            seat.said.push(format!(
+                "every permitted processor below the environment's limit is named in the host's table: the \
+                 owner shares processor {processor} with a body check of the running owner {other}, and \
+                 checks its own bodies on its own thread"
+            ));
+        }
         seat.said.extend(bound(processor, seating.bind)?);
         let line = format!("{bytes} \"{processor}\" {name}\n");
         #[cfg(test)]
         super::replay_control::act_ahead_of("budgetsSummed");
-        let (file, entry) = made(&table, &taken, &line).map_err(&at)?;
+        let mut taken = taken;
+        let (file, entry) = made(&table, &mut taken, &line).map_err(&at)?;
+        let mut entries = Vec::with_capacity(seat.checks.len());
+        for check in &seat.checks {
+            let line = format!("0 \"{check}\" {name}\n");
+            entries.push(made(&table, &mut taken, &line).map_err(&at)?.0);
+        }
         let inode = file
             .metadata()
             .map_err(|failed| at((Some(entry.clone()), failed)))?;
@@ -772,6 +803,7 @@ impl OwnerBudgets {
         Ok(Self {
             file,
             _held: held,
+            _checks: entries,
             seat,
             name,
             bytes,
@@ -974,7 +1006,7 @@ fn seat(
         Some(node) => format!("processor {processor} of node {node}"),
         None => format!("processor {processor}, for which the host states no node"),
     };
-    let (recovery, taken) = match free {
+    let (recovery, checks, taken) = match free {
         [_] => {
             let recovery = apart(&mut permitted.iter().copied());
             let taken = format!(
@@ -982,18 +1014,25 @@ fn seat(
                  runs on processors {recovery:?}, which running owners hold",
                 permitted.len()
             );
-            (recovery, taken)
+            (recovery, Vec::new(), taken)
         }
         _ => {
-            let recovery = apart(&mut free.iter().copied());
+            let mut recovery = apart(&mut free.iter().copied());
+            let spare = (recovery.len() - 1).min(seating.checks);
+            let checks = recovery.split_off(recovery.len() - spare);
             let taken = format!(
                 "the owner takes {place}; its recovery runs on processors {recovery:?}, and an owner that \
                  starts later can take one of them"
             );
-            (recovery, taken)
+            (recovery, checks, taken)
         }
     };
     let mut said = vec![taken];
+    if !checks.is_empty() {
+        said.push(format!(
+            "the owner's body checks run on processors {checks:?}, which the host's table names for it"
+        ));
+    }
     if let Some((address, wanted)) = wanted.filter(|(_, wanted)| node != Some(*wanted)) {
         said.push(format!(
             "the owner's processor stands apart from node {wanted}, the node of the controller {address}: \
@@ -1013,6 +1052,7 @@ fn seat(
         processor,
         node,
         recovery,
+        checks,
         said,
     })
 }
@@ -1119,6 +1159,7 @@ struct Standing {
     ended: Vec<bool>,
     /// Whether the entry is an ended one under the name `standing` was given.
     own: Vec<bool>,
+    checks: Vec<(String, u32)>,
 }
 
 fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
@@ -1141,7 +1182,7 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
         }
     }
     let (mut owners, mut processors, mut taken) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut ended, mut own) = (Vec::new(), Vec::new());
+    let (mut ended, mut own, mut checks) = (Vec::new(), Vec::new(), Vec::new());
     for at in numbers {
         named.set(false);
         let name = format!("{ENTRY_PREFIX}{at}");
@@ -1222,6 +1263,10 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
             }
         };
         match judged() {
+            Ok(Some((((name, 0), Some(processor)), false))) => {
+                checks.push((name, processor));
+                taken.push(at);
+            }
             Ok(Some(((owner, processor), gone))) => {
                 owners.push(owner);
                 processors.push(processor);
@@ -1239,12 +1284,14 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
         taken,
         ended,
         own,
+        checks,
     })
 }
 
-fn made(table: &HeldDirectory, taken: &[u32], line: &str) -> Result<(File, String), Failed> {
+fn made(table: &HeldDirectory, taken: &mut Vec<u32>, line: &str) -> Result<(File, String), Failed> {
     let free = (0..=u32::MAX).find(|at| !taken.contains(at));
     let free = free.ok_or_else(|| (None, io::Error::other("every entry number is taken")))?;
+    taken.push(free);
     let name = format!("{ENTRY_PREFIX}{free}");
     let written = || -> io::Result<File> {
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
