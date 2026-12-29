@@ -2664,7 +2664,8 @@ fn a_publication_invoked_behind_the_capture_is_not_the_cuts_member() {
 /// publication lands. An omission of an entry whose one attempt carries no
 /// witness is a loss whatever the search would have answered. Beside a
 /// timed-out cover that a hit overlaps, the search says whether the cover
-/// removed the entry, and a stop leaves that open.
+/// removed the entry, and a stop leaves that open. So does one that asks
+/// whether an effect on an entry of no publication lands.
 ///
 /// A search that answers settles what a stopped one leaves open: a
 /// publication that lands and keeps the entry makes its omission a loss. One
@@ -2727,6 +2728,8 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     );
     assert_eq!(judged(&may_remove, &[]), Ok(Some(reason)));
     assert_eq!(judged(&may_remove, &[1]), Ok(None));
+    let superseded = around_the_capture(OMITS, |s| attempt_of_b(s, 8, None), OMITS);
+    assert_eq!(judged(&superseded, &[]), Ok(Some(reason)));
 
     let kept = witnessed_beside(&[2, 3], OMITS, OMITS);
     assert_eq!(judged(&kept, &[2]), Err(lost));
@@ -3597,6 +3600,62 @@ fn an_attempt_at_another_label_that_fits_no_clock_removes_and_explains_nothing()
         });
         judges(&format!("in T1 at {seconds}"), &in_t1, ended);
     }
+}
+
+/// A cut that captured A from no publication the history names. An effect
+/// excuses the omission only where some legal order lands it.
+///
+/// B's second attempt stands behind the capture. A hit of B ahead of it
+/// shows that the first one landed, and a miss at second five ahead of it
+/// shows that one sampled at second one fits no clock of T0: each was
+/// refused and A is lost. Without the hit, and at second five, it may have
+/// superseded A.
+///
+/// Beside a retry of A behind the capture, which may be what the recovery
+/// restored from the replayed suffix, an unversioned invalidation that T1
+/// acknowledges across its restore of A can only follow the restore. So A
+/// is a member of the account, and it was never served.
+#[test]
+fn an_effect_excuses_an_entry_of_no_publication_only_where_it_can_land() {
+    use super::preservation::{NEVER_SERVED, preserved};
+    use super::tenure_golden::{CUT, T1};
+    for (read, due) in [(true, Due::Lost), (false, Due::Passes)] {
+        let ahead = |s: &mut Script| {
+            attempt_of_b(s, 8, None);
+            if read {
+                hit(s, K, B);
+            }
+        };
+        let retried = around_the_capture(ahead, |s| attempt_of_b(s, 9, None), OMITS);
+        judges(&format!("a retry of B, read {read}"), &retried, due);
+    }
+    for (seconds, due) in [(1, Due::Lost), (5, Due::Passes)] {
+        let mut s = Script::new();
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        let miss = s.begin_lookup(K, ClockSample::Seconds(5));
+        s.end_lookup(miss, MISSING, None);
+        let mut attempt = s.begin_publish(K, B, BODY, None);
+        attempt.set_version(9);
+        attempt.set_clock(ClockSample::Seconds(seconds));
+        attempt.set_target(Place::AtLeast(Tenure::INITIAL));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.close_custody(attempt, TIMED_OUT);
+        judges(&format!("B sampled at {seconds}"), &s.finish(), due);
+    }
+    let restored = around_the_capture(
+        OMITS,
+        |s| attempt(s, 2, None),
+        |s| {
+            let cover = s.begin_invalidate(K);
+            RESTORES(s);
+            s.close(cover, Some(ACK));
+        },
+    );
+    judges("a cover across the restore", &restored, Due::Passes);
+    let Err(Verdict::Violation(failed)) = preserved(&restored) else {
+        panic!("a member that T1 never served passed");
+    };
+    assert_eq!(failed.rule.text(), NEVER_SERVED);
 }
 
 /// A timed-out retry of A filled in T1 with no recorded segment samples no

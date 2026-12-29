@@ -36,9 +36,8 @@
 //! omission. An
 //! invalidation in the activated tenure counts anywhere in a tenure that
 //! never restores the entry. In one that restores it, an invalidation ahead
-//! of the restore would leave the restore a covered version, so it counts
-//! there only where no row names the version that the cut captured, before
-//! the entry's first restore.
+//! of the restore would leave the restore a covered version, so none counts
+//! there.
 //! A cut record before an activation records that the activated cut
 //! exists, whatever entries it holds: the activation's retained set is what
 //! that cut captured, which may be nothing. A cut record is no capture: it
@@ -196,9 +195,9 @@
 //!
 //! What the check leaves:
 //!
-//! - Where no publication lands, it reads the removal from the capture by
-//!   the rules above and not by the search, which has no publication to
-//!   place an effect beside.
+//! - Where no publication lands, the search says which cancelled or
+//!   timed-out effects can take hold at all. It has no publication to place
+//!   one beside, so the rules above say whether one removes the entry.
 //! - Each omitted entry of a key is classed by a search of its own, and no
 //!   one legal order need join two omissions.
 //! - The key search holds no capture row, so a publication of the activated
@@ -469,7 +468,8 @@ fn after_in(
 /// The segments in which invalidation `row` removes the entry `published`
 /// published from the retained set of `tenure`'s activation: in a landing
 /// later uses leave open with that entry covered, `row` lands below
-/// `tenure`, or in it before `first_restore`, and covers the entry there. An
+/// `tenure`, or in it ahead of `before` where that names an ordinal, and
+/// covers the entry there. An
 /// interval covers the versions it contains; an unversioned invalidation
 /// covers the labels present when it takes effect.
 fn invalidated(
@@ -477,7 +477,7 @@ fn invalidated(
     row: &Row,
     published: &Row,
     tenure: Tenure,
-    first_restore: Option<Ordinal>,
+    before: Option<Ordinal>,
     log: &ActivationLog,
 ) -> Vec<Tenure> {
     let mut landings: Vec<Tenure> = if row.outcome == Some(Outcome::Acknowledged) {
@@ -491,7 +491,7 @@ fn invalidated(
     };
     landings.retain(|&segment| {
         let placed = segment < tenure
-            || (segment == tenure && first_restore.is_none_or(|first| row.interval().0 < first.0));
+            || (segment == tenure && before.is_none_or(|bound| row.interval().0 < bound.0));
         placed
             && match row.covers {
                 Some(cover) => cover.contains(published.version),
@@ -582,9 +582,7 @@ fn ends_residence(rows: &[&Row], log: &ActivationLog, entry: &Row, row: &Row) ->
 ///
 /// An invalidation of the activated tenure removes nothing where that tenure
 /// restores the entry: ahead of the restore it would leave the restore a
-/// covered version, which no legal order holds. Where the capture stands for
-/// the publication, whose version no row names, one invoked ahead of the
-/// restore's response counts.
+/// covered version, which no legal order holds.
 fn removals(
     rows: &[&Row],
     log: &ActivationLog,
@@ -594,17 +592,13 @@ fn removals(
 ) -> Vec<(usize, Option<Tenure>)> {
     let tenure = activation.tenure;
     let (key, label) = (entry.key(), entry.label);
-    let first_restore = rows
-        .iter()
-        .filter(|row| {
-            row.kind == ActionKind::Restore
-                && row.records_event()
-                && log.tag(row) == tenure
-                && row.key() == key
-                && row.label == label
-        })
-        .filter_map(|row| row.responded)
-        .min();
+    let restored = rows.iter().any(|row| {
+        row.kind == ActionKind::Restore
+            && row.records_event()
+            && log.tag(row) == tenure
+            && row.key() == key
+            && row.label == label
+    });
     let mut removals = Vec::new();
     for (at, &row) in rows.iter().enumerate() {
         if row.key() != key {
@@ -620,10 +614,8 @@ fn removals(
                 }
             }
             ActionKind::Invalidate => {
-                let mut landings = invalidated(rows, row, published, tenure, first_restore, log);
-                if first_restore.is_some() && published.kind != ActionKind::Captured {
-                    landings.retain(|&segment| segment < tenure);
-                }
+                let mut landings = invalidated(rows, row, published, tenure, None, log);
+                landings.retain(|&segment| segment < tenure || !restored);
                 removals.extend(landings.into_iter().map(|segment| (at, Some(segment))));
             }
             _ => {
@@ -857,12 +849,9 @@ impl<'r> Capture<'r> {
     ) -> Result<bool, Inconclusive> {
         let row = self.live[effect.at];
         copied(self.whole, &ordered.copies, |rows| {
-            let removal = if row.kind == ActionKind::Invalidate {
-                Some(decided(row, effect.segment, Outcome::Acknowledged))
-            } else {
-                landed(rows, self.log, row)
-            };
-            let Some((origin, removal)) = landed(rows, self.log, published).zip(removal) else {
+            let origin = landed(rows, self.log, published);
+            let removal = taken_hold(rows, self.log, row, effect.segment);
+            let Some((origin, removal)) = origin.zip(removal) else {
                 return Ok(false);
             };
             let orders = if effect.anywhere {
@@ -885,19 +874,31 @@ impl<'r> Capture<'r> {
     /// tenure of the capture or below it explains no use. Beside a timed-out
     /// effect, a timed-out attempt of a later tenure explains none either:
     /// the use shows that the effect did not take hold. An acknowledged
-    /// publication did land and explains a use.
-    fn removed(&self) -> bool {
+    /// publication did land and explains a use. A timed-out effect counts
+    /// where some legal order of the key lands it.
+    fn removed(&self, search: KeySearch<'_>) -> Result<bool, Inconclusive> {
         let (live, log, entry) = (self.live, self.log, self.entry);
-        [true, false].into_iter().any(|certain| {
+        let removing = |certain: bool| {
             let refuse = |published: &Row, segment: Tenure| {
                 !sampled_in(live, log, published, segment)
                     || (published.pending_effect() && (!certain || segment <= log.tag(entry)))
             };
-            refusing(live, log, entry, refuse, |rows| {
-                (removals(rows, log, self.activation, entry, entry).into_iter())
-                    .any(|(at, _)| certain != rows[at].pending_effect())
+            let mut removals = refusing(live, log, entry, refuse, |rows| {
+                removals(rows, log, self.activation, entry, entry)
+            });
+            removals.retain(|&(at, _)| certain != live[at].pending_effect());
+            removals
+        };
+        if !removing(true).is_empty() {
+            return Ok(true);
+        }
+        any_held(removing(false).into_iter().map(|(at, segment)| {
+            let effect = live[at];
+            let taken = segment.and_then(|segment| taken_hold(self.whole, log, effect, segment));
+            taken.map_or(Ok(false), |copy| {
+                lands_together(self.whole, log, &[(effect, copy)], &mut *search)
             })
-        })
+        }))
     }
 }
 
@@ -1008,13 +1009,14 @@ fn owed(
     };
     // The class where no candidate that a stopped search left open lands,
     // and every removal that one left open holds.
-    let settled = settled.unwrap_or_else(|| {
-        if capture.removed() {
-            Owed::Nothing
-        } else {
-            Owed::Restore
-        }
-    });
+    let settled = match settled {
+        Some(class) => class,
+        None => match capture.removed(&mut *search) {
+            Ok(true) => Owed::Nothing,
+            Ok(false) => Owed::Restore,
+            Err(reason) => return undecided(reason),
+        },
+    };
     let open = (keeping_stopped.filter(|_| settled != Owed::Restore))
         .or(other_stopped.filter(|_| settled != Owed::Nothing));
     open.map_or(settled, undecided)
@@ -2344,6 +2346,16 @@ fn landed(live: &[&Row], log: &ActivationLog, publication: &Row) -> Option<Row> 
     let (segment, _) = segments(live, publication, log)?;
     sampled_in(live, log, publication, segment)
         .then(|| decided(publication, segment, Outcome::Acknowledged))
+}
+
+/// The copy of `effect` in which it took hold: a publication landed
+/// ([`landed`]), or an invalidation acknowledged in `segment`.
+fn taken_hold(live: &[&Row], log: &ActivationLog, effect: &Row, segment: Tenure) -> Option<Row> {
+    if effect.kind == ActionKind::Invalidate {
+        Some(decided(effect, segment, Outcome::Acknowledged))
+    } else {
+        landed(live, log, effect)
+    }
 }
 
 /// `read` over `live` with the landed copy of `publication` in its place, or
