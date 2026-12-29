@@ -5124,12 +5124,16 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - The raw point runs behind a condition record of its own and reads `as-found` itself; its condition is then that
   record's. A side of another condition than its series states is refused as an unequal pair is. A point that made
   its condition itself is refused: the rest is counted from the record's own instant, `conditioned_us`, which the
-  series has to repeat. A drive's namespace is the NSID on the raw side and the number of the node's name on the
-  cache's, since no record of an owner states an NSID. The two agree on a drive of one namespace.
+  series has to repeat. The ceiling's point and each raw side are late where the release stands other than 60 to 61
+  seconds behind that instant, or where the series' `first_us` or the point's own `fio_start_us` stands ahead of the
+  release or over 10 seconds behind it: such a point refuses the call, and such a side voids its pair. A drive's
+  namespace is the NSID on the raw side and the number of the node's name on the cache's, since no record of an owner
+  states an NSID. The two agree on a drive of one namespace.
 - One series holds one build, one shape, one count of queue pairs for each owner's drive, and one value each of
   `compare`, `clock`, `journal`, `fills_in_flight` and `run_phases`. The record names them, `unstated` where the
   host's record has no such member. Its `queue_pairs` holds the distinct counts and does not say which owner's drive
-  held which.
+  held which. In that comparison a cache side whose clock reads `segment-untrusted`, beside a whole side of another
+  clock, is asked for its commit and executable alone, and its pair is void.
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
@@ -5140,10 +5144,11 @@ without words prints the rows, the states, the words of a void pair and of a ref
   its held rung stands `burst_s` seconds or more into the load, as `load_ahead_s` counts them over separate runs.
 - `write_cache` is the kernel's reading of the drive's queue. It proves no state of the drive's own cache, so leave it
   as the driver set it: `volatile` refuses what the kernel reports, and no more.
-- A rung of the same depth and queues can reach half a drive where its device queues are of one parity. The sides
-  agree in the count of distinct device queues and of the odd ones, which does not show equal rates. Over several
-  drives begin each drive's slice of `--cpus` at a processor whose device queue has one parity: where the slices
-  differ in it and the rung holds an odd count of queues, the series is refused as `unlike` in `queue spread`.
+- A rung of the same depth and queues can reach half a drive where its device queues are of one parity. The ceiling
+  and the raw sides agree in the count of distinct device queues and of the odd ones, which does not show equal rates.
+  A cache side states no count of device queues, so none is asked of it. Over several drives begin each drive's slice
+  of `--cpus` at a processor whose device queue has one parity: where the slices differ in it and the rung holds an odd
+  count of queues, the series is refused as `unlike` in `queue spread`.
 - Several drives, and a sweep of an earlier boot, take the ceiling from a raw point over all drives at once: unpaced,
   behind a condition record of its own, with the series' `burst_s` left out and no drive under half of an even
   share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.

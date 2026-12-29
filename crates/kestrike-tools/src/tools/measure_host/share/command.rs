@@ -68,8 +68,8 @@ A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form
   unlike     sides, ceiling, series or builds of different settings, or two metrics in one call
   ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung
-             began inside the series' burst_s, or a point that was paced, late, too short or left a
-             drive idle
+             states a load_ahead_s under the series' burst_s, a count that takes in the rung's own
+             warm-up, or a point that was paced, late, too short or left a drive idle
   condition  a condition other than fresh and preconditioned
   count      under ten pairs, or another count than was set ahead of the first run
   order      instants against the stated order, or whole pairs of one order alone
