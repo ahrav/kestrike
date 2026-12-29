@@ -325,6 +325,10 @@ impl<P: Platform> Put<'_, '_, P> {
         self.first != FRAGMENT_LEN
     }
 
+    fn checked(&self) -> bool {
+        !self.lends() || self.counted == self.consumed
+    }
+
     /// Queues the reply of `kind`; `table` names this record when the reply is the PUT ERROR that ends it, so the sent reply frees the record's wire binding.
     #[inline(always)]
     fn reply(
@@ -589,9 +593,7 @@ fn ended<'s, 'a, P: Platform, D: Disk>(
     let Some(Stage::Ready(fill)) = &put.stage else {
         return false;
     };
-    put.consumed == put.count()
-        && (!put.lends() || put.counted == put.consumed)
-        && fill.is_ready(volume)
+    put.consumed == put.count() && put.checked() && fill.is_ready(volume)
 }
 
 fn count_lent<P: Platform>(put: &mut Put<'_, '_, P>, lane: &Lane<'_>) -> bool {
@@ -2973,7 +2975,10 @@ impl<'m> PutCore<'m> {
                             .map_or(Status::DeviceError, receive_status);
                         self.fail(requests, serve, table, status, now_us);
                     } else if progress.is_ready() {
-                        self.publish(requests, serve, volume, table, coverage, (false, now_us));
+                        // An upload whose writes ended while `checked` is false stays in the waiting set. [`publish_ended`](Self::publish_ended) publishes it in the turn whose [`count`](Self::count) counts its last fragment.
+                        if put.checked() {
+                            self.publish(requests, serve, volume, table, coverage, (false, now_us));
+                        }
                     } else if progress.submitted_units < progress.len_units {
                         // A staged segment waits for its submit.
                         self.consume(requests, serve, volume, receive, table, now_us);
