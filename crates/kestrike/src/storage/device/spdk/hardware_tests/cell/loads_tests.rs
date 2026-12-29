@@ -283,6 +283,69 @@ fn a_phase_fails_past_one_late_send_in_a_thousand() {
 }
 
 #[test]
+fn a_sender_s_standstill_past_a_millisecond_fails_its_phase_where_the_bound_lies_below_it() {
+    let mut load = load(4, Compare::Whole);
+    load.phase(Ask::Standing).unwrap();
+    let pace = Pace::Half(2_000);
+    let sends = load.phase(Ask::Hits { pace, sends: 1_000 }).unwrap().sends;
+    let state = |bound: u64, late: [u64; 3], waited: bool| {
+        let late = |index: usize| late.get(index).copied().unwrap_or(0);
+        let answers = sends.iter().enumerate();
+        let answers: Vec<Answer> = answers
+            .map(|(index, send)| Answer {
+                waited: waited && late(index) > 0,
+                ..answered(send, late(index), 40_000)
+            })
+            .collect();
+        let mut stated = counted_of(pace, &sends, &answers, bound);
+        (stated.failed.clone(), stated.json(told()))
+    };
+    let stood = "a send began 1000001 ns behind its planned instant: its sender stood still for more than 1000000 ns";
+    for (bound, name) in [(10_000, "over_10us_ppm"), (5_000, "over_5us_ppm")] {
+        let (failed, said) = state(bound, [1_000_000, bound, 1_001], false);
+        assert_eq!(failed, None, "{name}");
+        assert_eq!(
+            (&said["over_1us_ppm"], &said[name]),
+            (&json!(3_000), &json!(1_000))
+        );
+        assert_eq!(said["longest_ms"], json!(1.0));
+        let (failed, _) = state(bound, [1_000_001, 0, 0], false);
+        assert_eq!(failed.as_deref(), Some(stood), "{name}");
+        let (failed, said) = state(bound, [1_000_001; 3], true);
+        assert_eq!((failed, &said[name]), (None, &json!(0)), "{name}");
+        assert_eq!(
+            (&said["over_1us_ppm"], &said["longest_ms"]),
+            (&json!(0), &json!(0.0))
+        );
+    }
+    let (failed, said) = state(1_000_000, [12_000_000, 0, 0], false);
+    assert_eq!((failed, &said["over_1000us_ppm"]), (None, &json!(1_000)));
+    assert_eq!(said["longest_ms"], json!(12.0));
+}
+
+/// Four sends are planned in each millisecond. The second one's begin with the third one's, 8 in a span that plans 4.
+#[test]
+fn a_paced_phase_states_its_fullest_millisecond_over_the_sends_planned_in_it() {
+    let mut load = load(4, Compare::Whole);
+    load.phase(Ask::Standing).unwrap();
+    let pace = Pace::Half(8_000);
+    let sends = load.phase(Ask::Hits { pace, sends: 12 }).unwrap().sends;
+    let bunch = |pace: Pace, late: u64| {
+        let answers = sends.iter().enumerate();
+        let answers: Vec<Answer> = answers
+            .map(|(index, send)| {
+                let late = if (4..8).contains(&index) { late } else { 0 };
+                answered(send, late, 40_000)
+            })
+            .collect();
+        counted_of(pace, &sends, &answers, 1_000_000).json(told())["bunch"].clone()
+    };
+    assert_eq!(bunch(pace, 0), json!(1.0));
+    assert_eq!(bunch(pace, 1_000_000), json!(2.0));
+    assert_eq!(bunch(Pace::Closed, 0), Value::Null);
+}
+
+#[test]
 fn a_refused_fill_or_get_counts_under_its_reason_is_no_end_and_fails_a_counted_phase() {
     let mut load = load(4, Compare::Whole);
     let fills = Ask::Fills {

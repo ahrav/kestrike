@@ -14,6 +14,9 @@ use crate::net::Status;
 
 /// A paced phase fails when more than one in `LATE_IN` counted sends is late.
 pub(super) const LATE_IN: u64 = 1_000;
+/// Where the kind's bound lies below it, one send that begins later than this fails its phase: its sender stood still.
+const STANDSTILL_NS: u64 = 1_000_000;
+const MS: u64 = 1_000_000;
 /// A flood passes when at least `FLOOD_IN_100` per 100 judged gets are late. Judged fills can independently satisfy the same threshold when they equal or outnumber judged gets.
 pub(super) const FLOOD_IN_100: u64 = 99;
 const FLOOD_HEAD_NS: u64 = 8_000_000_000;
@@ -585,6 +588,20 @@ impl Times {
     }
 }
 
+/// The most sends begun inside one millisecond of a phase, and those planned in that one. A fill behind a get has no instant of
+/// its own and counts on neither side.
+fn bunched(begin: u64, sends: &[Planned], answers: &[Answer]) -> Option<(u64, u64)> {
+    let mut spans: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+    for (send, answer) in sends.iter().zip(answers).filter(|(send, _)| !send.behind) {
+        spans.entry(send.at / MS).or_default().1 += 1;
+        if answer.sent != 0 {
+            let at = answer.sent.saturating_sub(begin) / MS;
+            spans.entry(at).or_default().0 += 1;
+        }
+    }
+    spans.into_values().rev().max_by_key(|(begun, _)| *begun)
+}
+
 fn quantiles(times: &mut [Times]) -> Vec<Value> {
     let stated = |(class, times): (usize, &mut Times)| {
         (times.count() > 0).then(|| {
@@ -616,6 +633,11 @@ pub(super) struct Stated {
     pub(super) late_ns: u64,
     /// Sends the peer began late though the owner had a place for them.
     pub(super) late: u64,
+    /// Of the sends that waited for no place: those begun more than 1 us late, and the longest that one was late.
+    over_1us: u64,
+    longest_ns: u64,
+    /// The most sends begun inside one millisecond, and those planned in it.
+    bunch: Option<(u64, u64)>,
     /// Sends that began late behind a wait for a place in the owner. Their latency runs from the planned instant.
     pub(super) waited: u64,
     pub(super) flood: [(u64, u64); 2],
@@ -695,6 +717,9 @@ impl Stated {
             late: 0,
             flood: [(0, 0); 2],
             waited: 0,
+            over_1us: 0,
+            longest_ns: 0,
+            bunch: None,
             copied: 0,
             laid: 0,
             unanswered: 0,
@@ -755,6 +780,9 @@ impl Stated {
         self.lead = (self.lead).saturating_add(lead.min(sends.len()) as u64);
         self.begin.get_or_insert(begin);
         self.end = self.end.max(answers.iter().map(|answer| answer.end).max());
+        if paced {
+            self.bunch = self.bunch.or_else(|| bunched(begin, sends, answers));
+        }
         if self.keeps {
             if self.rows.try_reserve(ROW * sends.len()).is_err() {
                 self.fail(|| "no memory for the answers' rows".to_owned());
@@ -819,7 +847,15 @@ impl Stated {
             self.begun += u64::from(began);
             self.copied += u64::from(fill && answer.copied);
             let ready = if paced { release.unwrap_or(from) } else { from };
-            let late = began && answer.sent.saturating_sub(ready) > self.late_ns;
+            let behind_ns = match began {
+                true => answer.sent.saturating_sub(ready),
+                false => 0,
+            };
+            let late = behind_ns > self.late_ns;
+            if !answer.waited {
+                self.over_1us += u64::from(behind_ns > 1_000);
+                self.longest_ns = self.longest_ns.max(behind_ns);
+            }
             self.late += u64::from(late && !answer.waited);
             self.waited += u64::from(late && answer.waited);
             self.laid += u64::from(fill && answer.first_data != 0 && !answer.copied);
@@ -883,6 +919,11 @@ impl Stated {
             self.fail(|| {
                 format!("{late} of {offered} sends began more than {late_ns} ns behind their planned instants")
             });
+        } else if late_ns < STANDSTILL_NS && self.longest_ns > STANDSTILL_NS {
+            let longest = self.longest_ns;
+            self.fail(|| {
+                format!("a send began {longest} ns behind its planned instant: its sender stood still for more than {STANDSTILL_NS} ns")
+            });
         }
     }
 
@@ -928,6 +969,15 @@ impl Stated {
             "in_flight_most": {"gets": self.most.0, "puts": self.most.1, "small_puts": self.most.2},
             "failed": self.failed,
         });
+        let ppm = |count: u64| count.saturating_mul(1_000_000).checked_div(self.offered);
+        let thousandth = |thousandths: u64| thousandths as f64 / 1_000.0;
+        stated["over_1us_ppm"] = json!(ppm(self.over_1us));
+        stated[format!("over_{}us_ppm", self.late_ns / 1_000)] = json!(ppm(self.late));
+        stated["longest_ms"] = json!(thousandth(self.longest_ns / 1_000));
+        let bunch = self
+            .bunch
+            .map(|(begun, planned)| begun * 1_000 / planned.max(1));
+        stated["bunch"] = json!(bunch.map(thousandth));
         if let Some((rate, _)) = self.pace.even() {
             stated["stated_rate"] = json!(rate);
         }

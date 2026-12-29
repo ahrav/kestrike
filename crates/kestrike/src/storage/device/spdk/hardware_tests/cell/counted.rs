@@ -337,10 +337,12 @@ pub(super) fn unattended<'b>() -> Beside<'b> {
     }
 }
 
+/// A send that begins later than this behind its planned instant is late.
 pub(super) const fn late_ns(kind: DeviceKind) -> u64 {
     match kind {
         DeviceKind::Hdd => 1_000_000,
-        DeviceKind::Nvme | DeviceKind::Ebs => 1_000,
+        DeviceKind::Nvme => 10_000,
+        DeviceKind::Ebs => 5_000,
     }
 }
 

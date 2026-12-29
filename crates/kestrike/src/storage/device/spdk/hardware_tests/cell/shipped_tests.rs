@@ -393,7 +393,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         ("store", records[2]["store"].clone()),
         ("owner_code", "of the product".into()),
         ("owner_record", "cell-shipped".into()),
-        ("late_ns", 1_000.into()),
+        ("late_ns", 10_000.into()),
         ("compare", "edges".into()),
         ("turn", serde_json::json!({"word": "plan"})),
         (
@@ -422,9 +422,9 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
 }
 
 #[test]
-fn a_send_is_late_from_a_millisecond_on_hdd_and_from_a_microsecond_on_nvme_and_ebs() {
+fn a_send_is_late_past_a_millisecond_on_hdd_10_microseconds_on_nvme_and_5_on_ebs() {
     let bounds = [DeviceKind::Hdd, DeviceKind::Nvme, DeviceKind::Ebs].map(late_ns);
-    assert_eq!(bounds, [1_000_000, 1_000, 1_000]);
+    assert_eq!(bounds, [1_000_000, 10_000, 5_000]);
 }
 
 /// The plan admits several fills of a session at once, so a fill takes the place of one that ended while others are
