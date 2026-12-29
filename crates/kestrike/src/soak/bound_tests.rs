@@ -5913,7 +5913,8 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// page. The run ends at its check on the registration's own line for such a host, behind the same one read: the
 /// check holds FRAME-HELD to the seam's reading. A run that read the host itself for that rule would pass it on a
 /// host that shows no such road, and end at its storage's configuration. In the sixth row the policy forbids the
-/// posture over the same reading: the run ends on the posture's line, which names the road in the reading.
+/// posture over the same reading: the run ends on the posture's line, which names the reading's two observations
+/// and leaves the road out, since closing it would not admit the host under that policy.
 #[test]
 fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
  {
@@ -6023,10 +6024,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     },
                     open,
                     "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
-                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: Some(no IOMMU \
-                     pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: \
-                     131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the \
-                     host) }",
+                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }",
                     1,
                 ),
             ];

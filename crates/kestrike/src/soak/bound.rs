@@ -371,8 +371,11 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
 /// - The registration's own line for a host whose kernel may move a huge page, `registration: Frames: ` and what
 ///   stood, where `policy` allows a host with no IOMMU.
 /// - The line of a posture for which the rule admits no address mode under `policy`. It names the policy and the
-///   reading, and behind it stand the cause and the remedy that the registration's mode refusal gives under the
-///   same policy ([`cause_and_remedy`]): the registration's mode step refuses by the same rule.
+///   reading's two observations, and leaves the reading's roads out: a reading holds roads at this line only
+///   under a policy that forbids its host, since FRAME-HELD refused it above under the other, and closing them
+///   would not admit the host under that policy. Behind the line stand the cause and the remedy that the
+///   registration's mode refusal gives under the same policy ([`cause_and_remedy`]): the registration's mode
+///   step refuses by the same rule.
 pub(super) fn posture_admitted(
     observed: impl FnOnce() -> DmaObserved,
     policy: DmaPolicy,
@@ -382,8 +385,12 @@ pub(super) fn posture_admitted(
     if observed.admitted(policy) {
         return Ok(());
     }
+    let refused = DmaObserved {
+        movable: None,
+        ..observed
+    };
     Err(format!(
-        "DMA policy: {policy:?} admits no address mode for {observed:?}{}",
+        "DMA policy: {policy:?} admits no address mode for {refused:?}{}",
         cause_and_remedy(policy.allow_no_iommu)
     ))
 }
