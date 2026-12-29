@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 164 |
+| Revision | 165 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -2334,8 +2334,8 @@ What the read does not see:
       this step again.
     - `kestrike-bind: Marked: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`,
       or the same line with `cell-unstopped.<pid>.aside` in the place of `cell-unstopped`: the mark of the boot
-      stands in `{bind_state_dir}` and holds the running boot's ID. The owner of that directory ended in this
-      boot with no stop of its devices proven, as a killed owner does, and its devices can still write its
+      stands in `{bind_state_dir}` and holds the running boot's ID. The owner or the soak of that directory ended
+      in this boot with no stop of its devices proven, as a killed one does, and its devices can still write its
       memory. The tool read the mark under the directory's lock, ahead of the record and of every device: it
       took no device lock and wrote no driver file, no network state and no record. A release answers the
       same line, with `--detached` or without. Run no bind and no release of `{bind_state_dir}` in this boot,
@@ -3204,6 +3204,18 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
 - A start refused at the state directory or at its record names the path and the act.
+  `kestrike-soak: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`
+  is the mark of the boot, which a run and an acceptance under `KESTRIKE_ALLOW_NO_IOMMU=1` read on a host with no
+  guest IOMMU ahead of the receipt: an earlier soak or owner of the directory ended with its devices not shown
+  stopped, so take the rule of an abrupt end, below. On such a host both modes keep their memory in files under
+  `/dev/hugepages`. A line `kestrike-soak: the start's directory under the hugepage pool /dev/hugepages: <error>`,
+  or one that says that the pool is a mount of another page size or stands on another file system, refuses that
+  pool ahead of the environment's start: give the pool's directory the owner and the mode that
+  [RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses) states, or mount a pool of 2 MiB
+  pages there. Two lines can follow a run whose controller was shown stopped, and its result and exit status
+  stand beside them. `kestrike-soak: the start's files stay in <directory>: <error>` says that the run's pages stay
+  taken until the host restarts. A line that opens `kestrike-soak: cell-unstopped:` says that the mark could not be
+  lifted: where the entry stands, the directory's next start in that boot is refused, so restart the host.
   `kestrike-soak: owner lock: operation would block` names none: a run, a bind, a release or an owner holds
   the directory's lock, so wait for its end and run again.
   `kestrike-soak: owner lock: No such file or directory (os error 2)` is followed by
@@ -3424,8 +3436,13 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   An abrupt end takes step 4's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`. A soak that ends so with commands open leaves the volume's controller enabled, and nothing
   stops those commands until a later start's connect disables it. On a host without an IOMMU they go on over the
-  memory that the soak held, which the kernel gives to other processes: an open read overwrites that memory, and an
-  open write puts its bytes on the volume. Device runs on one such host showed both. Start no other program on the
+  memory that the soak held: an open read overwrites that memory, and an open write puts its bytes on the volume.
+  Device runs on one such host showed both, of a build that gave the memory back at the kill. This build takes that
+  memory from files under `/dev/hugepages/kestrike-held-<device>-<inode>`, named by the numbers of the state
+  directory, and the kernel gives the pages of a standing file to no other process. The mark of the boot, the entry
+  `cell-unstopped` of the state directory, stands beside them and refuses the directory's next soak, bind and
+  release in that boot ([RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses)). No device
+  run has shown the files behind a kill. Remove neither the files nor the mark, start no other program on the
   host, and ask in the escalation for a restart of the host ahead of any other use of it.
 - The verdict's reach: the device acceptance mode judges S1 and S2, and neither S3, whose line prints
   `reservations=`, nor S4, which holds no reading at attach. Its
