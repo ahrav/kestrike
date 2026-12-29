@@ -5618,8 +5618,8 @@ fn the_restart_read_costs_one_read_a_due_volume_and_one_omitted_shard_s_records_
         let read: Vec<Key> = match history {
             "recorded" | "unanswered" => [&[Key::Volume(first)], &records[..]].concat(),
             "paired" => {
-                let other = [Key::Volume(paired.unwrap())];
-                [&other, &records[..], &[Key::Volume(first)]].concat()
+                let due = [Key::Volume(paired.unwrap()), Key::Volume(first)];
+                [&due, &records[..]].concat()
             }
             "detached" | "listed" | "undecodable" => vec![Key::Volume(first)],
             other => panic!("{other}: no such row"),
@@ -6029,7 +6029,7 @@ fn a_volume_an_unanswered_survey_leaves_unread_is_read_when_its_row_states_no_la
 }
 
 #[test]
-fn a_receipt_written_behind_a_pass_s_read_of_an_omitted_shard_starts_its_debt_at_the_next_survey() {
+fn a_receipt_written_behind_a_pass_s_read_of_its_due_volumes_starts_its_debt_at_that_survey() {
     let OneSlot {
         mut cell,
         owner,
@@ -6052,14 +6052,14 @@ fn a_receipt_written_behind_a_pass_s_read_of_an_omitted_shard_starts_its_debt_at
         let mut other = Reconciler::new(reconciler_client(&store));
         other.record_attach(first, owner, era).unwrap();
     });
-    cell.faults.borrow_mut().before = Some((Key::Volume(first), raced));
+    cell.faults.borrow_mut().before = Some((Key::Shard(shard(1)), raced));
     cell.fixture.headroom.attachments = gauge(62);
     let (_, reads) = survey_reads(&mut cell);
     let of_shard_1 = reads.iter().filter(|key| **key == Key::Shard(shard(1)));
     assert_eq!(of_shard_1.count(), 1, "{reads:?}");
     let at = |key: Key| reads.iter().position(|read| *read == key).unwrap();
     assert!(
-        at(Key::Shard(shard(1))) < at(Key::Volume(first)),
+        at(Key::Volume(first)) < at(Key::Shard(shard(1))),
         "{reads:?}"
     );
     assert_eq!(attachers(&cell, first), [owner]);
@@ -6068,7 +6068,12 @@ fn a_receipt_written_behind_a_pass_s_read_of_an_omitted_shard_starts_its_debt_at
         let debts = cell.zone.survey.debts.by_host(cell.now_us, max_us);
         debts.into_iter().collect::<Vec<_>>()
     };
-    assert_eq!(charged(&cell), [(owner, 0); 0]);
+    assert_eq!(
+        charged(&cell),
+        [(owner, 1)],
+        "the omitted shard's records, read behind the write, name the volume: a pass that judges the volume by \
+         its own read of the record, made ahead of the write, starts no debt"
+    );
     cell.now_us += TICK;
     let (_, reads) = survey_reads(&mut cell);
     assert!(reads.contains(&Key::Shard(shard(1))), "{reads:?}");
@@ -8704,6 +8709,121 @@ fn a_correlated_loss_at_a_layout_stop_holds_its_receipt_and_creates_nothing_ahea
         assert!(flipped(&cell, &lost), "refusing {refusing}");
         assert_eq!(record_of(&cell, cell.shard(1).active).layout, held);
     }
+}
+
+#[test]
+fn a_correlated_loss_beside_a_refused_directory_layout_holds_its_receipt_and_creates_nothing_ahead_of_the_release()
+ {
+    let mut cell = Cell::new(4, 2);
+    let stated = crate::failover::sim::layout();
+    let (slots, entries) = (u64::from(stated.slots), u64::from(stated.entries));
+    let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    let recorded = Layout { units, ..stated };
+    assert_eq!(recorded.check_floor(), Ok(()));
+    assert!(recorded.check_created().is_err());
+    assert_eq!(stated.check_created(), Ok(()));
+    restate(&mut cell, 1, recorded);
+    cell.run_until(80, Cell::designated);
+    assert!(cell.designated());
+    let lost = cell.shard(1);
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = stated;
+    cell.fixture.world.provider.volume_units = Some(stated.units + 1);
+    cell.fixture.world.volume(volume(2), warning());
+    cell.fixture.world.volume(volume(1), error());
+    for _ in 0..10 {
+        cell.tick();
+    }
+    let latched = receipt(&cell, 1).expect(
+        "the record's layout passes the floor alone, the directory's can be created and the provider refuses \
+         it: the hold latches a receipt",
+    );
+    assert!(latched.held, "{latched:?}");
+    assert_eq!(latched.layout, stated);
+    assert_eq!(calls(&cell), 0);
+    cell.fixture.world.volume(volume(2), in_use());
+    for _ in 0..10 {
+        cell.tick();
+    }
+    cell.fixture.world.provider.volume_units = None;
+    for _ in 0..10 {
+        cell.tick();
+    }
+    assert_eq!(
+        receipt(&cell, 1).as_ref(),
+        Some(&latched),
+        "the peer recovers and then the provider admits the layout: the one held receipt stands"
+    );
+    assert_eq!(calls(&cell), 0, "no create ahead of the release");
+    assert!(!flipped(&cell, &lost));
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), latched.request);
+    assert!(released.unwrap().value().released);
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(flipped(&cell, &lost));
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, stated);
+}
+
+#[test]
+fn a_receipt_released_under_a_layout_that_the_provider_refuses_keeps_it_through_a_restated_directory()
+ {
+    use crate::failover::loss::Provider as _;
+    let mut cell = Cell::new(4, 2);
+    let stated = crate::failover::sim::layout();
+    let (slots, entries) = (u64::from(stated.slots), u64::from(stated.entries));
+    let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    let recorded = Layout { units, ..stated };
+    assert!(recorded.check_created().is_err());
+    restate(&mut cell, 1, recorded);
+    cell.run_until(80, Cell::designated);
+    assert!(cell.designated());
+    let lost = cell.shard(1);
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = stated;
+    cell.fixture.world.provider.volume_units = Some(stated.units + 1);
+    cell.fixture.world.volume(volume(2), warning());
+    cell.fixture.world.volume(volume(1), error());
+    for _ in 0..10 {
+        cell.tick();
+    }
+    let latched = receipt(&cell, 1).expect("the hold latches a receipt");
+    assert_eq!((latched.held, latched.layout), (true, stated));
+    let restated = Layout {
+        units: stated.units - 2,
+        ..stated
+    };
+    assert_eq!(restated.check_created(), Ok(()));
+    let provider = &cell.fixture.world.provider;
+    assert_eq!(provider.admits(&restated), Ok(()));
+    let refusal = provider.admits(&stated).unwrap_err();
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = restated;
+    cell.fixture.world.volume(volume(2), in_use());
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), latched.request);
+    assert!(released.unwrap().value().released);
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(refusal)));
+    for tick in 0..10 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm), "tick {tick}");
+    }
+    let kept = receipt(&cell, 1).unwrap();
+    assert_eq!(
+        (kept.layout, kept.phase, kept.released),
+        (stated, Phase::Open, true),
+        "the released receipt keeps the layout it was held under, whatever the directory states then"
+    );
+    assert_eq!(calls(&cell), 0);
+    cell.fixture.world.provider.volume_units = None;
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(
+        flipped(&cell, &lost),
+        "the provider's admission of the receipt's layout ends the stop"
+    );
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, stated);
 }
 
 fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {

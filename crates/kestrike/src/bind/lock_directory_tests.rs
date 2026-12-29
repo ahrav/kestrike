@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
+use super::behind_open_tests::StandIn;
 use super::fixture::{BDF, Live};
 use super::lock::{DeviceLock, ROUTE_STEP_LOCK, RouteStepLock, overflow_uid_at};
 
@@ -1209,4 +1210,67 @@ fn acquire_refuses_a_directory_another_user_owns_where_the_host_shows_one() {
         (Err((io::ErrorKind::PermissionDenied, message)), false)
     });
     assert_eq!(observed, expected);
+}
+
+/// `overflow_uid_held` requires the opened file to reside on procfs (`0x9fa0`). For a scratch file outside procfs,
+/// `overflow_uid_held` returns `InvalidData` even when the file contains a well-formed ID. For
+/// `/proc/sys/kernel/overflowuid`, `overflow_uid_held` returns the overflow UID.
+#[test]
+fn the_overflow_user_id_is_read_from_a_file_of_a_proc_file_system_alone() {
+    let dir = scratch("lock-directory-overflow-kind");
+    let path = dir.join("overflowuid");
+    fs::write(&path, "65534\n").unwrap();
+    let held_to_proc = |path: &Path| {
+        super::lock::overflow_uid_held(path).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let held = held_to_proc(&path);
+    let unheld = overflow_uid_at(&path).map_err(|error| error.kind());
+    let kernel = Path::new("/proc/sys/kernel/overflowuid");
+    let own = held_to_proc(kernel);
+    let plain = overflow_uid_at(kernel).map_err(|error| error.kind());
+    let named = format!("{}: its file system's type reads 0x", path.display());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        unheld,
+        Ok(65534),
+        "the control: the scratch file under no hold"
+    );
+    let (kind, message) = held.expect_err("a file of the scratch directory's file system");
+    assert_eq!(kind, io::ErrorKind::InvalidData, "{message}");
+    let proc = ", and the kernel's file stands on type 0x9fa0";
+    assert!(
+        message.starts_with(&named) && message.ends_with(proc),
+        "{message}"
+    );
+    let own = own.expect("the kernel's own file passes the hold");
+    assert_eq!(Ok(own), plain, "the kernel's file under no hold");
+}
+
+/// Callers can distinguish a missing overflow UID file from a failure to inspect the open file.
+#[test]
+fn the_overflow_user_id_read_reports_a_not_found_of_the_type_s_read_as_an_error_of_that_read() {
+    let dir = scratch("lock-directory-overflow-type");
+    let kernel = Path::new("/proc/sys/kernel/overflowuid");
+    let shown = kernel.display().to_string();
+    let held = |path: &Path| {
+        super::lock::overflow_uid_held(path).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let control = held(kernel);
+    let absent = held(&dir.join("absent")).map_err(|(kind, _)| kind);
+    let stand_in = StandIn::not_found("fstatfs", &shown, 0);
+    let behind = held(kernel);
+    let asked = stand_in.asked_of(&shown);
+    drop(stand_in);
+    fs::remove_dir_all(&dir).unwrap();
+    control.expect("the control: the kernel's own file with no stand-in");
+    assert_eq!(absent, Err(io::ErrorKind::NotFound), "an absent path");
+    let (kind, message) = behind.expect_err("the type's read answers `ENOENT`");
+    assert_eq!(kind, io::ErrorKind::Other, "{message}");
+    let named = format!("{shown}: fstatfs of {shown} behind its open: ");
+    assert!(message.starts_with(&named), "{message}");
+    assert_eq!(
+        asked,
+        [("fstat", false), ("fstatfs", true)],
+        "the reads the stand-in was asked for the kernel's file"
+    );
 }

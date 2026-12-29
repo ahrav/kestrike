@@ -6,7 +6,7 @@ use super::{
 };
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
-use crate::host::link::Status;
+use crate::host::link::{Incarnation, Status};
 use crate::host::supervise_rules as rules;
 use crate::host::time_namespace::Source;
 use crate::net::ownership::Shard;
@@ -31,6 +31,7 @@ enum Ends {
 }
 
 const START_US: u64 = 10 * S;
+const ROLL_US: u64 = 50 * S;
 const GRACE_US: u64 = 60 * S;
 const HOUR_US: u64 = 3_600 * S;
 
@@ -81,9 +82,87 @@ fn stepped(script: &[(Ends, u64)]) -> (Vec<(u64, u32)>, Vec<u64>) {
 }
 
 #[test]
-fn eight_planned_ends_of_children_that_ran_75_seconds_each_wait_one_second() {
+fn eight_planned_ends_of_children_that_ran_75_seconds_each_start_the_next_child_at_the_end_s_reading()
+ {
     let waited = seconds_waited_and_streak_behind_each_end(&[Ends::Planned; 8], 75 * S);
-    assert_eq!(waited, [(1, 0); 8]);
+    assert_eq!(waited, [(0, 0); 8]);
+    let apart = microseconds_between_starts(Ends::Planned, 75 * S);
+    assert_eq!(apart, [75 * S; 6]);
+}
+
+#[test]
+fn a_planned_end_of_a_run_of_fifty_seconds_or_longer_waits_no_time_and_of_a_shorter_run_one_second()
+{
+    for ran_us in [ROLL_US, ROLL_US + 1, GRACE_US, GRACE_US + 1, HOUR_US] {
+        let apart = microseconds_between_starts(Ends::Planned, ran_us);
+        assert_eq!(apart, [ran_us; 6], "runs of {ran_us} us");
+        let waited = seconds_waited_and_streak_behind_each_end(&[Ends::Planned; 6], ran_us);
+        assert_eq!(waited, [(0, 0); 6], "runs of {ran_us} us");
+    }
+    for ran_us in [0, 1, S, START_US, ROLL_US - 1] {
+        let apart = microseconds_between_starts(Ends::Planned, ran_us);
+        assert_eq!(apart, [ran_us + S; 6], "runs of {ran_us} us");
+    }
+    for ends in [Ends::Fault, Ends::RerunOfAnotherKind, Ends::RoleChanged] {
+        let apart = microseconds_between_starts(ends, ROLL_US);
+        assert_eq!(apart[0], ROLL_US + S, "{ends:?}");
+    }
+
+    let mut run = Run::under(policy(), None, None);
+    let child = started(&mut run, 3 * S);
+    let wake = Ok(Some(Output::Wake { at_us: 53 * S }));
+    assert_eq!(run.step(planned_end(child, 53 * S)), wake);
+    assert_eq!(run.step(tick(53 * S - 1)), wake);
+    assert_eq!(started(&mut run, 53 * S), 53 * S);
+    let backdated = planned_end(53 * S, 52 * S);
+    let wake = Ok(Some(Output::Wake { at_us: 54 * S }));
+    assert_eq!(run.step(backdated), wake);
+    let child = started(&mut run, 54 * S);
+    let unpublished = Some(Incarnation::new(child).unwrap());
+    let handed = Event::End {
+        incarnation: Incarnation::new(child).unwrap(),
+        now_us: 104 * S,
+        label: Some(Ended::Rerun),
+        planned: true,
+        unpublished,
+    };
+    let publish = Output::Publish {
+        incarnation: Incarnation::new(child).unwrap(),
+    };
+    assert_eq!(run.step(handed), Ok(Some(publish)));
+    let taken = Event::Published {
+        incarnation: Incarnation::new(child).unwrap(),
+        accepted: true,
+    };
+    let wake = Ok(Some(Output::Wake { at_us: 104 * S }));
+    assert_eq!(run.step(taken), wake);
+    assert_eq!(started(&mut run, 104 * S), 104 * S);
+}
+
+#[test]
+fn control_a_core_that_backs_off_zero_behind_every_planned_end_fails_the_backoff_rule() {
+    let script = |plant, ran_us| {
+        let mut run = Run::under(policy(), plant, None);
+        let child = started(&mut run, 3 * S);
+        run.step(planned_end(child, 3 * S + ran_us))
+    };
+    let at_once = Some(Plant::EveryPlannedAtOnce);
+    for ran_us in [0, S, ROLL_US - 1] {
+        assert_eq!(
+            script(at_once, ran_us),
+            Err("a backoff above zero precedes each start"),
+            "{ran_us}"
+        );
+        let wake = Ok(Some(Output::Wake {
+            at_us: 4 * S + ran_us,
+        }));
+        assert_eq!(script(None, ran_us), wake, "{ran_us}");
+    }
+    let wake = Ok(Some(Output::Wake { at_us: 53 * S }));
+    assert_eq!(script(at_once, ROLL_US), wake);
+    assert_eq!(script(None, ROLL_US), wake);
+    let waits = Ok(Some(Output::Wake { at_us: 54 * S }));
+    assert_eq!(script(Some(Plant::RollWaits), ROLL_US), waits);
 }
 
 #[test]
@@ -287,4 +366,44 @@ fn the_keeper_s_planned_end_resets_the_streak_and_hands_the_status_over() {
     };
     let wake = Some(Output::Wake { at_us: now_us + S });
     assert_eq!(core.step(taken), wake);
+}
+
+#[test]
+fn a_start_reads_spaced_with_no_start_before_it_and_fifty_seconds_behind_the_start_before_it() {
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
+    let start = |core: &mut Core, now_us| match core.step(tick(now_us)) {
+        Some(Output::Start { incarnation, .. }) => incarnation.get(),
+        other => panic!("the tick at {now_us} starts an incarnation: {other:?}"),
+    };
+    assert!(core.spaced(3 * S), "no start stands before the first");
+    let first = start(&mut core, 3 * S);
+    assert_eq!(
+        first,
+        3 * S,
+        "premise: the incarnation is its tick's reading"
+    );
+    // A planned end of a run of 10 s, the first backoff of 1 s, and the start behind it.
+    let end = |core: &mut Core, child, now_us| core.step(planned_end(child, now_us));
+    assert_eq!(
+        end(&mut core, first, 13 * S),
+        Some(Output::Wake { at_us: 14 * S })
+    );
+    assert!(!core.spaced(14 * S), "11 s behind the start before");
+    assert!(!core.spaced(53 * S - 1), "one microsecond inside the 50 s");
+    assert!(core.spaced(53 * S), "50 s behind the start before");
+    let second = start(&mut core, 14 * S);
+    // The second run lasts 50 s, so its planned end is followed with no wait by a spaced start.
+    assert_eq!(
+        end(&mut core, second, 64 * S),
+        Some(Output::Wake { at_us: 64 * S })
+    );
+    assert!(core.spaced(64 * S), "50 s behind the second start");
+    // A core built with the last incarnation its caller knows reads that start as the one before.
+    let last = Incarnation::new(100 * S);
+    let mut rebuilt = Core::new(policy(), last, &Source::INITIAL).unwrap();
+    assert!(!rebuilt.spaced(150 * S - 1) && rebuilt.spaced(150 * S));
+    // A tick that reads below the last incarnation is numbered one above it, so the start behind it reads
+    // the time between the two short by that much, and never long.
+    assert_eq!(start(&mut rebuilt, 90 * S), 100 * S + 1);
+    assert!(!rebuilt.spaced(150 * S) && rebuilt.spaced(150 * S + 1));
 }

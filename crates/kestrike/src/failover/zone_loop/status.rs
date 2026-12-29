@@ -21,9 +21,9 @@
 //!   is unknown, and the plan withholds that step. `Protected` and `Enrolling` otherwise carry
 //!   the shard's host-side blocker, `RestartHeld`, `RecordedHolderHold`, `DeviceFailureHold` or `SelfSuspect`, in
 //!   that order, when it has one. A
-//!   `Protected` shard whose owner reads lost carries `QuorumUnreachable` when its named standby's possible probers
+//!   `Protected` shard whose owner `plan::gone` reads gone carries `QuorumUnreachable` when its named standby's possible probers
 //!   span fewer partitions than any detector quorum counts (QUORUM-PREMISE in `plan`), after the standby's own
-//!   `SelfSuspect` and ahead of the owner-side holds of the lost owner's last report. A census slot host that reports the device-failure hold on the active volume gives its `Enrolling` shard
+//!   `SelfSuspect` and ahead of the owner-side holds of that owner's last report. A census slot host that reports the device-failure hold on the active volume gives its `Enrolling` shard
 //!   `DeviceFailureHold`, after `ControlPlaneUnavailable` and ahead of the host-side blocker. A census slot host that
 //!   displaces a live named standby (SLOT-HOST in `plan`) gives its `Enrolling` shard the blocker `Zone::choose`
 //!   returns for that host, after `DeviceFailureHold` and ahead of the host-side blocker. An `Enrolling` shard in
@@ -32,7 +32,8 @@
 //!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
 //!   start credit; a start past the in-flight limit whose new attach a hold or the full window would stop with a
 //!   unit free is judged by that hold or window, as FRESH-FIRST states. When a hold or warm-up withholds an
-//!   `Enrolling` shard's step, the plan's holds report it.
+//!   `Enrolling` shard's step, the plan's holds report it. A standby need's start whose new attach the zone host hold
+//!   stops while the operator hold is off also carries `NoEligibleHost`, behind the host-side blocker.
 //!   [`ZoneStatus::inflight`] counts the units in flight before the plan. For a start,
 //!   `Zone::admit` counts those units and, ahead of the start, one for each fresh need it charged (FRESH-FIRST in
 //!   `plan`) and one for each reservation it admitted, one the plan then withholds included; a start on a slot that
@@ -102,7 +103,10 @@ pub enum EnrollPhase {
 pub enum ShardState {
     /// A `Shared` record names a standby whose host reads live and has a live attach of the active volume with its
     /// pair enrolled for that attach, or the record states `Instance` or `Attached` reach at `E > 0` while its
-    /// owner's report is fresh or the loop is in warm-up.
+    /// owner's report is fresh or the loop is in warm-up. A `Shared` row in this state carries `Closed::EntryCap`
+    /// while the owner's attach is live and the active volume's record has no row for a mark the takeover fence
+    /// owes (`Zone::fence_capped`), with `Blocker::AttachClosed` unless QUORUM-PREMISE names the row beside a lost
+    /// owner.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
@@ -185,6 +189,13 @@ impl ShardState {
             | Self::OwnerUnknown => None,
         }
     }
+
+    pub(crate) fn retires_or_replaces(&self) -> bool {
+        matches!(
+            self,
+            Self::RetirementRequested | Self::Replacing { .. } | Self::ReplacementHeld
+        )
+    }
 }
 
 /// A `Blocker` identifies why the planner withholds a step for a shard's need.
@@ -196,7 +207,8 @@ pub enum Blocker {
     /// freed place took the in-flight unit or the start credit that re-reservation needed.
     CensusFull,
     /// The zone has zero live, active non-owner hosts, or `Zone::opens` refuses every live candidate for a new
-    /// attach, including the census slot's own host.
+    /// attach, including the census slot's own host, or the zone host hold blocks a standby need's new attach
+    /// while the operator hold is off.
     NoEligibleHost,
     AttachClosed,
     /// Every remaining candidate lacks recovery or attachment headroom.
@@ -487,9 +499,29 @@ pub struct Exposure {
 #[derive(Debug, Clone, Copy)]
 struct Served {
     target: Target,
-    /// The `read_us` of the `serve` call that opened this entry.
+    /// `since_us` is [`Service::read_us`] of the first survey that read the owner serving at `target`, or the
+    /// `since_us` that [`Exposure::dated`] keeps from an earlier tenure of the same owner and generation.
     since_us: u64,
-    waits: bool,
+    /// `held` names the standby whose nomination of the owner a survey read while that standby's last report
+    /// advance lay at or before `since_us`.
+    held: Option<Host>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Service {
+    pub target: Target,
+    /// The standby the shard record names.
+    pub standby: Option<Host>,
+    /// `Some` where the owner's entry reads serving at `target`: the loop time of the owner's last report
+    /// advance, or the loop time of its baseline report where the loop has stamped no advance.
+    pub read_us: Option<u64>,
+    /// The loop time of the standby's last report advance (`HostView::advanced_us`).
+    pub advanced_us: Option<u64>,
+    /// `prior_us` dates the standby report advance preceding `advanced_us`: `advanced_us - gap_us` when
+    /// `HostView::gap_us` is `Some`, or `advanced_us` when it is `None`.
+    pub prior_us: Option<u64>,
+    /// `nominated` records whether the standby nominates the record's owner.
+    pub nominated: bool,
 }
 
 impl Exposure {
@@ -520,31 +552,45 @@ impl Exposure {
         self.owners.insert(shard, (target, since_us));
     }
 
-    pub(super) fn served_us(&self, shard: Shard, target: Target, read_us: u64) -> u64 {
+    /// Returns the entry whose `since_us` dates `reading.target`: the entry of that target, or the entry of an
+    /// earlier tenure of the same owner and generation whose `held` names `reading.standby`, where
+    /// `reading.prior_us <= since_us`.
+    fn dated(&self, shard: Shard, reading: &Service) -> Option<Served> {
         let owner = |target: Target| (target.generation, target.owner);
-        let stands = |held: &&Served| {
-            held.target == target || (held.waits && owner(held.target) == owner(target))
+        let earlier = |kept: &Served| {
+            kept.held.is_some()
+                && kept.held == reading.standby
+                && owner(kept.target) == owner(reading.target)
+                && reading.prior_us.is_some_and(|at_us| at_us <= kept.since_us)
         };
-        let held = self.served.get(&shard).filter(stands);
-        held.map_or(read_us, |held| held.since_us)
+        let kept = self.served.get(&shard).copied();
+        kept.filter(|kept| kept.target == reading.target || earlier(kept))
     }
 
-    pub(super) fn serve(
-        &mut self,
-        shard: Shard,
-        serving: Option<(Target, u64)>,
-        advanced_us: Option<u64>,
-    ) {
-        if let Some((target, read_us)) = serving {
+    /// For a serving owner, `wait` returns the dating entry, the service date, and the END-WAIT result.
+    fn wait(&self, shard: Shard, reading: &Service) -> Option<(Option<Served>, u64, bool)> {
+        let read_us = reading.read_us?;
+        let kept = self.dated(shard, reading);
+        let since_us = kept.map_or(read_us, |kept| kept.since_us);
+        let waits = reading.advanced_us.is_some_and(|at_us| at_us <= since_us);
+        Some((kept, since_us, waits))
+    }
+
+    /// END-WAIT: returns `true` while the owner's entry reads serving and the standby's last report advance lies
+    /// at or before the service date.
+    pub(super) fn waits(&self, shard: Shard, reading: &Service) -> bool {
+        (self.wait(shard, reading)).is_some_and(|(_, _, waits)| waits)
+    }
+
+    pub(super) fn serve(&mut self, shard: Shard, reading: &Service) {
+        if let Some((kept, since_us, waits)) = self.wait(shard, reading) {
+            let held = (waits && reading.nominated).then_some(reading.standby);
             let served = Served {
-                target,
-                since_us: self.served_us(shard, target, read_us),
-                waits: true,
+                target: reading.target,
+                since_us,
+                held: held.flatten().or(kept.and_then(|kept| kept.held)),
             };
             self.served.insert(shard, served);
-        }
-        if let Some(served) = self.served.get_mut(&shard) {
-            served.waits &= advanced_us.is_some_and(|at_us| at_us <= served.since_us);
         }
     }
 
