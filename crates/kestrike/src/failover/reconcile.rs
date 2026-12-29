@@ -849,9 +849,10 @@ impl DeposedInstance<'_> {
     }
 }
 
-/// One complete control-plane attachment listing of the witnessed volume, with `at`, the caller's clock reading
-/// taken before the listing request is sent ([`Settle`]); `instances` holds every record the listing returned. A
-/// listing shows an instance absent only when every record it returned is a canonical instance ID other than that
+/// One complete control-plane attachment listing of the witnessed volume, with `at`, a reading of the caller's
+/// clock ([`Settle`]): the earlier of two listings carries the reading of the survey that follows it, and the later
+/// its own survey's, taken before its listing request is sent; `instances` holds every record the listing returned.
+/// A listing shows an instance absent only when every record it returned is a canonical instance ID other than that
 /// instance.
 #[derive(Debug, Clone, Copy)]
 pub struct Listing<'a> {
