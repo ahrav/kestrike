@@ -358,6 +358,8 @@ pub enum Check {
     /// The step-1 shard record names another owner or another active volume, or in `admit` a `ForeignHolder`
     /// refusal's `superseded`, checked against the reread volume record before the reread's step-1 and enrollment
     /// checks, finds a later tenure whose owner's enrolled pair is the holder.
+    ///
+    /// The restart check also returns `Deposed` when `volume.shard` is `None`.
     Deposed,
     /// RECORDED-HOLDER-HOLD: a Report shows a recorded pair of another attachment holding, a live attach's or an ended
     /// one's, with every other registrant recorded or under an ended attach's key, under the shard record step 1 read
