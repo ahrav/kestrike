@@ -157,7 +157,8 @@ Beside the section, three rules hold:
   base list, so review reports a pull request that adds an entry to
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
-  state. After a change to an `invariant` of the catalog, name the base:
+  state. After a change to an `invariant` of the catalog or to a contract
+  under `failover/report/`, name the base:
   `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
