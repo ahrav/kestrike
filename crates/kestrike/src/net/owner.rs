@@ -602,6 +602,7 @@ pub(super) enum Step {
     Looked,
     Received,
     Offered,
+    Handed,
     Verdicts,
     Hits,
     Progress,
@@ -778,6 +779,9 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     meta: Box<[Received]>,
     deferred: usize,
     offered: [Option<RequestId>; DATA_GROUP],
+    /// `handing` holds placed fragments pending [`hand_over`](Self::hand_over).
+    handing: [Option<(Place, NicHold<'a>, PeerId)>; HAND_OVER],
+    handed: usize,
     /// The keys of the receive window being handled; its length is [`window_width`]'s capacity, zero when `min(batch, BatchMax)` is below two or `lookup_work` is below `AHEAD`.
     window: Box<[Key]>,
     /// The tag the window computed for each of its frames under its peer's key, at the frame's window position.
@@ -2017,6 +2021,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             meta: vec![Received::default(); batch].into_boxed_slice(),
             deferred: 0,
             offered: [None; DATA_GROUP],
+            handing: [const { None }; HAND_OVER],
+            handed: 0,
             window: vec![[0; 32]; window].into_boxed_slice(),
             tags: vec![[0; TAG_LEN]; window].into_boxed_slice(),
             preparation: Preparation::new(storage),
@@ -3615,7 +3621,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
-        self.checks.publish();
+        self.hand_over(now_us);
     }
 
     /// The lookup context and window tag of the frame at `ordinal`, which the window `run` holds. A window frame
@@ -3917,7 +3923,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
-        self.checks.publish();
+        self.hand_over(now_us);
     }
 
     fn ages_deferred(&self, at: usize, bytes: &[u8], meta: Received) -> bool {
@@ -4081,37 +4087,59 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             None => places,
         });
-        let places = self.push_places(places, holds, &mut outcomes);
+        let places = self.keep_places(places, holds, &mut outcomes, now_us);
         self.settle_data(places, resent, &mut outcomes, now_us);
         outcomes
     }
 
-    fn push_places(
+    fn keep_places(
         &mut self,
         mut places: [Option<Place>; DATA_GROUP],
         holds: [Option<(NicHold<'a>, PeerId)>; DATA_GROUP],
         outcomes: &mut [Option<Result<(), DropReason>>; DATA_GROUP],
+        now_us: u64,
     ) -> [Option<Place>; DATA_GROUP] {
-        let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
         for (at, hold) in holds.into_iter().enumerate() {
             let (Some(place), Some((hold, peer))) = (places[at], hold) else {
                 continue;
             };
-            let placed = self.put.placed(&self.requests, place);
-            let header = placed.and_then(|(packet, _)| packet.bytes().first_chunk());
-            let Some(header) = header else {
-                continue;
-            };
-            let job = Job::new(place, peer, key_epoch, endpoint, header, &hold);
-            match self.checks.push(hold, job) {
-                Ok(()) => {
-                    places[at] = None;
-                    outcomes[at] = Some(Ok(()));
-                }
-                Err(refused) => drop((refused.hold, refused.job)),
+            if self.handed == HAND_OVER {
+                self.hand_over(now_us);
             }
+            self.handing[self.handed] = Some((place, hold, peer));
+            self.handed += 1;
+            places[at] = None;
+            outcomes[at] = Some(Ok(()));
         }
         places
+    }
+
+    fn hand_over(&mut self, now_us: u64) {
+        let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
+        #[cfg(test)]
+        if self.handed > 0 {
+            step(Step::Handed);
+        }
+        for at in 0..std::mem::take(&mut self.handed) {
+            let Some((place, hold, peer)) = self.handing[at].take() else {
+                continue;
+            };
+            let placed = self.put.placed(&self.requests, place);
+            let header = placed.and_then(|(packet, _)| packet.bytes().first_chunk());
+            let job =
+                header.map(|header| Job::new(place, peer, key_epoch, endpoint, header, &hold));
+            if job.is_some_and(|job| self.checks.push(hold, job).is_ok()) {
+                continue;
+            }
+            let mut outcomes = [None; DATA_GROUP];
+            let places = [Some(place), None, None, None];
+            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            if let Some(Err(reason)) = outcomes[0] {
+                self.report.handled -= 1;
+                self.drop_as(reason, 1);
+            }
+        }
+        self.checks.publish();
     }
 
     fn take_verdicts(&mut self, now_us: u64) {
@@ -7192,6 +7220,8 @@ const DATA_GROUP: usize = 4;
 const FOREIGN_ANSWER_US: u64 = 100_000;
 
 const LOOKS: u32 = 3;
+
+const HAND_OVER: usize = 32;
 
 fn checks_capacity(put: &PutConfig) -> u32 {
     put.puts.saturating_mul(put.window).max(1)
