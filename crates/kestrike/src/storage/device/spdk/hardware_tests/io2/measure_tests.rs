@@ -969,15 +969,15 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
     assert_eq!(arms.last_session(), None);
 }
 
-/// The record states the plan's count of gets in flight, which the run of the five phases carries, and a null member where no five phases ran. The start commit's cell states the count in neither the run nor the record: over it the form answers none, and no record has the member.
+/// The record states the plan's count of gets in flight, which each run of the five phases carries, one that was cut ahead of its first get as well, and a null member where the run's end is handed no run of them. The count is the plan's setting and shows no get that ran. The start commit's cell states it in neither the run nor the record: over it the form answers none, and no record has the member.
 #[test]
-fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
+fn the_record_states_the_plan_s_count_of_gets_in_flight() {
     let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
-    let held = |count: u32| (!start_form).then_some(count);
+    let planned = |count: u32| (!start_form).then_some(count);
     let run = Run::new(None);
     let mut wide = plan();
     assert_eq!(wide.shape.concurrency, 2);
-    assert_eq!(planned_in_flight(&run.none), held(2));
+    assert_eq!(planned_in_flight(&run.none), planned(2));
     wide.shape.concurrency = 3;
     let arena = wide.shape.arena(TestPlatform::heap(4096));
     let mut sim = Sim::shaped(&arena, &wide.shape);
@@ -987,15 +987,15 @@ fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
         Some(now.get())
     });
     assert!(ran.cut.is_none() && ran.samples.whole(), "{:?}", ran.cut);
-    assert_eq!(planned_in_flight(&ran), held(3));
+    assert_eq!(planned_in_flight(&ran), planned(3));
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let stated = |ran: Result<&Ran, String>| {
         let record = run.ended(&inputs, ran, false).record;
         record.get("concurrency").cloned()
     };
-    assert_eq!(stated(Ok(&ran)), held(3).map(Value::from));
-    assert_eq!(stated(Ok(&run.none)), held(2).map(Value::from));
+    assert_eq!(stated(Ok(&ran)), planned(3).map(Value::from));
+    assert_eq!(stated(Ok(&run.none)), planned(2).map(Value::from));
     let unrun = stated(Err("no tenure".to_owned()));
     assert_eq!(unrun, (!start_form).then_some(Value::Null));
 }
