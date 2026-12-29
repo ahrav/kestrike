@@ -515,6 +515,7 @@ where
         execution: Execution::new([0; EXECUTION]),
         client,
         local: &mut local,
+        state: &config.state,
         plane: &mut listing,
         refusals: &mut refusals,
         device: Device {
