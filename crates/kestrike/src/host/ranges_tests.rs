@@ -61,47 +61,31 @@ fn asked(store: &Shared) -> u64 {
     store.0.borrow().asked()
 }
 
+/// The two digits of each range of each count, in the order in which a start reads the layouts.
+const DIGITS: &str = "20 21 30 31 32 40 41 42 43 50 51 52 53 54 60 61 62 63 64 65 70 71 72 73 74 75 76 \
+                      80 81 82 83 84 85 86 87";
+
 #[test]
-fn a_range_names_its_drive_and_the_ranges_of_the_two_other_counts_and_a_whole_drive_its_nine_ranges()
- {
-    let eight = [
-        "vol-0123456789abcde",
-        "vol-0123456789abcde30",
-        "vol-0123456789abcde31",
-        "vol-0123456789abcde32",
-        "vol-0123456789abcde40",
-        "vol-0123456789abcde41",
-        "vol-0123456789abcde42",
-        "vol-0123456789abcde43",
-    ];
-    assert_eq!(other_layouts(&ranged(LAST), LAST), eight);
-    assert_eq!(other_layouts(&ranged(FIRST), FIRST), eight);
-    let seven = other_layouts(&ranged("vol-0123456789abcde31"), "vol-0123456789abcde31");
-    let six = other_layouts(&ranged("vol-0123456789abcde43"), "vol-0123456789abcde43");
-    assert_eq!((seven.len(), six.len()), (7, 6));
-    assert!(
-        seven
-            .iter()
-            .all(|name| !name.ends_with("30") && !name.ends_with("32")),
-        "{seven:?}"
-    );
-    assert!(
-        six.iter()
-            .all(|name| name.len() == 19 || !name[19..].starts_with('4')),
-        "{six:?}"
-    );
-    let nine = [
-        "vol-0123456789abcde20",
-        "vol-0123456789abcde21",
-        "vol-0123456789abcde30",
-        "vol-0123456789abcde31",
-        "vol-0123456789abcde32",
-        "vol-0123456789abcde40",
-        "vol-0123456789abcde41",
-        "vol-0123456789abcde42",
-        "vol-0123456789abcde43",
-    ];
-    assert_eq!(other_layouts(&whole(DeviceKind::Nvme, DRIVE), DRIVE), nine);
+fn a_range_names_its_drive_and_the_ranges_of_the_six_other_counts_and_a_whole_drive_its_35_ranges()
+{
+    let ranges = |but: &str| -> Vec<String> {
+        let digits = DIGITS.split(' ').filter(|digits| !digits.starts_with(but));
+        digits.map(|digits| format!("{DRIVE}{digits}")).collect()
+    };
+    for (count, index, others) in [
+        ("2", "0", 34),
+        ("2", "1", 34),
+        ("3", "1", 33),
+        ("8", "7", 28),
+    ] {
+        let own = format!("{DRIVE}{count}{index}");
+        let mut names = vec![DRIVE.to_owned()];
+        names.extend(ranges(count));
+        assert_eq!(names.len(), others, "{own}");
+        assert_eq!(other_layouts(&ranged(&own), &own), names, "{own}");
+    }
+    let whole_drive = other_layouts(&whole(DeviceKind::Nvme, DRIVE), DRIVE);
+    assert_eq!((whole_drive.len(), &whole_drive), (35, &ranges("9")));
     let none: [&str; 0] = [];
     for name in ["vol-0a", "vol-0123456789abcde99", "vol-0123456789abcdef"] {
         assert_eq!(
@@ -135,7 +119,7 @@ fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_
         first_start(&plan, &mut client(&store), Role::Fresh, &own),
         Ok(())
     );
-    assert_eq!(asked(&store) - before, 8, "one read a name");
+    assert_eq!(asked(&store) - before, 34, "one read a name");
     for name in &names {
         let key = Key::Volume(VolumeId::new(name).unwrap());
         assert!(store.0.borrow().requests(&key) >= 1, "{name} was read");
@@ -170,7 +154,7 @@ fn a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range
         first_start(&plan, &mut client(&free), Role::Fresh, &own),
         Ok(())
     );
-    assert_eq!(asked(&free) - before, 9);
+    assert_eq!(asked(&free) - before, 35);
 }
 
 #[test]
@@ -187,7 +171,7 @@ fn a_failed_read_refuses_the_first_start_and_the_next_start_reads_again() {
     );
     let before = asked(&store);
     assert_eq!(first_start(&plan, &mut reader, Role::Fresh, &own), Ok(()));
-    assert_eq!(asked(&store) - before, 8);
+    assert_eq!(asked(&store) - before, 34);
 }
 
 #[test]

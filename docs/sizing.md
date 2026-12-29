@@ -1022,7 +1022,7 @@ out before one starts
 
 An owner's file may state the key `owners`, a count of the owners that share
 its drive. A file without the key names one owner, and the plan admits at
-most 4 on `nvme` and 1 on `ebs` and `hdd`. With n owners above one, one
+most 8 on `nvme` and 1 on `ebs` and `hdd`. With n owners above one, one
 process runs them (`crates/kestrike/src/host/owners.rs`): one thread holds
 the drive's controller, and owner k serves range k of n of the drive on a
 thread of its own, under the state directory `owner.<k>` and at the
@@ -1035,7 +1035,7 @@ owner k holds the k-th of each n in their sorted order
 share holds fewer than five free ones is refused by the owner's index. Each
 owner's `volume_bytes` lies inside its
 range. The recovery share is n times the kind's over the n owners. The
-plan's 4 is a bound: the count that a drive carries is read on a drive, pair
+plan's 8 is a bound: the count that a drive carries is read on a drive, pair
 by pair. A program that plans one owner over the whole drive refuses a file
 that states more.
 
@@ -1045,14 +1045,14 @@ No shipped program starts more than one owner over a drive, so size no host
 in service by this section. It states what the plan and the binds of this
 tree take for each owner of one `nvme` drive:
 
-| For one drive | 2 owners | 4 owners |
-| --- | --- | --- |
-| Network interfaces, the host's own among them | 3 | 5 |
-| IPv4 addresses, the host's own among them | 3 | 5 |
-| Processors, one kept for the host | 11 | 21 |
-| Pages of 2 MiB for the arenas | 70 | 140 |
-| Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 73 | 144 |
-| Bytes of the engine budgets and of the two budgets beside each | 4,831,838,208 | 9,663,676,416 |
+| For one drive | 2 owners | 4 owners | 8 owners |
+| --- | --- | --- | --- |
+| Network interfaces, the host's own among them | 3 | 5 | 9 |
+| IPv4 addresses, the host's own among them | 3 | 5 | 9 |
+| Processors, one kept for the host | 11 | 21 | 41 |
+| Pages of 2 MiB for the arenas | 70 | 140 | 280 |
+| Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 73 | 144 | 285 |
+| Bytes of the engine budgets and of the two budgets beside each | 4,831,838,208 | 9,663,676,416 | 19,327,352,832 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -1068,7 +1068,7 @@ tree take for each owner of one `nvme` drive:
   arena stands whole on one memory node. The thread that holds the drive maps
   one page more, on node 0. The native environment's heap takes
   1,974,208 bytes for its probe and 622,016 for each owner's port: 2 pages
-  for 2 owners and 3 for 4. The bind of each owner's interface refuses a host
+  for 2 owners, 3 for 4 and 4 for 8. The bind of each owner's interface refuses a host
   with fewer free pages than the sum
   (`crates/kestrike/src/host/owners_fit.rs`).
 - **Memory.** The bytes are those of
@@ -1094,8 +1094,9 @@ processors less one over five:
 The first three figures are the provider's
 ([Specifications for Amazon EC2 storage optimized instances](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html),
 read on 29 December 2026). So 2 owners of one drive fit from an i9g.4xlarge
-on and 4 from an i9g.8xlarge on. The table is arithmetic: it bounds neither
-memory nor network traffic, and no run on such a host stands behind it.
+on, 4 from an i9g.8xlarge on and 8 from an i9g.12xlarge on. The table is
+arithmetic: it bounds neither memory nor network traffic, and no run on such a
+host stands behind it.
 
 A local drive reads a stretch of its bytes more slowly once its reads have
 touched the stretch often enough since the bytes were written. The count

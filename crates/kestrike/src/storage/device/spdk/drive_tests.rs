@@ -73,11 +73,21 @@ fn held_of(
     entries: u32,
     depth: u32,
 ) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
+    held_on(case, pairs, (entries, depth), 1 << 23)
+}
+
+/// [`held_of`] on a namespace of `sectors` sectors of 512 bytes.
+fn held_on(
+    case: &str,
+    pairs: u32,
+    (entries, depth): (u32, u32),
+    sectors: u64,
+) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
     SCRIPT.take();
     let address = format!("scripted:drive-{case}");
     let namespace = NamespaceFacts {
         max_queue_size: entries,
-        sectors: 1 << 23,
+        sectors,
         ..facts()
     };
     let limits = namespace.limits(depth).unwrap().over(depth, pairs);
@@ -107,14 +117,8 @@ fn held_of(
 
 /// Writes a root of `format` into root slot `slot` of the scripted medium, which the script models from here on.
 fn rooted(format: FormatId, slot: Slot) {
-    let block = root_of_unit(PAGE as u32, format, 1, slot);
-    SCRIPT.with_borrow_mut(|script| {
-        script.medium = true;
-        let first = slot.block() * (PAGE / 512) as u64;
-        for (at, sector) in block.chunks(512).enumerate() {
-            script.media.insert(first + at as u64, sector.to_vec());
-        }
-    });
+    SCRIPT.with_borrow_mut(|script| script.medium = true);
+    rooted_at(0, format, slot);
 }
 
 /// A drive over `disk`, which reads the scripted medium's first two root slots under a registration of its own.
@@ -456,11 +460,11 @@ fn a_drive_refuses_a_grant_below_one_pair_a_range_and_a_count_a_name_or_a_size_t
         ranges: 2,
     };
     assert_eq!(refused("few", 1, 2, CONFIG, |_| {}), Some(pairs));
-    for count in [0, 1, 5] {
+    for count in [0, 1, 9] {
         assert_eq!(
             refused(&format!("count-{count}"), 4, count, CONFIG, |_| {}),
             Some(LendRefusal::Split),
-            "a drive is split into two, three or four ranges"
+            "a drive is split into two to eight ranges"
         );
     }
     let short = |entry: &mut NvmeBinding| entry.volume = "vol-0123456789abc".to_owned();
@@ -2079,23 +2083,78 @@ fn a_later_range_s_next_tenure_and_the_next_holder_carry_the_first_range_s_roots
     assert_eq!(next.head(), read, "the next holder reads the same roots");
 }
 
+/// Writes a root of `format` into root slot `slot` of the range at byte `base` of the scripted medium.
+fn rooted_at(base: u64, format: FormatId, slot: Slot) {
+    let block = root_of_unit(PAGE as u32, format, 1, slot);
+    let first = base / 512 + slot.block() * (PAGE / 512) as u64;
+    SCRIPT.with_borrow_mut(|script| {
+        for (at, sector) in block.chunks(512).enumerate() {
+            script.media.insert(first + at as u64, sector.to_vec());
+        }
+    });
+}
+
+#[test]
+fn a_drive_of_eight_ranges_lends_each_its_name_place_and_pairs_under_a_grant_of_sixteen_and_of_fifteen()
+ {
+    const RANGE: u64 = 3 << 30;
+    for (granted, per) in [(16, 2), (15, 1)] {
+        let sectors = (8 * RANGE + (1 << 29)) / 512;
+        let (disk, entry) = held_on(&format!("eight-{granted}"), granted, (16, DEPTH), sectors);
+        let drive = over(disk, CONFIG, &entry, 8);
+        let mut drive = sectored(drive.map_err(|(refusal, _)| refusal).unwrap());
+        let mut taken = std::collections::BTreeSet::new();
+        for range in 0..8 {
+            let seat = drive.lend(range).expect("each of the eight ranges is free");
+            assert_eq!(seat.entry().volume, format!("{DRIVE}8{range}"), "{granted}");
+            let place = Slice {
+                base: range as u64 * RANGE,
+                length: RANGE,
+            };
+            assert_eq!(seat.slice(), place, "range {range} of a grant of {granted}");
+            assert_eq!(
+                seat.pairs.len(),
+                per,
+                "range {range} of a grant of {granted}"
+            );
+            taken.extend(seat.pairs.iter().map(|pair| pair.as_ptr().addr()));
+        }
+        assert_eq!(taken.len(), 8 * per, "no two ranges share a pair");
+        assert_eq!(drive.lend(8).err(), Some(LendRefusal::Taken));
+    }
+    let (disk, entry) = held_on("eight-few", 7, (16, DEPTH), 8 * RANGE / 512);
+    let refused = over(disk, CONFIG, &entry, 8).err();
+    let few = LendRefusal::Pairs {
+        granted: 7,
+        ranges: 8,
+    };
+    assert_eq!(refused.map(|(refusal, _)| refusal), Some(few));
+
+    const OWN: FormatId = FormatId([0x55; 16]);
+    let (disk, entry) = held_on("eight-roots", 16, (16, DEPTH), 8 * RANGE / 512);
+    SCRIPT.with_borrow_mut(|script| script.medium = true);
+    for range in [3, 7] {
+        rooted_at(range * RANGE, OWN, Slot::A);
+        rooted_at(range * RANGE, OWN, Slot::B);
+    }
+    let drive = taken(disk, CONFIG, &entry, 8).map_err(|(refusal, _)| refusal);
+    let mut drive = drive.unwrap();
+    assert_eq!(drive.head(), HeadSlots::Zeros);
+    let lent = [0, 1, 2, 3, 4, 5, 6, 7].map(|range| drive.lend(range).is_ok());
+    assert_eq!(
+        lent,
+        [true, false, false, true, false, false, false, true],
+        "beside a blank first range the ranges with roots of their own are lent"
+    );
+}
+
 #[test]
 fn a_later_range_with_whole_roots_of_its_own_is_lent_beside_a_first_range_whose_roots_are_not_read()
 {
     const OWN: FormatId = FormatId([0x55; 16]);
     let later = Split::new(2, 1).and_then(|split| split.span(1 << 32));
     let (base, _) = later.expect("the later range of the scripted drive");
-    let owned = |roots: &[Slot]| {
-        for &slot in roots {
-            let block = root_of_unit(PAGE as u32, OWN, 1, slot);
-            let first = base / 512 + slot.block() * (PAGE / 512) as u64;
-            SCRIPT.with_borrow_mut(|script| {
-                for (at, sector) in block.chunks(512).enumerate() {
-                    script.media.insert(first + at as u64, sector.to_vec());
-                }
-            });
-        }
-    };
+    let owned = |roots: &[Slot]| roots.iter().for_each(|&slot| rooted_at(base, OWN, slot));
     for (unread, statuses) in [[WRITE_FAULT, 0], [0, WRITE_FAULT]].into_iter().enumerate() {
         let mut drive = read_drive(&format!("own-{unread}"), || {
             rooted(FORMAT, Slot::A);
