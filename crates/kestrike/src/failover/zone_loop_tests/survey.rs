@@ -7404,6 +7404,61 @@ fn warm_up_lasts_until_every_source_completes_after_the_settle_time() {
     assert!(!surveyed(&mut fresh, START + settle).plan().holds.warm_up);
 }
 
+#[test]
+fn warm_up_lasts_over_records_whose_live_attaches_bind_no_instance_of_the_directory() {
+    let config = roomy_fixture(6, 2).zone.bounds.config().clone();
+    let settle = (2 * config.report_period_us).max(config.attach_settle_us);
+    // The instance each shard's live attach entry binds, and whether warm-up ends once the settle time passed.
+    let cases = [
+        ([Some(900), Some(901)], false),
+        ([Some(900), None], false),
+        ([Some(900), Some(2)], true),
+        ([None, None], true),
+    ];
+    for (bound, ends) in cases {
+        let mut fixture = roomy_fixture(6, 2);
+        for (number, of) in (1..=2).zip(bound) {
+            let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
+            let read = client.read::<VolumeRecord>(Key::Volume(volume(number)));
+            let read = read.unwrap();
+            let mut held = read.value().clone();
+            let entry = held.events.last_mut().unwrap();
+            assert_eq!(entry.kind, EventKind::Attach);
+            entry.instance = of.map(instance);
+            client.replace(&read, held).unwrap();
+        }
+        let first = surveyed(&mut fixture, START);
+        assert!(first.plan().holds.warm_up, "{bound:?}");
+        for tick in 0..40 {
+            let survey = surveyed(&mut fixture, START + settle + tick * 10 * S);
+            assert_eq!(survey.plan().holds.warm_up, !ends, "{bound:?} at {tick}");
+            assert_eq!(survey.status().holds.warm_up, !ends, "{bound:?} at {tick}");
+            assert!(
+                ends || survey.plan().steps.is_empty(),
+                "{bound:?} at {tick}"
+            );
+        }
+        if ends {
+            continue;
+        }
+        let mut listing = fixture.listing.clone().unwrap();
+        listing.version += 1;
+        let gone = HostEntry {
+            instance: instance(900),
+            state: DirectoryState::Retired,
+            ..entry(7, 1)
+        };
+        listing.hosts.push(gone);
+        fixture.listing = Some(listing);
+        let survey = surveyed(&mut fixture, START + settle + 400 * S);
+        assert!(
+            !survey.plan().holds.warm_up,
+            "{bound:?} beside a retired host"
+        );
+        assert!(!reserves(survey.plan()).is_empty(), "{bound:?}");
+    }
+}
+
 /// The status counts the verdict of every host of the zone: unknown until a host's report sequence advances, then
 /// live.
 #[test]
