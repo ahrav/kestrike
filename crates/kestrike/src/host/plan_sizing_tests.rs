@@ -2786,6 +2786,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (runs, tenths_of(runs + 1), tenths_of(2 * runs)),
         (584, 13, 26)
     );
+    let (rate, left) = (2_400_u64, 3_500_u64);
+    page.states(&format!(
+        "On a simulated volume of 2.2 ms a unit command an owner of {} objects that wrote {} blocks a second had some \
+         {} of them left at the least, about 1.5 seconds of a volume that stalls beside the pass.",
+        grouped(1_532_000),
+        grouped(rate),
+        grouped(left)
+    ));
+    assert_eq!((left * 10 + rate / 2) / rate, 15);
     let tenths = |share: u64| units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share);
     assert_eq!(
         tenths(crate::storage::AttachShape::SHARED_PASS.0),
