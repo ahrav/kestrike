@@ -912,6 +912,7 @@ impl AttachShape {
         }
     }
 
+    /// The most datagrams an owner on `kind` receives in one poll, and the most it sends.
     pub(crate) const fn batch(kind: DeviceKind) -> u32 {
         match kind {
             DeviceKind::Nvme => 32,
