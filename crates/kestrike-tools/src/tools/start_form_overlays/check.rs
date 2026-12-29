@@ -56,8 +56,8 @@ pub(super) struct Run<'a> {
     pub(super) interrupt: &'a Interrupt,
 }
 
-/// The limit of one row's build: 18 times the slowest cold build of a row measured on four
-/// processors.
+/// The limit of one row's build, several times what a cold build of a row takes on a host of few
+/// processors: a build that passes it is stopped and gets no verdict.
 pub(super) const LIMIT: &str = "30m";
 
 /// The exit for a row with an error in a laid file.

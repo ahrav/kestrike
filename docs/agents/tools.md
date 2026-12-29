@@ -4745,13 +4745,10 @@ What the tool asks of the host:
   record whose digest that is, it states the raw digest, taken by the start tree's own script, in the
   scratch tree's record and says so in one line on standard error. With no such record the row gets no
   verdict. The start tree's script then selects its record itself and keeps each other check.
-- Git 2.32 or later, `cargo`, `bash` and a C compiler on `PATH`, and a scratch directory that
+- Git 2.32 or later, `cargo`, `bash`, `pkg-config` and a C compiler on `PATH`, and a scratch directory that
   `scratch_refusal` of the pre-push checks admits: one that no other account can change.
-- About 10 GiB of memory and 1 GiB of disk for one row at a time, and about two minutes a row: on an
-  aarch64 host of 96 processors the compile of the row `cell` ran 115 seconds, on a tree that did not
-  build, and peaked at 9.4 GiB resident, and the row `io2` took 91 seconds on a tree that builds and
-  peaked at 7.4 GiB; held to four processors the row `io2` took 97 seconds. Those are single runs of
-  one host.
+- Memory for one compile of the kernel crate's library test target at a time, and the disk of one
+  check build: the tool builds its rows in turn, and each row's build directory goes with its tree.
 
 The tool reads `HEAD`'s blobs and no working file. A change that is not committed, or a file Git does
 not track, under a laid path, at `Cargo.lock` for the row `cell` or under `crates/spdk-sys/native/`
