@@ -1063,7 +1063,7 @@ fn the_stand_keeps_what_the_bench_left_of_its_drivers() {
     assert_eq!(volume.draw(), Err(unproven));
 }
 
-/// The sessions a draw left in the stand reach its rigs in their order, one rig's untaken session the next rig, and a rig behind the last finds none. The reports of the drivers the stand started reach each rig and the bench, and what either adds stands in the stand behind it.
+/// The sessions a draw left in the stand reach its rigs in their order, one rig's untaken session the next rig, and a rig behind the last finds none. The reports of the drivers the stand started reach each rig and the bench, and what either adds stands in the stand behind it. The stand's I/O figures stand behind a rig and a bench that write none, and reach the bench. The serial, the run, the cycle, the bytes and the depth of a rig and of the bench are the stand's.
 #[test]
 fn the_stand_s_sessions_and_reports_pass_through_its_rigs_and_its_bench() {
     let (plan, dir) = (plan(), Dir::new());
@@ -1085,6 +1085,16 @@ fn the_stand_s_sessions_and_reports_pass_through_its_rigs_and_its_bench() {
     };
     let drawn = ["first", "second"].map(|code| Err(Refused::new(code)));
     (volume.drawn, volume.started) = (VecDeque::from(drawn), vec![report(1)]);
+    let figures = Some(serde_json::json!({"reads": 7}));
+    (volume.serial, volume.cycle) = ("vol-stand".to_owned(), 7);
+    volume.io.clone_from(&figures);
+    let of_stand = (
+        "vol-stand".to_owned(),
+        plan.run.clone(),
+        7,
+        plan.shape.bytes,
+        plan.shape.values().table_depth,
+    );
     for (code, extent) in [("first", 1), ("second", 2), ("store", 3)] {
         let stood: Vec<_> = (1..=extent).map(report).collect();
         let (taken, held) = volume
@@ -1095,7 +1105,21 @@ fn the_stand_s_sessions_and_reports_pass_through_its_rigs_and_its_bench() {
             })
             .unwrap();
         assert_eq!((taken, held), (Some(Refused::new(code)), stood));
+        assert_eq!(volume.io, figures, "{code}: the rig wrote none");
     }
+    let of_rig = volume.rigged(|rig| {
+        let named = (rig.serial.clone(), rig.run.clone());
+        (named.0, named.1, rig.cycle, rig.bytes, rig.depth)
+    });
+    assert_eq!(of_rig, Ok(of_stand.clone()));
+    let (of_bench, io) = volume.benched(|held| {
+        let bench = &held.bench;
+        let named = (bench.serial.clone(), bench.run.clone());
+        let copied = (named.0, named.1, bench.cycle, bench.bytes, bench.depth);
+        (copied, bench.io.clone())
+    });
+    assert_eq!((of_bench, &io), (of_stand, &figures));
+    assert_eq!(volume.io, figures, "the bench wrote none");
     let held = volume.benched(|held| {
         held.bench.started.push(report(5));
         held.bench.started.clone()
