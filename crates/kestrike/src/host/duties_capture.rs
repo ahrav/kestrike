@@ -148,8 +148,13 @@ pub(super) struct Capture {
     pub(super) dropped: bool,
     began: u64,
     units_from: Option<u64>,
-    proved: Option<(u64, u64)>,
+    proved: Option<(u64, u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
+    measured_units: u64,
+    /// The running pass started on a turn whose projection read the log's head as moving.
+    began_moving: bool,
+    /// `timed` stays true after the tenure measures its first pass that began with a moving head.
+    timed: bool,
     pub(super) pace: Pace,
     pub(super) lets: u64,
     /// `asked` records the inputs of the projection's last run. `due_ahead` records whether that run found a
@@ -423,6 +428,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             units_from: None,
             proved: None,
             measured: None,
+            measured_units: 0,
+            began_moving: false,
+            timed: false,
             pace: Pace::default(),
             lets: 0,
             asked: None,
@@ -686,6 +694,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
+                capture.began_moving = capture.asked.is_some_and(|asked| asked.moving);
                 capture.pace.pass_starts();
                 capture.capacity_from = None;
                 capture.turns = 0;
@@ -789,8 +798,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             members: storage.members() as u64,
             run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
             unit_ns: capture.policy.paced_unit_ns(),
+            timed: capture.timed,
             pass: match capture.measured {
-                Some((run_us, beside_us)) => PassTime::Measured { run_us, beside_us },
+                Some((run_us, beside_us)) => PassTime::Measured {
+                    run_us,
+                    beside_us,
+                    units: capture.measured_units,
+                },
                 None => PassTime::Walked {
                     trips_us,
                     n_max: capture.policy.n_max() as u64,
@@ -1203,7 +1217,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         None if end >= units => {
                             let run = self.counts().policy.run_units().min(owner.pass_run());
                             let runs = u64::from(units.div_ceil(run.max(1)));
-                            self.counts().proved = Some((now, runs));
+                            self.counts().proved = Some((now, runs, u64::from(units)));
                             return Pass::Proving { counter, staged };
                         }
                         None => Some(Unit::Write(end)),
@@ -1412,10 +1426,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(_) => capture.policy.finished(),
         }
         let spent = std::mem::take(&mut capture.spent);
-        if let (Some(from), Some((proved, runs))) = (capture.units_from, capture.proved.take()) {
+        if let (Some(from), Some((proved, runs, units))) =
+            (capture.units_from, capture.proved.take())
+        {
             let written = proved.saturating_sub(from);
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
             capture.measured = Some((written.div_ceil(runs.max(1)), beside));
+            capture.measured_units = units;
+            capture.timed |= capture.began_moving;
             capture.ended = now;
         }
         if std::mem::take(&mut capture.serving_due) && capture.publish_due {
@@ -1676,6 +1694,7 @@ enum PassTime {
     Measured {
         run_us: u64,
         beside_us: u64,
+        units: u64,
     },
     Walked {
         trips_us: u64,
@@ -1696,6 +1715,7 @@ struct Asked {
     run: u64,
     unit_ns: u64,
     pass: PassTime,
+    timed: bool,
 }
 
 impl Asked {
@@ -1717,6 +1737,7 @@ impl Asked {
             run,
             unit_ns,
             pass,
+            timed,
         } = *self;
         let Ahead {
             head,
@@ -1766,6 +1787,9 @@ impl Asked {
         if named() {
             last.pass = pass;
         }
+        if named() {
+            last.timed = timed;
+        }
         last
     }
 
@@ -1781,10 +1805,16 @@ impl Asked {
         let paced_us = (runs - 1).saturating_mul(self.run).saturating_mul(unit_us);
         let shared_us = share(units.saturating_mul(2), fastest);
         let asked_us = u128::from(paced_us.max(shared_us));
-        let pass_us = match self.pass {
-            PassTime::Measured { run_us, beside_us } => {
+        let (pass_us, outgrown) = match self.pass {
+            PassTime::Measured {
+                run_us,
+                beside_us,
+                units: timed,
+            } => {
                 let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
-                u128::from(beside_us).saturating_add(measured_us.max(asked_us))
+                let (beside_us, outgrown) = beside_over(beside_us, units, timed);
+                let pass_us = beside_us.saturating_add(measured_us.max(asked_us));
+                (pass_us, outgrown)
             }
             PassTime::Walked {
                 trips_us,
@@ -1793,20 +1823,29 @@ impl Asked {
                 turn_us,
             } => {
                 let walked_us = n_max.div_ceil(walk_slots).saturating_mul(turn_us);
-                u128::from(trips_us)
+                let pass_us = u128::from(trips_us)
                     .saturating_add(u128::from(walked_us))
-                    .saturating_add(asked_us)
+                    .saturating_add(asked_us);
+                (pass_us, false)
             }
         };
         let lets = blocks_let_in(pass_us, self.seen).saturating_add(self.margin);
         let (seen, moving) = (self.seen, self.moving);
-        let due = publish_ahead_due(&self.log, self.record, self.margin, pass_us, seen, moving);
+        let half = moving && (!self.timed || outgrown);
+        let due = publish_ahead_due(
+            &self.log,
+            self.record,
+            self.margin,
+            pass_us,
+            seen,
+            (moving, half),
+        );
         let pass_ns = u64::try_from(pass_us.saturating_mul(1_000)).unwrap_or(u64::MAX);
         (lets, due, pass_ns)
     }
 }
 
-fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
+pub(crate) fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
     let let_in = |(blocks, span_us): (u64, u64)| {
         let came = pass_us.saturating_mul(u128::from(blocks));
         u64::try_from(came.div_ceil(u128::from(span_us.max(1)))).unwrap_or(u64::MAX)
@@ -1814,17 +1853,28 @@ fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
     seen.map(let_in).into_iter().max().unwrap_or(0)
 }
 
+pub(crate) fn beside_over(beside_us: u64, units: u64, timed: u64) -> (u128, bool) {
+    if timed == 0 {
+        return (u128::from(beside_us), false);
+    }
+    let twice = timed.saturating_mul(2);
+    let counted = u128::from(units.clamp(timed, twice));
+    let grown = (u128::from(beside_us) * counted).div_ceil(u128::from(timed));
+    (grown, units > twice)
+}
+
 /// `publish_ahead_due` returns whether a checkpoint publication is due ahead of the log's capacity or its bound.
 /// `record` holds whether the caller holds a read of the shard record and the cut of the checkpoint that the tenure
 /// published. `pass_us` is the time of one pass in microseconds. Each entry of `seen` holds the blocks that entered
-/// the log over a span in microseconds. `moving` is whether the log's head rose within the last view period.
+/// the log over a span in microseconds. `moving` is whether the log's head rose within the last view period. With
+/// `half`, a log that turns leads its capacity by at least `reach`, half its region.
 pub(crate) fn publish_ahead_due(
     log: &Ahead,
     (read, cut): (bool, Option<u64>),
     margin: u64,
     pass_us: u128,
     seen: [(u64, u64); 3],
-    moving: bool,
+    (moving, half): (bool, bool),
 ) -> bool {
     let Some((left, short)) = log.room else {
         return false;
@@ -1848,7 +1898,12 @@ pub(crate) fn publish_ahead_due(
                 true => margin,
                 false => lets,
             };
-            let led = (unpublished && left <= lets) || (counted && left <= lead);
+            let first = match half {
+                true => reach,
+                false => 0,
+            };
+            let led =
+                (unpublished && left <= lets.max(first)) || (counted && left <= lead.max(first));
             (unpublished && under > margin) || led
         }
         None => unpublished && short > margin,

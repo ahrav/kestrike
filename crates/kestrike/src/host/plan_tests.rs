@@ -155,6 +155,25 @@ pub(crate) fn start_refusal(word: &str, (operations, bytes): (u64, u64)) -> Opti
     start.err().map(|refused| refused.to_string())
 }
 
+pub(crate) fn planned_suffix(word: &str) -> SuffixBounds {
+    let kind = DeviceKind::parse(word).expect("a kind of the product");
+    let plan = Plan::of(&configured(), cpus(), Some(&mapped(kind)));
+    plan.expect("the configuration plans").suffix
+}
+
+pub(crate) fn planned_pace(word: &str) -> [u64; 4] {
+    let kind = DeviceKind::parse(word).expect("a kind of the product");
+    let plan = Plan::of(&configured(), cpus(), Some(&mapped(kind)));
+    let plan = plan.expect("the configuration plans");
+    let io = plan.storage.volume().recovery.io;
+    [
+        plan.capture.paced_unit_ns,
+        plan.capture.fast_unit_ns,
+        io.bytes,
+        io.interval,
+    ]
+}
+
 /// The recovery CPUs the cases plan with, two CPUs written out: no case starts a thread of the helper pool, and a
 /// warm restart's scoped workers take them where the kernel admits them.
 pub(in crate::host) fn cpus() -> CpuSet {
@@ -610,12 +629,19 @@ fn an_nvme_plan_takes_its_body_check_cpus_out_of_the_recovery_set_and_says_what_
         (plan.body_check_cpus().to_vec(), left, lacks)
     };
     let nvme = Some(DeviceKind::Nvme);
-    assert_eq!(planned(&[3, 5, 9], nvme), (vec![9], vec![3, 5], None));
-    assert_eq!(planned(&[3, 5], nvme), (vec![5], vec![3], None));
+    assert_eq!(
+        planned(&[3, 5, 9, 11], nvme),
+        (vec![9, 11], vec![3, 5], None)
+    );
+    assert_eq!(planned(&[3, 5, 9], nvme), (vec![5, 9], vec![3], None));
+    let (checks, left, lacks) = planned(&[3, 5], nvme);
+    assert_eq!((checks, left), (vec![5], vec![3]));
+    let lacks = lacks.expect("one thread of two");
+    assert!(lacks.starts_with("body checks: 1 of 2 threads"), "{lacks}");
     let (checks, left, lacks) = planned(&[3], nvme);
     assert_eq!((checks, left), (vec![], vec![3]));
-    let lacks = lacks.expect("no thread of one");
-    assert!(lacks.starts_with("body checks: 0 of 1 threads"), "{lacks}");
+    let lacks = lacks.expect("no thread of two");
+    assert!(lacks.starts_with("body checks: 0 of 2 threads"), "{lacks}");
     for other in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
         assert_eq!(
             planned(&[3, 5, 9], other),
@@ -2776,6 +2802,7 @@ thread_local! {
     /// The commands the cases' driver keeps accepted at once, where a case sets it under the queue its plan
     /// asks.
     static QUEUE: Cell<Option<u32>> = const { Cell::new(None) };
+    static OWNERS: Cell<Option<u16>> = const { Cell::new(None) };
     /// The reservation limits the cases' driver states, where a case sets them in place of the fixture's.
     static LIMITS: Cell<Option<ReservationLimits>> = const { Cell::new(None) };
     /// While `STORE_STOPPED` is true, the inline lane keeps deferred jobs pending.
@@ -2888,7 +2915,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         storage,
         clock: ScriptedClock::trusted(),
         depth: plan.depth(),
-        grant: plan.grant(),
+        grant: crate::storage::HostGrant {
+            owners: OWNERS.get().unwrap_or(plan.grant().owners),
+            ..plan.grant()
+        },
         tick: plan.tick(),
     };
     let bootstrap = || {
@@ -3503,6 +3533,35 @@ fn an_owner_from_an_nvme_plan_holds_168_reads_and_7_300_000_bytes_of_their_recor
         (nvme_owner(Some(48)).1, nvme_owner(Some(24)).1),
         ((36, 7_300_000, 288), (16, 7_300_000, 288)),
         "a driver of 48 commands holds 36 read commands and one of 24 holds 16, with a GET for each"
+    );
+}
+
+#[test]
+fn each_of_three_owners_of_one_drive_holds_168_reads_and_a_third_of_its_bytes_out_from_its_start_on()
+ {
+    let started = |owners| {
+        OWNERS.set(Some(owners));
+        let seats = nvme_owner(None).1;
+        OWNERS.set(None);
+        seats
+    };
+    let (reads, bytes, buffers) = started(3);
+    assert_eq!(
+        (reads, bytes, buffers),
+        (168, 2_433_333, 288),
+        "a start whose grant states three owners of its drive: the count is each owner's own and the \
+         drive's 7,300,000 bytes are divided; a rule that divided the count would leave 56"
+    );
+    assert!(
+        u64::from(reads) * 8_192 <= bytes && 3 * bytes <= 7_300_000,
+        "168 hits of 4,096 bytes, each a record of at most 8,192, are 1,376,256 bytes out, so their \
+         count binds them and the third does not; the three thirds are 7,299,999"
+    );
+    assert_eq!(
+        started(2),
+        (168, 3_650_000, 288),
+        "the share is the one its start's grant states: an owner that starts once one of the three has \
+         ended, under a grant of two, holds half"
     );
 }
 
@@ -5218,10 +5277,6 @@ fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_o
     }
 }
 
-/// Eight REMOVEs of 73 bytes a round, which share the blocks of the flush's wait: the tenure takes three times
-/// the 4,087,460 bytes of parts that the room of 1,027 blocks holds, in fewer blocks than its region, behind the
-/// open's publication alone. A log that held a tenure's parts to that room above its settled cut publishes three
-/// times more, in slots 1 to 3.
 #[test]
 fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_publication() {
     use crate::storage::SuffixRefusal;
@@ -5266,17 +5321,15 @@ fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_pub
     );
     assert!(taken >= 3 * ROOM, "{taken} taken");
     let record = volume.shard();
-    let start = record.ancestry.as_slice().last().map(|suffix| suffix.start);
-    let blocks = head - start.expect("the tenure's suffix");
     assert!(
-        (1_027 * 3..16_387 - 32).contains(&blocks),
-        "{blocks} blocks hold the {taken} records: more than the bytes fill, and fewer than the region"
+        (1_027 * 3..16_387 - 32).contains(&head),
+        "{head} blocks hold the {taken} records: more than the bytes fill, and fewer than the region"
     );
     let named = record.checkpoint.expect("the tenure names a checkpoint");
     assert_eq!(
-        (named.slot, named.capture),
-        (0, 1),
-        "the open's publication"
+        (named.slot, named.capture, record.cut),
+        (1, 2, 16_387 - 16_387 / 2),
+        "the open's publication and one more, which starts at block 8,194 with half the region left"
     );
 }
 fn lab() -> (Config, Plan) {
@@ -5881,13 +5934,14 @@ fn a_plan_s_receive_pools_hold_each_put_class_of_its_caps_and_one_buffer_fewer_i
         let write = count(PoolKind::ReceiveWrite).map_or(0, |pool| pool.count);
         let held = count(PoolKind::ReceiveSmall).map(|pool| pool.count);
         assert_eq!(held, (small_puts > 0).then_some(small_puts), "{kind:?}");
-        assert_eq!(put.short_class((write, held)), None, "{kind:?}");
+        let records = put.puts as usize;
+        assert_eq!(put.short_class(records, (write, held)), None, "{kind:?}");
         let short = Some((PutClass::Large, large, large + 1));
-        assert_eq!(put.short_class((large, held)), short, "{kind:?}");
+        assert_eq!(put.short_class(records, (large, held)), short, "{kind:?}");
         if small_puts > 0 {
             let short = Some((PutClass::Small, small_puts - 1, small_puts));
             assert_eq!(
-                put.short_class((write, Some(small_puts - 1))),
+                put.short_class(records, (write, Some(small_puts - 1))),
                 short,
                 "{kind:?}"
             );

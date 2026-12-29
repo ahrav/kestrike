@@ -287,7 +287,6 @@ pub enum OwnerError {
         puts: u32,
         capacity: usize,
     },
-    /// When `put.puts > 0`, the owner reports the first pool with `buffers < needed`, checking receive-write first. If `fill_buffers()` returns `Some` for the receive-small count, receive-write needs `put.puts - put.small_puts` plus one and receive-small needs `put.small_puts`. For `None`, the owner checks only receive-write, which needs `put.puts` plus one. Both additions saturate.
     PutBuffers {
         class: PutClass,
         buffers: u32,
@@ -544,13 +543,13 @@ pub struct RetainedCensus {
 }
 
 /// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest, a deferral of [`MAINTAIN_PASS_TURNS`] turns, and the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
-pub(super) const MAINTAIN_REST_US: u64 = 1_000;
+pub(crate) const MAINTAIN_REST_US: u64 = 1_000;
 
 /// An ended fill's publication or a PUT BEGIN can defer maintenance for at most this many consecutive turns.
-pub(super) const MAINTAIN_PASS_TURNS: u32 = 4;
+pub(crate) const MAINTAIN_PASS_TURNS: u32 = 4;
 
 /// An ended fill's publication or a PUT BEGIN can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
-pub(super) const MAINTAIN_PASS_US: u64 = 15;
+pub(crate) const MAINTAIN_PASS_US: u64 = 15;
 
 /// The gate tries and work the planted aborting detach's invalidation takes.
 #[cfg(test)]
@@ -591,6 +590,7 @@ thread_local! {
     pub(super) static RELEASE_UNDRAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TURN_STEPS: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
     pub(super) static HOLD_VERDICTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static HAND_OVER_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(HAND_OVER) };
 }
 
 #[cfg(test)]
@@ -602,6 +602,7 @@ pub(super) enum Step {
     Looked,
     Received,
     Offered,
+    Handed,
     Verdicts,
     Hits,
     Progress,
@@ -778,6 +779,9 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     meta: Box<[Received]>,
     deferred: usize,
     offered: [Option<RequestId>; DATA_GROUP],
+    /// `handing` holds placed fragments pending [`hand_over`](Self::hand_over).
+    handing: [Option<(Place, NicHold<'a>, PeerId)>; HAND_OVER],
+    handed: usize,
     /// The keys of the receive window being handled; its length is [`window_width`]'s capacity, zero when `min(batch, BatchMax)` is below two or `lookup_work` is below `AHEAD`.
     window: Box<[Key]>,
     /// The tag the window computed for each of its frames under its peer's key, at the frame's window position.
@@ -1769,7 +1773,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 transport,
             );
         }
-        let short = config.put.short_class(bundle.volume.fill_buffers());
+        let records = bundle.volume.fill_records();
+        let short = config
+            .put
+            .short_class(records, bundle.volume.fill_buffers());
         if let Some((class, buffers, needed)) = short {
             let error = OwnerError::PutBuffers {
                 class,
@@ -2017,6 +2024,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             meta: vec![Received::default(); batch].into_boxed_slice(),
             deferred: 0,
             offered: [None; DATA_GROUP],
+            handing: [const { None }; HAND_OVER],
+            handed: 0,
             window: vec![[0; 32]; window].into_boxed_slice(),
             tags: vec![[0; TAG_LEN]; window].into_boxed_slice(),
             preparation: Preparation::new(storage),
@@ -3034,8 +3043,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ) -> Option<crate::failover::report::VolumeEntry> {
         use crate::failover::records::MAX_ATTACHED;
         use crate::failover::report::{
-            Backlog, Coverage, ExitTracker, Gauge, Hold, Metadata, Pressure, Recovery, RecoveryIo,
-            RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
+            Backlog, Coverage, ExitTracker, Gauge, Hold, Holdings, Metadata, Pressure, Recovery,
+            RecoveryIo, RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry, Watermark,
+            Withdrawal,
         };
         let recorded = self.ownership_view.recorded()?;
         let recovery = self.volume.recovery_record();
@@ -3153,10 +3163,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             reports_late: Some(u32::try_from(late).unwrap_or(u32::MAX)),
             read_errors: Some(crate::failover::report::command_errors(reads.read_errors)),
             write_errors: Some(crate::failover::report::command_errors(reads.write_errors)),
-            read_failed: None,
-            write_failed: None,
-            holds_refused: None,
-            holdings: crate::failover::report::Holdings::UNAVAILABLE,
+            read_failed: Some(crate::failover::report::wide_count(reads.read_errors)),
+            write_failed: Some(crate::failover::report::wide_count(reads.write_errors)),
+            holds_refused: (self.volume.storage().pool_report())
+                .map(|pool| crate::failover::report::wide_count(pool.holds_refused)),
+            holdings: (self.volume.storage().domain_report())
+                .map_or(Holdings::UNAVAILABLE, |domain| Holdings::of(&domain)),
         })
     }
 
@@ -3621,6 +3633,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
+        self.hand_over(now_us);
     }
 
     /// The lookup context and window tag of the frame at `ordinal`, which the window `run` holds. A window frame
@@ -3922,6 +3935,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
+        self.hand_over(now_us);
     }
 
     fn ages_deferred(&self, at: usize, bytes: &[u8], meta: Received) -> bool {
@@ -4085,37 +4099,63 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             None => places,
         });
-        let places = self.push_places(places, holds, &mut outcomes);
+        let places = self.keep_places(places, holds, &mut outcomes, now_us);
         self.settle_data(places, resent, &mut outcomes, now_us);
         outcomes
     }
 
-    fn push_places(
+    fn keep_places(
         &mut self,
         mut places: [Option<Place>; DATA_GROUP],
         holds: [Option<(NicHold<'a>, PeerId)>; DATA_GROUP],
         outcomes: &mut [Option<Result<(), DropReason>>; DATA_GROUP],
+        now_us: u64,
     ) -> [Option<Place>; DATA_GROUP] {
-        let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
         for (at, hold) in holds.into_iter().enumerate() {
             let (Some(place), Some((hold, peer))) = (places[at], hold) else {
                 continue;
             };
-            let placed = self.put.placed(&self.requests, place);
-            let header = placed.and_then(|(packet, _)| packet.bytes().first_chunk());
-            let Some(header) = header else {
-                continue;
-            };
-            let job = Job::new(place, peer, key_epoch, endpoint, header, &hold);
-            match self.checks.push(hold, job) {
-                Ok(()) => {
-                    places[at] = None;
-                    outcomes[at] = Some(Ok(()));
-                }
-                Err(refused) => drop((refused.hold, refused.job)),
+            #[cfg(not(test))]
+            let full = HAND_OVER;
+            #[cfg(test)]
+            let full = HAND_OVER_AT.get().min(HAND_OVER);
+            if self.handed == full {
+                self.hand_over(now_us);
             }
+            self.handing[self.handed] = Some((place, hold, peer));
+            self.handed += 1;
+            places[at] = None;
+            outcomes[at] = Some(Ok(()));
         }
         places
+    }
+
+    fn hand_over(&mut self, now_us: u64) {
+        let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
+        #[cfg(test)]
+        if self.handed > 0 {
+            step(Step::Handed);
+        }
+        for at in 0..std::mem::take(&mut self.handed) {
+            let Some((place, hold, peer)) = self.handing[at].take() else {
+                continue;
+            };
+            let placed = self.put.placed(&self.requests, place);
+            let header = placed.and_then(|(packet, _)| packet.bytes().first_chunk());
+            let job =
+                header.map(|header| Job::new(place, peer, key_epoch, endpoint, header, &hold));
+            if job.is_some_and(|job| self.checks.push(hold, job).is_ok()) {
+                continue;
+            }
+            let mut outcomes = [None; DATA_GROUP];
+            let places = [Some(place), None, None, None];
+            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            if let Some(Err(reason)) = outcomes[0] {
+                self.report.handled -= 1;
+                self.drop_as(reason, 1);
+            }
+        }
+        self.checks.publish();
     }
 
     fn take_verdicts(&mut self, now_us: u64) {
@@ -6712,6 +6752,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.hits_apart
     }
 
+    #[cfg(test)]
+    pub(super) fn body_verdicts(&self) -> u32 {
+        self.checks.taken()
+    }
+
     pub fn check_bodies_on(
         &mut self,
         cpus: &[usize],
@@ -6748,7 +6793,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// When maintenance rests until, or `None` while it has more work.
     #[cfg(test)]
-    pub(super) fn maintain_rest_until_us(&self) -> Option<u64> {
+    pub(crate) fn maintain_rest_until_us(&self) -> Option<u64> {
         self.maintain_rest_until_us
             .filter(|until| *until != u64::MAX)
     }
@@ -7196,6 +7241,8 @@ const DATA_GROUP: usize = 4;
 const FOREIGN_ANSWER_US: u64 = 100_000;
 
 const LOOKS: u32 = 3;
+
+const HAND_OVER: usize = 32;
 
 fn checks_capacity(put: &PutConfig) -> u32 {
     put.puts.saturating_mul(put.window).max(1)

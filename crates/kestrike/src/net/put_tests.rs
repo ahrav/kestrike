@@ -7,11 +7,13 @@ use crate::storage::owner_fixture::write_tokens;
 use crate::storage::owner_fixture::{
     BODY_CAP, Device, FIXTURE, INTERPOSE_BEFORE_REVALIDATION, PUTS, SimControl, SimDisk,
     TestPlatform, arena, cut_next_publication, publish, sequence_storage_with_metadata, set_clock,
-    storage, storage_leasing, storage_marked, storage_watched,
+    storage, storage_for_puts, storage_leasing, storage_marked, storage_watched,
 };
+use crate::storage::volume_fixture::{BUFFER, arena_classed};
 use crate::storage::{
     AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, PutClass,
-    RawPartition, RefusalReason, Storage, SubmitRefusal, VolumeWatermarks, WorkBudget,
+    RawPartition, RefusalReason, SMALL_EXTENT, Storage, SubmitRefusal, VolumeWatermarks,
+    WorkBudget,
 };
 
 use super::auth::{KeyEntry, KeyRing};
@@ -27,7 +29,7 @@ use super::link::{Faults, LinkEnd, Net, network};
 use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
-    Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, RECLAIM_RECOVERS, TestOwner, client_config,
+    FOUR_SLOTS, Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, RECLAIM_RECOVERS, TestOwner, client_config,
     configured_client, drive, entries, key, open, payload, pool, wide_key,
 };
 use super::packet::PacketPool;
@@ -48,7 +50,7 @@ pub(crate) struct Scene<'s, 'm> {
     pub(crate) owner: TestOwner<'s, 'm, 'm>,
     pub(crate) control: SimControl,
     pub(super) nets: [Rc<RefCell<Net<'m>>>; 2],
-    pub(super) storage: &'s Storage<TestPlatform>,
+    pub(crate) storage: &'s Storage<TestPlatform>,
     pub(super) clients: [Client<'m, LinkEnd<'m>>; 2],
     /// A replacement for client 0 under a new boot nonce, on a second end
     /// of client 0's link, with its own source slots and no session until a
@@ -232,7 +234,7 @@ pub(super) fn scene_four_slots(config: OwnerConfig, put: &[u32], body: impl FnOn
     scene_over(storage, config, put, body);
 }
 
-pub(super) fn scene_over(
+pub(crate) fn scene_over(
     storage: Storage<TestPlatform>,
     config: OwnerConfig,
     put: &[u32],
@@ -1073,11 +1075,11 @@ pub(super) fn unopened<'s, 'm>(
     }
 }
 
-pub(super) fn request(slot: u16, generation: u64) -> u64 {
+pub(crate) fn request(slot: u16, generation: u64) -> u64 {
     u64::from(slot) << 48 | generation
 }
 
-pub(super) fn prepare(serial: u64, body_len: u32, ttl_ms: u32) -> impl FnOnce(&mut Header) {
+pub(crate) fn prepare(serial: u64, body_len: u32, ttl_ms: u32) -> impl FnOnce(&mut Header) {
     move |header| {
         header.allocation = serial;
         header.metadata_len = 0;
@@ -1158,7 +1160,7 @@ impl<'s, 'm> Scene<'s, 'm> {
         }
     }
 
-    pub(super) fn frame(
+    pub(crate) fn frame(
         &mut self,
         peer: usize,
         kind: Kind,
@@ -1288,7 +1290,7 @@ impl<'s, 'm> Scene<'s, 'm> {
 
     /// Turns every link and polls the owner as one controller round per
     /// poll, leaving the disk untouched.
-    pub(super) fn polls(&mut self, polls: u64) {
+    pub(crate) fn polls(&mut self, polls: u64) {
         for _ in 0..polls {
             let turn = self.turn;
             let nets = &self.nets;
@@ -1307,7 +1309,7 @@ impl<'s, 'm> Scene<'s, 'm> {
         }
     }
 
-    pub(super) fn inject(&mut self, peer: usize, header: &Header) {
+    pub(crate) fn inject(&mut self, peer: usize, header: &Header) {
         self.inject_edited(peer, header, &[], |_| {});
     }
 
@@ -1522,7 +1524,7 @@ impl<'s, 'm> Scene<'s, 'm> {
         self.owner.census().live()
     }
 
-    pub(super) fn begin(&mut self, peer: usize, at: u64, name: u8) -> u64 {
+    pub(crate) fn begin(&mut self, peer: usize, at: u64, name: u8) -> u64 {
         let begin = self.frame(peer, Kind::PutBegin, at, name, |_| {});
         let authority = self.one(peer, &begin);
         assert_eq!(authority.kind, Kind::PutAuthority, "{authority:?}");
@@ -2305,6 +2307,54 @@ fn a_start_whose_receive_pools_fall_short_of_a_put_class_is_refused() {
         );
         let error = started.err().map(|(error, _)| error);
         assert_eq!(error, expected, "{write} {small} {small_puts}");
+    }
+}
+
+#[test]
+fn a_receive_write_pool_that_the_first_segments_of_large_fills_can_hold_whole_refuses_start() {
+    let refused = |buffers, needed| {
+        Err(OwnerError::PutBuffers {
+            class: PutClass::Large,
+            buffers,
+            needed,
+        })
+    };
+    for (receive, small, (puts, small_puts), expected) in [
+        (3, 2, (4, 0), refused(3, 5)),
+        (3, 2, (4, 2), Ok(())),
+        (2, 3, (4, 2), refused(2, 3)),
+        (3, 2, (2, 0), refused(3, 5)),
+        (4, 2, (0, 0), refused(4, 5)),
+    ] {
+        let storage = storage_for_puts(4, 4);
+        let buffers = arena_classed((receive, BUFFER), (small, SMALL_EXTENT));
+        let pool = pool();
+        let (_end, first, _net) = network(64, 8384, 92, [Faults::default(); 2]);
+        let (_other, second, _net) = network(64, 8384, 93, [Faults::default(); 2]);
+        let config = OwnerConfig {
+            put: PutConfig {
+                puts,
+                peer_puts: puts / 2,
+                small_puts,
+                peer_small_puts: small_puts / 2,
+                ..OWNER.put
+            },
+            ..FOUR_SLOTS
+        };
+        let started = start_owner(
+            &storage,
+            &buffers,
+            &pool,
+            vec![first, second],
+            config,
+            &PRINCIPALS,
+            super::auth::os_entropy,
+        );
+        let started = started.map(|_| ()).map_err(|(error, budget)| {
+            assert_eq!(budget, EngineBudget::new(1 << 26), "{error:?}");
+            error
+        });
+        assert_eq!(started, expected, "{receive} {small} {puts} {small_puts}");
     }
 }
 

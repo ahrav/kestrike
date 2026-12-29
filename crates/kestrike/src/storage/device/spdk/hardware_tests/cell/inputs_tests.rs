@@ -1691,11 +1691,14 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 20] = [
     ("VOLUME_BYTES_PER_SEC", RATE),
 ];
 
-const BEHIND: [(&str, &str); 4] = [
+const BEHIND: [(&str, &str); 7] = [
     ("COMPARE", "whole or edges"),
     ("ENDS", "saturation"),
     ("CLOCK", super::binding::CLOCK_WORDS),
     (super::measure::FILLS, super::measure::FILLS_RULE),
+    (super::measure::GETS, super::measure::FILLS_RULE),
+    ("JOURNAL", super::journal::WORDS),
+    (super::arrival::Word::VARIABLE, super::arrival::Word::RULE),
 ];
 
 /// `Inputs::read` reports the first empty variable in `USAGE` order.
