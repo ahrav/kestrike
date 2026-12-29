@@ -2673,8 +2673,9 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
 /// hold, and without T0's cover nothing removed A below T1.
 ///
 /// The same holds where no row publishes A ahead of the capture and both
-/// covers are unversioned. A cover of version one in T2 is none of an entry
-/// whose version no row names, so there the hit reads the captured A.
+/// covers are unversioned, whether T2's retry opens behind its cover or
+/// ahead of the cover's response. A cover of version one in T2 is none of an
+/// entry whose version no row names, so there the hit reads the captured A.
 #[test]
 fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
     use super::tenure_golden::{CUT, T1, T2};
@@ -2717,6 +2718,14 @@ fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
     const COVERS_ALL_RETRIES_AND_READS: Rows = |s| {
         s.invalidate(K, ACK);
         RETRIES_AND_READS(s);
+    };
+    const COVERS_ALL_ACROSS_A_RETRY_AND_READS: Rows = |s| {
+        let cover = s.begin_invalidate(K);
+        let mut retry = s.begin_publish(K, A, BODY, None);
+        retry.set_version(2);
+        s.close(cover, Some(ACK));
+        hit(s, K, A);
+        s.close_custody(retry, TIMED_OUT);
     };
     const DATED: Rows = |s| witnessed_attempt(s, Some(5));
     const WITNESSES_AGAIN: Rows = |s| {
@@ -2764,6 +2773,14 @@ fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
             MAY_COVER_ALL,
             OMITS,
             COVERS_ALL_RETRIES_AND_READS,
+            Due::Passes,
+        ),
+        (
+            "no publication, may be covered, all covered in T2 across a retry ahead of a hit",
+            OMITS,
+            MAY_COVER_ALL,
+            OMITS,
+            COVERS_ALL_ACROSS_A_RETRY_AND_READS,
             Due::Passes,
         ),
         (
