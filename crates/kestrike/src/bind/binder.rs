@@ -561,7 +561,7 @@ impl VfioUnbind<'_> {
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
 instance and boot identity, the module manifest, the controller's PCI vendor and device ID against the \
 record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
-supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records, except that over a record of format 5 a device whose function has left its address is passed over with no question to another record; a controller on \
+supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records, except that over a record of format 5 a device whose function has left its address is passed over with no question to another record, and the release still opens each given owner's state directory and reads its record, also where it asks nothing of that record; a controller on \
 vfio-pci reports no NVMe serial, so over a record of format 4 release identifies the volume by those facts \
 alone, and over one of format 5 by the record's mark as well";
 
@@ -1416,8 +1416,10 @@ impl<K: Kernel> Binder<K> {
     }
 
     fn function(&self, bdf: &str) -> io::Result<HeldDirectory> {
-        let address = self.host.pci(bdf);
-        self.host.kernel(&address).and_then(HeldDirectory::open)
+        let held = self.host.held(&self.host.pci(bdf))?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("functionHeld");
+        HeldDirectory::duplicate(held.as_fd())
     }
 
     fn names(&self, bdf: &str, function: &HeldDirectory) -> bool {
@@ -2002,7 +2004,13 @@ impl<K: Kernel> Binder<K> {
                     Mappings::discard_in(lock.directory(), record)
                 }) {
                     Err(discard) if moved.is_empty() => unkept(discard),
-                    _ => error,
+                    Err(discard) => {
+                        let text = format!(
+                            "{discard}, in the removal of the bind's record behind: {error}"
+                        );
+                        unkept(io::Error::new(discard.kind(), text))
+                    }
+                    Ok(()) => error,
                 },
                 (Err(restore), _) => {
                     return Err(BindError::Unrestored(Box::new((error, restore))));
