@@ -590,6 +590,7 @@ thread_local! {
     pub(super) static RELEASE_UNDRAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TURN_STEPS: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
     pub(super) static HOLD_VERDICTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static HAND_OVER_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(HAND_OVER) };
 }
 
 #[cfg(test)]
@@ -4111,7 +4112,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let (Some(place), Some((hold, peer))) = (places[at], hold) else {
                 continue;
             };
-            if self.handed == HAND_OVER {
+            #[cfg(not(test))]
+            let full = HAND_OVER;
+            #[cfg(test)]
+            let full = HAND_OVER_AT.get().min(HAND_OVER);
+            if self.handed == full {
                 self.hand_over(now_us);
             }
             self.handing[self.handed] = Some((place, hold, peer));
