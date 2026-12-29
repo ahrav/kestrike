@@ -147,7 +147,7 @@ use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
 use super::evict::{
-    Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN, SweepWords,
+    Admit, AllowanceRound, BESIDE, Commit, EvictError, EvictReport, SELECT_MIN, SweepWords,
 };
 use super::fill;
 use super::finalize::Phase;
@@ -245,6 +245,11 @@ pub(super) struct MaintainCursor {
     left_short: AtomicU64,
     fit: std::sync::atomic::AtomicU8,
     probe: AtomicU64,
+    /// [`Preview::next`](super::evict::Preview) of the last preview with
+    /// fewer than `FIT_MOST / 2` fitting candidates, or `u64::MAX`.
+    preview: AtomicU64,
+    pub(super) victims: [AtomicU64; BESIDE],
+    pub(super) victim_at: AtomicUsize,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -274,6 +279,9 @@ impl MaintainCursor {
             left_short: AtomicU64::new(0),
             fit: std::sync::atomic::AtomicU8::new(0),
             probe: AtomicU64::new(0),
+            preview: AtomicU64::new(u64::MAX),
+            victims: [const { AtomicU64::new(0) }; BESIDE],
+            victim_at: AtomicUsize::new(0),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -295,7 +303,7 @@ impl MaintainCursor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn fits(&self) -> bool {
+    pub(super) fn fits(&self) -> bool {
         self.fit.load(Ordering::Relaxed) > 0
     }
 }
@@ -1368,11 +1376,18 @@ impl<P: Platform> Storage<P> {
                     step.wrapping_sub(self.maintain.probe.load(Ordering::Relaxed)) >= PROBE_EVERY;
                 if !read.ordered && read.late_units > 1 && !self.maintain.fits() && due {
                     self.maintain.probe.store(step, Ordering::Relaxed);
-                    let fit = self.candidates_fit(tables, read.late_units, FIT_MOST);
-                    if fit >= FIT_MOST / 2 {
-                        self.maintain.fit.store(fit, Ordering::Relaxed);
+                    let from = self.maintain.preview.load(Ordering::Relaxed);
+                    let preview = self.candidates_fit(tables, read.late_units, FIT_MOST, from);
+                    let passed = preview.fit >= FIT_MOST / 2;
+                    if passed {
+                        self.maintain.fit.store(preview.fit, Ordering::Relaxed);
                         read.unfit_units = tables.short_units(read.late_units);
+                        if preview.first != super::policy::POLICY_NONE {
+                            tables.queue().set_hand(preview.first);
+                        }
                     }
+                    let next = if passed { u64::MAX } else { preview.next };
+                    self.maintain.preview.store(next, Ordering::Relaxed);
                 }
                 short = read.short();
                 let limit = u32::try_from(marks.min_free_slots).unwrap_or(u32::MAX);
@@ -1447,7 +1462,7 @@ impl<P: Platform> Storage<P> {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
                 let before = self.maintain.fit.load(Ordering::Relaxed);
                 if domain.late_units > 1 && before > 0 {
-                    let fit = match evicted.units as u64 >= domain.late_units {
+                    let fit = match evicted.room || evicted.units as u64 >= domain.late_units {
                         true => (before + 1).min(FIT_MOST),
                         false => before - 1,
                     };
