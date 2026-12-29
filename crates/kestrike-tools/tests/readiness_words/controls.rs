@@ -1666,8 +1666,9 @@ fn bind_runbook_walked(planted: &dyn Fn(String) -> String) -> Vec<String> {
 
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook opens step 1's
 /// Action with the block, without the first form of the read of the volume's type and its Multi-Attach
-/// setting, fails the row that holds the Action's opening: by its key, with the read's words as its
-/// mark and the region the copy holds. Each failure is of a row of the bind runbook.
+/// setting, fails the Action's row twice: by `starts`, with the read's words as its mark and the region the
+/// copy holds, and by `equals`, which asks the Action whole. The control and its obligation record read the
+/// failure by `starts`, so the row keeps that key. Each failure is of a row of the bind runbook.
 #[test]
 fn a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action()
 {
