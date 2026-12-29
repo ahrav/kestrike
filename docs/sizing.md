@@ -221,7 +221,7 @@ nine tenths of its objects.
   two journal blocks hold the REMOVE records of 110 objects. Where the
   largest object is 253,888 bytes the allowance reaches that value from
   887,168 payload units on. Above the allowance the plan holds the units that
-  the volume's rate fills in 80 ms, 1,638 where the configuration states no
+  the volume's stated rate fills in 120 ms, 1,638 where the configuration states no
   rate, and at most one part in 32 of the payload. The low-unit mark holds
   both free, so
   the counts of the table where the units bind are lower by it. At that
@@ -819,25 +819,31 @@ and owners under one set plan their check threads on the same one. So two
 owners on one host that do ask it need a permitted set each, which no other
 owner is permitted.
 
-It keeps free what its stated bytes fill in 80 ms, the time in which a removed
-object's units and its slot return behind one journal write, the wait for the
-store and one store step at 20 ms a call: 335,544,320 bytes, which are 81,920
-units and 4,905 objects of 68,400 bytes, and at most one part in 32 of the
-volume's own units and object slots, 8,059 units on this volume of 1 GiB. Its
+It keeps free what its stated bytes fill in 120 ms: 40 ms until a step of the
+store is asked and four calls of a store of 20 ms. Three calls can pass before
+the step ends, the one that is out, the view or publication that goes next and
+its own. Those are 503,316,480 bytes, which are 122,880 units and
+7,358 objects of 68,400 bytes, and at most one part in 32 of the volume's own
+units and object slots, 8,059 units on this volume of 1 GiB. Its
 retired allowance is 12,092 units and its low-unit mark 14,109. The free-slot
 mark holds the rest's slots above its share of the slots where that passes
-the slots above the keys: one slot for each object of the rest, and in a plan
-with small places one for each unit of it, up to the 7,016 slots above the
-keys. At 4,000,000,000 stated bytes
-a second the figures are 320,000,000 bytes, 78,125 units and 4,678 objects, and
-a volume of 10 GiB or more holds the units whole: 1,240 fewer objects of 253,888
+the slots above the keys: one slot for each object of the rest. In a plan
+with small places it is one for each unit of it, up to the 12,960 removals of
+an owner that takes 108,000 fills a second, and at most one slot in 32 or the
+7,016 slots above the keys where those are more. At 4,000,000,000 stated bytes
+a second the figures are 480,000,000 bytes, 117,187 units and 7,017 objects, and
+a volume of 15 GiB or more holds the units whole: 1,860 fewer objects of 253,888
 bytes rest on it. Its plan of 200,000 keys holds small places, so its
 free-slot mark is 7,211, the share of 195 and 7,016 slots. A plan with no
 stated rate keeps what 83,886,080 bytes a second fill in 80 ms, 1,638 units
-and 98 objects, under the same bound of one part in 32.
+and 98 objects, under the same bound of one part in 32. A mapped `ebs` volume
+takes the same rest where its file states its bytes. Where the file states
+none, the volume can be of any speed, and its owner keeps what 4,000,000,000
+bytes a second retire in 80 ms: 78,125 units and 4,678 objects, at most one
+part in 16, and with small places up to 7,016 slots.
 
 The units kept free cost hits where they are a large part of a volume. In
-runs on a simulated volume of 10 GiB, where the 78,125 units are 3 in 100 of
+runs on a simulated volume of 10 GiB with 78,125 units kept, 3 in 100 of
 its units, gets drawn evenly over the newest nine tenths of the objects that
 rest with none kept found 82.82 in 100 of their keys, for 85.22 with none
 kept. With units kept in the proportion of a volume of 64 GiB, 0.47 in 100,

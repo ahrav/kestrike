@@ -2477,6 +2477,8 @@ thread_local! {
 
 thread_local! {
     static MAINTAIN_TIMES: Cell<usize> = const { Cell::new(1) };
+    /// The turns whose work the owner does in one turn of a round, for a load that an owner of shorter turns carries.
+    static TURNS: Cell<u32> = const { Cell::new(1) };
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -3081,7 +3083,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         .owner(storage)
         .expect("the plan's caps over its own storage");
     // `Owner::start` requires a control reserve of at least `caps.batch` packets.
-    let kept = KEPT.get().unwrap_or(caps.batch);
+    let batch = caps.batch * TURNS.get();
+    let kept = KEPT.get().unwrap_or(batch);
     let receive = PacketPool::new(arena, PoolKind::PacketReceive, kept);
     let receive = receive.expect("a view of the plan's receive pool");
     let entries = entries();
@@ -3118,7 +3121,14 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         nets.push(net);
     }
     let caps = crate::net::OwnerConfig {
-        maintain_work: caps.maintain_work * MAINTAIN_TIMES.get(),
+        maintain_work: caps.maintain_work * MAINTAIN_TIMES.get() * TURNS.get() as usize,
+        batch,
+        put: crate::net::PutConfig {
+            commands: caps.put.commands * TURNS.get() as usize,
+            command_bytes: caps.put.command_bytes * TURNS.get() as usize,
+            copy_bytes: caps.put.copy_bytes * TURNS.get() as usize,
+            ..caps.put
+        },
         ..caps
     };
     let endpoint = Endpoint {
@@ -10767,6 +10777,9 @@ mod outside_used_media;
 
 #[path = "plan_pace_tests.rs"]
 mod pace;
+
+#[path = "plan_limit_tests.rs"]
+mod limit;
 
 #[test]
 fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass() {

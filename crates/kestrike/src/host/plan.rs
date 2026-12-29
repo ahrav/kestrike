@@ -1286,21 +1286,24 @@ impl Plan {
         // The reserve covers payload units and object slots that removals hold until the store acknowledges a
         // certified end above them.
         let above = (spare - SPARE) as usize;
-        let rest = match mapped {
-            Some(entry) => AttachShape::rest(entry.kind, payload as u64, slots - above),
-            None => {
-                AttachShape::rest_stated(config.volume_bytes_per_sec, payload as u64, slots - above)
+        let stated = AttachShape::takes_rate(kind)
+            && (mapped.is_none() || config.volume_bytes_per_sec.is_some());
+        let rest = if stated {
+            let small = shaped.small_puts != 0;
+            let bytes = config.volume_bytes_per_sec;
+            AttachShape::rest_stated(bytes, small, payload as u64, slots - above)
+        } else {
+            let rest = AttachShape::rest(kind, payload as u64, slots - above);
+            // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
+            // `min(rest.units, top(config.keys_max))` slots.
+            let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
+            match shaped.small_puts {
+                0 => rest,
+                _ => Rest {
+                    slots: rest.slots.max(small),
+                    ..rest
+                },
             }
-        };
-        // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
-        // `min(rest.units, top(config.keys_max))` slots.
-        let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
-        let rest = match shaped.small_puts {
-            0 => rest,
-            _ => Rest {
-                slots: rest.slots.max(small),
-                ..rest
-            },
         };
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
@@ -1353,6 +1356,7 @@ impl Plan {
         // A sizing whose marks do not hold the rest plans without it.
         let rested = watermarked(storage, (keys, above), marked, share, rest);
         let (rest, (configured, storage)) = match rested {
+            Ok(rested) if stated && config.volume_bytes_per_sec.is_some() => (rest.told(), rested),
             Ok(rested) => (rest, rested),
             Err(_) => {
                 let bare = watermarked(storage, (keys, above), marked, share, Rest::NONE);

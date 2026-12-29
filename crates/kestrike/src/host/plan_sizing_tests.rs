@@ -373,7 +373,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(super::super::ALLOWANCE_SHARE * (full + 1))
     ));
     page.states(
-        "Above the allowance the plan holds the units that the volume's rate fills in 80 ms, 1,638 where the \
+        "Above the allowance the plan holds the units that the volume's stated rate fills in 120 ms, 1,638 where the \
          configuration states no rate, and at most one part in 32 of the payload.",
     );
     let wide = planned(&configured(1024 * GIB, 1024, EXTENT_PAYLOAD - 64, ENGINE_BYTES).unwrap());
@@ -891,13 +891,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let marks = raised.storage.volume().maintenance;
     let marks = marks.expect("the rated plan's watermarks");
-    let waited = rates.1 * 80 / 1_000;
+    let waited = rates.1 * 120 / 1_000;
     let kept = raised.storage.geometry().payload_units() / 32;
     assert!(kept < waited / 4_096, "{kept}");
     page.states(&format!(
-        "It keeps free what its stated bytes fill in 80 ms, the time in which a removed object's units and its \
-         slot return behind one journal write, the wait for the store and one store step at 20 ms a call: {} \
-         bytes, which are {} units and {} objects of 68,400 bytes, and at most one part in 32 of the volume's \
+        "It keeps free what its stated bytes fill in 120 ms: 40 ms until a step of the store is asked and four \
+         calls of a store of 20 ms. Three calls can pass before the step ends, the one that is out, the view or \
+         publication that goes next and its own. Those are {} bytes, which are {} units and {} objects of \
+         68,400 bytes, and at most one part in 32 of the volume's \
          own units and object slots, {} units on this volume of 1 GiB. Its retired allowance is {} units and \
          its low-unit mark {}.",
         grouped(waited),
@@ -910,9 +911,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let wide = Config {
         volume_iops: Some(64_000),
         volume_bytes_per_sec: Some(4_000_000_000),
-        ..configured(10 * GIB, 200_000, 253_888, ENGINE_BYTES).unwrap()
+        ..configured(15 * GIB, 200_000, 253_888, ENGINE_BYTES).unwrap()
     };
-    let held = Plan::of(&wide, CpuSet::empty(), None).expect("the rated plan over 10 GiB");
+    let held = Plan::of(&wide, CpuSet::empty(), None).expect("the rated plan over 15 GiB");
     let wide_marks = held.storage.volume().maintenance;
     let wide_marks = wide_marks.expect("its watermarks");
     let charge = held.storage.largest_geometry().total_units();
@@ -922,19 +923,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let units = wide_marks.low_units - promised - 1 - removes;
     let share = (200_000 + 64) / 1_024;
     let slots = wide_marks.min_free_slots - share;
-    let objects = 4_000_000_000_u64 * 80 / 1_000 / 68_400;
-    assert_eq!((share, slots, objects), (195, 7_016, 4_678));
+    let objects = 4_000_000_000_u64 * 120 / 1_000 / 68_400;
+    let removed = 108_000 * 120 / 1_000_u64;
+    assert_eq!((share, slots, objects), (195, 7_016, 7_017));
     assert!(put.small_puts > 0);
     page.states(&format!(
         "The free-slot mark holds the rest's slots above its share of the slots where that passes the slots \
-         above the keys: one slot for each object of the rest, and in a plan with small places one for each \
-         unit of it, up to the {} slots above the keys. At {} stated bytes a second the \
-         figures are {} bytes, {} units and {} objects, and a volume of 10 GiB or more holds the units whole: \
+         above the keys: one slot for each object of the rest. In a plan with small places it is one for each \
+         unit of it, up to the {} removals of an owner that takes 108,000 fills a second, and at most one slot \
+         in 32 or the {} slots above the keys where those are more. At {} stated bytes a second the \
+         figures are {} bytes, {} units and {} objects, and a volume of 15 GiB or more holds the units whole: \
          {} fewer objects of 253,888 bytes rest on it. Its plan of 200,000 keys holds small places, so its \
          free-slot mark is {}, the share of {share} and {} slots.",
+        grouped(removed),
         grouped(slots as u64),
         grouped(4_000_000_000),
-        grouped(4_000_000_000 * 80 / 1_000),
+        grouped(4_000_000_000 * 120 / 1_000),
         grouped(units),
         grouped(objects),
         grouped(units / charge),
@@ -948,6 +952,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(least),
         grouped(least * 80 / 1_000 / 4_096),
         least * 80 / 1_000 / 68_400
+    ));
+    let mapped = AttachShape::rest(DeviceKind::Ebs, u64::MAX, usize::MAX);
+    page.states(&format!(
+        "A mapped `ebs` volume takes the same rest where its file states its bytes. Where the file states none, the \
+         volume can be of any speed, and its owner keeps what 4,000,000,000 bytes a second retire in 80 ms: {} \
+         units and {} objects, at most one part in 16, and with small places up to {} slots.",
+        grouped(mapped.units),
+        grouped(mapped.slots as u64),
+        grouped(slots as u64)
     ));
     // The client host page states what such a session takes of a client: its slots, and its gets among them.
     let client_page = document("../../docs/client-host.md");

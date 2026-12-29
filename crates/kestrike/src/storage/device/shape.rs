@@ -132,18 +132,37 @@ impl Rest {
     pub(crate) const SHARE: u64 = 16;
 
     /// [`AttachShape::rest_stated`] caps reserve units at `units / STATED_SHARE` and reserve slots at
-    /// `slots / STATED_SHARE`.
+    /// `slots / STATED_SHARE`, or at [`AttachShape::rest_above`] in a plan with small places where that is more.
     pub(crate) const STATED_SHARE: u64 = 32;
 
     /// Two round trips of a store of 20 ms, taken twice: a step is asked once half of the rest waits, and the
     /// other half holds the removals of the step that is out and of the one behind it.
     pub(crate) const WAIT_MS: u64 = 2 * 2 * 20;
 
+    /// What the marks of a volume with a stated rate hold: half of [`Rest::WAIT_MS`] until a step is asked, and four calls
+    /// of a store of 20 ms. Three can pass before the step ends: the call that is out, the view or the publication that
+    /// goes next, and the step's own.
+    pub(crate) const STATED_WAIT_MS: u64 = Self::WAIT_MS / 2 + 4 * 20;
+
+    /// The most objects one owner removes in a second: one for each fill on a full table, at the 108,000 fills of
+    /// 4,096 bytes that one owner's thread was read to take on a volume of 256,000 operations a second.
+    pub(crate) const OWNER_REMOVES: u64 = 108_000;
+
     /// Slot estimates assume `OBJECT_BYTES` bytes per object.
     pub(crate) const OBJECT_BYTES: u64 = 68_400;
 
     /// For `None` throughput, slot and unit estimates assume 320 commands per second at 262,144 bytes per command.
     pub(crate) const LEAST_BYTES: u64 = 320 * 262_144;
+
+    /// The part of a stated rate's rest that the storage is told to hold, which asks for a step once half of it waits:
+    /// [`Rest::WAIT_MS`] of [`Rest::STATED_WAIT_MS`].
+    pub(crate) const fn told(self) -> Self {
+        Self {
+            units: (self.units as u128 * Self::WAIT_MS as u128 / Self::STATED_WAIT_MS as u128)
+                as u64,
+            slots: self.slots * Self::WAIT_MS as usize / Self::STATED_WAIT_MS as usize,
+        }
+    }
 
     const fn within(
         share: u64,
@@ -975,29 +994,53 @@ impl AttachShape {
         Rest::within(Rest::SHARE, (most_units, most_slots), units, slots)
     }
 
-    /// `rest_stated` sizes the reserve from the volume's configured throughput in bytes per second. Over
-    /// [`Rest::WAIT_MS`] milliseconds, `rest_stated` counts whole units of `IO_UNIT` bytes and whole object slots
-    /// of [`Rest::OBJECT_BYTES`] bytes. `rest_stated` caps the unit count at `units / Rest::STATED_SHARE` and the
-    /// slot count at `slots / Rest::STATED_SHARE`.
-    pub(crate) const fn rest_stated(bytes: Option<u64>, units: u64, slots: usize) -> Rest {
-        let bytes = match bytes {
-            Some(bytes) => bytes,
-            None => Rest::LEAST_BYTES,
+    /// `rest_stated` sizes the reserve from the volume's configured throughput in bytes per second. It counts the
+    /// whole units of `IO_UNIT` bytes and the whole objects that the throughput fills in [`Rest::STATED_WAIT_MS`]
+    /// milliseconds, or in [`Rest::WAIT_MS`] at [`Rest::LEAST_BYTES`] for `None`, and at most
+    /// [`Rest::OWNER_REMOVES`] objects a second. An object is one unit where the plan holds `small` places, and
+    /// [`Rest::OBJECT_BYTES`] bytes otherwise. `rest_stated` caps the unit count at `units / Rest::STATED_SHARE` and
+    /// the slot count at `slots / Rest::STATED_SHARE`, or with small places at the slots that a new layout keeps
+    /// above its keys ([`rest_above`](Self::rest_above)) where those are more.
+    pub(crate) const fn rest_stated(
+        bytes: Option<u64>,
+        small: bool,
+        units: u64,
+        slots: usize,
+    ) -> Rest {
+        let (bytes, wait_ms) = match bytes {
+            Some(bytes) => (bytes, Rest::STATED_WAIT_MS),
+            None => (Rest::LEAST_BYTES, Rest::WAIT_MS),
         };
-        let waited = bytes as u128 * Rest::WAIT_MS as u128 / 1_000;
-        let most_units = waited / super::super::IO_UNIT as u128;
-        let most_slots = waited / Rest::OBJECT_BYTES as u128;
+        let unit = super::super::IO_UNIT as u128;
+        let object = if small {
+            unit
+        } else {
+            Rest::OBJECT_BYTES as u128
+        };
+        let waited = bytes as u128 * wait_ms as u128 / 1_000;
+        let most_units = waited / unit;
         let most_units = if most_units > u64::MAX as u128 {
             u64::MAX
         } else {
             most_units as u64
         };
-        let most_slots = if most_slots > usize::MAX as u128 {
-            usize::MAX
+        let removed = Rest::OWNER_REMOVES * wait_ms / 1_000;
+        let removed = if waited / object < removed as u128 {
+            (waited / object) as usize
         } else {
-            most_slots as usize
+            removed as usize
         };
-        Rest::within(Rest::STATED_SHARE, (most_units, most_slots), units, slots)
+        let rest = Rest::within(Rest::STATED_SHARE, (most_units, removed), units, slots);
+        let above = if small { Self::rest_above(slots) } else { 0 };
+        let above = if above < removed { above } else { removed };
+        Rest {
+            slots: if rest.slots > above {
+                rest.slots
+            } else {
+                above
+            },
+            ..rest
+        }
     }
 
     pub(crate) const fn rest_above(slots: usize) -> usize {
@@ -1497,28 +1540,53 @@ mod tests {
         }
     }
 
-    /// At 4,000,000,000 bytes per second, 80 ms yields 320,000,000 bytes: 78,125 units of 4,096 bytes and 4,678
-    /// objects of 68,400 bytes. At 4,194,304,000, 80 ms yields 335,544,320 bytes: 81,920 units and 4,905 objects.
-    /// At 131,072,000, 80 ms yields 10,485,760 bytes: 2,560 units and 153 objects. Rounding applies to the 80 ms
-    /// byte total when converting it to whole units and slots. A volume rests at most one part in 32 of its own
-    /// units and slots, rounded down.
+    /// At 4,000,000,000 bytes per second, 120 ms yields 480,000,000 bytes: 117,187 units of 4,096 bytes and 7,017
+    /// objects of 68,400 bytes. At 4,194,304,000, 120 ms yields 503,316,480 bytes: 122,880 units and 7,358 objects.
+    /// At 131,072,000, 120 ms yields 15,728,640 bytes: 3,840 units and 229 objects. Where the plan holds small
+    /// places each object is one unit, and 108,000 of them a second are 12,960, which 442,368,000 bytes a second
+    /// fill to the object. With no rate stated, 83,886,080 bytes a second for 80 ms are 6,710,886 bytes: 1,638 units
+    /// and 98 objects. A volume rests at most one part in 32 of its own units and slots, rounded down,
+    /// or with small places one slot in 16 up to 7,016 where those are more.
     #[test]
-    fn a_stated_rate_rests_what_it_fills_in_80_ms_and_at_most_one_part_in_32_of_the_volume() {
+    fn a_stated_rate_rests_what_it_fills_in_120_ms_and_at_most_one_part_in_32_of_the_volume() {
+        let (whole, keys) = (16_777_216, 1_000_064);
         let rows = [
-            (Some(4_000_000_000), 16_777_216, 1_000_064, 78_125, 4_678),
-            (Some(4_194_304_000), 16_777_216, 1_000_064, 81_920, 4_905),
-            (Some(131_072_000), 16_777_216, 200_064, 2_560, 153),
-            (Some(4_000_000_000), 2_500_000, 149_696, 78_125, 4_678),
-            (Some(4_000_000_000), 2_499_999, 149_695, 78_124, 4_677),
-            (Some(u64::MAX), 64, 96, 2, 3),
-            (None, 16_777_216, 1_000_064, 1_638, 98),
-            (None, 32_768, 2_048, 1_024, 64),
+            (Some(4_000_000_000), false, whole, keys, 117_187, 7_017),
+            (Some(4_194_304_000), false, whole, keys, 122_880, 7_358),
+            (Some(4_194_304_000), true, whole, keys, 122_880, 12_960),
+            (Some(442_368_000), true, whole, keys, 12_960, 12_960),
+            (Some(442_367_999), true, whole, keys, 12_959, 12_959),
+            (Some(131_072_000), false, whole, 200_064, 3_840, 229),
+            (Some(131_072_000), true, whole, 200_064, 3_840, 3_840),
+            (
+                Some(4_000_000_000),
+                false,
+                3_749_984,
+                224_544,
+                117_187,
+                7_017,
+            ),
+            (
+                Some(4_000_000_000),
+                false,
+                3_749_983,
+                224_543,
+                117_186,
+                7_016,
+            ),
+            (Some(u64::MAX), false, 64, 96, 2, 3),
+            (Some(u64::MAX), true, 64, 96, 2, 6),
+            (None, false, whole, keys, 1_638, 98),
+            (None, true, whole, keys, 1_638, 1_638),
+            (None, true, 32_768, 2_048, 1_024, 128),
+            (Some(4_194_304_000), true, whole, 200_064, 122_880, 7_016),
+            (Some(4_194_304_000), true, whole, 224_544, 122_880, 7_017),
         ];
-        for (bytes, payload, objects, units, slots) in rows {
+        for (bytes, small, payload, objects, units, slots) in rows {
             assert_eq!(
-                AttachShape::rest_stated(bytes, payload, objects),
+                AttachShape::rest_stated(bytes, small, payload, objects),
                 Rest { units, slots },
-                "{bytes:?} bytes a second at {payload} units and {objects} slots"
+                "{bytes:?} bytes a second at {payload} units and {objects} slots, small places {small}"
             );
         }
     }
