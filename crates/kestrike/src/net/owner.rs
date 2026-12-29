@@ -4140,7 +4140,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.by_op[op.slot as usize] = Some(id.slot());
     }
 
-    /// The turn's wake and detach pass: at most `follow.wake` visits to a check's fills or to owed entries from the persistent cursor. The pass runs only while a GET is parked and a PUT fill departed, an entry is owed a visit, a check is under way or due, or the read admission changed. Each visit detaches an ended request's follower; ends a request the owner no longer admits reads for, or whose deadline passed, with that cause; or acquires the version the producer published under the read credit and starts the read under the request's deadline. The read checks the manifest against the GET's caps at its first chunk. The producer's terminal, or the observation's, acquisition's or read's refusal, ends the request with that cause. Pending, contended and budget-short followers stay parked; contended and budget-short ones are owed another visit.
+    /// The turn's wake and detach pass: at most `follow.wake` visits to a check's fills or to owed entries from the persistent cursor. The pass runs only while a GET is parked and a PUT fill departed, an entry is owed a visit, a check is under way or due, or the read admission changed. Each visit detaches an ended request's follower; ends a request the owner no longer admits reads for, or whose deadline passed, with that cause; or acquires the version the producer published under the read credit and starts the read under the request's deadline. The read checks the manifest against the GET's caps at its first chunk. The producer's terminal, or the observation's, acquisition's or read's refusal, ends the request with that cause. Pending, contended and budget-short followers stay parked; contended and budget-short ones are owed another visit. A visit that observes its fill as ended and takes its entry out for good, by acquiring the read or by ending the request with the producer's terminal or with the acquisition's or the read's refusal, ends the maintenance rest where the parked table counted the entry as its fill's last follower, so the turn's maintenance call can free the fill's departed record. Every other visit leaves the rest as it is: one that detaches an ended request's follower, or ends a request by the read admission or its deadline, does not observe the fill.
     fn wake(&mut self, now_us: u64) {
         // Departures while no GET is parked owe no visit.
         let departed = self.put.take_departed();
@@ -4192,7 +4192,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 if super::parked::planted(super::parked::Plant::ReleaseParked) {
                     continue;
                 }
-                let follower = self.parked.take(slot).follower;
+                let follower = self.parked.take(slot).0.follower;
                 #[cfg(test)]
                 if super::parked::planted(super::parked::Plant::DetachAborts) {
                     let key = *follower.key();
@@ -4275,9 +4275,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             }
                             Some((status, defect)) => {
                                 self.report.defects += u64::from(defect);
-                                status
+                                Err(status)
                             }
                         },
+                    };
+                    // The observation found the fill ended, and the entry left the table for good: the read is acquired, or the request ends with the producer's terminal or with the acquisition's or the read's refusal. Where the table counted the entry as its fill's last follower, the maintenance rest ends: a standing rest would keep the departed fill record, which the call of the fill's last turn kept for the follower, until it ran out. Where a rest stood, the stage calls from this turn on in a new run over every fill table, and frees the record. A call that still finds an observer keeps the record, and the stage rests again when its run finishes.
+                    if last {
+                        self.maintain_rest_until_us = None;
+                    }
+                    match read {
+                        Ok(op) => {
+                            self.parked.woke(id);
+                            self.serve.restart_progress(&mut self.requests, id, now_us);
+                            self.bind(id, op);
+                            continue;
+                        }
+                        Err(status) => status,
                     }
                 }
             };
