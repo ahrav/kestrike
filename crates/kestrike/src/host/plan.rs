@@ -1300,6 +1300,7 @@ impl Plan {
             extents: 1,
             open_writes: OPEN_WRITES,
             free_slots,
+            owners: u16::from(config.owners),
             ..HostGrant::planned(kind)
         };
         let driver = DriverGrant::expected(kind, report);
