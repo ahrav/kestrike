@@ -96,11 +96,11 @@ pub(crate) const LIVE_UPLOADS: &str = "live_uploads";
 /// 24,476 bytes, so that length.
 pub(crate) const SOURCE_BYTES: &str = "source_bytes";
 /// Bytes one link direction held copied in flight at once. A depth
-/// ceiling in datagram headers: the long scenario holds five copied
-/// headers of 192 bytes, so six.
+/// ceiling in datagram headers: the long scenario holds four copied
+/// headers of 192 bytes, so five.
 pub(crate) const COPY_BYTES: &str = "copy_bytes";
 /// Transmit references one link retained at once, queued or awaiting
-/// return. A depth ceiling: the long scenario retains eight, so nine.
+/// return. A depth ceiling: the long scenario retains six, so seven.
 pub(crate) const TX_SLOTS: &str = "tx_slots";
 pub(crate) const CAPTURES: &str = "captures";
 pub(crate) const AUDIT_RECORDS: &str = "audit_records";
