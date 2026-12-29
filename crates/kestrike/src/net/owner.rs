@@ -3670,13 +3670,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             if here >= run.end {
                 // A window requires at least two frames.
-                run = if self.window.len() < 2 || at + 1 >= end {
+                run = if self.window.len() < 2
+                    || at + 1 >= end
+                    || get_candidate(&self.scratch[at], meta).is_none()
+                {
                     debug_assert!(
                         self.window.len() < 2
                             || window_frames(&self.scratch, &self.meta, at, end)
                                 .nth(1)
                                 .is_none(),
-                        "the scan from the batch's last slot ends before a second frame"
+                        "a scan from the batch's last slot, or from a datagram that holds no GET, ends before a second frame"
                     );
                     here..here
                 } else {
