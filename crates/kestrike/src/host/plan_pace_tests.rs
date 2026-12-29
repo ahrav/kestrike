@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use super::{
     BEGUN, LAB, Round, STORE_US, SlotRun, Stepping, Volume, WHOLE_SLOT, configured, opened,
-    planned, tenure_under,
+    planned, standing, tenure_under,
 };
 use crate::failover::records::{UNIT_ENTRIES, delta_blocks};
 use crate::host::Exit;
@@ -40,6 +40,7 @@ struct Table {
     units: u32,
     members: u64,
     walk_slots: Option<u32>,
+    region: u64,
 }
 
 const WHOLE: Table = Table {
@@ -48,6 +49,7 @@ const WHOLE: Table = Table {
     units: UNITS,
     members: SLOTS as u64,
     walk_slots: None,
+    region: REGION,
 };
 
 const LARGE: Table = Table {
@@ -56,6 +58,21 @@ const LARGE: Table = Table {
     units: 36_760,
     members: 1_500_000,
     walk_slots: Some(410),
+    region: REGION,
+};
+
+const HUGE: Table = Table {
+    keys_max: 3_000_000,
+    slots: 3_007_080,
+    units: 73_345,
+    members: 3_000_000,
+    walk_slots: Some(410),
+    region: 65_539,
+};
+
+const KEPT: Table = Table {
+    region: REGION,
+    ..HUGE
 };
 
 #[derive(Debug)]
@@ -84,7 +101,8 @@ impl Drop for Projected {
 fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
     let config = Config {
         endpoint: OWNER.endpoint,
-        volume_bytes: 1 << 30,
+        volume_bytes: 2 << 30,
+        engine_bytes: 1 << 30,
         keys_max: table.keys_max,
         object_bytes: 1 << 10,
         ..configured()
@@ -93,12 +111,16 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
         (config.volume_iops, config.volume_bytes_per_sec),
         (None, None)
     );
-    let plan = planned(&config).expect("the sizing plans");
+    let plan = match table.region {
+        REGION => standing(&config),
+        _ => planned(&config),
+    };
+    let plan = plan.expect("the sizing plans");
     let layout = plan.layout();
     assert_eq!(
         (layout.entries, layout.slot_units, delta_blocks(&layout)),
-        (table.slots, table.units, REGION),
-        "premise: the table's slots, 41 to a unit and one unit more, over the short region"
+        (table.slots, table.units, table.region),
+        "premise: the table's slots, 41 to a unit and one unit more"
     );
     let units = 1 + table.members.div_ceil(UNIT_ENTRIES) as u32;
     let volume = Volume::fresh(&plan, config.volume_bytes);
@@ -266,53 +288,73 @@ fn an_owner_of_1_500_000_objects_at_1_000_journal_blocks_a_second_starts_its_tim
 }
 
 #[test]
-fn the_plan_states_the_journal_blocks_a_second_that_a_pressed_pass_of_its_whole_slot_carries() {
-    let pressed = |keys_max: u64, kind: Option<crate::bind::DeviceKind>| {
-        let config = Config {
-            keys_max,
-            volume_bytes: 1 << 30,
-            object_bytes: 1 << 10,
-            ..configured()
-        };
-        let plan = match kind {
-            Some(kind) => super::planned_on(&config, kind),
-            None => planned(&config),
-        };
-        let plan = plan.expect("the sizing plans");
-        let layout = plan.layout();
-        (
-            delta_blocks(&layout),
-            layout.slot_units,
-            plan.pressed_blocks_a_second(),
-        )
-    };
-    let quarter = 16_387 / 4 * 1_000_000_000_u64;
-    assert_eq!(
-        (
-            quarter / (23_611 * 61_036),
-            quarter / (23_611 * 30_518),
-            quarter / (5_052 * 61_036),
-            quarter / (5_052 * 30_518)
-        ),
-        (2_842, 5_684, 13_283, 26_566)
-    );
-    for kind in [None, Some(crate::bind::DeviceKind::Ebs)] {
-        assert_eq!(
-            pressed(960_920, kind),
-            (REGION, UNITS, Some(2_842 + 5_684)),
-            "{kind:?}: a quarter of the region at 61,036 ns a unit and a quarter at 30,518 ns"
+fn a_new_volume_of_3_000_000_keys_turns_its_long_region_three_times_at_3_300_blocks_a_second_and_a_standing_one_is_refused_by_capacity()
+ {
+    let runs = [
+        (&HUGE, 4_000),
+        (&HUGE, 20_000),
+        (&KEPT, 4_000),
+        (&KEPT, 20_000),
+    ];
+    let stores: [Steps; 2] = [&[(0, 4_000)], &[(0, 20_000)]];
+    let runs = runs.map(|(table, store_us)| {
+        let store = stores[usize::from(store_us == 20_000)];
+        let run = std::thread::spawn(move || turned(table, store, &[(0, 3_300)]));
+        (table.region, store_us, run)
+    });
+    for (region, store_us, run) in runs {
+        let run = run.join().expect("the tenure ends");
+        let row = format!("{region} blocks, a store of {store_us} us");
+        assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
+        if region == REGION {
+            assert!(run.capacity > 0, "{row}: {run:?}");
+            continue;
+        }
+        assert!(
+            run.blocks >= 3 * region && run.passes >= 3,
+            "premise, {row}: the region turns three times under passes of the whole table: {run:?}"
         );
         assert_eq!(
-            pressed(200_000, kind),
-            (REGION, 5_052, Some(13_283 + 26_566)),
-            "{kind:?}: a slot of 5,052 units"
+            (run.capacity, run.other, run.taken),
+            (0, 0, 60 * 3_300 * FILLS_A_BLOCK),
+            "{row}: each fill's two records are taken: {run:?}"
         );
     }
+}
+
+#[test]
+fn a_plan_s_region_line_names_its_region_and_the_blocks_a_second_that_two_passes_of_its_objects_fill()
+ {
+    let config = |keys_max, volume_bytes| Config {
+        keys_max,
+        volume_bytes,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let line = |blocks: &str, rate: &str, took: &str| {
+        Some(format!(
+            "the volume's delta region holds {blocks} blocks, which two capture passes of 1566915 objects fill \
+             at {rate} blocks a second; the volume's block rate asks a region of 65536 blocks, and {took}"
+        ))
+    };
+    let holds = "it holds that region";
+    let shorter =
+        "it holds the shorter one, by its volume record or since the sizing refuses the longer";
+    let large = config(1_566_915, 1 << 30);
+    let new = planned(&large).expect("the sizing plans");
+    assert_eq!(new.region_line(), line("65539", "13199", holds));
+    let kept = standing(&large).expect("the record plans");
+    assert_eq!(kept.region_line(), line("16387", "3300", shorter));
+    let narrow = planned(&config(1_566_915, 768 << 20)).expect("the shorter region plans");
+    assert_eq!(
+        narrow.region_line(),
+        line("16387", "3300", shorter),
+        "a prefix of 219,000 units and more passes a volume of 196,608"
+    );
+    let below = planned(&config(1_566_914, 1 << 30)).expect("the sizing plans");
+    assert_eq!(below.region_line(), None);
     for kind in [crate::bind::DeviceKind::Nvme, crate::bind::DeviceKind::Hdd] {
-        let (_, _, rate) = pressed(200_000, Some(kind));
-        assert_eq!(
-            rate, None,
-            "{kind}: a policy with no interval between its paced and its fast one"
-        );
+        let local = super::planned_on(&large, kind).expect("the sizing plans");
+        assert_eq!(local.region_line(), None, "{kind}");
     }
 }

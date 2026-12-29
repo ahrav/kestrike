@@ -662,6 +662,11 @@ fn topped(keys: u64, most: u64) -> Layout {
     formed(keys, keys + 64 + ((keys + 64) / 16).min(7_016), most)
 }
 
+pub(super) fn standing(config: &Config) -> Result<Plan, Refused> {
+    let by = |layout: Layout| recorded_on(config, None, &layout);
+    by(topped(config.keys_max, 16_384)).or_else(|_| by(laid(config.keys_max, 16_384)))
+}
+
 fn formed(keys: u64, entries: u64, most: u64) -> Layout {
     let slot = entries.div_ceil(41) + 1;
     Layout {
@@ -1591,13 +1596,14 @@ fn the_delta_region_holds_four_blocks_a_key_between_its_floor_and_its_ceiling() 
         let plan = planned(&config).expect("the sizing plans");
         delta_blocks(&plan.layout())
     };
-    let sized = [6, 65, 100, 255, 256, 257, 4_095, 4_096, 4_097, 1_000_000].map(blocks);
+    let sized = [6, 65, 100, 255, 256, 257, 4_095, 4_096, 4_097, 1_566_914].map(blocks);
     assert_eq!(
         sized,
         [
             259, 263, 403, 1_023, 1_027, 1_031, 16_383, 16_387, 16_387, 16_387
         ]
     );
+    assert_eq!([1_566_915, 1_800_000].map(blocks), [65_539, 65_539]);
 }
 
 /// The refusal of `config`'s plan: its keys and its words. Its printed form names the keys, or says that no key
@@ -4300,7 +4306,7 @@ fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_build
         keys_max: 1_834_944,
         ..configured()
     };
-    let plan = planned(&most).expect("the largest sizing plans");
+    let plan = standing(&most).expect("the largest sizing plans");
     let mut side = EngineBudget::new(BUDGET);
     CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
     assert_eq!(side.used(), 104 * 1_835_008 + 34_032);
@@ -4321,7 +4327,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
         endpoint: OWNER.endpoint,
         ..configured()
     };
-    let plan = planned(&config).expect("the lab configuration plans");
+    let plan = standing(&config).expect("the lab configuration plans");
     assert_eq!(delta_blocks(&plan.layout()), 16_387);
     let volume = Volume::fresh(&plan, config.volume_bytes);
     // Each PUT's bytes name its key and its version, so a served object says which version it is.
@@ -6098,6 +6104,10 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
             ..configured()
         };
         let region = AttachShape::delta_region(kind.unwrap_or(AttachShape::UNMAPPED));
+        let new_or_standing = |config: &Config| match kind {
+            Some(kind) => planned_on(config, kind),
+            None => standing(config),
+        };
         let among = super::Form {
             most: region,
             top: false,
@@ -6107,7 +6117,7 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
             with(most, None).is_ok() && with(most + 1, None).is_err(),
             "{kind:?} {volume_bytes}: the most keys of the plan with no small PUT"
         );
-        let plan = Plan::of(&config(most), cpus(), entry.as_ref());
+        let plan = new_or_standing(&config(most));
         let plan = plan.expect("the most keys plan");
         let above = super::Form {
             most: region,
@@ -6119,7 +6129,7 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
             refusal.starts_with(ENGINE) && plan.layout() == laid(most, region),
             "{kind:?} {volume_bytes}: the most keys plan with their removal slots among them: {refusal}"
         );
-        let fewer = Plan::of(&config(most / 2), cpus(), entry.as_ref());
+        let fewer = new_or_standing(&config(most / 2));
         assert_eq!(
             fewer.expect("half the keys plan").layout(),
             topped(most / 2, region),
@@ -6139,7 +6149,7 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
                 "{kind:?} {volume_bytes}: {refusal}"
             );
         }
-        let past = Plan::of(&config(most + 1), cpus(), entry.as_ref());
+        let past = new_or_standing(&config(most + 1));
         let refusal = past.expect_err("one key more").refusal;
         assert!(
             refusal.starts_with(ENGINE),
@@ -7532,7 +7542,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         object_bytes: 1 << 10,
         ..configured()
     };
-    let plan = planned(&sized(1_834_944)).expect("the sizing plans");
+    let plan = standing(&sized(1_834_944)).expect("the sizing plans");
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
     let (_, words) = refusal(&sized(1_834_945));
     assert!(words.starts_with(over), "{words}");
@@ -9822,7 +9832,7 @@ const WARM_ATTACH_BYTES_AN_ENTRY: usize = 136;
 const DRIVE: u64 = 5_624_999_997_440;
 
 fn sized(volume_bytes: u64, object_bytes: u64, keys_max: u64) -> Result<Plan, Refused> {
-    planned(&Config {
+    standing(&Config {
         volume_bytes,
         keys_max,
         object_bytes,
@@ -9889,7 +9899,7 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_a_payload_past_two_ti
 #[test]
 fn a_volume_of_a_whole_drive_plans_and_the_start_s_allowance_holds_its_guard_three_times() {
     let keyed = |volume_bytes, keys_max, engine_bytes| {
-        planned(&Config {
+        standing(&Config {
             volume_bytes,
             keys_max,
             object_bytes: KIB,
@@ -9980,7 +9990,7 @@ fn a_volume_of_a_whole_drive_plans_and_the_start_s_allowance_holds_its_guard_thr
 #[test]
 fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_byte_under() {
     let keyed = |keys_max, engine_bytes| {
-        planned(&Config {
+        standing(&Config {
             volume_bytes: 2 << 30,
             keys_max,
             object_bytes: KIB,
@@ -10046,7 +10056,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     let flat = (small.allowance(), small.headroom(), small.budgets());
     assert_eq!(flat, (1 << 30, 1 << 30, 2_415_919_104));
     let keyed = |keys_max, engine_bytes| {
-        planned(&Config {
+        standing(&Config {
             volume_bytes: 128 << 30,
             keys_max,
             object_bytes: KIB,

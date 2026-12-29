@@ -959,7 +959,7 @@ reads and 15 writes, 8 gets and 15 puts. Where it keeps 16, the table is 16:
 8 reads and 7 writes, 8 gets and 7 puts. A driver that keeps fewer than 16 is
 refused at the start.
 
-## The delta region of a local volume
+## The delta region of a volume
 
 A new volume on a device of the kind `nvme` or `hdd` lays out four delta
 blocks a key up to 65,536, 65,539 with the three by which the root's unit
@@ -967,13 +967,47 @@ rounds its prefix up, from 16,384 keys on, and a volume on `ebs` up to
 16,384, 16,387 with the three. The figures of this page that name 16,387
 delta blocks are those of an EBS volume.
 
+On `ebs` a new volume takes the longer region of 65,536 blocks where two
+capture passes over its `keys_max` objects, at four times the recovery
+share, let more than 16,384 blocks into the journal. The count takes one
+block for each command, at nine tenths of the stated commands and at most
+3,300 a second, and 3,300 where no rate is stated: from 1,566,915 keys on,
+and from 1,915,122 at 3,000 stated commands. A sizing whose volume or engine
+budget refuses the longer region lays out the shorter one. The start prints
+a line with the region, its blocks a second and which of the two it took.
+Every other table and figure of this page for an EBS volume, those above
+1,566,914 keys among them, is of a volume of the shorter region. On 64 GiB
+with objects of 1,024 bytes the two regions compare so, with the larger of
+the absent `engine_bytes` and the plan's engine charge as `engine_bytes`:
+
+| `keys_max` | `engine_bytes`, shorter | longer | A start's budgets, shorter | longer | Blocks a second, shorter | longer |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,817,612 | 269,348,176 | 269,339,984 | 3,065,488,714 | 5,342,997,170 | 2,845 | 11,379 |
+| 2,000,000 | 328,109,392 | 328,105,296 | 3,192,142,882 | 5,469,655,434 | 2,585 | 10,341 |
+| 4,400,000 | 703,507,792 | 703,503,696 | 4,460,896,696 | 6,738,409,248 | 1,175 | 4,700 |
+
+The engine's own bytes stay the same but for a few pages. The 2.3 GB more
+are in the start's allowance: the replay is charged 44,933 bytes for each of
+the 49,152 blocks more, and a thirty-second above them. That charge is a
+bound of a warm start behind a full region, and a start asks its host for
+the whole sum. The blocks a second are a count from the pass's units and 840
+nanoseconds an object. One pass over 1.53 million objects on an EBS volume took
+2.42 s and gave the 840. The longer region has run on
+no device.
+
+A first open reads the longer region in 1,025 commands of 262,144 bytes on
+`ebs`, as on `hdd`. At 125,000,000 bytes a second the volume carries those
+bytes in 2.1 s, and at 1,048,576,000, the rate of 4,000 operations, in 0.3 s.
+
+A standing volume keeps its region. To move an owner to the longer one,
+give it a new volume, which starts cold and fills anew.
+
 The region stands in the volume's record for the volume's life, and a start
 plans by it: it reads the layout of its volume's record ahead of its plan
 and plans the region that layout states, the one of its kind or the 16,384
 blocks that every volume held before a kind had a region of its own. On
 every kind it plans a record of 65,536 blocks as well, so a start on `ebs`
-opens a volume of the long region, which this build lays out on `nvme` and
-`hdd` alone. Where
+opens a volume of either region. Where
 no record stands it plans a new volume. A record of another layout ends the
 start refused ahead of every write, with both layouts and the record's delta
 blocks in its words.
@@ -1032,8 +1066,11 @@ record, so a return to that build takes a new volume, which starts cold.
   write, and its words say that no `keys_max` plans the recorded layout and
   that its delta region holds 65539 blocks, or four a key and three more
   under 16,384 keys. A zone goes back to such a build with its `ebs` volumes
+  of 16,387 blocks or fewer
   and with each local volume of 4,096 keys or fewer as they are, and with a
-  larger local volume only over a new one, which starts cold.
+  larger local volume only over a new one, which starts cold. The build just
+  before this one lays the longer region out on no `ebs` volume and starts
+  over one that holds it; an earlier build needs a new volume.
 
 ## How a tenure ends
 
@@ -1333,13 +1370,10 @@ a second. On a rotating disk the pressed rate is the paced one. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced
-pass lets in. Where one pass follows another, a pressed pass over the whole
-slot carries a journal of 8,526 blocks a second for a table of 968,000 slots
-and of 39,849 for one of 207,080: a quarter of the region of 16,387 blocks at
-each of the two pressed rates, over the 23,611 and the 5,052 units of the
-slot. The walk of the slots and the store's calls come on top of the units,
-so an owner carries fewer
-(`Plan::pressed_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). On
+pass lets in. Where one pass follows another, two pressed passes fill the
+16,387 blocks of a table of 960,920 keys at 5,381 blocks a second, by a
+count of the pass's units and 840 nanoseconds an object
+(`Plan::region_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). On
 a simulated volume whose owner turns each 100 microseconds, so that the walk
 of 968,000 slots takes 2.36 s, the journal took 2,440 blocks a second for a
 minute with no fill refused, beside a store of 4 and of 20 ms a call. At
