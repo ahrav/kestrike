@@ -513,7 +513,9 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
 /// over would give the child a serving time and an end. Two starts of one volume and incarnation are two
 /// children: the `status` and the `end` behind the second are the second's, and the first, which has no
 /// end, stays as it was, where a reader that gave a line to the first child with no end that it names
-/// would end the first. An `end` line that names another incarnation, behind a child with no end, ends
+/// would end the first. Behind a `start` line that does not read, a `start` line that reads is a child
+/// again and takes its own lines, where a reader that gave no line to a child behind such a line would
+/// leave it with no status and no end. An `end` line that names another incarnation, behind a child with no end, ends
 /// no child. A `start` line whose tick is neither `none` nor a number, one with no command field, and one
 /// that its line feed does not end, are no child either. A `start` line whose command holds no byte is no
 /// child and ends the child ahead of it as every whole `start` line does: the `status` behind it, which
@@ -657,6 +659,10 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
     );
     assert_eq!(
         runs(format!("{third}{again}").as_bytes()),
+        [running.clone(), second.clone()]
+    );
+    assert_eq!(
+        runs(format!("{third}{unread}{again}").as_bytes()),
         [running.clone(), second]
     );
     let another = "end volume=vol-0a incarnation=9 at_us=1320 exit=0 label=stopped\n";
