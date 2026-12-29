@@ -3163,7 +3163,9 @@ fn judge_cut(
 /// other end, and a cover has to stand ahead of it too. The ends join the
 /// order one at a time as `live` lists them, so the use is the first end that
 /// no order excuses beside those listed ahead of it. A search that
-/// stops without an answer lets the end stand, and `bound` keeps its reason.
+/// stops without an answer lets the end stand, and `bound` keeps its reason
+/// where the entry is live-only. The orders that excuse another captured
+/// label are the joint order's to land, and its own search decides them.
 ///
 /// The use stands where a publication of the key and label that takes hold
 /// in the tenure can explain it, or where no such one is
@@ -3274,8 +3276,14 @@ fn judge_live_only(
             let beside = std::slice::from_ref(origin);
             refuses_at_recovery(live, log, row, first_restore, beside, &mut *search)
         }));
+        // A stop is the verdict's reason for a live-only entry. The orders
+        // of another captured label go to the joint order, whose own search
+        // lands them or stops.
+        let binds = live_only.iter().any(|known| std::ptr::eq(*known, entry));
         let refuses = refuses.unwrap_or_else(|reason| {
-            bound.set(Some(reason));
+            if binds {
+                bound.set(Some(reason));
+            }
             true
         });
         refusals.extend(refuses.then_some(row));
@@ -3362,8 +3370,11 @@ fn judge_live_only(
                     (asked.iter()).map(|order| lands_together(live, log, order, &mut *search)),
                 );
                 orders = Some(asked);
+                let binds = live_only.iter().any(|known| std::ptr::eq(*known, entry));
                 if reported.unwrap_or_else(|reason| {
-                    bound.set(Some(reason));
+                    if binds {
+                        bound.set(Some(reason));
+                    }
                     true
                 }) {
                     continue;

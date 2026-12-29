@@ -4253,6 +4253,24 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     assert_eq!(judged(&restored, &[2]), Ok(None));
     let unpaired = witnessed_beside(&[2, 3], both_removable, ended);
     assert_eq!(judged(&unpaired, &[2]), Ok(None));
+    // Beside a restore of B the same scan is the joint order's to read. Its
+    // stop is no reason: the order that lands version two holds both labels.
+    let paired = {
+        use super::tenure_golden::{CUT, T1};
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        attempt(&mut s, 2, None);
+        attempt(&mut s, 3, None);
+        attempt_of_b(&mut s, 8, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        both_removable(&mut s);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        ended(&mut s);
+        s.restore(K, B, CUT);
+        s.finish()
+    };
+    assert_eq!(judged_by(&paired, &|a, _| a != Some(1)), Ok(None));
 }
 
 /// A cut record is no capture. A cold start after a cut record alone
