@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 164 |
+| Revision | 165 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -2432,6 +2432,9 @@ What the read does not see:
   of the command as it goes out of the file (The bind at boot).
   Attach and detach nothing on `{bind_host}` while the release runs, as this step's Precondition states with
   the read and the write for a device that such an exchange left on no driver.
+  Where the record names an ENI, change no address, route, MTU or link state of its interface until the release
+  has returned: once `ena` holds the interface again, the release writes the record's values to it
+  (`Binder::restore_net_at` in `bind/binder.rs`).
   The same command takes `--volume {volume_id}` behind `--release`: the release then compares that ID with the
   volume the record names, behind its checks of the record's instance and boot and ahead of every device lock, and
   where the record names another volume, or none, as the record of an ENI alone does, it prints
@@ -3570,6 +3573,11 @@ an open road: a count behind `CmaTotal:`, `vm.enable_soft_offline = 1`, and a ke
 On each host with no guest IOMMU, make this act ahead of the install of a build that asks: an upgrade makes no bind and
 reads neither setting, and behind it each start on such a host is refused until the act is done.
 
+A start of an owner or of `kestrike-client` on such a host is refused as well where its program was linked over a
+native install without the patch `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`: its line holds
+`step: Library, code: 38`. No setting and no boot lifts that refusal. Make the native install again with
+`crates/spdk-sys/native/install.sh build`, build the program over it, and install that build.
+
 The act for a host that already stands is one, and it ends with a boot. Where `CmaTotal` reads 0 or has no line, and the
 switch exists, item 1 is the whole act: behind it, stop and start each process of this cache on the host. A running owner is no reason to skip the
 boot: such an owner is of a build that did not ask, or a setting changed behind its start, and its pages can move
@@ -3611,6 +3619,7 @@ offline, by a change of the memory nodes of a service's control group, as a unit
 
 ## The bind at boot
 
+A stop and a start of an owner inside a boot keep the bind: no bind is made again for them.
 A reboot returns each bound device to its kernel driver and keeps the record in a state directory that it
 keeps. The unit `crates/kestrike/kestrike-bind.service` binds those devices again at each boot, by one run of
 `kestrike-bind --earlier-boot` with the options of the bind. That run binds only over the record of an earlier
