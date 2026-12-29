@@ -33,6 +33,7 @@ const PAGES: &str = "sys/kernel/mm/hugepages/hugepages-2048kB";
 const ASK_AGAIN: Duration = Duration::from_millis(200);
 pub(super) const MAPPINGS: &str = "mappings";
 pub(super) const EBS_MODEL: &str = "Amazon Elastic Block Store";
+pub(super) const SERIAL_MAX: usize = 20;
 const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
 const RECORD_MAX_BYTES: u64 = 1 << 20;
@@ -249,6 +250,13 @@ impl Seat {
                 (format!("vol-{}", id.trim_start_matches('-')), None)
             }
             false => {
+                let grammar = |byte| (b'!'..=b'~').contains(&byte) && byte != b'=';
+                if !(1..=SERIAL_MAX).contains(&serial.len()) || !serial.bytes().all(grammar) {
+                    return Err(format!(
+                        "kestrike-bind takes no serial {serial:?}: a serial has 1 to {SERIAL_MAX} \
+                         characters from ! to ~ and no ="
+                    ));
+                }
                 let digest = sha256::hex(serial.as_bytes());
                 (format!("vol-{}", &digest[..17]), Some(serial.clone()))
             }

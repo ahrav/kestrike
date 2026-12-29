@@ -3,7 +3,9 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use super::super::super::drive::Drive;
-use super::super::super::spdk::{EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started};
+use super::super::super::spdk::{
+    EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, SERIAL_MAX, Started,
+};
 use super::*;
 use crate::process::Interrupt;
 use crate::restart::{Start, case_id, started_again};
@@ -706,6 +708,48 @@ fn a_drive_whose_serial_opens_with_a_space_is_refused_under_a_mark_without_it() 
     assert!(refusal.ends_with(named), "{refusal}");
     assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
     assert!(!cell.at("record").exists());
+}
+
+#[test]
+fn a_serial_that_the_binder_s_grammar_refuses_is_refused_ahead_of_any_act() {
+    for serial in ["SER IAL0", "SERIAL=0", "SERIAL0123456789ABCDE"] {
+        let cell = seated("measure-raw-serial-grammar");
+        cell.fact(0, "device/serial", &format!("{serial}\n"));
+        cell.write("sys/class/nvme/nvme0/serial", &format!("{serial}\n"));
+        let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+        let mut asked = asked(&cell, Word::Point, "spdk", &line);
+        asked.drives[0].1 = serial.to_owned();
+        let refusal = done(&cell.host, Word::Point, &asked, Instant::now()).expect_err(serial);
+        let expected = format!(
+            "kestrike-bind takes no serial {serial:?}: a serial has 1 to 20 characters from ! to ~ \
+             and no ="
+        );
+        assert_eq!(refusal, expected);
+        assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+        assert!(!cell.at("record").exists());
+    }
+}
+
+const LIMITED: &str = "KESTRIKE_TEST_MEASURE_RAW_LIMITED";
+
+#[test]
+fn the_host_s_limit_on_a_file_s_size_is_the_soft_one() {
+    let name = "the_host_s_limit_on_a_file_s_size_is_the_soft_one";
+    if started_again(LIMITED).is_some() {
+        let limit = (Host::own().file_size)().expect("the limit reads");
+        assert_eq!(limit, 1 << 30);
+        return;
+    }
+    let lowered = "set +o posix; ulimit -S -f 1048576 && exec \"$0\" \"$@\"";
+    let mut role = std::process::Command::new("/bin/bash");
+    role.args(["-c", lowered]);
+    role.arg(std::env::current_exe().expect("this program"));
+    role.args([&case_id(module_path!(), name), "--exact", "--nocapture"]);
+    let start = Start::of(&mut role, LIMITED);
+    let output = role.output().expect("the role runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{:?}: {said}", output.status);
+    start.expect_taken();
 }
 
 const DEAF: &str = "trap 'echo INT >> \"$dir/signals\"' INT\n\
@@ -2127,6 +2171,16 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
     for notice in NOTICES {
         holds(&program, &format!("\"kestrike-bind: {notice}"));
     }
+    let kind = source("kestrike/src/bind/kind.rs");
+    holds(
+        &kind,
+        &format!("pub(crate) const SERIAL_MAX: usize = {SERIAL_MAX};"),
+    );
+    holds(&kind, "(1..=SERIAL_MAX).contains(&text.len())");
+    holds(
+        &kind,
+        ".all(|byte| (b'!'..=b'~').contains(&byte) && byte != b'=')",
+    );
     let [in_use, open_file] = IN_USE;
     assert_eq!(open_file, "Identity(OpenFile(");
     holds(

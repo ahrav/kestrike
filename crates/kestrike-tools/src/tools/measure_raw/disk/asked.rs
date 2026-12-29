@@ -297,7 +297,9 @@ macro_rules! roads {
 of the drive and binds it with PROGRAM, which is kestrike-bind and runs as root alone, under --kind
 and the module manifest --wc-manifest. --allow-no-iommu is handed on, and with it the host may hold
 no hugepage outside its reserved pools. The bind has a new state directory below /run for each drive.
-A local disk is bound by its serial and a volume name made of it, an EBS volume by its ID.
+A local disk is bound by its serial and a volume name made of it, an EBS volume by its ID. A local
+disk whose serial holds a character outside ! to ~, an = or more than 20 characters is refused ahead
+of the first write, since kestrike-bind takes no such serial.
 The bind takes the place of the command's hold. Ahead of fio the command compares the bind's record
 with the marked drive; it reads no counters and no identity around a rung. Behind the last rung it
 releases the drive, waits up to 60 s for its block device, which can carry another name, and holds
