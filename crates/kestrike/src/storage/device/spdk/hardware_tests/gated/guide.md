@@ -2341,7 +2341,9 @@ in the order of their names:
 It exits 2, with no record, for a word outside its form, an ask behind the detach's return, instants that do not rise, a `FORMER` that is another
 host's or equals `SUCCESSOR`, a lifecycle lock another command holds, a ledger that another writer holds (a
 `fill` under way) or whose length changed between the case's look and its lock, and a record that already
-stands. It exits 1 where the last start's open was refused and where the record or its line does not publish.
+stands. It exits 1, with no record, where the last start's open was refused, and where the ledger's invalidations make
+the record longer than 1,044,480 bytes: a reader of the record takes 1 MiB, and `probe` adds to the record behind
+`mark`. It exits 1 as well where the record or its line does not publish.
 
 ### probe
 
