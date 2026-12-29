@@ -5434,7 +5434,7 @@
             "host::gate::tests::the_serving_gate_holds_a_start_to_the_shape_it_asked_and_returns_the_counts_its_driver_keeps",
             "host::plan::tests::a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents_at_the_most",
             "host::plan::tests::a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_sets_of_keys",
-            "host::plan::tests::a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds",
+            "host::plan::tests::a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds",
             "host::plan::tests::a_plan_of_single_reach_charges_no_reservation_command_and_keeps_the_reservation_pool",
             "host::plan::tests::a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_back",
             "host::plan::tests::a_restart_with_no_request_evicts_one_window_behind_a_hundred_and_thirty_six_objects_of_five_units",
