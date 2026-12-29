@@ -5,6 +5,8 @@
 //!   microseconds, and [`flips`] is false.
 //! - OUT-AHEAD: for the gate's own admission in the rollback release, [`WayBack::passes`] skips a pair when its owner
 //!   reads [`Reason::OwnerNotServing`] and the owner's spell began at or ahead of that admission.
+//! - ENDS-AT-THE-TARGET: [`WayBack::counts`] admits an owner's unplanned end to the wave's count of ends only where
+//!   the fresh reports of the owner's host and of the host that its record names standby both name the target.
 
 use super::spells::Spells;
 use super::{Admitted, Observation, Reason, ShardFact, Started, owner_serving};
@@ -30,8 +32,12 @@ impl<'a> WayBack<'a> {
     }
 
     pub(super) fn leaves(&self, host: Host, observation: &Observation<'_>) -> bool {
-        let digest = (observation.report(host)).and_then(|report| report.host.build.digest);
-        digest.is_some_and(|digest| digest != self.target)
+        reported(host, observation).is_some_and(|digest| digest != self.target)
+    }
+
+    pub(super) fn counts(&self, record: &ShardRecord, observation: &Observation<'_>) -> bool {
+        let runs = |host| reported(host, observation) == Some(self.target);
+        runs(record.owner) && record.standby.is_none_or(runs)
     }
 
     pub(super) fn admits(
@@ -60,6 +66,10 @@ impl<'a> WayBack<'a> {
             && out(record, observation)
             && began_us.is_some_and(|began_us| began_us <= row.action.admitted_us)
     }
+}
+
+fn reported(host: Host, observation: &Observation<'_>) -> Option<[u8; 32]> {
+    (observation.report(host)).and_then(|report| report.host.build.digest)
 }
 
 fn out(record: &ShardRecord, observation: &Observation<'_>) -> bool {
