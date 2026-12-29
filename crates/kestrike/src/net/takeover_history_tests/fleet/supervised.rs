@@ -788,7 +788,10 @@ impl Fleet<'_> {
     /// turn calls this behind [`Fleet::handed_over`], which took each final status a supervisor handed over,
     /// so a status a cell holds here is an incarnation's.
     ///
-    /// `built` holds the statuses the turn made ahead of this call. The fleet makes them outside the volume's
+    /// `built` holds the statuses the turn made ahead of this call, less each sample of a deposed tenure: the
+    /// fleet stamps such a sample with the run its supervisor holds at the sampling
+    /// ([`Fleet::serving_status`]), which is no publication of that run, so a sample drops no status that
+    /// waits in its volume's cell. The fleet makes them outside the volume's
     /// cell, where the product's process publishes its statuses to the cell, and a cell keeps the later of two
     /// publications the agent has not taken. Where `built` holds a status of a cell's volume under a greater
     /// incarnation, that status is the later publication and the take drops the one the cell holds, as one

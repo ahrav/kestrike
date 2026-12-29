@@ -1421,6 +1421,74 @@ fn a_final_status_a_run_published_itself_gives_way_to_a_status_built_under_a_new
     );
 }
 
+/// A deposed tenure's sample is no later publication of its volume for the take of the incarnations' statuses,
+/// on the host-loss fleet. H3's boot tenure of s3 is deposed and stays on the host. A second run of the volume's
+/// process publishes the held final status of a restart refused under `RecordedHolder` to the volume's cell
+/// through its own link, and the process ends there ([`Fleet::note_waited`]). The agent's turn samples the
+/// deposed tenure under the run its supervisor holds at the sampling ([`Fleet::serving_status`]), a run the
+/// sampling itself starts and so a greater incarnation than the second run's. The turn hands on the second
+/// run's final status, whole, and behind it the sample, and the take emptied the cell. A take that read the
+/// sample as a newer run's publication would drop the final status and hand on the sample alone.
+#[test]
+fn a_deposed_tenure_s_sample_drops_no_final_status_that_waits_in_its_volume_s_cell() {
+    use crate::failover::restart::Check;
+    use crate::failover::takeover::tests::holder_on;
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::FAULTED;
+    let mut read = None;
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        let member = fleet.cells[at].holder;
+        let placement = fleet.cells[at].placement;
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let moved = live[at].take().expect("the boot tenure");
+        let deposed = moved.owner.authority_report().tenure;
+        live.push(Some(moved));
+        fleet.depose(at, member);
+        let (_, second, _, wire) = fleet.start(member, at);
+        let refusal = super::super::host_tests::restart_refusal(fleet, at, Check::RecordedHolder);
+        let held = volumes::Held::of_restart(Some(refusal));
+        let exit = Exit::Held {
+            recovery: crate::failover::retire::Target::of(&fleet.record_now(at)),
+        };
+        let of = fleet.topology.members[member];
+        let holder = holder_on(placement.volume, of.host, of.instance);
+        let key = (&holder, placement.shard, second);
+        let last = crate::host::held_status(key, &exit, &held.status(), held.started_us);
+        let last = last.expect("the held status of a restart's refusal");
+        assert!(wire.link.status.publish(last), "the cell takes the status");
+        drop(wire);
+        fleet.note_waited(member, at, &exit);
+        let now = fleet.detector_now();
+        let statuses = fleet.statuses(live, member, now);
+        let of: Vec<Status> = (statuses.iter())
+            .filter(|status| status.volume == placement.volume)
+            .copied()
+            .collect();
+        let waiting = fleet.wire(member, at).link.status.waiting();
+        read = Some((last, deposed, of, waiting));
+        Ok(())
+    });
+    let (last, deposed, of, waiting) = read.expect("the script ran");
+    let [first, sample] = of[..] else {
+        panic!("the second run's final status and the deposed tenure's sample: {of:?}");
+    };
+    assert_eq!(first, last, "the second run's final status, as it published it");
+    assert_eq!(sample.tenure, Some(deposed), "the deposed tenure's sample");
+    assert!(
+        sample.incarnation > last.incarnation,
+        "premise: the sample carries a later run than the final status: {sample:?}"
+    );
+    assert!(!waiting, "the take emptied the cell");
+}
+
 /// A handed-over final status whose take the cell refused stays the hand-over's, on a seeded fleet. H0's
 /// supervisor for s1 hands a final status over, and the agent's turn finds the volume's cell held, as the
 /// publishing side holds it for the instant of a publication: the turn's take returns nothing, and the turn
