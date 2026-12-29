@@ -811,11 +811,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let token = record.authority;
         let armed = self.armed.replace(true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let refused = self.closed
-            || self
-                .authority
-                .admit(crate::failover::serving::Operation::Fill, token)
-                .is_err();
+        // Each submitted write command takes one fresh serving-clock reading. When `write_join == 0`, `admit` takes that reading. Otherwise, `admit_at_sample` checks `token` against the latest deadline sample, and `ending_before_submit` takes the command's reading.
+        let fill = crate::failover::serving::Operation::Fill;
+        let admitted = match self.write_join {
+            0 => self.authority.admit(fill, token),
+            _ => self.authority.admit_at_sample(fill, token),
+        };
+        let refused = self.closed || admitted.is_err();
         withdrawal.returned();
         self.armed.set(armed);
         if refused {
