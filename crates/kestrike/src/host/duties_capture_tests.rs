@@ -51,6 +51,7 @@ use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store::{Item, Outcome, Refusal, Store, Unavailable, Write};
 use crate::storage::store_tests::{SPARE, shard};
 use crate::storage::test_platform::TestPlatform;
+use crate::storage::volume_fixture::{ample_io, writes};
 use crate::storage::warm_sim::layout;
 use crate::storage::warm_sim::object_key;
 use crate::storage::warm_sim::{
@@ -65,10 +66,10 @@ use crate::storage::warm_sim::{
     suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
+    AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Crc32c, Decision, EXTENT_PAYLOAD,
     EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError,
-    LoadCause, LoadRefusal, LookupError, MetadataOutcome, Readiness, ServiceReport, SlotIndex,
-    SlotState, Storage, capture_side_room,
+    LoadCause, LoadRefusal, LookupError, MetadataOutcome, PoolKind, Readiness, ReceiveError,
+    ServiceReport, SlotIndex, SlotState, Storage, WritableFill, capture_side_room,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -7880,3 +7881,202 @@ mod absent_pair_tests;
 mod unspent_retry_tests;
 #[path = "duties_capture_wait_tests.rs"]
 mod wait_tests;
+
+const LENT_BODY: usize = 2 * crate::storage::volume_fixture::BUFFER as usize + 6000;
+
+struct LentCaps;
+
+impl LentCaps {
+    fn hold() -> Self {
+        crate::storage::warm_sim::CAPS.set(Some((16, LENT_BODY)));
+        Self
+    }
+}
+
+impl Drop for LentCaps {
+    fn drop(&mut self) {
+        crate::storage::warm_sim::CAPS.set(None);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LentCommands {
+    names_another_tenure: bool,
+    lent: Vec<Option<ReceiveError>>,
+    sent: Vec<usize>,
+    offers: Vec<Result<usize, ReceiveError>>,
+    ahead_of_the_count: usize,
+    behind_the_count: usize,
+    published: Result<(), FillPublishError>,
+}
+
+fn lend_piece<'w>(
+    owner: &mut TestOwner<'w>,
+    fill: &mut WritableFill<'w, 'w, TestPlatform>,
+    arena: &'w crate::storage::BufferArena<TestPlatform>,
+    body: &[u8],
+) -> (crate::storage::device::Buffer<'w>, Option<ReceiveError>) {
+    let mut packet = (arena.acquire(PoolKind::ReadResponse)).expect("a packet");
+    let place = IO_UNIT..IO_UNIT + body.len();
+    packet.bytes_mut()[place.clone()].copy_from_slice(body);
+    let piece = packet.source(place).unwrap().hold().unwrap();
+    let checksum = Crc32c::detect().checksum(body);
+    let refused = owner.lend_fill(fill, piece, checksum, &mut ample_io());
+    (packet, refused.err().map(|(_, refusal)| refusal))
+}
+
+fn lent_commands(left: &Left, behind_the_publish: bool) -> LentCommands {
+    let ((store, media), registry) = left;
+    let volume = (store.clone(), media.clone());
+    staged_reading_on(volume, registry.clone(), TRUSTED, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("the restart held: {short:?}"));
+        let mut duties = capture_duties_under(&stage, policy_every(20_000_000));
+        let (storage, arena) = (stage.storage, stage.arena);
+        let (control, store) = (stage.rounds.control.clone(), stage.store.clone());
+        let payload: Vec<u8> = (object_key(60)[..4].iter().copied())
+            .chain((4..LENT_BODY).map(|at| (at % 251) as u8))
+            .collect();
+        let crc = Crc32c::detect();
+        let mut pieces: Vec<(std::ops::Range<usize>, u32)> = Vec::new();
+        let (mut fill, mut packets) = (None, Vec::new());
+        let (mut asked, mut turns, mut before) = (false, 0, 0);
+        let (mut lent, mut sent, mut offers) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut names, mut ahead, mut behind) = (false, 0, 0);
+        let mut published = None;
+        let done = Cell::new(false);
+        let (ending, _) = stage.serve_until(
+            |_, _, stop| {
+                if done.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_mut().unwrap();
+                let opened = duties.open == Open::Opened;
+                if behind_the_publish && opened && !asked {
+                    capture.publish_due = true;
+                    asked = true;
+                }
+                let idle = matches!(capture.pass, Pass::Idle) && capture.published >= 1;
+                if published.is_some() || !(opened && (idle || !behind_the_publish)) {
+                    done.set(published.is_some());
+                    return exit;
+                }
+                turns += 1;
+                assert!(turns < 4_000, "the lent fill ends within its turns");
+                let Some(held) = fill.as_mut() else {
+                    if !behind_the_publish {
+                        assert_eq!(capture.published, 0, "premise: nothing is published");
+                        duties.lane.inline_mut().hold();
+                    }
+                    let record = shard_record(&store);
+                    names = crate::storage::checkpoint::inherited(&record, owner.tenure().get());
+                    let version = CacheVersion(0);
+                    let mut reserved =
+                        reserve_at(storage, &object_key(60), version, 4, LENT_BODY - 4)
+                            .expect("premise: an opened tenure reserves the fill");
+                    let layout = reserved.layout();
+                    let record = layout.record();
+                    pieces = (0..record.chunk_count())
+                        .map(|index| record.chunk(index).expect("a chunk of the record"))
+                        .map(|chunk| chunk.start as usize..chunk.end as usize)
+                        .map(|chunk| (chunk.clone(), crc.checksum(&payload[chunk])))
+                        .collect();
+                    before = writes(&control);
+                    for (range, _) in &pieces {
+                        let (packet, refusal) =
+                            lend_piece(owner, &mut reserved, arena, &payload[range.clone()]);
+                        lent.push(refusal);
+                        sent.push(writes(&control) - before);
+                        if refusal.is_none() {
+                            packets.push(packet);
+                        }
+                    }
+                    fill = Some(reserved);
+                    return exit;
+                };
+                if turns <= 4 {
+                    before = writes(&control);
+                    offers.push(owner.receive_fill(held, &[], &mut ample_io()));
+                    ahead += writes(&control) - before;
+                    return exit;
+                }
+                before = writes(&control);
+                if turns == 5 {
+                    for (range, checksum) in &pieces[..packets.len()] {
+                        assert!(held.verified(range.start as u64, *checksum));
+                    }
+                    for (range, checksum) in &pieces[packets.len()..] {
+                        let (packet, refusal) =
+                            lend_piece(owner, held, arena, &payload[range.clone()]);
+                        assert_eq!(refusal, None, "a counted fill takes the piece it refused");
+                        assert!(held.verified(range.start as u64, *checksum));
+                        packets.push(packet);
+                    }
+                }
+                let offered = owner.receive_fill(held, &[], &mut ample_io());
+                behind += writes(&control) - before;
+                assert!(matches!(
+                    offered,
+                    Ok(0) | Err(ReceiveError::TableFull | ReceiveError::PoolExhausted)
+                ));
+                if owner.fill_progress(held).is_ready() {
+                    let ready = fill.take().expect("the ready fill");
+                    let mut budget = WorkBudget::new(1024);
+                    published = Some(
+                        owner
+                            .publish_fill(ready, u64::MAX, 2, &mut budget)
+                            .map(drop),
+                    );
+                    packets.clear();
+                }
+                exit
+            },
+        );
+        assert_eq!(ending.exit, Exit::Stopped);
+        LentCommands {
+            names_another_tenure: names,
+            lent,
+            sent,
+            offers,
+            ahead_of_the_count: ahead,
+            behind_the_count: behind,
+            published: published.expect("the fill ended"),
+        }
+    })
+}
+
+#[test]
+fn a_lent_fill_sends_no_command_ahead_of_its_count_until_the_record_names_the_tenure_s_own_checkpoint()
+ {
+    let _caps = LentCaps::hold();
+    let (second, _, _) = present_tail();
+    assert_eq!(
+        lent_commands(&second.left, false),
+        LentCommands {
+            names_another_tenure: true,
+            lent: vec![None, None, None, None, Some(ReceiveError::Owed)],
+            sent: vec![0; 5],
+            offers: vec![Err(ReceiveError::Owed); 3],
+            ahead_of_the_count: 0,
+            behind_the_count: 3,
+            published: Ok(()),
+        },
+        "the open is acknowledged and the record still names the earlier tenure's checkpoint"
+    );
+    let (second, _, _) = present_tail();
+    assert_eq!(
+        lent_commands(&second.left, true),
+        LentCommands {
+            names_another_tenure: false,
+            lent: vec![None; 5],
+            sent: vec![0, 0, 0, 1, 3],
+            offers: vec![Ok(0); 3],
+            ahead_of_the_count: 0,
+            behind_the_count: 0,
+            published: Ok(()),
+        },
+        "behind the tenure's first Publish the three commands leave with the pieces that end them"
+    );
+}

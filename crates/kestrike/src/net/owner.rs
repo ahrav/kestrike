@@ -6811,6 +6811,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.lends_ahead()
     }
 
+    #[cfg(test)]
+    pub(crate) fn lend_fill(
+        &mut self,
+        fill: &mut WritableFill<'s, 'a, P>,
+        piece: crate::storage::NicHold<'a>,
+        checksum: u32,
+        budget: &mut WorkBudget,
+    ) -> Result<(), (crate::storage::NicHold<'a>, ReceiveError)> {
+        fill.lend(&mut self.volume, piece, checksum, budget)
+    }
+
     /// Begins replay once readiness reads `Loaded`, under a subscription to `feed` resuming after position `from`,
     /// as [`Volume::begin_replay`](crate::storage::Volume::begin_replay) does.
     ///
