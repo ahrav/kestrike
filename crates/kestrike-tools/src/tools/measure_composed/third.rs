@@ -11,6 +11,53 @@ pub const ACKED: usize = 2;
 pub const REFUSED: usize = 3;
 /// A phase line of a run under the planned owner's turn holds this member beside its others: the count of its claims that found no free run.
 const WAITS: &str = "waits";
+/// A phase line that holds `waits` may hold this member as well: the count of its starts that found every fill record held.
+const RECORD_WAITS: &str = "record_waits";
+/// A phase line that holds `waits` may hold this member as well: the count of its gets that missed a key the tape means held.
+const UNMEANT_MISSES: &str = "unmeant_misses";
+/// `CAUSES` lists the refusal causes a phase line may name: the words a run counts a refusal under, and the three calls of a start with each error of that call.
+pub const CAUSES: [&str; 40] = [
+    "read",
+    "invalidate",
+    "publication",
+    "revoked",
+    "unrepeated",
+    "staged",
+    "admission",
+    "class",
+    "run wait",
+    "puts",
+    "lookup Missing",
+    "lookup Expired",
+    "lookup Contended",
+    "lookup LeaseLimit",
+    "lookup RetainLimit",
+    "lookup ClockUnavailable",
+    "lookup Closed",
+    "begin NoIndex",
+    "begin Closed",
+    "begin BudgetExhausted",
+    "begin Contended",
+    "begin InProgress",
+    "begin FillSlotsFull",
+    "begin AttemptExhausted",
+    "begin Corrupt",
+    "reserve Withdrawn",
+    "reserve TornDown",
+    "reserve Layout",
+    "reserve Closed",
+    "reserve Bootstrapping",
+    "reserve BudgetExhausted",
+    "reserve Contended",
+    "reserve ObjectSlotsFull",
+    "reserve PayloadFull",
+    "reserve CleanReserve",
+    "reserve RetiredPressure",
+    "reserve Superseded",
+    "reserve Corrupt",
+    "reserve IndexFull",
+    "reserve LeaseLimit",
+];
 /// `PRESSURES` lists refusal causes as named on fills phase lines. The last two are a run's under the planned owner's turn: a fill that waited the plan's run wait for a free run, and a begin that found each fill record of its shard taken until the turn's maintenance call returns one.
 pub const PRESSURES: [&str; 7] = [
     "reserve CleanReserve",
@@ -109,6 +156,8 @@ pub struct Phase {
     pub causes: Vec<(String, u64)>,
     pub maintain_us: u64,
     pub elapsed_us: Option<u64>,
+    /// The line's `waits`, `record_waits` and `unmeant_misses`, each `None` where the line holds no such member.
+    pub waits: [Option<u64>; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +199,8 @@ pub struct Fills {
     pub maintain_us: u64,
     pub fill_bytes: u64,
     pub elapsed_us: Option<u64>,
+    /// The line's `waits`, `record_waits` and `unmeant_misses`, as [`Phase::waits`] holds them.
+    pub waits: [Option<u64>; 3],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +216,15 @@ pub struct Composed {
     pub phases: Vec<Phase>,
     pub fills: Vec<Fills>,
     pub sealed: Sealed,
+}
+
+impl Composed {
+    /// Whether the file's phase lines state `waits`, which every line of a file does or none.
+    pub fn waited(&self) -> bool {
+        let sampled = self.phases.iter().map(|phase| phase.waits);
+        let mut lines = sampled.chain(self.fills.iter().map(|fills| fills.waits));
+        lines.any(|waits| waits[0].is_some())
+    }
 }
 
 pub(super) fn exactly<'v, const N: usize>(
@@ -281,6 +341,7 @@ fn fills_line(name: FillsName, read: Phase, fill_bytes: u64) -> Option<Fills> {
         maintain_us: read.maintain_us,
         fill_bytes,
         elapsed_us: read.elapsed_us,
+        waits: read.waits,
     })
 }
 
@@ -288,17 +349,15 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64
     let Value::Object(members) = value else {
         return None;
     };
-    let unwaited;
-    let value = match members.iter().position(|(key, _)| key == WAITS) {
-        None => value,
-        Some(at) => {
-            number(&members[at].1)?;
-            let mut others = members.clone();
-            others.remove(at);
-            unwaited = Value::Object(others);
-            &unwaited
+    let (mut waits, mut others) = ([None; 3], members.clone());
+    for (held, key) in waits.iter_mut().zip([WAITS, RECORD_WAITS, UNMEANT_MISSES]) {
+        if let Some(at) = others.iter().position(|(name, _)| name == key) {
+            *held = Some(number(&others.remove(at).1)?);
         }
-    };
+    }
+    (waits[0].is_some() || waits[1..].iter().all(Option::is_none)).then_some(())?;
+    let unwaited = Value::Object(others);
+    let value = &unwaited;
     let Value::Object(members) = value else {
         return None;
     };
@@ -338,6 +397,10 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64
     for (at, outcomes) in by_word.iter().enumerate() {
         by_outcome[at] = counts(outcomes, OUTCOMES)?;
     }
+    // An unmeant miss is a get that ended miss, so the count stays within the line's missed gets.
+    waits[2]
+        .is_none_or(|unmeant| unmeant <= by_outcome[0][1])
+        .then_some(())?;
     let Value::Object(causes) = refused else {
         return None;
     };
@@ -381,6 +444,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64
         causes: by_cause,
         maintain_us,
         elapsed_us,
+        waits,
     };
     Some((read, of_fills.zip(fill_bytes)))
 }
@@ -419,6 +483,7 @@ impl Composed {
         let first = lines.next().ok_or_else(|| refuse(1))?;
         let run = run(&value(first, 1)?).ok_or_else(|| refuse(1))?;
         let (mut phases, mut fills, mut rows) = (Vec::new(), Vec::<Fills>::new(), Vec::new());
+        let mut form: Option<[bool; 3]> = None;
         for (at, line) in lines.enumerate() {
             let number = at + 2;
             match value(line, number)? {
@@ -428,7 +493,14 @@ impl Composed {
                 }),
                 read => {
                     let read = phase(&read, std::mem::take(&mut rows));
-                    let placed = match read.ok_or_else(|| refuse(number))? {
+                    let read = read.ok_or_else(|| refuse(number))?;
+                    let stated = read.0.waits.map(|waits| waits.is_some());
+                    if *form.get_or_insert(stated) != stated {
+                        return Err(format!(
+                            "line {number}: the phase line states waits, record_waits or unmeant_misses where a phase line ahead of it states none, or none where one does: a file holds the phase lines of one turn"
+                        ));
+                    }
+                    let placed = match read {
                         (read, None) => {
                             let placed = PHASES.get(phases.len()) == Some(&read.name);
                             phases.push(read);

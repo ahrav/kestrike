@@ -437,32 +437,32 @@ fn the_word_reads_cell_where_it_is_unset_takes_plan_for_a_characterization_of_a_
         }
     };
     let read = ("ebs", "characterization");
-    assert_eq!(named(&var(None), read), Ok(None));
-    assert_eq!(named(&var(Some("cell")), read), Ok(None));
-    assert_eq!(stated(None), json!({"word": "cell"}));
+    assert_eq!(named(&var(None), read, None), Ok(None));
+    assert_eq!(named(&var(Some("cell")), read, None), Ok(None));
+    assert_eq!(stated(None, Some(true)), json!({"word": "cell"}));
     for other in ["", "Plan", "plan ", "shipped"] {
-        let refused = named(&var(Some(other)), read).unwrap_err();
+        let refused = named(&var(Some(other)), read, None).unwrap_err();
         assert!(refused.starts_with("KESTRIKE_CELL_TURN: "), "{refused}");
         assert!(refused.ends_with(": cell or plan"), "{refused}");
     }
     for class in ["candidate", "baseline", "noise"] {
-        assert_eq!(named(&var(None), ("ebs", class)), Ok(None), "{class}");
-        let refused = named(&var(Some("plan")), ("ebs", class)).unwrap_err();
+        assert_eq!(named(&var(None), ("ebs", class), None), Ok(None), "{class}");
+        let refused = named(&var(Some("plan")), ("ebs", class), None).unwrap_err();
         let sealed = "KESTRIKE_CELL_TURN: plan: cell beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read under the cell's turn";
         assert_eq!(refused, sealed, "{class}");
     }
     super::cell::binding::head_form! {
-        let turn = named(&var(Some("plan")), read).unwrap().expect("the plan's turn");
-        assert_eq!(Some(turn), owner_turn("ebs"));
+        let turn = named(&var(Some("plan")), read, None).unwrap().expect("the plan's turn");
+        assert_eq!(Ok(Some(turn)), owner_turn("ebs", None));
         assert_eq!(
             (turn.maintain, turn.rest_us, turn.run_waiters, turn.requests),
             (1, 1_000, turn.puts, 8 + turn.puts),
             "an ebs volume with no stated rate: the least work, the owner's rest, a waiter for each PUT and a slot for each GET and PUT"
         );
-        let refused = named(&var(Some("plan")), ("made-full", read.1)).unwrap_err();
+        let refused = named(&var(Some("plan")), ("made-full", read.1), None).unwrap_err();
         assert!(refused.contains("the host plans no owner"), "{refused}");
         for kind in ["ebs", "nvme", "hdd"] {
-            let turn = owner_turn(kind).expect("the plan's turn");
+            let turn = owner_turn(kind, None).unwrap().expect("the plan's turn");
             assert_eq!(
                 turn.run_waiters, turn.puts,
                 "{kind}: the loop bounds its fills in flight and admits each of them to wait"
@@ -597,8 +597,20 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_w
     let load = phased(&cell, "load");
     assert!(load.get("waits").is_none(), "{load}");
     assert!(load.get("record_waits").is_none(), "{load}");
-    let (_, plan) = run_under(Some(turn), 3_000);
+    let (sized, plan) = run_under(Some(turn), 3_000);
     assert_eq!(plan.cell.cut, None);
+    let (_, stated) = super::turn::marked(&sized, turn, 0).unwrap();
+    let settings = plan.settings.as_ref().expect("the run's settings");
+    assert_eq!(
+        settings["applied"], stated["watermarks"],
+        "the settings state the plan's marks that the storage held"
+    );
+    assert_ne!(
+        settings["applied"]["retired_units"], settings["retired_units"],
+        "beside the member's own"
+    );
+    let own = cell.settings.as_ref().expect("the run's settings");
+    assert!(own.get("applied").is_none(), "{own}");
     for phase in ["load", "refill"] {
         let line = phased(&plan, phase);
         assert_eq!(count(&line["ended"]["fill"]["acked"]), 3_000, "{line}");
@@ -634,6 +646,105 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_w
         rows.iter().filter(open).count()
     });
     assert_eq!(most.max(), Some(4), "the load's fills in flight");
+}
+
+super::cell::binding::head_form! {
+    /// The fills in flight at the start of each fill of `phase`, at most.
+    fn most_in_flight(ran: &Ran, phase: &str) -> usize {
+        let samples = ran.cell.samples.text();
+        let opening = format!("{{\"phase\":\"{phase}\",\"begin_us\"");
+        let rows = (samples.lines()).skip_while(|line| !line.starts_with(&opening));
+        let rows: Vec<Vec<u64>> = (rows.skip(1).take_while(|line| line.starts_with('[')))
+            .map(|line| {
+                let times = line.trim_start_matches('[').split(',').take(3);
+                times.map(|time| time.parse().unwrap()).collect()
+            })
+            .collect();
+        let most = rows.iter().map(|row| {
+            let open = |other: &&Vec<u64>| other[1] <= row[1] && row[1] < other[2];
+            rows.iter().filter(open).count()
+        });
+        most.max().unwrap_or(0)
+    }
+
+    /// A composed run of five phases over the simulated device of `ebs` at the rates of a volume of 256,000 operations and 4,194,304,000 bytes a second, with 128 requests in flight, under the planned turn and under authorities of the bounded tenancy's limits whose Report window ends behind the run. The turn is the plan's of those rates, so its PUTs are more than the 4 of the plan of no rate, and the load, a phase of fills alone, holds exactly that many at once: a turn planned with no rate holds 4. The attach runs the rated table of 192 and the product's shape check admits it. The rig's look reads the serving window each turn, so the run states `serving` with the tenancy's Report deadline and the count of ended Reports, which is 0 over a device that answers none.
+    #[test]
+    fn a_composed_run_at_stated_rates_takes_its_turn_and_its_attach_from_the_rated_plan_and_states_serving() {
+        use std::rc::Rc;
+
+        use super::cell::binding;
+        use super::cell::clocked::Clocks;
+        use super::cell::shape::Record;
+        use super::input::Composed as File;
+        use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, own};
+        use crate::storage::volume_fixture::facts_for;
+        use crate::storage::{AttachFacts, QueueGrant, ServingAuthority};
+        fn facts(capacity: u64) -> Option<AttachFacts> {
+            let (kind, shape) = crate::host::plan::planned_shape("ebs");
+            let mut facts = facts_for(capacity, shape.buffer_bytes);
+            facts.kind = kind;
+            let (entries, commands, pairs) = (256, 192, 1);
+            facts.identify.grant(QueueGrant { entries, commands, pairs });
+            Some(facts)
+        }
+        let limits = binding::bounded_limits();
+        let rates = Some((256_000, 4_194_304_000));
+        let rated = binding::granted_by("ebs", rates, limits, crate::host::plan::Plan::of).unwrap();
+        let turn = owner_turn("ebs", rated.as_ref()).unwrap().expect("the rated plan's turn");
+        let unrated = owner_turn("ebs", None).unwrap().expect("the plan's turn");
+        assert!(turn.puts > unrated.puts, "{} PUTs at the rates", turn.puts);
+        let (population, gets) = (600, 128);
+        assert!(turn.puts < gets, "the loop bounds its fills by the PUTs");
+        let text = full_workload(population, 531, gets);
+        let composed = File::parse(text.as_bytes()).unwrap();
+        let mut plan = (composed.workload).plan("made-full-1", 256 << 20, 3_600_000_000);
+        let record = Record::selected("ebs", rated.as_ref()).unwrap();
+        plan.shape.record = record.map(|record| record.filling(turn.puts));
+        let tape = Taped::read(&full_tape(&text, population), None).unwrap();
+        let plan = composed.sized(&plan, &tape).unwrap();
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &plan.shape);
+        rig.facts = Some(facts);
+        let (mut now, serving) = (FIRST_US, Rc::new(Cell::new(FIRST_US)));
+        let bounds = bounds_with(limits, u64::MAX / 4, 0);
+        let authority = |attempts| {
+            let session = binding::session_at(3, attempts);
+            let (offset_us, error_us) = (0, 0);
+            let strategy = Strategy::Honest { offset_us, error_us };
+            let clock = Box::new(OwnerClock { strategy, now: Rc::clone(&serving) });
+            let machine = crate::failover::serving::Machine::issued(bounds, &session, own());
+            Ok(ServingAuthority::new(bounds, machine, clock, session))
+        };
+        rig.drawn = Some((2..12).map(authority).collect());
+        let clocks = Clocks::scripted().rated(rated);
+        let given = Given {
+            plan: &plan,
+            tape: &tape,
+            turn: Some(turn),
+            member: Some(composed.member),
+            fills: Fills::default(),
+            end: End::Refill,
+            pool: None,
+            clocks: Some(&clocks),
+        };
+        drop(binding::serving_member());
+        let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+            now += STEP_US;
+            serving.set(now);
+            Some(now)
+        });
+        assert_eq!(ran.cell.cut, None);
+        assert_eq!(clocks.selected(), Some(true));
+        let (shape_run, shape_product) = clocks.compared().expect("both objects");
+        assert_eq!(shape_run, shape_product);
+        assert_eq!((&shape_run["table_depth"], &shape_run["open_writes"]), (&json!(192), &json!(turn.puts)));
+        let load = phased(&ran, "load");
+        assert_eq!(count(&load["ended"]["fill"]["acked"]), population, "{load}");
+        assert_eq!(most_in_flight(&ran, "load"), turn.puts as usize, "the load's fills in flight");
+        let served = binding::serving_member().expect("a look on the Report basis");
+        assert_eq!(served["deadline_us"], 1_000_000, "{served}");
+        assert_eq!(served["reports"]["ended"], 0, "{served}");
+    }
 }
 
 /// A tape of the full workload whose `steady` rows are gets of the population's keys alone, from the first key up, and whose `saturation` rows name each key once, from the last key down.
@@ -691,6 +802,47 @@ fn hits_under(
         now += STEP_US;
         Some(now)
     })
+}
+
+/// The keys of the population that no row of the tape's steady phase and no row of its saturation section names.
+fn unnamed(tape: fn(&str, u64) -> String, population: u64) -> u64 {
+    let text = full_workload(population, 531, 8);
+    let tape = Taped::read(&tape(&text, population), None).unwrap();
+    let mut named = vec![false; population as usize];
+    for row in tape.open().iter().chain(tape.saturation()) {
+        if let Some(named) = named.get_mut(row.request.key as usize) {
+            *named = true;
+        }
+    }
+    named.iter().filter(|&&named| !named).count() as u64
+}
+
+/// What the record states of the order of `fills-back`: the word of the order, the keys that no later row names, the evictions behind the phase and whether the order held.
+fn laid(ran: &Ran) -> (String, u64, u64, String) {
+    let stated = &ran
+        .population
+        .as_ref()
+        .expect("a run under the planned turn")["fills_back"];
+    let word = |member: &str| stated[member].as_str().expect("a word").to_owned();
+    let keys = count(&stated["keys_no_later_row_names"]);
+    (
+        word("order"),
+        keys,
+        count(&stated["evicted_behind"]),
+        word("holds"),
+    )
+}
+
+/// The gets of `phase` in the samples, in the order of their ends, as key and whether the get hit.
+fn gets(ran: &Ran, phase: &str) -> Vec<(u64, bool)> {
+    let samples = ran.cell.samples.text();
+    let opening = format!("{{\"phase\":\"{phase}\",");
+    let rows = (samples.lines()).skip_while(|line| !line.starts_with(&opening));
+    let rows = rows.skip(1).take_while(|line| line.starts_with('['));
+    let fields = rows.map(|row| row.trim_matches(['[', ']']).split(',').collect::<Vec<_>>());
+    let gets = fields.filter(|fields| fields[3] == "\"get\"");
+    gets.map(|fields| (fields[4].parse().unwrap(), fields[6] == "\"hit\""))
+        .collect()
 }
 
 fn ran_phases(ran: &Ran) -> Vec<&'static str> {
@@ -775,6 +927,20 @@ fn behind_the_load_s_phase_of_fills_the_planned_turn_fills_the_population_back_a
     }
     let unfound = found.iter().filter(|&&found| !found).count();
     assert_eq!(unfound, 0, "keys of {population} that no get found");
+    let stated = ran.population.as_ref().expect("the record's population");
+    assert_eq!(stated["objects"], population, "{stated}");
+    for phase in phases {
+        assert_eq!(stated["unmeant_misses"][phase], 0, "{phase} {stated}");
+        assert_eq!(phased(&ran, phase)["unmeant_misses"], 0, "{phase}");
+    }
+    let evicted = count(&phased(&ran, "steady")["evicted"]);
+    let order = "by the tape's last use".to_owned();
+    assert_eq!(unnamed(hit_tape, population), 0, "the tape names each key");
+    assert_eq!(
+        laid(&ran),
+        (order, 0, evicted, "could not hold".to_owned()),
+        "no key stands in no row, so the record's word is that the order could not hold"
+    );
 
     let cell = hits_under(None, population, (fills, hit_tape));
     assert_eq!(cell.cell.cut, None);
@@ -784,11 +950,96 @@ fn behind_the_load_s_phase_of_fills_the_planned_turn_fills_the_population_back_a
     );
     let missed = |phase: &str| count(&phased(&cell, phase)["ended"]["get"]["miss"]);
     assert!(missed("steady") > 0 && missed("saturation") > 0);
-    let mixed = hits_under(Some(turn), population, (fills, full_tape));
-    assert_eq!(
-        ran_phases(&mixed),
-        ["load", "fills-load", "steady", "saturation"]
+    assert!(cell.population.is_none() && phased(&cell, "steady").get("unmeant_misses").is_none());
+}
+
+/// The misses of steady that the tape means, each get in the tape's order: a get of a new key, and a get of a key behind an invalidation of it with no get or replace of it between. The keys that steady's rows leave invalidated are returned with the count.
+fn meant(tape: fn(&str, u64) -> String, population: u64) -> (u64, Vec<u64>) {
+    let text = full_workload(population, 531, 8);
+    let tape = Taped::read(&tape(&text, population), None).unwrap();
+    let mut gone = std::collections::BTreeSet::new();
+    let mut misses = 0;
+    for row in tape.open() {
+        let key = row.request.key;
+        match row.request.op {
+            Op::Invalidate => drop(gone.insert(key)),
+            Op::Fill => drop(gone.remove(&key)),
+            Op::Get => misses += u64::from(key >= population || gone.remove(&key)),
+        }
+    }
+    (misses, gone.into_iter().collect())
+}
+
+/// A mix of four sizes on the full simulated volume, at the largest population the rule holds, under the planned turn. Behind the load's phase of fills `fills-back` runs for the mix and lays the population by the tape's last use: the keys that no row of steady or of the saturation's section names go first, and they are more than the objects that steady and the saturation evict. The misses of steady are then the ones the tape means, a get of a new key and a get behind an invalidation of its key, and the saturation misses only keys that steady's rows left invalidated. The phase lines and the record state no unmeant miss, and the record states the order, both counts and that the order held.
+///
+/// The second run asks no phase of fills, so the volume holds the population as the load laid it, in the tape's order of keys. The fills of steady then evict keys that later gets read: more than one get in a hundred of steady and of the saturation misses a key that the tape means held, which the phase lines count apart from the meant misses.
+#[test]
+fn fills_back_lays_a_mix_s_population_by_the_tape_s_last_use_and_the_load_s_order_loses_keys_the_tape_reads()
+ {
+    let turn = OwnerTurn {
+        puts: 4,
+        run_waiters: 4,
+        requests: 12,
+        ..TURN
+    };
+    let population = ruled(531, 8);
+    let fills = Fills {
+        load: true,
+        reads: false,
+        seconds: 3,
+    };
+    let ran = hits_under(Some(turn), population, (fills, full_tape));
+    assert_eq!(ran.cell.cut, None);
+    let phases = ["load", "fills-load", "fills-back", "steady", "saturation"];
+    assert_eq!(ran_phases(&ran), phases);
+    let back = phased(&ran, "fills-back");
+    assert_eq!(count(&back["ended"]["fill"]["acked"]), population, "{back}");
+    let (steady, saturation) = (phased(&ran, "steady"), phased(&ran, "saturation"));
+    let (misses, invalidated) = meant(full_tape, population);
+    assert!(misses > 0 && !invalidated.is_empty());
+    assert_eq!(count(&steady["ended"]["get"]["miss"]), misses, "{steady}");
+    let missed: Vec<u64> = (gets(&ran, "saturation").into_iter())
+        .filter_map(|(key, hit)| (!hit).then_some(key))
+        .collect();
+    assert!(!missed.is_empty(), "{saturation}");
+    assert!(
+        missed.iter().all(|key| invalidated.contains(key)),
+        "{missed:?}"
     );
+    let stated = ran.population.as_ref().expect("the record's population");
+    for (phase, line) in [("steady", &steady), ("saturation", &saturation)] {
+        assert_eq!(line["unmeant_misses"], 0, "{line}");
+        assert_eq!(stated["unmeant_misses"][phase], 0, "{stated}");
+    }
+    assert_eq!(
+        stated["load_evicted"],
+        phased(&ran, "load")["evicted"],
+        "{stated}"
+    );
+    let evicted = count(&steady["evicted"]) + count(&saturation["evicted"]);
+    let keys = unnamed(full_tape, population);
+    assert!(
+        evicted > 0 && keys > evicted,
+        "{keys} keys, {evicted} evictions"
+    );
+    let order = "by the tape's last use".to_owned();
+    assert_eq!(laid(&ran), (order, keys, evicted, "held".to_owned()));
+
+    let loaded = hits_under(Some(turn), population, (Fills::default(), full_tape));
+    assert_eq!(loaded.cell.cut, None);
+    assert_eq!(ran_phases(&loaded), ["load", "steady", "saturation"]);
+    let stated = loaded.population.as_ref().expect("the record's population");
+    assert!(stated["fills_back"].is_null(), "{stated}");
+    for phase in ["steady", "saturation"] {
+        let line = phased(&loaded, phase);
+        let (gets, unmeant) = (
+            count(&line["issued"]["get"]),
+            count(&line["unmeant_misses"]),
+        );
+        assert!(unmeant * 100 > gets, "{phase}: {unmeant} of {gets} gets");
+        assert!(unmeant <= count(&line["ended"]["get"]["miss"]), "{line}");
+        assert_eq!(stated["unmeant_misses"][phase], unmeant, "{stated}");
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1237,11 +1488,11 @@ super::cell::binding::head_form! {
         (seen, ended)
     }
 
-    /// One history over a volume with no free run of more than 41 units, in turns of 100 us with a run wait of 2,000 us. Fills of 60, 20, 50 and 45 units start in turns 2, 3, 4 and 4: the first waits, the second queues behind it and begins in turn 4, and the other two wait. A fifth fill starts in turn 6 while four are open. A run of 60 units returns ahead of turn 9 and the first fill takes it. The last two fills end refused in turn 24.
+    /// The case compares three things between a serving owner and the cell's planned turn, turn by turn: the maintenance calls, the run waits and the refusals. The stages of an owner's turn that only the owner has, its transport, its payload allowance, its second pick of completions and the wire's grants, stand outside the comparison. Both run one script of fills over a volume with no free run of more than 41 units, in turns of 100 us with a run wait of 2,000 us. Fills of 60, 20, 50 and 45 units start in turns 2, 3, 4 and 4: the first waits, the second queues behind it and begins in turn 4, and the other two wait. A fifth fill starts in turn 6 while four are open. A run of 60 units returns ahead of turn 9 and the first fill takes it. The last two fills end refused in turn 24.
     ///
     /// The owner makes its maintenance call at the end of a turn and the cell's loop at the start of the next, so the owner's call of turn `k` is the cell's of turn `k + 1`.
     #[test]
-    fn the_cell_s_planned_turn_and_an_owner_s_make_the_same_calls_waits_and_refusals_over_one_history()
+    fn an_owner_and_the_cell_s_planned_turn_make_the_same_maintenance_calls_waits_and_refusals_for_one_script_of_fills()
      {
         let (owner, (cell, _)) = (owner_history(), cell_history(None));
         assert!(cell[0].called, "premise: the cell's first turn calls");

@@ -6908,6 +6908,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         end,
         clock,
         journal,
+        rated,
         cpus,
         mut step,
         hugepages,
@@ -6918,7 +6919,8 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
-    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
+    let late = Box::new(move || !inside(clock_us(), limit_us));
+    let clocks = Clocks::under(clock, late).rated(rated);
     let host = Host::system();
 ";
     let opened = &command[command.find("-> i32 {").unwrap() + "-> i32 ".len()..];

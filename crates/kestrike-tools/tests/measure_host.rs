@@ -1044,11 +1044,11 @@ fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_ge
 #[test]
 fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_value() {
     let (_, behind) = MERGE
-        .split_once("const COMPARED: [&str; 20] = [")
+        .split_once("const COMPARED: [&str; 21] = [")
         .expect("the keys");
     let (keys, _) = behind.split_once("];").expect("the end of the keys");
     let keys: Vec<&str> = keys.split('"').skip(1).step_by(2).collect();
-    assert_eq!(keys.len(), 20, "{keys:?}");
+    assert_eq!(keys.len(), 21, "{keys:?}");
     assert!(MERGE.contains("const BOUND_PPM: u64 = 250_000;"));
     let digest = format!("\"{}\"", sha256::hex(b"another"));
     let shape = SHAPE.replace("\"read_ops\":8", "\"read_ops\":16");
@@ -1065,7 +1065,7 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
             "clock" => ("unlike", "\"segment\""),
             "compare" => ("unlike", "\"edges\""),
             "pool_bytes" | "concurrency" | "fills_in_flight" => continue,
-            "bodies" | "bounds" | "recovery_share" => continue,
+            "bodies" | "bounds" | "recovery_share" | "volume_rates" => continue,
             "journal" => ("unlike", "\"open\""),
             _ => ("unlike", digest.as_str()),
         };

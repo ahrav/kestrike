@@ -1715,4 +1715,4 @@ pub mod sizing;
 #[path = "plan_tests.rs"]
 pub(super) mod tests;
 #[cfg(test)]
-pub(crate) use tests::{planned_pace, planned_shape, planned_suffix};
+pub(crate) use tests::{planned_pace, planned_shape, planned_suffix, start_refusal};

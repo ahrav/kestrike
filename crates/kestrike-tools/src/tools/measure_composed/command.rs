@@ -11,7 +11,8 @@ use super::NAME;
 use super::member::{MEMBER, Member, Split, YOUNG_KEYS, split};
 use super::tape::{self, Refusal, mutation};
 use super::third::{
-    ACKED, Composed, Fills, FillsName, PRESSURES, REFUSED, WORDS, counts, exactly, number, text,
+    ACKED, CAUSES, Composed, Fills, FillsName, PRESSURES, REFUSED, WORDS, counts, exactly, number,
+    text,
 };
 use crate::json;
 use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
@@ -88,8 +89,8 @@ one whose lookup ended in another error is in neither count and shows no held ke
 A composed file holds a phase of fills as one line with no row ahead of it: fills-load directly behind the
 load's phase line, fills-back directly behind fills-load and fills-reads directly behind the saturation's, each
 once at most. fills-back is the phase of a run under the planned owner's turn that fills each key of the
-population once more, into what the evictions of fills-load freed; both judge and record refuse one that
-issued or acknowledged another count of fills than the population. Such a line holds the
+population once more, into what the evictions of fills-load freed, in the order of the tape's last use; both
+judge and record refuse one that issued or acknowledged another count of fills than the population. Such a line holds the
 members of a phase line and fill_bytes, the summed body bytes of its acknowledged fills. Its open, rows,
 history, held and absent are 0, and it counts fills alone, each ended acked or refused. Both judge and record
 refuse a phase of fills left open, one that issued another count of fills than it ended, one whose refusals
@@ -122,6 +123,35 @@ evicted, replaces (its acknowledged replaces), removals (its held keys), refused
 its name), read_commands and write_commands (the record's counts for the phase), hit_bytes and fill_bytes (the
 summed bytes of the phase's hit gets and of its acknowledged fills in the samples file; for a phase of fills 0
 and the line's fill_bytes) and elapsed_us.
+record reads the record's turn, the owner's turn of the run's loops. A record that states no turn is read as a
+run under the cell's own turn, which record names on standard error, and one whose turn is an object of the
+word cell alone is such a run as well: either gives the line above. A turn of the word plan is an object of
+word, of the whole numbers maintain, rest_us, puts, run_waiters, run_wait_us and requests, of watermarks, an
+object of the whole numbers low_units, min_free_slots, retired_units, apart_units, read_units and
+spare_rights, and of shape_selected. record prints it as turn ahead of phases, with the marks that each
+tenure's storage held under watermarks, and prints each phase's waits, the claims of its fills that found no
+free run, and its record_waits, where the lines hold one, behind the phase's elapsed_us. Where the record's
+full.settings state applied, the six marks of the plan beside the workload's own, settings holds both.
+A phase line of a planned run may hold unmeant_misses beside waits: the phase's gets that ended miss on a key
+that the tape means held, one whose last acknowledged write was a fill or a replace with no accepted
+invalidation since, which an eviction of the run's own fills took. record prints the count behind the
+phase's record_waits. It refuses, by the phase's name, a phase that states more unmeant misses than one in a
+hundred of its gets: such a phase's misses are not the ones the tape means. Both judge and record refuse a
+line whose unmeant_misses are above its missed gets, and one that states them with no waits.
+Where the record's full states population, record prints it ahead of turn: objects, load_evicted (a whole
+number or null), unmeant_misses, each phase's count under its name, and fills_back, null or an object of
+order (the words by the tape's last use), keys_no_later_row_names, evicted_behind and holds (held or could
+not hold). record refuses a population under the cell's turn, one whose unmeant_misses are other phases or
+other counts than the phase lines state, an order of another word, and a holds that is not held exactly
+where keys_no_later_row_names is above evicted_behind.
+record refuses, each by the name of what it met: a turn that is no object, a word other than cell and plan, a
+member beside the word cell, a member of a planned turn that is missing, of another type or unknown; a planned
+turn whose shape_selected, or the record's where the turn states none, is not true, since the turn is the
+plan's that the attach did not hold and such a run is no counted form; phase lines that state waits beside
+phase lines that state none; waits under the cell's turn and none under the planned turn; a record_waits on a
+line with no waits; and applied marks under the cell's turn. Both judge and record refuse a phase line that
+names a cause of refusal other than read, invalidate, publication, revoked, unrepeated, staged, admission,
+class, run wait, puts, and lookup, begin or reserve with an error of that call.
 A workload, targets or record file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to
 2 GiB, of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge and
 record write theirs once they have read their files.
@@ -350,6 +380,13 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
     }
     for phase in &third.phases {
         let word = phase.name.word();
+        let known = |(cause, _): &&(String, u64)| CAUSES.contains(&cause.as_str());
+        if let Some((cause, _)) = phase.causes.iter().find(|cause| !known(cause)) {
+            return stated(&format!(
+                "names the cause {cause:?} in phase {word}, and a phase counts these causes alone: {}",
+                CAUSES.join(", ")
+            ));
+        }
         let held = sampled.phase(phase.name);
         let rows = held.map_or(&[][..], |phase| phase.rows());
         let mut ended = [[0u64; 6]; 4];
@@ -636,6 +673,84 @@ fn written(value: &Value) -> String {
     }
 }
 
+/// The six members of the plan's watermarks, as a record states them under `turn.watermarks` and under `full.settings.applied`.
+const MARKS: [&str; 6] = [
+    "low_units",
+    "min_free_slots",
+    "retired_units",
+    "apart_units",
+    "read_units",
+    "spare_rights",
+];
+
+/// The whole numbers of a planned turn, as a record states them under `turn`.
+const TURN_COUNTS: [&str; 6] = [
+    "maintain",
+    "rest_us",
+    "puts",
+    "run_waiters",
+    "run_wait_us",
+    "requests",
+];
+
+/// The record's `turn` as `record` prints it: `None` for the cell's own turn, which a record with no `turn` and one whose `turn` holds the word `cell` alone state, and the planned turn's members otherwise. `selected` is the record's own `shape_selected`, which a planned turn that states none of its own is held to.
+///
+/// # Errors
+///
+/// Each refusal names the member `turn`: a value that is no object, a word other than `cell` and `plan`, a member beside the word `cell`, a member of a planned turn that is missing, of another type or unknown, and a planned turn whose attach was not `shape_selected`.
+fn turned(turn: Option<&Value>, selected: Option<&Value>) -> Result<Option<String>, String> {
+    let named = |form: &str| format!("the record: the member turn {form}");
+    let Some(turn) = turn else {
+        return Ok(None);
+    };
+    let Value::Object(members) = turn else {
+        return Err(named(
+            "is no object: a record states its turn as an object of its word and, under plan, the plan's members",
+        ));
+    };
+    let member = |key: &str| {
+        let found = members.iter().find(|(name, _)| name == key);
+        found.map(|(_, value)| value)
+    };
+    match member("word").and_then(text) {
+        Some("cell") if members.len() == 1 => return Ok(None),
+        Some("cell") => return Err(named("states a member beside the word cell")),
+        Some("plan") => {}
+        Some(other) => return Err(named(&format!("states the word {other:?}: cell or plan"))),
+        None => return Err(named("states no word")),
+    }
+    for key in TURN_COUNTS {
+        if member(key).and_then(number).is_none() {
+            return Err(named(&format!("states no whole number under {key}")));
+        }
+    }
+    if member("watermarks")
+        .and_then(|marks| counts(marks, MARKS))
+        .is_none()
+    {
+        return Err(named(&format!(
+            "states its watermarks otherwise than as the whole numbers {}",
+            MARKS.join(", ")
+        )));
+    }
+    let known = |key: &str| {
+        let fixed = ["word", "watermarks", "shape_selected"];
+        fixed.contains(&key) || TURN_COUNTS.contains(&key)
+    };
+    if let Some((key, _)) = members.iter().find(|(key, _)| !known(key)) {
+        return Err(named(&format!("states the unknown member {key}")));
+    }
+    match member("shape_selected").or(selected) {
+        Some(Value::Bool(true)) => Ok(Some(written(turn))),
+        Some(Value::Bool(false) | Value::Null) => Err(named(
+            "states the planned turn beside an attach that was not shape_selected: the turn is the plan's that the attach did not hold, and such a run is no counted form",
+        )),
+        _ => Err(named(
+            "states the planned turn and no shape_selected of true, false or null, in the turn or in the record",
+        )),
+    }
+}
+
 struct Full<'v> {
     drive: String,
     boot: &'v str,
@@ -643,8 +758,107 @@ struct Full<'v> {
     condition: &'v str,
     marks: &'v str,
     settings: String,
+    /// Whether the settings state `applied`, the watermarks a run under the planned turn held in the place of the member's.
+    applied: bool,
     stated: Stated<'v>,
     commands: Vec<(&'v str, [u64; 2])>,
+    /// The record's `full.population`, which a run under the planned turn states.
+    population: Option<Population<'v>>,
+}
+
+/// The record's `full.population`: the population's objects, the evictions of the load, each phase's unmeant misses under its name, and what `fills-back` laid, `None` where the run held no such phase.
+struct Population<'v> {
+    objects: u64,
+    load_evicted: Option<u64>,
+    unmeant: Vec<(&'v str, u64)>,
+    laid: Option<Laid>,
+}
+
+/// The order of `fills-back` as a record states it: the keys that no later row names, the evictions of the phases behind the phase, and whether the record says the order held.
+struct Laid {
+    unnamed: u64,
+    evicted: u64,
+    held: bool,
+}
+
+/// The record's word for the order of `fills-back`.
+const LAID_ORDER: &str = "by the tape's last use";
+
+/// `populated` reads `full.population`. It refuses an order of another word, and a `holds` that is neither `held` nor `could not hold` or that states another answer than the two counts give: the order held where the keys that no later row names are more than the evictions behind the phase.
+fn populated(value: &Value) -> Option<Population<'_>> {
+    let keys = ["objects", "load_evicted", "unmeant_misses", "fills_back"];
+    let [objects, load_evicted, unmeant, laid] = exactly(value, keys)?;
+    let load_evicted = match load_evicted {
+        Value::Null => None,
+        evicted => Some(number(evicted)?),
+    };
+    let Value::Object(unmeant) = unmeant else {
+        return None;
+    };
+    let unmeant: Option<Vec<(&str, u64)>> = unmeant
+        .iter()
+        .map(|(phase, misses)| Some((phase.as_str(), number(misses)?)))
+        .collect();
+    let laid = match laid {
+        Value::Null => None,
+        laid => {
+            let keys = [
+                "order",
+                "keys_no_later_row_names",
+                "evicted_behind",
+                "holds",
+            ];
+            let [order, unnamed, evicted, holds] = exactly(laid, keys)?;
+            let (unnamed, evicted) = (number(unnamed)?, number(evicted)?);
+            let held = match text(holds)? {
+                "held" => true,
+                "could not hold" => false,
+                _ => return None,
+            };
+            (text(order)? == LAID_ORDER && held == (unnamed > evicted)).then_some(())?;
+            Some(Laid {
+                unnamed,
+                evicted,
+                held,
+            })
+        }
+    };
+    Some(Population {
+        objects: number(objects)?,
+        load_evicted,
+        unmeant: unmeant?,
+        laid,
+    })
+}
+
+impl Population<'_> {
+    fn written(&self) -> String {
+        let unmeant: Vec<(&str, String)> = (self.unmeant.iter())
+            .map(|(phase, misses)| (*phase, misses.to_string()))
+            .collect();
+        let laid = self.laid.as_ref().map_or("null".to_owned(), |laid| {
+            let holds = match laid.held {
+                true => "held",
+                false => "could not hold",
+            };
+            object(&[
+                ("order", quoted(LAID_ORDER)),
+                ("keys_no_later_row_names", laid.unnamed.to_string()),
+                ("evicted_behind", laid.evicted.to_string()),
+                ("holds", quoted(holds)),
+            ])
+        });
+        let evicted = self.load_evicted;
+        object(&[
+            ("objects", self.objects.to_string()),
+            (
+                "load_evicted",
+                evicted.map_or("null".to_owned(), |evicted| evicted.to_string()),
+            ),
+            ("unmeant_misses", object(&unmeant)),
+            ("fills_back", laid),
+        ])
+    }
 }
 
 struct Stated<'v> {
@@ -664,6 +878,24 @@ fn full(value: &Value) -> Option<Full<'_>> {
         "settings",
         "commands",
     ];
+    let Value::Object(members) = value else {
+        return None;
+    };
+    let of_full = |key: &str| {
+        let found = members.iter().find(|(name, _)| name == key);
+        found.map(|(_, value)| value)
+    };
+    let population = match of_full("population") {
+        Some(population) => Some(populated(population)?),
+        None => None,
+    };
+    if members.len() != keys.len() + usize::from(population.is_some()) {
+        return None;
+    }
+    let mut found = [&Value::Null; 7];
+    for (held, key) in found.iter_mut().zip(keys) {
+        *held = of_full(key)?;
+    }
     let [
         drive,
         boot,
@@ -672,7 +904,7 @@ fn full(value: &Value) -> Option<Full<'_>> {
         marks,
         settings,
         commands,
-    ] = exactly(value, keys)?;
+    ] = found;
     let [serial, namespace] = exactly(drive, ["serial", "namespace"])?;
     let drive = [
         ("serial", quoted(text(serial)?)),
@@ -689,7 +921,25 @@ fn full(value: &Value) -> Option<Full<'_>> {
         "low_units",
         "attach_budget_bytes",
     ];
-    let [ends, fills, fills_s, units @ ..] = exactly(settings, keys)?;
+    let Value::Object(stated_settings) = settings else {
+        return None;
+    };
+    let member = |key: &str| {
+        let found = stated_settings.iter().find(|(name, _)| name == key);
+        found.map(|(_, value)| value)
+    };
+    let applied = match member("applied") {
+        Some(marks) => Some(counts(marks, MARKS)?),
+        None => None,
+    };
+    if stated_settings.len() != keys.len() + usize::from(applied.is_some()) {
+        return None;
+    }
+    let mut found = [&Value::Null; 9];
+    for (held, key) in found.iter_mut().zip(keys) {
+        *held = member(key)?;
+    }
+    let [ends, fills, fills_s, units @ ..] = found;
     let Value::Array(fills) = fills else {
         return None;
     };
@@ -713,6 +963,14 @@ fn full(value: &Value) -> Option<Full<'_>> {
         *stated = number(units)?;
         settings.push((*key, stated.to_string()));
     }
+    if let Some(applied) = applied {
+        let marks: Vec<(&str, String)> = MARKS
+            .iter()
+            .zip(applied)
+            .map(|(key, units)| (*key, units.to_string()))
+            .collect();
+        settings.push(("applied", object(&marks)));
+    }
     let Value::Object(commands) = commands else {
         return None;
     };
@@ -727,6 +985,7 @@ fn full(value: &Value) -> Option<Full<'_>> {
         condition: text(condition)?,
         marks: text(marks)?,
         settings: object(&settings),
+        applied: applied.is_some(),
         stated: Stated {
             ends,
             fills,
@@ -734,6 +993,7 @@ fn full(value: &Value) -> Option<Full<'_>> {
             units: stated,
         },
         commands: commands?,
+        population,
     })
 }
 
@@ -774,12 +1034,31 @@ fn settled(stated: &Stated<'_>, third: &Composed) -> Result<(), String> {
     }
 }
 
+#[cfg(test)]
 pub fn recorded(
     workload: &[u8],
     samples: &mut [u8],
     composed: &[u8],
     record: &[u8],
 ) -> Result<String, String> {
+    recorded_noted(workload, samples, composed, record).map(|(line, _)| line)
+}
+
+/// The cell's turn of a record that states no `turn`.
+pub const UNTURNED: &str =
+    "the record states no turn: it is read as a run under the cell's own turn";
+
+/// [`recorded`] with the notes for standard error: [`UNTURNED`] for a record that states no `turn`.
+///
+/// # Errors
+///
+/// Those of [`recorded`].
+pub fn recorded_noted(
+    workload: &[u8],
+    samples: &mut [u8],
+    composed: &[u8],
+    record: &[u8],
+) -> Result<(String, Vec<&'static str>), String> {
     let held = held(workload, samples, composed, true)?;
     let (member, third, sampled) = (held.member, held.third, held.sampled);
     let record = reader::parse(record).map_err(|fault| format!("the record: {fault}"))?;
@@ -801,6 +1080,26 @@ pub fn recorded(
         return Err(format!(
             "the record states another form than {CELL_RECORD_FORM}"
         ));
+    }
+    let notes: Vec<&'static str> = match field("turn") {
+        None => vec![UNTURNED],
+        Some(_) => Vec::new(),
+    };
+    let turn = turned(field("turn"), field("shape_selected"))?;
+    match (turn.is_some(), third.waited()) {
+        (false, true) => {
+            return Err(
+                "the composed file's phase lines state waits under the cell's turn of the record"
+                    .to_owned(),
+            );
+        }
+        (true, false) => {
+            return Err(
+                "the composed file's phase lines state no waits under the planned turn of the record"
+                    .to_owned(),
+            );
+        }
+        _ => {}
     }
     let run = &third.run;
     let seed = field("seed")
@@ -860,6 +1159,19 @@ pub fn recorded(
     let clock_cause = optional("clock_cause")?.map_or("null".to_owned(), quoted);
     let executable = optional("executable_sha256")?.map_or("null".to_owned(), quoted);
     let full = field("full").and_then(full).ok_or_else(|| other("full"))?;
+    if full.applied && turn.is_none() {
+        return Err(
+            "the record's full.settings state applied marks under the cell's turn, whose marks are the settings' own"
+                .to_owned(),
+        );
+    }
+    if full.population.is_some() && turn.is_none() {
+        return Err(
+            "the record's full states a population under the cell's turn, whose runs count no unmeant miss"
+                .to_owned(),
+        );
+    }
+    unmeant(&third, full.population.as_ref())?;
     let lines = third.phases.len() + third.fills.len();
     let unnamed = || {
         "the record's full.commands names other phases than the composed file's phase lines"
@@ -889,7 +1201,7 @@ pub fn recorded(
                 summed(Op::Get, Outcome::Hit)?,
                 summed(Op::Fill, Outcome::Acked)?,
             ],
-            phase.elapsed_us,
+            (phase.elapsed_us, phase.waits),
         ));
         let behind = |fills: &&Fills| fills.name.behind() == phase.name;
         for fills in third.fills.iter().filter(behind) {
@@ -899,7 +1211,7 @@ pub fn recorded(
                 &fills.causes,
                 commanded(fills.name.word())?,
                 [0, fills.fill_bytes],
-                fills.elapsed_us,
+                (fills.elapsed_us, fills.waits),
             ));
         }
     }
@@ -914,7 +1226,7 @@ pub fn recorded(
         0 => {}
         gets => return Err(format!("{gets} gets ended mismatched")),
     }
-    let line = object(&[
+    let mut line = vec![
         ("form", RECORD_FORM.to_string()),
         ("kind", quoted(&run.kind)),
         ("run", quoted(&run.run)),
@@ -936,9 +1248,53 @@ pub fn recorded(
         ("condition", quoted(full.condition)),
         ("marks", quoted(full.marks)),
         ("settings", full.settings),
-        ("phases", format!("[{}]", phases.join(","))),
-    ]);
-    Ok(line + "\n")
+    ];
+    let population = full.population.as_ref().map(Population::written);
+    line.extend(population.map(|population| ("population", population)));
+    line.extend(turn.map(|turn| ("turn", turn)));
+    line.push(("phases", format!("[{}]", phases.join(","))));
+    Ok((object(&line) + "\n", notes))
+}
+
+/// `unmeant` holds the unmeant misses of a run's phase lines to the record's `full.population` and to the gets of their phase.
+///
+/// # Errors
+///
+/// `unmeant` names a phase whose line states more unmeant misses than one in a hundred of its gets: the run's own evictions took keys that the tape still reads, so the phase's misses are not the ones the tape means. It refuses a record whose population names other phases than the lines that state the count, or another count for a phase than its line.
+fn unmeant(third: &Composed, population: Option<&Population<'_>>) -> Result<(), String> {
+    let mut stated = Vec::new();
+    for phase in &third.phases {
+        let Some(misses) = phase.waits[2] else {
+            continue;
+        };
+        let word = phase.name.word();
+        let gets = phase.ended[0]
+            .iter()
+            .fold(0u64, |sum, count| sum.saturating_add(*count));
+        if misses.saturating_mul(100) > gets {
+            return Err(format!(
+                "phase {word} states {misses} unmeant misses, more than one in a hundred of its {gets} gets: the run's own evictions took keys that the tape still reads, and the phase's misses are not the ones the tape means"
+            ));
+        }
+        stated.push((word, misses));
+        let behind = |fills: &&Fills| fills.name.behind() == phase.name;
+        for fills in third.fills.iter().filter(behind) {
+            stated.extend(fills.waits[2].map(|misses| (fills.name.word(), misses)));
+        }
+    }
+    let Some(population) = population else {
+        return Ok(());
+    };
+    let mut recorded = population.unmeant.clone();
+    recorded.sort_unstable();
+    stated.sort_unstable();
+    match recorded == stated {
+        true => Ok(()),
+        false => Err(
+            "the record's full.population states other unmeant misses than the composed file's phase lines"
+                .to_owned(),
+        ),
+    }
 }
 
 fn entry(
@@ -947,13 +1303,13 @@ fn entry(
     causes: &[(String, u64)],
     [reads, writes]: [u64; 2],
     [hit_bytes, fill_bytes]: [u64; 2],
-    elapsed_us: Option<u64>,
+    (elapsed_us, waits): (Option<u64>, [Option<u64>; 3]),
 ) -> String {
     let causes: Vec<(&str, String)> = causes
         .iter()
         .map(|(cause, count)| (cause.as_str(), count.to_string()))
         .collect();
-    object(&[
+    let mut members = vec![
         ("phase", quoted(word)),
         ("open", open.to_string()),
         ("evicted", evicted.to_string()),
@@ -968,7 +1324,12 @@ fn entry(
             "elapsed_us",
             elapsed_us.map_or("null".to_owned(), |us| us.to_string()),
         ),
-    ])
+    ];
+    let keys = ["waits", "record_waits", "unmeant_misses"];
+    for (key, waits) in keys.into_iter().zip(waits) {
+        members.extend(waits.map(|waits| (key, waits.to_string())));
+    }
+    object(&members)
 }
 
 fn printed(text: &[u8]) -> io::Result<()> {
@@ -1045,7 +1406,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             let composed = read(composed, COMPOSED_MAX_BYTES)?;
             let record = read(record, FILE_MAX_BYTES)?;
             let mut samples = read(samples, SAMPLES_MAX_BYTES)?;
-            let line = recorded(&workload, &mut samples, &composed, &record)?;
+            let (line, notes) = recorded_noted(&workload, &mut samples, &composed, &record)?;
+            for note in notes {
+                let _ = writeln!(err, "{NAME}: {note}");
+            }
             Ok(line.into_bytes())
         })(),
     };

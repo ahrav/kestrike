@@ -67,7 +67,8 @@ const PATCH_SET: &str = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
 pub(crate) fn cell_checked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Checked, String> {
-    checked_over(var, Arena::Cell, (Some(PATCH_SET), PATCH_SET))
+    let granted = super::binding::granted;
+    checked_over(var, Arena::Cell, (Some(PATCH_SET), PATCH_SET), granted)
 }
 
 /// `low_cpus` returns up to three of `set`'s lowest CPU IDs below `bound`, in ascending order.
@@ -3519,6 +3520,104 @@ fn the_generator_spends_the_processor_time_of_its_pattern_s_compare_between_its_
     assert!(compared <= itself * 4, "{compared:?} {itself:?}");
 }
 
+/// The store of staged rows takes the rows of a phase inside the room that the runner gave ahead of it and grows for none of them. The row past the room grows the store inside the phase's span, and the phase stands with the count of its growths in what the record reads, also behind the shed that frees a whole run's rows and text: the record states it under `samples_grown`, and states no such member for a run whose phases stayed inside their rooms. A phase that no room was given counts none, since its store grows as it did before a runner gave rooms.
+#[test]
+fn a_row_past_the_room_given_ahead_of_a_phase_grows_the_store_and_the_record_names_the_phase() {
+    use super::ops::{Op, Outcome};
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let row = |key: u64| super::timed::Sample {
+        intended_us: 10,
+        start_us: 10,
+        end_us: 10,
+        op: Op::Get,
+        key,
+        bytes: 4096,
+        outcome: Outcome::Hit,
+    };
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.header(&header, "made-run-1").unwrap();
+    samples.roomed(3);
+    samples.begin("steady", 10, None).unwrap();
+    let room = samples.staged_bytes();
+    assert_eq!(room, 3 * std::mem::size_of::<super::timed::Sample>());
+    for key in 0..3 {
+        samples.take(row(key)).unwrap();
+    }
+    assert_eq!(
+        (samples.staged_bytes(), samples.grown()),
+        (room, Vec::new())
+    );
+    samples.take(row(3)).unwrap();
+    assert!(samples.staged_bytes() > room);
+    assert_eq!(samples.grown(), [("steady", 1)], "the open phase's growth");
+    samples.end(11).unwrap();
+    samples.begin("saturation", 12, None).unwrap();
+    for key in 0..64 {
+        samples.take(row(key)).unwrap();
+    }
+    samples.end(13).unwrap();
+    assert_eq!(
+        samples.grown(),
+        [("steady", 1)],
+        "a phase with no room given counts none"
+    );
+    samples.roomed(64);
+    samples.begin("restart", 14, None).unwrap();
+    for key in 0..64 {
+        samples.take(row(key)).unwrap();
+    }
+    samples.end(15).unwrap();
+    assert_eq!(
+        samples.grown(),
+        [("steady", 1)],
+        "the restart stayed inside its room"
+    );
+
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let run = (&inputs, "made");
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let stated = |ran: &Ran| {
+        let attached = Attached::scripted();
+        let ended = cell_ended(run, Ok(ran), released(), judge, provenance(), attached);
+        ended.record.get("samples_grown").cloned()
+    };
+    let whole = whole(&scratch);
+    assert_eq!(
+        stated(&whole),
+        None,
+        "each phase of the run stayed inside its room"
+    );
+    let plan = plan();
+    let load = Tape::parse(TAPE).unwrap().load().len();
+    let rooms = whole.samples.rooms();
+    let named: Vec<&str> = rooms.iter().map(|(phase, _)| *phase).collect();
+    assert_eq!(
+        named,
+        super::phases::PHASES,
+        "the runner gives each phase its room"
+    );
+    for &(phase, room) in rooms {
+        let most = super::phases::rows_most(phase, &plan, load);
+        assert!(
+            most > 0 && room as u64 >= most,
+            "{phase}: room for {room} of {most} rows"
+        );
+    }
+    let most = |phase: &str| super::phases::rows_most(phase, &plan, load);
+    let spans = [plan.rate * plan.steady_s, plan.rate * plan.restart_span_s];
+    assert_eq!([most("load"), most("refill")], [load as u64; 2]);
+    assert_eq!(
+        [most("steady"), most("restart")],
+        spans.map(|rows| 2 * rows)
+    );
+    assert_eq!(most("saturation"), plan.saturation_s * 524_288);
+    assert_eq!(most("fills-load"), 0, "a phase of fills writes no row");
+    let grew = super::measure::shed(Ran { samples, ..whole });
+    assert_eq!(grew.samples.staged_bytes(), 0);
+    assert_eq!(stated(&grew), Some(serde_json::json!({"steady": 1})));
+}
+
 #[test]
 fn a_span_states_the_compared_bytes_of_every_hit_of_its_phase_across_the_flushes_of_its_rows() {
     use super::ops::{Op, Outcome};
@@ -4096,7 +4195,9 @@ fn a_record_states_both_patch_sets_and_a_candidate_over_another_library_than_the
         for class in super::inputs::CLASSES {
             let given = classed(class);
             let var = |name: &str| given.get(name).cloned().map(Into::into);
-            let read = on_low_cpus(|| checked_over(&var, Arena::Cell, sets)).map(drop);
+            let read =
+                on_low_cpus(|| checked_over(&var, Arena::Cell, sets, super::binding::granted))
+                    .map(drop);
             let expected = match class {
                 "candidate" => admitted.clone(),
                 _ => Ok(()),
@@ -4120,8 +4221,8 @@ fn a_record_states_both_patch_sets_and_a_candidate_over_another_library_than_the
     assert_eq!(
         handed(include_str!("measure.rs")),
         [
-            "checked_over(var, Arena::Cell, binding::patch_sets())",
-            "checked_over(var, Arena::Stand, binding::patch_sets())",
+            "checked_over(var, Arena::Cell, binding::patch_sets(), binding::granted)",
+            "checked_over(var, Arena::Stand, binding::patch_sets(), binding::granted)",
         ]
     );
     let read = "let sets = super::binding::patch_sets();";
@@ -4290,11 +4391,14 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_7547_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_7905_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
+    let inputs = Inputs {
+        volume_rates: Some((u64::MAX, u64::MAX)),
+        ..inputs(scratch.path())
+    };
     let mut ran = whole(&scratch);
     let most = super::ops::Drained {
         hit: u64::MAX,
@@ -4391,6 +4495,10 @@ fn the_record_line_stays_within_7547_bytes_with_every_count_and_both_patch_sets_
     let members = [
         (r#""clock":"segment-untrusted""#, 1),
         (r#""shape_selected":false"#, 1),
+        (
+            r#""shape_scope":"the attach alone: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes; the requests and the fills in flight, the index, the storage's marks and the end of a fill refused for want of a run are the cell's own""#,
+            1,
+        ),
         (r#""compare":"whole""#, 1),
         (r#""journal":"closed""#, 1),
         (
@@ -4404,6 +4512,10 @@ fn the_record_line_stays_within_7547_bytes_with_every_count_and_both_patch_sets_
         (r#""label":"committed""#, 3),
         (
             r#""serving":{"answer_us":{"max":18446744073709551615,"p99":18446744073709551615},"clock":"boottime","deadline_us":18446744073709551615,"period_us":18446744073709551615,"reports":{"ended":18446744073709551615,"given_up":18446744073709551615,"sent":18446744073709551615},"start_gap_us_max":18446744073709551615}"#,
+            1,
+        ),
+        (
+            r#""volume_rates":{"bytes_per_s":18446744073709551615,"operations":18446744073709551615}"#,
             1,
         ),
         (r#""arena_node":0"#, 1),
@@ -4427,13 +4539,46 @@ fn the_record_line_stays_within_7547_bytes_with_every_count_and_both_patch_sets_
         + 2
         + bodies.len()
         + fragments.len();
-    assert!((3321..=3323).contains(&added), "{added}");
+    assert!((3679..=3681).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
     }
     let bound = 4096 + 2 * PATCH_SET.len() + added;
     assert!(line.len() <= bound, "{}", line.len());
+}
+
+/// A record states the two rates of its run's inputs under `volume_rates`, as `operations` and `bytes_per_s`, beside `shape_scope`, and a run that states none writes neither member. A writer that assumed a rate would state one for the second record, and one that wrote a null there would change the bytes of every record of a run at no rate.
+#[test]
+fn a_record_states_its_run_s_two_rates_under_volume_rates_beside_shape_scope_and_neither_where_the_run_states_none()
+ {
+    let scratch = Scratch::new();
+    let ran = whole(&scratch);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let rated = Inputs {
+        volume_rates: Some((256_000, 4_194_304_000)),
+        ..inputs(scratch.path())
+    };
+    let end = ended((&rated, "made"), Ok(&ran), released(), judge, provenance());
+    let stated = serde_json::json!({"operations": 256_000, "bytes_per_s": 4_194_304_000_u64});
+    assert_eq!(end.record["volume_rates"], stated);
+    assert!(
+        end.record["shape_scope"]
+            .as_str()
+            .is_some_and(|scope| scope.starts_with("the attach alone"))
+    );
+    let unrated = inputs(scratch.path());
+    let end = ended(
+        (&unrated, "made"),
+        Ok(&ran),
+        released(),
+        judge,
+        provenance(),
+    );
+    let members = end.record.as_object().unwrap();
+    let written = ["volume_rates", "shape_scope"].map(|member| members.contains_key(member));
+    assert_eq!(written, [false, false]);
+    assert!(members.contains_key("shape_selected"));
 }
 
 #[test]
@@ -4562,12 +4707,30 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         "a run that left no count"
     );
     let end = busy_relayed(end, Some(&ran));
-    let [_, relayed] = end.measures.as_slice() else {
+    let [_, relayed, steady] = end.measures.as_slice() else {
         panic!("{:?}", end.measures);
     };
     let line = relayed
         .strip_prefix("BUSY ")
         .expect("the saturation's busy line");
+    let steady = steady.strip_prefix("BUSY ").expect("steady's busy line");
+    let worked: serde_json::Value = serde_json::from_str(steady).unwrap();
+    assert_eq!(worked["phase"], "steady");
+    let whole = |name: &str| {
+        worked[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {worked}"))
+    };
+    assert!(whole("work_turns") >= whole("busy_turns"), "{worked}");
+    assert!(whole("work_ns") >= whole("busy_ns"), "{worked}");
+    assert!(
+        whole("fill_work_ns") > 0,
+        "steady fills behind its misses: {worked}"
+    );
+    assert!(
+        whole("get_work_ns").max(whole("fill_work_ns")) <= whole("work_ns"),
+        "{worked}"
+    );
     let busy: serde_json::Value = serde_json::from_str(line).unwrap();
     let count = |name: &str| {
         busy[name]
@@ -4579,8 +4742,14 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     let busy_ns = count("busy_ns");
     assert!(busy_ns.is_multiple_of(1_000) && busy_ns <= count("span_us") * 1_000);
     assert!(count("busy_turns") >= 1 && busy_ns > 0, "{busy}");
+    assert!(count("work_turns") >= count("busy_turns"), "{busy}");
+    assert!(
+        count("work_ns") >= busy_ns && count("get_work_ns") >= busy_ns,
+        "{busy}"
+    );
+    assert!(count("work_ns") <= count("span_us") * 1_000, "{busy}");
     assert!(count("cpu_ns") > 0 && count("owner_cpu_ns") > 0, "{busy}");
-    assert_eq!(busy.as_object().unwrap().len(), 8, "{busy}");
+    assert_eq!(busy.as_object().unwrap().len(), 12, "{busy}");
     for name in busy.as_object().unwrap().keys() {
         assert!(USAGE.contains(name.as_str()), "the usage names {name}");
     }
@@ -4592,7 +4761,7 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     let mut printed = Vec::new();
     let exit = finished(&inputs, end.clone(), true, &mut printed);
     let printed = String::from_utf8(printed).unwrap();
-    let lead = format!("\n{measure}\n\nBUSY {line}\n\nRECORD ");
+    let lead = format!("\n{measure}\n\nBUSY {line}\n\nBUSY {steady}\n\nRECORD ");
     assert!(exit == 0 && printed.starts_with(&lead), "{exit}: {printed}");
     state::remove(scratch.path(), "cell-record").unwrap();
     std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
@@ -4614,6 +4783,40 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     assert_eq!((end.exit, end.measures.len()), (1, 0));
 }
 
+/// The load and the refill are phases of fills alone: their polls find no read event, so none of their turns is busy. Their turns are at work where a fill started or ended in them or took bytes of its body, and each such turn counts under fills and none under gets. Steady holds gets and the fills behind its misses, so it counts under both, and its time at work holds its busy time.
+#[test]
+fn a_phase_of_fills_alone_holds_no_busy_turn_and_counts_its_turns_at_work_under_fills() {
+    let scratch = Scratch::new();
+    let ran = whole(&scratch);
+    for phase in ["load", "refill"] {
+        let turns = ran.busy_in(phase).expect("the phase closed").turns;
+        assert_eq!(
+            (turns.busy, turns.busy_us, turns.hits),
+            (0, 0, 0),
+            "{phase}"
+        );
+        assert!(turns.work > 0 && turns.work_us > 0, "{phase}: {turns:?}");
+        assert!(turns.work <= turns.idle, "{phase}: {turns:?}");
+        assert_eq!(
+            (turns.get_us, turns.fill_us),
+            (0, turns.work_us),
+            "{phase}: {turns:?}"
+        );
+    }
+    let steady = ran.busy_in("steady").expect("steady closed").turns;
+    assert!(steady.busy > 0 && steady.work >= steady.busy, "{steady:?}");
+    assert!(steady.work_us >= steady.busy_us, "{steady:?}");
+    assert!(
+        steady.get_us >= steady.busy_us && steady.fill_us > 0,
+        "{steady:?}"
+    );
+    assert!(
+        steady.get_us.max(steady.fill_us) <= steady.work_us,
+        "{steady:?}"
+    );
+    assert!(steady.work <= steady.busy + steady.idle, "{steady:?}");
+}
+
 #[test]
 fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_null() {
     use super::phases::Busy;
@@ -4624,6 +4827,10 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         idle: 3,
         hits: 4,
         apart: None,
+        work_us: 7,
+        work: 8,
+        get_us: 9,
+        fill_us: u64::MAX,
     };
     let busy = Busy {
         turns,
@@ -4631,12 +4838,17 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         cpu_ns: None,
         owner_cpu_ns: Some(6),
     };
-    let text: serde_json::Value = serde_json::from_str(&super::record::busy_text(&busy)).unwrap();
+    let text = super::record::busy_text("saturation", &busy);
+    let text: serde_json::Value = serde_json::from_str(&text).unwrap();
     let stated = serde_json::json!({
         "phase": "saturation",
         "busy_ns": null,
         "busy_turns": 2,
         "idle_turns": 3,
+        "work_ns": 7_000,
+        "work_turns": 8,
+        "get_work_ns": 9_000,
+        "fill_work_ns": null,
         "hits": 4,
         "span_us": 5,
         "cpu_ns": null,
@@ -4647,10 +4859,12 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         busy_us: u64::MAX / 1_000,
         ..turns
     };
-    let text = super::record::busy_text(&Busy {
+    let most = Busy {
         turns: most,
         ..busy
-    });
+    };
+    let text = super::record::busy_text("steady", &most);
+    assert!(text.contains("\"phase\":\"steady\""), "{text}");
     assert!(text.contains("\"busy_ns\":18446744073709551000,"), "{text}");
 }
 

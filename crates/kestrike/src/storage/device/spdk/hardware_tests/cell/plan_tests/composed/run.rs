@@ -12,15 +12,16 @@ use super::cell::owner::{
     warm_reads_peak, zero, zero_held,
 };
 use super::cell::phases::{
-    self, Busy, End, Journals, Plan, REFILL_OPENS, SERVE_OPENS, Step, Stretch, released, spent,
+    self, Busy, End, Journals, Plan, REFILL_OPENS, SERVE_OPENS, Step, Stretch, released, rows_most,
+    spent,
 };
 use super::cell::samples::{Samples, unwritten};
 use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, forward, placed};
 use super::file::{Figures, Lines, Phased};
 use super::input::{Fills, Member};
-use super::ops::{Counted, Ended, Tally, Word, taken};
-use super::plan::marked;
+use super::ops::{Counted, Ended, Kept, Tally, Word, taken};
+use super::plan::{marked, planned};
 use super::rig::{Budgeted, Composed, Opening};
 use super::tape::Taped;
 use crate::storage::Storage;
@@ -48,6 +49,8 @@ pub(super) struct Ran {
     pub(super) commands: Vec<(&'static str, [u64; 2])>,
     /// Each entry counts `Word::Get` samples with `sample.key < plan.population` and `Outcome::Miss` for one `Mode::Open` phase with `lines` present.
     pub(super) missed: Vec<(&'static str, u64)>,
+    /// The record's `full.population` of a run under the planned turn, `None` under the cell's.
+    pub(super) population: Option<serde_json::Value>,
 }
 
 pub(super) trait Bench<'a> {
@@ -109,8 +112,39 @@ pub(super) struct Runner<'r, C> {
     commands: Vec<(&'static str, [u64; 2])>,
     missed: Vec<(&'static str, u64)>,
     clocks: Option<&'r Clocks>,
+    /// The keys the tape means held on the device since its last zeroing, which the planned turn's loops count their unmeant misses against.
+    kept: Kept,
     journals: Journals,
+    laid: Option<Laid>,
+    /// Whether the device still holds what `fills-back` laid: from the phase's end to the next zeroing.
+    laying: bool,
+    /// The evictions of the load, the first phase of the first tenure.
+    load_evicted: Option<u64>,
+    /// Each phase's unmeant misses under the planned turn, in execution order.
+    unmeant: Vec<(&'static str, u64)>,
 }
+
+/// What the record states of the order that `fills-back` laid the population in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Laid {
+    /// The keys of the population that no row behind the phase names.
+    pub(super) unnamed: u64,
+    /// The evictions of the phases behind it on the same device.
+    pub(super) evicted: u64,
+}
+
+impl Laid {
+    /// The record's word for the order: `held` where the keys that no later row names are more than the evictions behind the phase, and `could not hold` at equal counts and below.
+    pub(super) fn holds(self) -> &'static str {
+        match self.unnamed > self.evicted {
+            true => "held",
+            false => "could not hold",
+        }
+    }
+}
+
+/// The record's word for the order of `fills-back`.
+pub(super) const LAID_ORDER: &str = "by the tape's last use";
 
 #[derive(Clone, Copy)]
 struct Span {
@@ -330,6 +364,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         warm_s: Option<u64>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         rig.opening(warm_s.is_some());
+        if let Some((phase, _)) = commanded {
+            let rows = rows_most(phase, self.plan, self.tape.load().len());
+            self.samples.roomed(rows);
+        }
         let mut gate = Gate {
             clock: &mut self.clock,
             limit_us: self.plan.limit_us,
@@ -374,6 +412,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         tenure: Tenure<'s, 'a, R::Disk>,
         phase: &'static str,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
+        let rows = rows_most(phase, self.plan, self.tape.load().len());
+        self.samples.roomed(rows);
         let begun = self.now().and_then(|begin_us| {
             self.samples.begin(phase, begin_us, None)?;
             Ok(begin_us)
@@ -395,7 +435,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             let mut held = clock.borrow_mut();
             (*held)()
         };
-        let samples = &mut self.samples;
+        let (samples, kept) = (&mut self.samples, &mut self.kept);
         let Some(lines) = self.lines.as_mut() else {
             let tape = (rows, classes);
             let mut take = |sample: Sample| samples.take(sample);
@@ -433,7 +473,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 missed: 0,
             };
         };
-        let ops = ops.under(turn);
+        let ops = match turn {
+            Some(_) => ops.under(turn).keeping(kept),
+            None => ops,
+        };
         let mut ops = match fresh {
             Some([_, until_us]) => ops.waiting_until(until_us),
             None => ops,
@@ -571,6 +614,15 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         };
         let ended = match (&mut self.lines, counts) {
             (Some(lines), Some((tally, evicted))) => {
+                if span.phase == "load" {
+                    self.load_evicted = Some(evicted);
+                }
+                if let Some(laid) = self.laid.as_mut().filter(|_| self.laying) {
+                    laid.evicted = laid.evicted.saturating_add(evicted);
+                }
+                if let Some(misses) = tally.unmeant_misses {
+                    self.unmeant.push((span.phase, misses));
+                }
                 let phased = Phased {
                     phase: span.phase,
                     open,
@@ -637,14 +689,19 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 ..member
             });
             let marks = (member.retired_units, member.spare_slots);
-            let planned = marked(&plan.shape, false, marks, self.turn.as_ref()).map_err(shaped)?;
+            let held = match self.turn.as_ref() {
+                Some(turn) => planned(&plan.shape, false, turn, member.spare_slots)
+                    .map(|(held, applied)| (held, Some(applied))),
+                None => marked(&plan.shape, false, marks, None).map(|held| (held, None)),
+            };
+            let (held, applied) = held.map_err(shaped)?;
             let figures = Figures {
                 retired_units: member.retired_units,
-                reserve_units: planned.config.volume().reserve_units,
-                low_units: planned.low_units[1],
+                reserve_units: held.config.volume().reserve_units,
+                low_units: held.low_units[1],
                 attach_budget: member.attach_budget,
             };
-            self.settings = Some(serde_json::json!({
+            let mut settings = serde_json::json!({
                 "ends": match self.end {
                     End::Refill => "refill",
                     End::Saturation => "saturation",
@@ -657,7 +714,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 "reserve_units": figures.reserve_units,
                 "low_units": figures.low_units,
                 "attach_budget_bytes": figures.attach_budget,
-            }));
+            });
+            // Under the planned turn the storage holds the plan's watermarks in the place of the member's, and the settings state both.
+            if let Some(applied) = applied {
+                settings["applied"] = applied;
+            }
+            self.settings = Some(settings);
             self.lines = Some(Lines::begun(tape.header(), &plan.run, &figures));
         }
         Ok(())
@@ -665,6 +727,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
 
     fn zeroed<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
         self.now()?;
+        (self.kept, self.laying) = (Kept::default(), false);
         let plan = self.plan;
         let mut admit = admitting(&mut self.clock, plan.limit_us);
         match self.held {
@@ -695,7 +758,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             }
             false => tenure,
         };
-        let tenure = match self.fills.load && self.backed(steady) {
+        let tenure = match self.fills.load && self.backed() {
             true => {
                 let tenure = self.stepped(rig, tenure, "fills-back")?;
                 self.returned(rig, tenure)?
@@ -773,26 +836,95 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.timed(rig, tenure, (self.tape.load(), mode), span)
     }
 
-    /// `backed` tells whether the run fills its population back behind the load's phase of fills: its turn is the plan's and the `steady` rows of its tape are gets of the population's keys, so the steady phase fills nothing.
-    fn backed(&self, steady: usize) -> bool {
-        let population = self.plan.population;
-        let hit = |row: &Row| row.request.op == Op::Get && row.request.key < population;
-        self.turn.is_some() && self.tape.open()[..steady].iter().all(hit)
+    /// `backed` tells whether the run fills its population back behind the load's phase of fills: its turn is the plan's. Each get of `steady` that the workload means to hit then names a key of the population, since [`fits`] admits a row at or past the population only as a get of the next new key, which the workload means to miss and whose fill stays the fill of that new key.
+    fn backed(&self) -> bool {
+        self.turn.is_some()
     }
 
-    /// `returned` runs the phase `fills-back`: one fill of each key of the load, closed, behind a phase of fills that evicted the load's objects. Each fill takes room that an eviction freed and a refused fill asks again to the run's limit, so the gets behind the phase find every key of the population.
+    /// `returned` runs the phase `fills-back`: one fill of each key of the load, closed, in the order of [`laid`](Self::laid), behind a phase of fills that evicted the load's objects. Each fill takes room that an eviction freed and a refused fill asks again to the run's limit. The evictions of each phase behind it on the same device count under [`Laid::evicted`].
     fn returned<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
         tenure: Tenure<'s, 'a, R::Disk>,
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        let laid = self.laid();
+        let (tenure, (rows, unnamed)) = live(rig, tenure, laid)?;
         let begun = self.now();
         let (tenure, begin_us) = live(rig, tenure, begun)?;
         let span = Span {
             fresh: Some([begin_us, self.plan.limit_us]),
             ..Span::of("fills-back")
         };
-        self.timed(rig, tenure, (self.tape.load(), Mode::Closed), span)
+        let tenure = self.timed(rig, tenure, (&rows, Mode::Closed), span)?;
+        (self.laid, self.laying) = (
+            Some(Laid {
+                unnamed,
+                evicted: 0,
+            }),
+            true,
+        );
+        Ok(tenure)
+    }
+
+    /// `laid` returns the load's rows in the order of the tape's last use, and the count of the population's keys that no later row names. The rows behind `fills-back` are steady's, the saturation's section and, where the run restarts, the restart's. A key that none of them names comes first, in the load's order, and each other key follows by the last of those rows that names it, the earliest first. The rows of the saturation's section share one place, since the phase cycles its section to its cutoff. The policy evicts first in, first out, so the fills behind the phase evict first the keys that the tape reads no more.
+    fn laid(&self) -> Result<(Vec<Row>, u64), Cut> {
+        let (plan, tape) = (self.plan, self.tape);
+        let (load, open) = (tape.load(), tape.open());
+        let short = |_| Cut::new("fills-back: no memory for the order of its fills");
+        let rows_of = |seconds: u64| {
+            let rows = usize::try_from(plan.rate.saturating_mul(seconds)).unwrap_or(usize::MAX);
+            &open[..rows.min(open.len())]
+        };
+        let steady = rows_of(plan.steady_s);
+        let restart = match self.end {
+            End::Refill => rows_of(plan.restart_span_s),
+            End::Saturation => &[],
+        };
+        let mut last: Vec<usize> = Vec::new();
+        last.try_reserve_exact(load.len()).map_err(short)?;
+        last.resize(load.len(), 0);
+        let cycled = steady.len() + 1;
+        let places = (1..cycled)
+            .chain(std::iter::repeat_n(cycled, tape.saturation().len()))
+            .chain(cycled + 1..);
+        let named = steady.iter().chain(tape.saturation()).chain(restart);
+        for (place, row) in places.zip(named) {
+            let key = usize::try_from(row.request.key).ok();
+            if let Some(last) = key.and_then(|key| last.get_mut(key)) {
+                *last = place;
+            }
+        }
+        let unnamed = last.iter().filter(|&&place| place == 0).count() as u64;
+        let mut order: Vec<usize> = Vec::new();
+        order.try_reserve_exact(load.len()).map_err(short)?;
+        order.extend(0..load.len());
+        order.sort_unstable_by_key(|&key| (last[key], key));
+        let mut rows: Vec<Row> = Vec::new();
+        rows.try_reserve_exact(load.len()).map_err(short)?;
+        rows.extend(order.iter().map(|&key| load[key]));
+        Ok((rows, unnamed))
+    }
+
+    /// `populated` returns the record's `full.population` of a run under the planned turn: the population, the evictions of its load, each phase's unmeant misses, and what `fills-back` laid. The order held where the keys that no later row names are more than the objects that the phases behind it evicted.
+    fn populated(&self) -> Option<serde_json::Value> {
+        self.turn?;
+        let unmeant: serde_json::Map<String, serde_json::Value> = (self.unmeant.iter())
+            .map(|&(phase, misses)| (phase.to_owned(), misses.into()))
+            .collect();
+        let laid = self.laid.map(|laid| {
+            serde_json::json!({
+                "order": LAID_ORDER,
+                "keys_no_later_row_names": laid.unnamed,
+                "evicted_behind": laid.evicted,
+                "holds": laid.holds(),
+            })
+        });
+        Some(serde_json::json!({
+            "objects": self.plan.population,
+            "load_evicted": self.load_evicted,
+            "unmeant_misses": unmeant,
+            "fills_back": laid,
+        }))
     }
 
     fn refilled<'a, R: CellRig<'a> + Opening>(&mut self, rig: &mut R) -> Result<(), Cut> {
@@ -942,7 +1074,12 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         commands: Vec::new(),
         missed: Vec::new(),
         clocks,
+        kept: Kept::default(),
         journals: Journals::default(),
+        laid: None,
+        laying: false,
+        load_evicted: None,
+        unmeant: Vec::new(),
     };
     let cut = match slots {
         None => Some(Cut::new("concurrency")),
@@ -955,6 +1092,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         Some(cut) => Some(cut.behind(ended)),
         None => ended.err(),
     };
+    let population = runner.populated();
     Ran {
         cell: phases::Ran {
             samples: runner.samples,
@@ -973,5 +1111,6 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         settings: runner.settings,
         commands: runner.commands,
         missed: runner.missed,
+        population,
     }
 }

@@ -82,7 +82,7 @@ fn ticking(every: u64) -> (Rc<Cell<u64>>, Ticks) {
     (tick, Box::new(ticks))
 }
 
-fn clocks() -> (Rc<Cell<u64>>, Clocks) {
+pub(crate) fn clocks() -> (Rc<Cell<u64>>, Clocks) {
     clocks_stepping(1)
 }
 

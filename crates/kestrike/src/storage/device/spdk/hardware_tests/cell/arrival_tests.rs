@@ -634,10 +634,10 @@ fn the_turn_of_a_kind_is_its_plan_s_receive_batch_and_the_bytes_of_that_batch_an
     let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
     // The plan receives 32 datagrams a turn over nvme and 16 over ebs and hdd.
     let planned = |batch: u32| (!start_form).then_some((batch, (batch as usize + 1) * 8192));
-    assert_eq!(super::binding::arrival_turn("nvme"), planned(32));
-    assert_eq!(super::binding::arrival_turn("ebs"), planned(16));
-    assert_eq!(super::binding::arrival_turn("hdd"), planned(16));
-    assert_eq!(super::binding::arrival_turn("made"), None);
+    assert_eq!(super::binding::arrival_turn("nvme", None), Ok(planned(32)));
+    assert_eq!(super::binding::arrival_turn("ebs", None), Ok(planned(16)));
+    assert_eq!(super::binding::arrival_turn("hdd", None), Ok(planned(16)));
+    assert_eq!(super::binding::arrival_turn("made", None), Ok(None));
 }
 
 /// A paced fill whose start no call stated never lands, and its request stays in flight to the run's limit.

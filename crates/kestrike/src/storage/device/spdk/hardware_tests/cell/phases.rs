@@ -36,6 +36,21 @@ fn compared(tape: &Tape, plan: &Plan, key: u64) -> Option<u64> {
 /// `PHASES` lists the phases in execution order.
 pub(crate) const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
+/// The rows a second that the saturation's room in the samples' store is sized for: the phase runs to a cutoff, so its count of rows has no bound of the tape's.
+pub(crate) const SATURATION_ROWS_A_SECOND: u64 = 1 << 19;
+
+/// The most rows that `phase` of a run of `plan` hands the samples' store, which a runner reserves ahead of the phase ([`Samples::roomed`]): the load and the refill one fill of each of the tape's `load` rows; steady and the restart a get of each row of their span and a fill behind it; and the saturation [`SATURATION_ROWS_A_SECOND`] for each of its seconds. A phase that passes its count grows the store, and the record says so.
+pub(crate) fn rows_most(phase: &str, plan: &Plan, load: usize) -> u64 {
+    let spanned = |seconds: u64| plan.rate.saturating_mul(seconds).saturating_mul(2);
+    match phase {
+        "load" | "refill" => load as u64,
+        "steady" => spanned(plan.steady_s),
+        "restart" => spanned(plan.restart_span_s),
+        "saturation" => plan.saturation_s.saturating_mul(SATURATION_ROWS_A_SECOND),
+        _ => 0,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
     pub(crate) shape: Shape,
@@ -852,6 +867,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         commanded: Option<(&'static str, u64)>,
         warm_s: Option<u64>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
+        if let Some((phase, _)) = commanded {
+            let rows = rows_most(phase, self.plan, self.tape.load().len());
+            self.samples.roomed(rows);
+        }
         let mut gate = Gate {
             clock: &mut self.clock,
             limit_us: self.plan.limit_us,
@@ -897,6 +916,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         tenure: Tenure<'s, 'a, R::Disk>,
         phase: &'static str,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
+        let rows = rows_most(phase, self.plan, self.tape.load().len());
+        self.samples.roomed(rows);
         let begun = self.now().and_then(|begin_us| {
             self.samples.begin(phase, begin_us, None)?;
             Ok(begin_us)

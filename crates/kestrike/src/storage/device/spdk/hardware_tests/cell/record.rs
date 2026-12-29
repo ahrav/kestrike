@@ -18,6 +18,8 @@ const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays b
 const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1; a run the controller ends at its limit \
                           on a host with no IOMMU is a killed owner, and the host is rebooted before the next bind";
 pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
+const SHAPE_SCOPE: &str = "the attach alone: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes; \
+                           the requests and the fills in flight, the index, the storage's marks and the end of a fill refused for want of a run are the cell's own";
 
 const TEXT_LIMIT: usize = 256;
 
@@ -180,8 +182,11 @@ pub(crate) struct Unjudged {
     pub(crate) late: bool,
 }
 
-/// The serialized `busy_ns` member equals `turns.busy_us * 1000` where the product fits `u64`, and is JSON `null` otherwise.
-pub(crate) fn busy_text(busy: &Busy) -> String {
+/// The phases whose loop a run states under `BUSY`, in the order of their lines: the saturation's, which a run stated alone before, and then steady's.
+pub(crate) const BUSY_PHASES: [&str; 2] = ["saturation", "steady"];
+
+/// The serialized `busy_ns` member equals `turns.busy_us * 1000` where the product fits `u64`, and is JSON `null` otherwise; `work_ns`, `get_work_ns` and `fill_work_ns` read the same of the turns at work.
+pub(crate) fn busy_text(phase: &str, busy: &Busy) -> String {
     let Busy {
         turns,
         span_us,
@@ -189,10 +194,14 @@ pub(crate) fn busy_text(busy: &Busy) -> String {
         owner_cpu_ns,
     } = busy;
     json!({
-        "phase": "saturation",
+        "phase": phase,
         "busy_ns": turns.busy_us.checked_mul(1_000),
         "busy_turns": turns.busy,
         "idle_turns": turns.idle,
+        "work_ns": turns.work_us.checked_mul(1_000),
+        "work_turns": turns.work,
+        "get_work_ns": turns.get_us.checked_mul(1_000),
+        "fill_work_ns": turns.fill_us.checked_mul(1_000),
         "hits": turns.hits,
         "span_us": span_us,
         "cpu_ns": cpu_ns,
@@ -202,9 +211,12 @@ pub(crate) fn busy_text(busy: &Busy) -> String {
 }
 
 pub(crate) fn busy_relayed(mut ended: Ended, ran: Option<&Ran>) -> Ended {
-    let busy = ran.and_then(|ran| ran.busy_in("saturation"));
-    if let (0, Some(busy)) = (ended.exit, busy) {
-        ended.measures.push(format!("BUSY {}", busy_text(&busy)));
+    for phase in BUSY_PHASES {
+        let busy = ran.and_then(|ran| ran.busy_in(phase));
+        if let (0, Some(busy)) = (ended.exit, busy) {
+            let line = format!("BUSY {}", busy_text(phase, &busy));
+            ended.measures.push(line);
+        }
     }
     ended
 }
@@ -401,6 +413,11 @@ fn ended_with(
     record["clock"] = json!(attached.clock);
     record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
     record["shape_selected"] = json!(attached.shape_selected);
+    // A run writes the two members together where it states the rates of its volume, and neither where it states none.
+    if let Some((operations, bytes)) = inputs.volume_rates {
+        record["shape_scope"] = json!(SHAPE_SCOPE);
+        record["volume_rates"] = json!({"operations": operations, "bytes_per_s": bytes});
+    }
     let (shape_run, shape_product) = attached.compared.clone().unzip();
     record["shape_run"] = json!(shape_run);
     record["shape_product"] = json!(shape_product);
@@ -437,6 +454,14 @@ fn ended_with(
         ran.busy.iter().map(|(phase, _)| *phase).collect()
     });
     record["phases"] = json!(closed);
+    // A run states the member only where a phase grew the samples' store inside its span, behind the room it was given.
+    let grown = ran.map_or(Vec::new(), |ran| ran.samples.grown());
+    if !grown.is_empty() {
+        let grown: serde_json::Map<String, Value> = (grown.into_iter())
+            .map(|(phase, times)| (phase.to_owned(), json!(times)))
+            .collect();
+        record["samples_grown"] = json!(grown);
+    }
     Ended {
         exit,
         measures,
