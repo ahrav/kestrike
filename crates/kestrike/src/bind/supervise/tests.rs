@@ -40,11 +40,11 @@ use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::tool_tests::refuse;
-use super::child::{Child, Launch, launch};
+use super::child::{Child, HELD, Launch, file_sha256, launch};
 use super::record::{Record, label_form};
-use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
+use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
 use super::{
-    EndLabel, Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
+    EndLabel, Exited, Failed, IMAGE_WAIT, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
     Supervision, Waited, newest, supervise, word,
 };
 use crate::exact_child;
@@ -53,7 +53,7 @@ use crate::failover::report::tests::bare;
 use crate::failover::report::{Ended, Phase, RecordedRole, VolumeEntry, Withdrawal};
 use crate::failover::serving;
 use crate::host::agent::RESTART_GRACE_US;
-use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, encode_status};
+use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, VERSION, encode_status};
 use crate::host::supervise::{Policy, Terms};
 use crate::host::time_namespace::Source;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -94,6 +94,7 @@ case $act in
     echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
     serve 'exit 0' ;;
   parked) echo "retirement volume=vol-0a request=flip target=3.7.2"; serve 'exit 0' ;;
+  held) echo "open volume=vol-0a incarnation=$n refused LoadRefusal::Unreadable unread_units=1"; began; exit 4 ;;
   exit-*) began; exit "${act#exit-}" ;;
   *,*)
     IFS=,
@@ -106,6 +107,7 @@ case $act in
         x=*) exit "${step#x=}" ;;
         i) idle ;;
         k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
+        s) kill -KILL $$ ;;
       esac
     done ;;
 esac
@@ -405,6 +407,8 @@ fn ran(
             assert_eq!(encode_status(&laid, &mut frame), Ok(STATUS_LEN));
             fs::write(file(name), frame).unwrap();
             fs::write(file("short"), &frame[..STATUS_LEN - 1]).unwrap();
+            frame[..2].copy_from_slice(&(crate::host::link::READS.1 + 1).to_be_bytes());
+            fs::write(file("later"), frame).unwrap();
         }
         let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
         let dir = stage.dir.as_os_str().to_owned();
@@ -579,7 +583,7 @@ fn the_shell_s_policy_states_the_two_bounds_and_sums_to_the_restart_grace() {
 }
 
 /// A child killed with `SIGKILL` is read through its descriptor as a death by signal 9 with no label, and
-/// behind the backoff one child starts with a greater incarnation and no label of a last end, while the
+/// behind the backoff one child starts with a greater incarnation, while the
 /// holder mark shows one child at a time and the first child reads as reaped when the shell asks for the
 /// second start's words. The stop then ends the second child, whose exit names its label, and the record's
 /// reader returns that start and that end as the newest. The first start's
@@ -605,7 +609,7 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             assert!(first.incarnation < second.incarnation, "{starts:?}");
             assert_eq!(
                 (first.label.as_str(), second.label.as_str()),
-                ("none", "none")
+                ("none", "fault")
             );
             let record = stage.record();
             let [start, end, restart, stopped] = &record[..] else {
@@ -842,7 +846,12 @@ fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), 
         let starter = scope.spawn(|| {
             PLANT.set(plant);
             let first = Incarnation::new(1).unwrap();
-            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
+            let launched = launch(
+                Path::new("/bin/sh"),
+                &|_| words.clone(),
+                (first, false),
+                None,
+            );
             let Launch::Started(child) = launched else {
                 panic!("the stub's launch: {launched:?}");
             };
@@ -1092,15 +1101,95 @@ fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
 }
 
 #[test]
+fn the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_takes_none() {
+    exact_child::run(
+        "bind::supervise::tests::the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_takes_none",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-signal-label");
+            let (ended, said) = supervised(&stage, &["serve", "exit-7", "serve"], |stage| {
+                let began = until("the first start", || stage.starts().first().cloned());
+                kill(began.pid);
+                until("the third start", || stage.starts().get(2).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let starts = stage.starts();
+            let labels: Vec<&str> = starts.iter().map(|began| began.label.as_str()).collect();
+            assert_eq!(labels, ["none", "fault", "none"]);
+        },
+    );
+}
+
+fn asked_over(
+    name: &str,
+    acts: &[&str],
+    gone: usize,
+    exited: &dyn Fn(i32, Option<Ended>) -> Exited,
+) -> Vec<(Option<Ended>, bool)> {
+    let stage = Stage::new(name);
+    let program = stage.dir.join("sh");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let stop = AtomicBool::new(false);
+    let asked = RefCell::new(Vec::new());
+    let words = |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
+        let mut asked = asked.borrow_mut();
+        let act = acts[asked.len()];
+        if asked.len() == gone {
+            fs::remove_file(&program).unwrap();
+        }
+        asked.push((ended, unsettled));
+        if asked.len() == acts.len() {
+            stop.store(true, Ordering::Release);
+        }
+        let mut frame = [0; STATUS_LEN];
+        let named = (
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(2).unwrap(),
+        );
+        let serving = Status {
+            tenure: Some(named),
+            ..self::status(incarnation, Phase::Serving, ended)
+        };
+        assert_eq!(encode_status(&serving, &mut frame), Ok(STATUS_LEN));
+        let incarnation = incarnation.get().to_string();
+        fs::write(
+            stage.dir.join(format!("frame-{incarnation}-serving")),
+            frame,
+        )
+        .unwrap();
+        let dir = stage.dir.as_os_str().to_owned();
+        let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+        let status = status.to_string();
+        let own = [incarnation.as_str(), word(ended), act, status.as_str()];
+        words.chain([dir]).chain(own.map(OsString::from)).collect()
+    };
+    let mut err = Vec::new();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: VolumeId::new("vol-0a").unwrap(),
+        program: Program {
+            path: &program,
+            words: &words,
+            exited,
+        },
+        policy: policy(),
+        time: &Source::INITIAL,
+        cell: &StatusCell::default(),
+        stop: &stop,
+        err: &mut err,
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    assert_eq!(no_child_stands(&stage), Ok(()));
+    asked.into_inner()
+}
+
+#[test]
 fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
     exact_child::run(
         "bind::supervise::tests::each_start_s_words_take_the_core_s_label_and_its_unsettled_state",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("supervise-unsettled");
-            let stop = AtomicBool::new(false);
-            let asked = RefCell::new(Vec::new());
-            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
             let labelled = |code: i32, carried: Option<Ended>| {
                 let label = match code {
                     11 => Some(Ended::RoleChanged),
@@ -1113,44 +1202,61 @@ fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
                     planned: false,
                 }
             };
-            let words =
-                |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
-                    let mut asked = asked.borrow_mut();
-                    asked.push((ended, unsettled));
-                    if asked.len() == acts.len() {
-                        stop.store(true, Ordering::Release);
-                    }
-                    let act = acts[asked.len().min(acts.len()) - 1];
-                    let dir = stage.dir.as_os_str().to_owned();
-                    let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
-                    let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
-                    let own = [incarnation.as_str(), word(ended), act, status.as_str()];
-                    words.chain([dir]).chain(own.map(OsString::from)).collect()
-                };
-            let mut err = Vec::new();
-            let ended = supervise(Supervision {
-                state: &stage.state,
-                volume: VolumeId::new("vol-0a").unwrap(),
-                program: Program {
-                    path: Path::new("/bin/sh"),
-                    words: &words,
-                    exited: &labelled,
-                },
-                policy: policy(),
-                time: &Source::INITIAL,
-                cell: &StatusCell::default(),
-                stop: &stop,
-                err: &mut err,
-            });
-            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
+            let asked = asked_over("supervise-unsettled", &acts, acts.len(), &labelled);
             let expected = [
                 (None, true),
                 (Some(Ended::RoleChanged), false),
                 (Some(Ended::Takeover), true),
                 (Some(Ended::Held), true),
             ];
-            assert_eq!(asked.into_inner(), expected);
-            assert_eq!(no_child_stands(&stage), Ok(()));
+            assert_eq!(asked, expected);
+        },
+    );
+}
+
+#[test]
+fn a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label() {
+    exact_child::run(
+        "bind::supervise::tests::a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label",
+        CHILD_DEADLINE,
+        || {
+            let fault = Some(Ended::Fault);
+            let kept = [(None, true), (fault, false), (fault, true), (fault, true)];
+            let acts = ["f=serving,s", "exit-1", "exit-1", "serve"];
+            let asked = asked_over("supervise-signal-kept", &acts, acts.len(), &exited);
+            assert_eq!(asked, kept, "a code that keeps the label of its start");
+            let asked = asked_over("supervise-signal-gone", &acts, 1, &exited);
+            assert_eq!(asked, kept, "a start that makes no child");
+            let acts = ["f=serving,s", "exit-7", "serve"];
+            let asked = asked_over("supervise-signal-over", &acts, acts.len(), &exited);
+            let over = [(None, true), (fault, false), (None, true)];
+            assert_eq!(asked, over, "a code with no label");
+        },
+    );
+}
+
+#[test]
+fn a_served_child_that_ends_unplanned_shows_its_successor_fault_and_one_that_ends_as_planned_rerun()
+{
+    exact_child::run(
+        "bind::supervise::tests::a_served_child_that_ends_unplanned_shows_its_successor_fault_and_one_that_ends_as_planned_rerun",
+        CHILD_DEADLINE,
+        || {
+            let shown = |acts: &[&'static str]| -> Vec<Option<Ended>> {
+                let asked = asked_over("supervise-unplanned", acts, acts.len(), &exited);
+                asked.into_iter().map(|(ended, _)| ended).collect()
+            };
+            let (rerun, fault) = (Some(Ended::Rerun), Some(Ended::Fault));
+            assert_eq!(shown(&["f=serving,x=3", "serve"]), [None, fault]);
+            assert_eq!(shown(&["f=serving,x=11", "serve"]), [None, rerun]);
+            assert_eq!(
+                shown(&["exit-3", "serve"]),
+                [None, rerun],
+                "no tenure served"
+            );
+            let kept = ["f=serving,x=3", "exit-1", "f=serving,x=11", "serve"];
+            assert_eq!(shown(&kept), [None, fault, fault, rerun]);
         },
     );
 }
@@ -1176,7 +1282,12 @@ fn a_proc_that_refuses_the_descriptor_s_checks_makes_no_child() {
                 .collect();
             let first = Incarnation::new(1).unwrap();
             refuse(libc::SYS_openat2, libc::EACCES);
-            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
+            let launched = launch(
+                Path::new("/bin/sh"),
+                &|_| words.clone(),
+                (first, false),
+                None,
+            );
             let Launch::None(refused) = launched else {
                 panic!("a launch under a `/proc` that refuses the checks: {launched:?}");
             };
@@ -1237,6 +1348,66 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 .collect();
             names.sort();
             assert_eq!(names, [OPEN_NAME, RECORD_NAME]);
+        },
+    );
+}
+
+/// A held incarnation's refused open line stands in the open file alone, and there until the next open line.
+/// The first child prints the line and ends held. With the second child started and silent, the open file
+/// still holds the line, and the reading that `status` prints holds the second start and the first end with
+/// no line of it. The third child's open line then replaces it. A shell that wrote an open line into the
+/// record would leave a `line` of the first start, and one that emptied the open file at a start would lose
+/// the held incarnation's line while its successor runs.
+#[test]
+fn a_held_incarnation_s_refused_open_line_stands_in_the_open_file_until_the_next_open_line_and_in_no_reading()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_held_incarnation_s_refused_open_line_stands_in_the_open_file_until_the_next_open_line_and_in_no_reading",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-held-open");
+            let open = stage.state.join(OPEN_NAME);
+            let acts = ["held", "t,b,w=go,x=4", "serve"];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                let second = until("the second start", || stage.starts().get(1).cloned());
+                let first = stage.starts()[0].clone();
+                let refused = format!(
+                    "open volume=vol-0a incarnation={} refused LoadRefusal::Unreadable unread_units=1\n",
+                    first.incarnation
+                );
+                assert_eq!(fs::read_to_string(&open).unwrap(), refused);
+                let of = |kind: &str, began: &Began| {
+                    let head = format!("{kind} volume=vol-0a incarnation={} ", began.incarnation);
+                    stage.recorded(&head, "")
+                };
+                let (end, start) = (of("end", &first), of("start", &second));
+                let printed = format!(
+                    "start volume=vol-0a incarnation={} at_us={} pid={} phase=none\n\
+                     end volume=vol-0a incarnation={} at_us={} exit=4 label=held withdrawal=none\n",
+                    second.incarnation,
+                    field(&start, "at_us="),
+                    second.pid,
+                    first.incarnation,
+                    field(&end, "at_us="),
+                );
+                assert_eq!(newest(&stage.state).unwrap().to_string(), printed);
+                assert!(
+                    !stage.record().iter().any(|line| line.starts_with("line ")),
+                    "the record keeps no line of a child that printed its open line alone"
+                );
+                assert_eq!(fs::read_to_string(&open).unwrap(), refused);
+                stage.make("go");
+                let third = until("the third start", || stage.starts().get(2).cloned());
+                let cold = format!(
+                    "open volume=vol-0a incarnation={} opened-cold tenure=1.1\n",
+                    third.incarnation
+                );
+                until("the third child's open line", || {
+                    (fs::read_to_string(&open).ok()? == cold).then_some(())
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
         },
     );
 }
@@ -1572,7 +1743,12 @@ fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took
 fn fed(stage: &Stage, name: &str, bytes: &[u8]) -> Child {
     let words = ["-c", "exit 0"].map(OsString::from);
     let first = Incarnation::new(1).unwrap();
-    let mut child = match launch(Path::new("/bin/sh"), &|_| words.to_vec(), first, None) {
+    let mut child = match launch(
+        Path::new("/bin/sh"),
+        &|_| words.to_vec(),
+        (first, false),
+        None,
+    ) {
         Launch::Started(child) => child,
         other => panic!("the stub's launch: {other:?}"),
     };
@@ -2077,6 +2253,55 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
     );
 }
 
+#[test]
+fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one_takes_the_line() {
+    exact_child::run(
+        "bind::supervise::tests::each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one_takes_the_line",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-later");
+            let cell = StatusCell::default();
+            let acts = [
+                "f=starting,f=later,f=short,f=later,f=serving,b,x=3",
+                "t,f=later,f=serving,b,i",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &tenure, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let starts = stage.starts();
+            let line = |began: &Began, refusal: &str| {
+                format!(
+                    "kestrike-owner: supervise: a frame of incarnation {}'s status pipe is refused and \
+                     dropped: {refusal}\n",
+                    began.incarnation
+                )
+            };
+            let version = "Version; the child's later frames of another link version are counted and not said";
+            let lines = [
+                line(&starts[0], version),
+                line(&starts[0], "Length"),
+                line(&starts[1], version),
+            ];
+            assert_eq!(said, lines.concat());
+            assert_eq!(cell.take_other_version(), 3);
+            assert_eq!(cell.take_other_version(), 0);
+            let serving = status(run_of(&starts[1]), Phase::Serving, Some(Ended::Rerun));
+            assert_eq!(cell.take(), Some(serving));
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "status 2 phase=Serving",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
 /// A child that a signal ends behind its last frame leaves no status with its end: no hand-over opens, and
 /// the cell keeps the status it held. The cell is held while the shell takes the child's frames, the last
 /// of them a closing status, and then takes a status of the case's own, which a hand-over of that closing
@@ -2120,7 +2345,7 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
-            assert_eq!(stage.starts()[1].label, "none");
+            assert_eq!(stage.starts()[1].label, "fault");
         },
     );
 }
@@ -2867,4 +3092,372 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
         named_outside_tests(&["Withdraw", "(", "Cause", "::", "Planned", ")"]),
         rows(&[("crates/kestrike/src/host/duties_roll.rs", 1)])
     );
+}
+
+#[test]
+fn the_start_s_bit_reads_true_for_its_one_word_and_false_for_a_missing_or_another_word() {
+    use std::ffi::OsStr;
+
+    assert!(crate::host::supervise::spaced_of(Some(OsStr::new("1"))));
+    for word in [
+        None,
+        Some("0"),
+        Some(""),
+        Some("2"),
+        Some("true"),
+        Some("1 "),
+    ] {
+        assert!(
+            !crate::host::supervise::spaced_of(word.map(OsStr::new)),
+            "{word:?}"
+        );
+    }
+}
+
+/// A launch gives its child the start's bit under [`SPACED_NAME`](crate::host::supervise::SPACED_NAME), `1` for a spaced start and `0` for
+/// every other, and the same words either way: the stub prints its count of words and the name's value. A
+/// launch that carried the bit as a word would start a program that reads no such word with a command line
+/// it refuses.
+#[test]
+fn a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_words_either_way() {
+    exact_child::run(
+        "bind::supervise::tests::a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_words_either_way",
+        CHILD_DEADLINE,
+        || {
+            use std::io::Read;
+
+            let script = format!(
+                "echo \"$# ${{{}-unset}}\"",
+                crate::host::supervise::SPACED_NAME
+            );
+            let words = ["-c", script.as_str(), "stub", "a", "b"].map(OsString::from);
+            let said = |spaced: bool| {
+                let first = Incarnation::new(1).unwrap();
+                let launched = launch(
+                    Path::new("/bin/sh"),
+                    &|_| words.to_vec(),
+                    (first, spaced),
+                    None,
+                );
+                let Launch::Started(mut child) = launched else {
+                    panic!("the stub's launch: {launched:?}");
+                };
+                let ended = descriptor::wait(&child.descriptor, true).unwrap();
+                assert_eq!(ended.and_then(|status| status.code()), Some(0));
+                let mut out = String::new();
+                let mut pipe = child.out.take().expect("the stub's standard output");
+                pipe.read_to_string(&mut out).unwrap();
+                (out, child.words.clone())
+            };
+            let (spaced, close) = (said(true), said(false));
+            assert_eq!((spaced.0.as_str(), close.0.as_str()), ("2 1\n", "2 0\n"));
+            assert_eq!(spaced.1, close.1);
+        },
+    );
+}
+
+/// The SHA-256 of the bytes of the file at `path` as 64 lowercase hexadecimal digits: the case reads the
+/// file itself and hashes what it read, with no code of the shell, so a digest the shell wrote is held to
+/// bytes the case knows apart from it.
+fn hashed(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+
+    let bytes = fs::read(path).unwrap_or_else(|error| panic!("premise: {path:?} reads: {error}"));
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// One supervision of `stage` over `program`, whose one child is started with `words` and the path of the
+/// stage's file `go` behind them. The child each case gives waits for that file and then exits with status
+/// 9, the volume's last end in the cases' table, behind which the shell starts no child. A second thread
+/// makes the file once the record holds a `start` line, so the child stands while the shell writes that
+/// line, and asks for a stop where no such line came. Returns how the supervision ended and the record's
+/// lines.
+fn started_once(
+    stage: &Stage,
+    program: &Path,
+    words: &[&str],
+) -> (Result<Stopped, Failed>, Vec<String>) {
+    let stop = AtomicBool::new(false);
+    let go = stage.dir.join("go").into_os_string();
+    let words: Vec<OsString> = (words.iter().map(OsString::from).chain([go])).collect();
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let bound = Instant::now() + REACHED;
+            let started = || stage.record().iter().any(|line| line.starts_with("start "));
+            while !started() && Instant::now() < bound {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            stop.store(!started(), Ordering::Release);
+            stage.make("go");
+        });
+        supervise(Supervision {
+            state: &stage.state,
+            volume: VolumeId::new("vol-0a").unwrap(),
+            program: Program {
+                path: program,
+                words: &|_, _, _, _| words.clone(),
+                exited: &exited,
+            },
+            policy: policy(),
+            time: &Source::INITIAL,
+            cell: &StatusCell::default(),
+            stop: &stop,
+            err: &mut io::sink(),
+        })
+    });
+    (ended, stage.record())
+}
+
+/// A `start` line states the SHA-256 of the image its child runs, in one field between the tick the process
+/// started in and the command line. The child is a script the kernel starts through its interpreter, so the
+/// image is the shell's file and not the file at the program's path: the field holds the digest of the bytes
+/// the case reads of `/bin/sh`, which differs from the script's. A shell that hashed the file at the path it
+/// spawns would state the script's digest, one that hashed its own executable would state this test
+/// executable's, and the `end` line stands as it stood.
+#[test]
+fn a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_command_line() {
+    exact_child::run(
+        "bind::supervise::tests::a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_command_line",
+        CHILD_DEADLINE,
+        || {
+            use std::os::unix::fs::PermissionsExt;
+
+            let stage = Stage::new("supervise-image");
+            let script = stage.dir.join("child");
+            let waits = "#!/bin/sh\nwhile [ ! -e \"$1\" ]; do sleep 0.01; done\nexit 9\n";
+            fs::write(&script, waits).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            let image = hashed(Path::new("/bin/sh"));
+            assert_ne!(
+                image,
+                hashed(&script),
+                "premise: the script's bytes are not its interpreter's"
+            );
+            let (ended, record) = started_once(&stage, &script, &[]);
+            assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+            let [start, end] = &record[..] else {
+                panic!("a start and an end: {record:#?}");
+            };
+            let (pid, tick) = (field(start, "pid="), field(start, "started="));
+            assert!(tick.parse::<u64>().is_ok(), "{start}");
+            let own = format!(
+                " pid={pid} started={tick} executable-sha256={image} command={} {}",
+                script.display(),
+                stage.dir.join("go").display()
+            );
+            assert!(start.ends_with(&own), "{start}");
+            assert!(end.ends_with(" exit=9 label=fault"), "{end}");
+        },
+    );
+}
+
+/// A child whose image the supervisor cannot read is started all the same, and its `start` line states
+/// `unread` in the digest's place. The child runs a copy of the shell that its user may execute and not
+/// read, so the kernel's link of the started process refuses the supervisor's open. The shell writes the
+/// line, reads the child's end and ends the supervision behind it: a shell that refused such a start, or
+/// held it back, would write no `start` line or no `end` line, and one that hashed the file at the
+/// program's path would fail the same open and must not state a digest. Where the case's user opens such a
+/// file all the same, as the superuser does, the case judges nothing.
+#[test]
+fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unread() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unread",
+        CHILD_DEADLINE,
+        || {
+            use std::os::unix::fs::PermissionsExt;
+
+            let stage = Stage::new("supervise-unread");
+            let copy = stage.dir.join("unread");
+            fs::copy("/bin/sh", &copy).unwrap();
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o111)).unwrap();
+            if fs::File::open(&copy).is_ok() {
+                return super::super::fixture::not_run(
+                    "the case's user opens a file it may only execute",
+                );
+            }
+            let waits = "while [ ! -e \"$0\" ]; do sleep 0.01; done; exit 9";
+            let (ended, record) = started_once(&stage, &copy, &["-c", waits]);
+            assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+            let [start, end] = &record[..] else {
+                panic!("a start and an end: {record:#?}");
+            };
+            let (pid, tick) = (field(start, "pid="), field(start, "started="));
+            let own = format!(
+                " pid={pid} started={tick} executable-sha256=unread command={} -c ",
+                copy.display()
+            );
+            assert!(start.contains(&own), "{start}");
+            assert!(end.ends_with(" exit=9 label=fault"), "{end}");
+        },
+    );
+}
+
+/// How long the case of the pending read watches the record for a `start` line, by its own clock. The
+/// watch stands against a shell that the held read holds: it measures no bound of the shell and is not
+/// counted from a launch.
+const PENDING: Duration = Duration::from_secs(10);
+
+/// A read of a child's image that stays pending holds neither the child's `start` line nor its supervision,
+/// and a start that is made while that read is out hands the reader no second read. The case holds the
+/// first read pending by its own pipe ([`HELD`]) until the supervision has ended. The first child stands,
+/// at the stub's `w=` step, until its read has taken the hold and its `start` line is written, so the held
+/// read is that child's: the hold records the process ID the read was given, which is the one the first
+/// `start` line states. That line states `unread`, and the child's end is read and written. The second
+/// child is started while the read is still out. The shell's reader took the first start's read and
+/// refused the second's as busy ([`OFFERS`]), where a reader that queued the second read behind the first
+/// would take it. The second line states `unread` as well, where a shell that gave each start a reader of
+/// its own would state that child's digest, since the case holds one read alone.
+/// The second child's status reaches the cell and the record, the stop reaches it, since it ends with the
+/// status of its trap, and it is reaped, all ahead of the read's release. A shell that reads the image on
+/// the thread that attends the child writes no `start` line while the read is held: the case watches the
+/// record for [`PENDING`] and then releases the read, so that shell ends, and fails at the line that says
+/// so.
+#[test]
+fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor_the_child_s_supervision()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor_the_child_s_supervision",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-image-pending");
+            let (held, release) = io::pipe().unwrap();
+            HELD.lock().unwrap().end = Some(held);
+            let release = Mutex::new(Some(release));
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("serving", status(incarnation, Phase::Serving, ended))]
+            };
+            let acts = ["b,w=go,x=3", "t,f=serving,b,i"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let bound = Instant::now() + PENDING;
+                let started = || stage.record().iter().any(|line| line.starts_with("start "));
+                while !started() {
+                    if Instant::now() >= bound {
+                        drop(release.lock().unwrap().take());
+                        panic!(
+                            "no start line stood in the record inside the case's watch of {PENDING:?} \
+                             while the read of the child's image was held"
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                until("the first read's take of the hold", || {
+                    HELD.lock().unwrap().taker
+                });
+                stage.make("go");
+                stage.recorded("status ", " phase=Serving");
+                let second = until("the second start", || stage.starts().get(1).cloned());
+                let serving = status(run_of(&second), Phase::Serving, Some(Ended::Rerun));
+                until("the second child's status in the cell", || {
+                    cell.take().filter(|status| *status == serving)
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "status 2 phase=Serving",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            assert_eq!(
+                OFFERS.take(),
+                [Ok(()), Err(io::ErrorKind::WouldBlock)],
+                "the reader took the first start's read and refused the second's as busy"
+            );
+            let starts: Vec<String> = (stage.record().into_iter())
+                .filter(|line| line.starts_with("start "))
+                .collect();
+            for start in &starts {
+                assert!(
+                    start.contains(" executable-sha256=unread command=/bin/sh "),
+                    "{start}"
+                );
+            }
+            assert_eq!(no_child_stands(&stage), Ok(()));
+            let hold = HELD.lock().unwrap();
+            assert!(
+                hold.end.is_none(),
+                "a read of a child's image began and took the case's hold"
+            );
+            assert_eq!(
+                hold.taker.map(|pid| pid.to_string()).as_deref(),
+                Some(field(&starts[0], "pid=")),
+                "the read that took the hold was given the first child's process ID"
+            );
+            assert!(
+                release.lock().unwrap().is_some(),
+                "the case held that read pending to the supervision's end"
+            );
+        },
+    );
+}
+
+/// The bound on a start's wait for its digest is an absolute cutoff ([`taken`]). A digest that already
+/// stands in the channel is dropped for a child whose spawn returned more than [`IMAGE_WAIT`] ago, and is
+/// taken for a child whose spawn returns now. The case sets both instants and waits for no read. A wait
+/// that gave the channel what was left of the bound, and no time behind it, takes a queued digest however
+/// late the shell comes for it.
+#[test]
+fn a_digest_that_is_ready_behind_the_bound_is_dropped_and_one_inside_the_bound_is_taken() {
+    let digest = [0x5a; 32];
+    let ready = || {
+        let (answer, answered) = std::sync::mpsc::sync_channel(1);
+        answer.send(Some(digest)).unwrap();
+        (answer, answered)
+    };
+    let late = Instant::now()
+        .checked_sub(IMAGE_WAIT + Duration::from_millis(1))
+        .expect("premise: the monotonic clock reads more than the bound");
+    let (_answer, answered) = ready();
+    assert_eq!(
+        taken(&answered, late + IMAGE_WAIT),
+        None,
+        "a spawn that returned more than the bound ago"
+    );
+    let (_answer, answered) = ready();
+    assert_eq!(
+        taken(&answered, Instant::now() + IMAGE_WAIT),
+        Some(digest),
+        "a spawn that returns now"
+    );
+}
+
+/// The digest of a candidate file is read behind a pin of its entry. [`file_sha256`] of a FIFO gives no
+/// digest and opens the FIFO for no data: an inotify watch of the FIFO stands across the call and reads no
+/// open (`data_opened` of the fixture), on a kernel whose watch does not report a pin. The control is the
+/// case's own open of the FIFO for reading, which a second watch reads: each call of `data_opened` makes a
+/// watch of its own on the same entry. A regular file beside the FIFO
+/// gives the SHA-256 of the bytes the case wrote. A read that opened the path for data ahead of the check
+/// of its type, as the open of a device runs its driver's open, is read by the watch.
+#[test]
+fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use super::super::fixture::{NO_WATCH, data_opened, watch_tells_a_pin};
+
+    let dir = crate::scratch::own_dir(&temp_base(), "supervise-candidate", 0o700);
+    let (fifo, file) = (dir.join("fifo"), dir.join("file"));
+    make_fifo(&fifo);
+    fs::write(&file, b"the bytes of a candidate\n").unwrap();
+    let mut read = None;
+    let opened = data_opened(&fifo, || read = Some(file_sha256(&fifo)));
+    let mut options = fs::File::options();
+    let own = options.read(true).custom_flags(libc::O_NONBLOCK);
+    let control = data_opened(&fifo, || drop(own.open(&fifo).unwrap()));
+    let tells = watch_tells_a_pin(&fifo);
+    let hex =
+        |digest: [u8; 32]| -> String { digest.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let regular = (file_sha256(&file).map(hex), hashed(&file));
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(tells, "{NO_WATCH}");
+    assert_eq!(
+        (read, opened, control),
+        (Some(None), false, true),
+        "(the FIFO's digest, a data open of the FIFO by the read, the watch's reading of the case's own open)"
+    );
+    assert_eq!(regular.0, Some(regular.1));
 }

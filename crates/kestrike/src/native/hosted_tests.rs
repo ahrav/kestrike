@@ -32,10 +32,10 @@ use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, SHARED_ID, mappings
 use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
-    ACCEPTS, Counts, Credential, Failure, Free, Given, HANDOFF, HELPERS, Kind, Locked,
-    PrincipalKey, START_WORDS, Slot, Start, StartError, Step, Stream, Streams, UNBLOCKED, Unserved,
-    answered, check, credential as credential_of, free_hugepages, native, native_stages, notified,
-    parse, printed, run_client, served_run, within,
+    ACCEPTS, Counts, Credential, Failure, Free, Given, HANDOFF, HELD_CONTAINED, HELPERS, Kind,
+    Locked, PrincipalKey, START_WORDS, Slot, Start, StartError, Step, Stream, Streams, UNBLOCKED,
+    Unserved, answered, check, credential as credential_of, free_hugepages, native, native_stages,
+    notified, parse, printed, run_client, served_run, within,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::record_step::{RecordStep, SCRIPT, Script};
@@ -97,8 +97,11 @@ const UNSTOPPED_RETURNS: &str = "native::hosted_tests::a_failed_start_that_stopp
 const STOPPED: &str = "native::hosted_tests::a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_returns";
 const UNWOUND_COUNT: &str = "native::hosted_tests::a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the_notice";
 const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice";
+const UNWOUND_CONTAINED: &str = "native::hosted_tests::a_served_start_whose_ready_step_unwinds_behind_a_contained_stop_still_parks";
 const ARMED: &str = "native::hosted_tests::a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on";
-const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
+const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polling_thread_held";
+const CONTAINED_GUARD: &str =
+    "native::hosted_tests::a_guarded_start_that_is_contained_parks_its_starter";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The time inside which a start that returned would have told its return, for a case that holds that none came behind a park.
@@ -153,20 +156,14 @@ fn a_case_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
 /// with one page of 2 MiB.
 const POOLS: [&str; 3] = [
     "read-response:8x16384",
-    "packet-receive:18x16384",
+    "packet-receive:34x16384",
     "packet-header:8x4096",
 ];
-/// Pools that back the arena with nine pages of 2 MiB, as the unit's do,
-/// over the packet pools of the bring-up cases' configuration, which the
-/// scripted stages hold their ring's bound and their mocks to: 1,024
-/// response buffers of 16,384 bytes are eight pages, and the packet pools
-/// behind them reach into a ninth.
 const NINE_PAGES: [&str; 3] = [
     "read-response:1024x16384",
-    "packet-receive:18x16384",
+    "packet-receive:34x16384",
     "packet-header:8x4096",
 ];
-/// The budget of the unit's words, which covers a backing of nine pages.
 const UNIT_BUDGET: (&str, &str) = ("--engine-bytes", "67108864");
 
 /// A mappings' directory of a case's own: a fresh entry of the checked
@@ -370,6 +367,7 @@ struct Shown {
     function: Option<u16>,
     /// The containments the start asked its supervisor for.
     contained: u32,
+    ran_contained: bool,
 }
 
 /// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one, whether that function's command register refuses its open where the start claims it, whether it has no `reset` entry by then, and whether the scripted environment holds no port at the recorded address; whether the access the start claims to that register takes no write, and whether the scripted host stands in the physical-address posture, which the start's words then admit; and whether the case's own ready step panics where a start that came up reports ready.
@@ -389,6 +387,8 @@ struct Scene {
     readied: std::sync::atomic::AtomicBool,
     unwritable: bool,
     physical: bool,
+    /// Both roads on which the kernel moves a huge page stand open on the scripted host.
+    movable: bool,
     /// The mount table the scripted host shows the start: `Some(Some(text))` writes `text` as its table, and `Some(None)` removes the table.
     table: Option<Option<String>>,
 }
@@ -547,6 +547,7 @@ fn run_scene(
             process.script.seen.set(scene.seen);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
+            process.script.movable.set(scene.movable);
             process.script.table.replace(scene.table.clone());
             scene.keep(process);
             Hooks::default()
@@ -572,17 +573,19 @@ fn run_scene(
     });
     let (unread, reads) = std::mem::take(&mut *script.lock().unwrap());
     assert!(unread.is_empty(), "the start read every scripted count");
+    let ran_contained = ran.is_none();
     Shown {
-        ok: ran.ok,
+        ok: ran.as_ref().is_some_and(|ran| ran.ok),
         reported: ready_at.is_some(),
         ready_at,
         reads,
-        said: ran.unsaid,
+        said: ran.map(|ran| ran.unsaid).unwrap_or_default(),
         kept: scene.kept(),
         clears: scene.clears(),
         asked: scene.asked(),
         function: scene.left(),
         contained: scene.contained(),
+        ran_contained,
     }
 }
 
@@ -1455,8 +1458,9 @@ fn started_over(
     let ended = ended.expect("the start parks or returns");
     match &ended {
         Ended::Parked(parked) => {
-            // The park is the runtime's own, for a function in reach, and not a containment's.
-            assert_eq!(parked.notice, HELD_IN_REACH, "the park's notice");
+            // The park holds the starter's thread: its own half of the hold for a function in reach, or the contained notice, which its straight line pays behind a start or a stop that returned on a containment's notice and its runtime's drop pays in an unwind.
+            let known = [HELD_IN_REACH, HELD_CONTAINED];
+            assert!(known.contains(&&*parked.notice), "the park's notice");
             assert!(!start.is_finished(), "the start ended behind its park");
             std::mem::forget(start);
         }
@@ -1489,7 +1493,7 @@ fn parked_over(
 /// or was unread, where the second count is no lower on every page size or
 /// names other sizes, where ready went unreported and where the release
 /// held; the end record says which. Where the release held with the
-/// stop's outcome absent, as at a pool behind the port's own stop, the
+/// stop's outcome `Contained`, as at a pool behind the port's own stop, the
 /// start clears its network function's bus mastering once more, reads the
 /// clear back and ends at 1 behind that end record: it does not park.
 ///
@@ -1632,23 +1636,13 @@ fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stop
     });
 }
 
-/// A start whose port's driver stop fails behind a clear of bus mastering
-/// that read back stays contained: the port withholds its proof and asks
-/// its supervisor to contain inside the bring-up's release, the program's
-/// supervisor parks the polling thread there with its own notice, and the
-/// bring-up's call does not return. So the start publishes no end record,
-/// its starter waits on that thread for good, and the clear a start makes
-/// where the bring-up's call returns is not reached: the function is
-/// opened for none, though its command register reads bus mastering off.
-///
-/// The case rejects a start that the rule of the function's state lets
-/// return, or lets reach its end record, from under a containment.
+/// A start whose port's stop fails under the program's own supervisor returns no release: its caller is told to park, no end record stands, and the polling thread stays parked with its stages.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() {
+fn a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polling_thread_held() {
     run_in_scratch(CONTAINED, DEADLINE, || {
         let state = scratch("contained");
         let (kind, words) = start_of("start-fail", &state, UNROUTED);
@@ -1658,7 +1652,7 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
         let scene = Arc::new(Scene::default());
         let function = Arc::new(OnceLock::new());
         let (told, parked) = mpsc::channel();
-        let returns = told.clone();
+        let (returns, returned) = mpsc::channel();
         let prepare = {
             let (scene, function) = (Arc::clone(&scene), Arc::clone(&function));
             move |process: &Process| {
@@ -1668,7 +1662,7 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 let _ = function.set(process.function_dir());
                 // This closure runs on the polling thread, where the supervisor's park writes its notice.
                 crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let _ = told.send(Some(why.to_owned()));
+                    let _ = told.send(why.to_owned());
                 })));
                 Hooks {
                     supervisor: Some(parking),
@@ -1676,7 +1670,7 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 }
             }
         };
-        // The first count, the two behind the arena's and the environment's stage, and the second where the release begins: the start reads no third.
+        // The script supplies 10 initially and 9 after each of the arena and environment stages. A contained start reads the final count of 6 at release entry.
         let counts = Arc::new(Mutex::new(VecDeque::from([
             free(10),
             free(9),
@@ -1695,25 +1689,101 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 state: &directory,
                 mappings: &inventory,
             };
-            // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
             let (_bound, lock) = Bound::locked();
             let ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
-            let _ = returns.send(None);
-            drop(ran);
+            let _ = returns.send(ran);
         });
+        let ran = returned.recv_timeout(DEADLINE);
+        let ran = ran.expect("a contained start returns");
+        start.join().expect("the start's thread ends");
+        assert!(ran.is_none(), "the caller is told to park");
+        assert!(!state.join("end").exists(), "a contained start has no end");
         let notice = parked.recv_timeout(DEADLINE);
         let contained = "a stop of the client's dataplane stayed unproven or passed its deadline";
-        let contained = Some(contained.to_owned());
-        assert_eq!(notice, Ok(contained), "the supervisor's park");
-        let returned = parked.recv_timeout(UNRETURNED);
-        let waiting = Err(mpsc::RecvTimeoutError::Timeout);
-        assert_eq!(returned, waiting, "the start returned from containment");
-        assert!(!state.join("end").exists(), "a contained start has no end");
+        assert_eq!(notice, Ok(contained.to_owned()), "the supervisor's park");
+        assert!(scene.kept(), "the parked polling thread keeps its stages");
         assert_eq!(scene.clears(), 0, "the bring-up's call has not returned");
         let function = function.get().expect("the stages stand");
         let command = super::pci_tests::command_at(function);
         assert_eq!(command, Some(QUIET), "the port's own clear read back");
-        // The start's thread waits on the parked polling thread for the life of this process.
+        let unended = check(Ok((&held(&state), trusted())), &mut || free(6)).0;
+        let unread = "RESULT {\"ok\": false, \"open\": null, \"reason_code\": \"check:record\", \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}\n";
+        assert_eq!(unended, unread, "a check behind a contained start");
+    });
+}
+
+/// When the port driver refuses to stop, `serve` reports containment and leaves `ready` as the run's last published record.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_whose_stop_is_contained_publishes_no_end_record() {
+    let state = scratch("serve-contained");
+    // A contained stop reads no third count: the start publishes no end record to hold one.
+    let counts = &no_share(free(10), free(6), None)[..4];
+    let driver_stop = (None, Some(Plant::Refuse(ReleaseStage::PortStop)));
+    let shown = run_start("serve", &state, ROUTED, driver_stop, counts, true);
+    assert!(shown.reported && !shown.ok, "the start came up");
+    assert!(shown.ran_contained, "the stop returned on the notice");
+    assert_eq!(shown.said, Vec::<String>::new());
+    assert_eq!(value(&record(&state, "ready"), "run"), RUN);
+    assert!(!state.join("end").exists(), "a contained stop has no end");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A guarded start that is contained parks its starter. The start is refused at a stage and its port's stop then refuses, so the port asks the program's supervisor, which parks the polling thread; the runtime tells the containment ahead of that park, the start returns contained with no release, and the starter parks on its straight line with the contained notice. The park's hook reads that notice on the starter's thread, from inside a park that has no return.
+///
+/// The case rejects a guarded start that returns its status in the place of parking: the starter's thread then sends its return where the notice was to come, and the process would end while its polling thread holds what the start acquired behind an unproven stop.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_guarded_start_that_is_contained_parks_its_starter() {
+    run_in_scratch(CONTAINED_GUARD, DEADLINE, || {
+        let state = scratch("contained-guard");
+        let (told, parked) = mpsc::channel();
+        let served = state.clone();
+        let start = std::thread::spawn(move || {
+            let (kind, words) = start_of("start-fail", &served, UNROUTED);
+            let locked = Locked {
+                kind,
+                words: &words,
+                credential: &credential(),
+                run: RUN,
+                mappings: &mappings(false),
+                locks: (OwnerLock::acquire(&served).unwrap(), None),
+                swept: Vec::new(),
+            };
+            let unread: Stream = Box::new(std::io::sink());
+            let parking = super::hosted::native_bench(u32::MAX, unread).supervisor;
+            let starter = told.clone();
+            // This closure runs on the starter's thread, where `guarded` parks.
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = starter.send(Some(why.to_owned()));
+            })));
+            let prepare = move |process: &Process| {
+                let driver_stop = Plant::Refuse(ReleaseStage::PortStop);
+                process.script.plant.set(Some(driver_stop));
+                Hooks {
+                    supervisor: Some(parking),
+                    ..Hooks::default()
+                }
+            };
+            let mut counts = VecDeque::from([free(10), free(9), free(9), free(6), free(6)]);
+            let read = reader(move || counts.pop_front().expect("a count"));
+            let ((out, _), (err, _)) = (Kept::over(&served), Kept::over(&served));
+            let swept = Box::new(std::io::sink());
+            let streams = Streams { out, err, swept };
+            let _status = hosted_guarded(locked, prepare, &read, None, streams);
+            let _ = told.send(None);
+        });
+        let notice = parked.recv_timeout(DEADLINE);
+        let contained = "a stop of the client's dataplane stayed unproven or passed its deadline";
+        let contained = Some(contained.to_owned());
+        assert_eq!(notice, Ok(contained), "the starter's park");
+        assert!(!state.join("end").exists(), "a contained start has no end");
         std::mem::forget(start);
     });
 }
@@ -2223,6 +2293,34 @@ fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with
     });
 }
 
+/// A served start whose stop is contained holds its process also where its starter unwinds out of its ready step. The start comes up; its ready step is entered and panics, and the unwind drops the runtime, whose release leaves the port's stop unproven: the port asks the supervisor, the runtime tells the containment, and the supervisor parks the polling thread. The runtime's drop joins nothing on that notice and parks the starter there, with the contained notice and no end record.
+///
+/// The case rejects a drop that returns on the containment's notice, on the program's path: the starter's thread then ends with its unwind, and the process goes on to hand back memory behind an unproven stop.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_whose_ready_step_unwinds_behind_a_contained_stop_still_parks() {
+    crate::exact_child::run(UNWOUND_CONTAINED, DEADLINE, || {
+        let state = scratch("unwound-contained");
+        let counts = no_share(free(10), free(6), free(10));
+        let panics = Scene {
+            ready_panics: true,
+            ..Scene::default()
+        };
+        let unproven = (None, Some(Plant::Refuse(ReleaseStage::PortStop)));
+        let ended = started_over(panics, false, "serve", &state, ROUTED, unproven, &counts);
+        let Ended::Parked(parked) = ended else {
+            panic!("a ready step that unwinds behind a contained stop: the start returned");
+        };
+        assert!(parked.readied, "the ready step was entered");
+        assert_eq!(parked.notice, HELD_CONTAINED);
+        assert!(!parked.stood, "the unwind passes the end record by");
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2467,9 +2565,14 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         let held = held(&state);
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
+        // The typed refusal carries the hosted start's own sentence of the file, behind the file's path: the binder's sentence behind a file of another instance, and the clause of the program's own line behind one of another boot.
         let typed = match instance {
-            true => "Inventory(\\\"instance\\\")",
-            false => "Inventory(\\\"boot\\\")",
+            true => {
+                "the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device"
+            }
+            false => {
+                "the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them"
+            }
         };
         let file = "/var/lib/kestrike/client/mappings";
         let typed = format!("Config(Mappings(\"\\\"{file}\\\": {typed}\"))");
@@ -2516,8 +2619,9 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
 #[test]
 fn a_start_that_cannot_read_its_host_s_identities_says_which_reading_failed() {
     let file = "/var/lib/kestrike/client/mappings";
+    // The typed refusal carries the hosted start's own sentence of an unread host, behind the file's path.
     let failed = format!(
-        "the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings \"{file}\" were held against no identity: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"host\\\")\"))"
+        "the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings \"{file}\" were held against no identity: Config(Mappings(\"\\\"{file}\\\": the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot\"))"
     );
     let unmet = "the start ended otherwise than at 0: ready went unreported";
     let tables = COVERS.map(|(_, cover)| Some(format!("{MOUNTS}{cover}")));
@@ -2572,7 +2676,7 @@ fn a_start_over_mappings_of_another_instance_and_boot_keeps_the_instance_s_sente
     );
     let file = "/var/lib/kestrike/client/mappings";
     let failed = format!(
-        "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"instance\\\")\"))"
+        "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: Config(Mappings(\"\\\"{file}\\\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device\"))"
     );
     assert_eq!(shown.said.first(), Some(&failed));
     let _ = std::fs::remove_dir_all(&state);
@@ -2798,17 +2902,8 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
     }
 }
 
-/// The size words a client host's unit is started with back the arena with
-/// nine pages of 2 MiB: 1,024 receive buffers of 16,384 bytes, 508
-/// header buffers of 4,096 bytes and one response buffer of 16,384 bytes
-/// are 18,874,368 bytes, and 18,874,368 over
-/// 2,097,152 is 9 with nothing left. Those words pass the hosted
-/// configuration's checks, which a start runs ahead of every stage. The pools the scripted starts read a
-/// nine-page drop over back nine pages too. The cases' own pools
-/// back one page, the same pools on 1 GiB pages one page of that size, and
-/// words that give the arena no valid configuration back none.
 #[test]
-fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
+fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     let state = Path::new("/var/lib/kestrike/client/state");
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
     let page = std::fs::read_to_string(&page)
@@ -2829,16 +2924,17 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         .collect();
     pools.sort_by_key(|(_, count, _)| *count);
     let stated = [
-        (PoolKind::ReadResponse, 1, 16_384),
+        (PoolKind::ReadResponse, 8, 16_384),
         (PoolKind::PacketHeader, 508, 4096),
         (PoolKind::PacketReceive, 1024, 16_384),
     ];
     assert_eq!(pools, stated, "the pools the page's prose gives");
     assert!(!start.dma.allow_no_iommu, "the unit's example refuses");
     let arena = start.config().arena.validate().expect("a valid arena");
-    assert_eq!(arena.backing_len(), 18_874_368);
+    assert_eq!(1_024 * 16_384 + 508 * 4_096 + 8 * 16_384, 18_989_056);
+    assert_eq!(arena.backing_len(), 20_971_520);
     assert_eq!(arena.hugepage().bytes(), 2_097_152);
-    assert_eq!(start.backing(), Some(9));
+    assert_eq!(start.backing(), Some(10));
     let valid = start.hosted(&credential()).validate();
     assert!(
         valid.is_ok(),
@@ -2847,15 +2943,15 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     let hosted = start.hosted(&credential());
     let client = &hosted.clients[0];
     let windows = (client.caps.window, client.fetch.window);
-    assert_eq!(windows, (16, 16), "the session's window and a get's");
+    assert_eq!(windows, (32, 32), "the session's window and a get's");
     let data = (start.config().receive - start.reserve) as u64;
     let boxes = u64::from(client.fetch.boxes);
     assert_eq!(
         (boxes, data),
-        (32, 424),
+        (64, 424),
         "a get's boxes in the data buffers"
     );
-    assert_eq!(boxes * 16_384, 524_288);
+    assert_eq!(boxes * 16_384, 1_048_576);
     let fits = |slots: u32| {
         let words = Start {
             slots,
@@ -2865,49 +2961,89 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         crate::net::driver::boxes_fit(&hosted.clients, data as u32)
     };
     assert!(
-        fits(26) && !fits(27),
+        fits(13) && !fits(14),
         "the driver's rule on a client's boxes"
     );
     for stated in [
-        "its gets may hold 16 receive buffers for each of the `--slots` at once: 32",
-        "here, 524,288 bytes of the nine pages",
-        "that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at",
+        "bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and",
+        "receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes",
+        "leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a",
+        "to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds",
+        "largest power of two that is at most half the pool's count: 512 below 2,048",
+        "takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
     // A session of an owner planned under a stated rate: 80 slots, as the sizing page's own case builds them
-    // from the plan. The client's boxes follow its slots, 16 for each, so the 80 take 1,280 data buffers, which
-    // a receive pool of 1,880 holds beside the reserve of 600, and not those of an 81st slot. A client whose
-    // boxes stayed at the page's 32 would hold 2 of the 80 in flight.
+    // from the plan. A receive pool of 3,592 less a reserve of 1,032 leaves 2,560 data buffers, 32 for each slot.
     let session = 80_u32;
-    let wide = Start {
-        slots: session,
-        ..start.clone()
-    };
-    let boxes = wide.hosted(&credential()).clients[0].fetch.boxes;
-    assert_eq!(boxes, session * 16, "a session's slots times the window");
-    let held = |slots: u32, receive: u32| {
-        let words = Start {
+    let sized = |(slots, reserve): (u32, u32), receive: u32, budget: usize| {
+        let mut wide = Start {
             slots,
+            reserve,
+            budget,
             ..start.clone()
         };
-        let hosted = words.hosted(&credential());
+        let pools = wide.pools.iter_mut();
+        for pool in pools.filter(|pool| pool.kind == PoolKind::PacketReceive) {
+            pool.count = receive;
+        }
+        wide
+    };
+    let wide = |slots, receive, budget| sized((slots, 1_032), receive, budget);
+    let asked = wide(session, 3_592, 134_217_728);
+    let boxes = asked.hosted(&credential()).clients[0].fetch.boxes;
+    assert_eq!(boxes, session * 32, "a session's slots times the window");
+    let held = |slots: u32, receive: u32| {
+        let hosted = wide(slots, receive, 134_217_728).hosted(&credential());
+        crate::net::driver::boxes_fit(&hosted.clients, receive - 1_032)
+    };
+    assert!(
+        held(80, 3_592) && !held(81, 3_592) && !held(80, 3_591),
+        "a pool of 3,592 receive buffers holds the boxes of 80 slots and no more"
+    );
+    let ring = |buffers: u32| u32::from(crate::native::ena::rx_ring_for(buffers, u16::MAX));
+    assert_eq!([1_024, 2_040, 2_047].map(ring), [512; 3]);
+    assert_eq!([2_048, 3_592].map(ring), [1_024; 2]);
+    let kept = |slots: u32, receive: u32| {
+        let hosted = sized((slots, start.reserve), receive, start.budget).hosted(&credential());
+        assert!(
+            hosted.clone().validate().is_ok(),
+            "{slots} slots under the unit's budget"
+        );
         crate::net::driver::boxes_fit(&hosted.clients, receive - start.reserve)
     };
     assert!(
-        held(80, 1_880) && !held(81, 1_880) && !held(80, 1_879),
-        "a pool of 1,880 receive buffers holds the boxes of 80 slots and no more"
+        kept(45, 2_040) && !kept(45, 2_039) && !kept(46, 2_047),
+        "45 slots are the most of a pool whose ring stays at 512"
+    );
+    let batch = client.batch;
+    assert!(
+        ring(1_024) + batch <= start.reserve,
+        "the unit's own reserve"
     );
     assert_eq!(
-        (1_880_u64 * 16_384, 1_024_u64 * 16_384),
-        (30_801_920, 16_777_216)
+        ring(3_592) + batch,
+        1_032,
+        "a reserve that stayed at 600 would be refused over the larger pool's ring"
+    );
+    assert!(asked.hosted(&credential()).validate().is_ok());
+    let short = wide(session, 3_592, start.budget).hosted(&credential());
+    assert!(
+        short.validate().is_err() && start.budget == 67_108_864,
+        "the unit's own budget is short of 80 slots and their pool"
+    );
+    assert_eq!(
+        (3_592_u64 * 16_384, 1_024_u64 * 16_384),
+        (58_851_328, 16_777_216)
     );
     for stated in [
         "on a driver that keeps 192 commands, 64 of them a client's gets. A client",
-        "buffers, whatever the owner offers. So `--slots 80` takes 1,280, which",
-        "`--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and",
-        "not an 81st slot: 30,801,920 bytes of receive buffers where the pools above",
-        "hold 16,777,216. A client that keeps `--slots 2` under such an owner holds",
+        "buffers, whatever the owner offers. So `--slots 80` takes 2,560, which",
+        "`--pool packet-receive:3592x16384` holds beside a `--reserve` of 1032, and",
+        "not an 81st slot: 58,851,328 bytes of receive buffers where the pools above",
+        "hold 16,777,216. Such a start charges more than the `--engine-bytes` of the",
+        "unit holds, and 134217728 holds it. A client that keeps `--slots 2` under",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
@@ -3329,7 +3465,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             let _ = std::fs::remove_dir_all(&shared);
         }
 
-        // A release held at the undo leaves the stop's outcome absent, behind the port's own stop: the start reads its function stopped, publishes its end record and ends at 1.
+        // A release held at the undo leaves the stop's outcome `Contained`, behind the port's own stop: the start reads its function stopped, publishes its end record and ends at 1.
         let held = scratch("check-held");
         let refused = (None, Some(Plant::Refuse(ReleaseStage::Undo)));
         // A wrong form of the rule parks this start, which the child's deadline then ends.
@@ -4608,13 +4744,13 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     let neither: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, neither).unwrap();
     let read = format!(
-        "the mappings: {entry:?}: the file's `device` is missing, repeated, unknown or malformed"
+        "the mappings: {entry:?}: the file's `device` is missing, repeated, unknown or malformed, or holds a value this read refuses"
     );
     assert_eq!(admit().map(drop), Err(read), "neither device");
     for (from, to, field) in REFUSED_VALUES {
         written_with(&entry, from, to);
         let read = format!(
-            "the mappings: {entry:?}: the file's `{field}` is missing, repeated, unknown or malformed"
+            "the mappings: {entry:?}: the file's `{field}` is missing, repeated, unknown or malformed, or holds a value this read refuses"
         );
         assert_eq!(admit().map(drop), Err(read), "{field}");
     }
@@ -6380,6 +6516,7 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
         }
         Ok(())
     });
+    let ran = ran.expect("the start returned its release");
     assert!(ran.ok, "{:?}", ran.unsaid);
     let (port, silent) = crossed.lock().unwrap().take().expect("the body ended");
     assert_eq!(
@@ -6484,7 +6621,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         ),
         (
             "a reserve at the receive pool's count",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "18")])),
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "34")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
         ),
@@ -6533,6 +6670,7 @@ fn failed_with(changed: &[(&str, &str)]) -> (String, Vec<String>) {
     let (_bound, lock) = Bound::locked();
     let prepare = |_: &Process| Hooks::default();
     let ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
+    let ran = ran.expect("the start returned its release");
     let failed = value(&record(&state, "end"), "failed");
     let _ = std::fs::remove_dir_all(&state);
     (failed, ran.unsaid)
@@ -6594,7 +6732,7 @@ fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_is_refused_at_load
     let measured = bringup_tests::hosted_start(hosted.clone(), latch, quiet);
     let measured = measured.expect("the words' configuration starts under its own budget");
     let whole = measured.charged();
-    measured.stop();
+    drop(measured.stop());
     assert_eq!(sum, Ok(whole), "the public sum is what the start charges");
     let (_, charged) = (hosted.validate())
         .expect("the fixture's words pass")
@@ -6705,7 +6843,11 @@ fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records
 /// A start leaves a record's displaced name alone. A whole record of the start's user with one link stands
 /// under `ready.displaced` and under `end.displaced`, the names an exchanging write of those records would
 /// leave a displaced entry under, in a state directory that holds no staged record. The start is admitted, so
-/// its sweep keeps no entry and it is refused for none, and each file keeps its bytes and its inode.
+/// its sweep keeps no entry and it is refused for none; behind the admission it runs, and publishes its ready
+/// and its end beside the two files, so neither write is denied for the entry at its record's displaced name
+/// or consumes it. Behind the admission and again behind the run, each file holds its bytes, and its name
+/// links the file laid there, with its one name: the case holds a descriptor of each across the start, so
+/// no later file can take the inode it compares.
 #[test]
 fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_beside_it() {
     let [(_, ready), (_, end)] = published_records();
@@ -6714,27 +6856,63 @@ fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_besi
         .write(&client.bound.join("mappings"))
         .unwrap();
     let entries = [("ready.displaced", ready), ("end.displaced", end)];
-    let stood = entries.each_ref().map(|(name, bytes)| {
-        staged_record(&client.state.join(name), bytes);
-        std::fs::metadata(client.state.join(name)).unwrap().ino()
+    let laid = entries.each_ref().map(|(name, bytes)| {
+        let path = client.state.join(name);
+        staged_record(&path, bytes);
+        std::fs::File::open(path).unwrap()
     });
+    let left = || {
+        std::array::from_fn::<_, 2, _>(|at| {
+            let (name, bytes) = &entries[at];
+            let path = client.state.join(name);
+            let kept = std::fs::read(&path).ok().map(|kept| &kept == bytes);
+            (kept, crate::bind::fixture::laid(&path, &laid[at]))
+        })
+    };
+    let stood = [(Some(true), Some((true, 1))); 2];
     let admitted = super::hosted::admitted_on(
         &Host::system(),
         &client.start,
         Duration::ZERO,
         &mut Vec::new(),
-    )
-    .map(drop);
-    let left = entries.each_ref().map(|(name, bytes)| {
-        let path = client.state.join(name);
-        let held = std::fs::read(&path).ok().map(|held| &held == bytes);
-        (held, std::fs::metadata(&path).ok().map(|meta| meta.ino()))
-    });
-    assert_eq!(admitted, Ok(()), "the start is admitted");
+    );
+    let behind_admission = left();
+    let (locks, refused) = match admitted {
+        Ok((locks, _, _)) => (Some(locks), Ok(())),
+        Err(refused) => (None, Err(refused)),
+    };
+    assert_eq!(refused, Ok(()), "the start is admitted");
     assert_eq!(
-        left,
-        stood.map(|inode| (Some(true), Some(inode))),
-        "each displaced name's file: its bytes and its inode"
+        behind_admission, stood,
+        "behind the admission, each displaced name's file: its bytes, and whether its name links the file \
+         laid there with its one name"
+    );
+    let counts = no_share(free(10), free(6), free(10));
+    let shown = run_in(
+        client.kind,
+        &client.start,
+        &held(&client.state),
+        (None, None),
+        &counts,
+        true,
+    );
+    drop(locks);
+    let published = ["ready", "end"].map(|name| {
+        let path = client.state.join(name);
+        let text = std::fs::read_to_string(path).ok();
+        text.map(|text| text.contains(&format!("run={RUN}\n")))
+    });
+    assert_eq!(
+        (shown.ok, shown.reported, published),
+        (true, true, [Some(true); 2]),
+        "the start behind the admission: it ran, it reported, and its ready and its end hold its run: {:?}",
+        shown.said
+    );
+    assert_eq!(
+        left(),
+        stood,
+        "behind the start's ready and end, each displaced name's file: its bytes, and whether its name \
+         links the file laid there with its one name"
     );
 }
 
@@ -7035,4 +7213,34 @@ fn a_start_refuses_a_staged_record_cut_at_a_pair_boundary_by_name() {
             assert_eq!(left, stood, "{name} cut at {cut}");
         }
     }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_client_with_no_iommu_on_a_host_that_moves_its_pages_prints_what_stood_and_its_acts() {
+    let state = scratch("movable");
+    let (kind, start) = start_with("serve", &state, ROUTED, &[("--no-iommu", "allowed")]);
+    let scene = Arc::new(Scene {
+        physical: true,
+        movable: true,
+        ..Scene::default()
+    });
+    let shown = run_scene(
+        &scene,
+        (kind, &start),
+        &held(&state),
+        &mappings(false),
+        (None, None),
+        &[free(10), free(10)],
+        true,
+    );
+    assert!(!shown.ok && !shown.reported);
+    let line = "the start failed: Dma(DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: Some(no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0) })";
+    assert_eq!(shown.said.first().map(String::as_str), Some(line));
+    assert_eq!(shown.reads, [(0, 0), (0, 0)], "no stage called");
+    assert_eq!(value(&record(&state, "end"), "failed"), "unstarted");
+    let _ = std::fs::remove_dir_all(&state);
 }

@@ -726,6 +726,7 @@ fn a_run_that_reached_live_keeps_its_acceptance_code_beside_a_later_metadata_fai
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let delta = (FIRST_SLOT_UNIT + 1) * IO_UNIT as u64..TEST_METADATA_UNITS * IO_UNIT as u64;
     let failed = SoakFailure::Metadata {
@@ -5925,6 +5926,33 @@ fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_o
     let expected = "the mappings record kind hdd, which the driver does not attach";
     assert_eq!(taken, Err(expected.to_owned()));
     assert_eq!(store_files(&setup.state), None, "no soak store");
+}
+
+#[test]
+fn an_older_copy_of_a_single_reach_store_is_refused_until_its_attempt_passes_the_roots_and_then_opens_cold()
+ {
+    use super::shared_store_tests::{copied, restored};
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock, device) = formatted("single-older-copy");
+    let older = copied(&state);
+    for attempt in [2, 3] {
+        let run = run_over(&mut lock, &device, WIDE, soak_for(300)).unwrap();
+        assert_eq!((run.failure, run.attempts.0), (None, attempt), "{run:?}");
+    }
+    restored(&state, &older);
+    for attempt in [2, 3] {
+        let refused = refused_with_no_write(&mut lock, &device, MetadataOutcome::StaleSession);
+        assert_eq!(refused.attempts.0, attempt, "{refused:?}");
+    }
+    let opened = run_over(&mut lock, &device, WIDE, soak_for(300)).unwrap();
+    assert_eq!(
+        (opened.failure, opened.attempts.0),
+        (None, 4),
+        "the first attempt above the roots of attempt 3: {opened:?}"
+    );
+    assert!(code(&opened.line, "opened cold"), "{opened:?}");
+    drop(lock);
+    remove(&state);
 }
 
 #[test]

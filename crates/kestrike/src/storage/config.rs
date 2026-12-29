@@ -22,9 +22,11 @@
 //! largest object's charged units, so an empty volume
 //! holds the largest object's charge; when watermarks are present, `min_free_slots` lies in
 //! `1..O` and the headroom target `H`, `low_units`, satisfies
-//! `R + Cmax <= H <= P - P mod c`, with `c` the units of the largest
-//! object's first extent, so an empty volume, whose one free run holds
-//! `P - P mod c` placeable units, meets `H`, and a volume whose free units
+//! `R + Cmax <= H <=` [`placeable_ceiling`](ValidatedConfig::placeable_ceiling),
+//! the sum of `L - L mod c` over the units `L` of each part the payload
+//! takes, with `c` the units of the largest object's first extent: `P - P mod c`
+//! on a payload of one part. An empty volume holds one free run a part and
+//! so that many placeable units, and meets `H`; and a volume whose free units
 //! less the escrow, plus
 //! its in-flight units, reach `H` holds, once its in-flight extents return,
 //! the units the largest object needs to pass the clean reserve check beside
@@ -47,6 +49,9 @@ use std::alloc::Layout;
 
 use super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT, OBJECT_LIMIT};
 use super::layout::{AllocationLayout, IO_UNIT, LayoutError, ObjectGeometry};
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) const SMALL_UNITS: u64 = (super::device::SMALL_EXTENT as usize / IO_UNIT) as u64;
 use super::ledger::EngineBudget;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 use super::volume::VolumeGeometry;
@@ -229,6 +234,9 @@ pub enum ConfigError {
     },
     /// `volume.reserve_units` is zero.
     ZeroReserve,
+    PayloadParts {
+        payload_parts: u32,
+    },
     /// The clean reserve plus the largest object's charged units exceeds
     /// the payload units, or the sum overflows.
     ReserveExceedsPayload {
@@ -236,10 +244,11 @@ pub enum ConfigError {
         record_units: u64,
         payload_units: u64,
     },
-    /// `low_units` lies outside `reserve_units + Cmax ..= P - P mod c`, where
-    /// `Cmax` is the largest object's charged units, `P` the payload units
-    /// and `c` the units of the largest object's first extent. The upper
-    /// bound is the empty volume's placeable units.
+    /// `low_units` lies below `reserve_units + Cmax` or above the empty
+    /// volume's placeable units, the sum of `L - L mod c` over each part's
+    /// units `L`: `P - P mod c` on a payload of one part. `Cmax` is the
+    /// largest object's charged units, `P` the payload units and `c` the
+    /// units of the largest object's first extent.
     LowUnitsOutOfRange {
         low_units: u64,
     },
@@ -274,6 +283,10 @@ pub enum ConfigError {
     BlockRoots {
         block_roots: usize,
         limit: usize,
+    },
+    KeptTails {
+        kept_tails: usize,
+        slot_count: usize,
     },
     /// `volume.record` failed its own checks.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -505,6 +518,14 @@ fn validate_volume(
     if slot_count >= TABLE_INDEX_LIMIT {
         return Err(ConfigError::TableIndexLimit { slot_count });
     }
+    let payload_parts = volume.payload_parts;
+    let several = u64::from(payload_parts);
+    // Address-ordered placement uses one payload part.
+    let ordered = volume.write_join > 0 && !volume.best_fit;
+    let admitted = several == super::extent::PARTS && !ordered;
+    if payload_parts != 1 && !admitted {
+        return Err(ConfigError::PayloadParts { payload_parts });
+    }
     let reserve_units = volume.reserve_units;
     if reserve_units == 0 {
         return Err(ConfigError::ZeroReserve);
@@ -518,7 +539,12 @@ fn validate_volume(
             payload_units,
         })?;
     if let Some(marks) = volume.maintenance {
-        let ceiling = super::extent::empty_placeable(payload_units, largest.units(0));
+        let ceiling = super::extent::empty_placeable(
+            payload_units,
+            metadata_units,
+            largest.units(0),
+            super::extent::part_count(payload_units, several),
+        );
         if marks.low_units < floor || marks.low_units > ceiling {
             return Err(ConfigError::LowUnitsOutOfRange {
                 low_units: marks.low_units,
@@ -559,6 +585,12 @@ fn validate_volume(
         return Err(ConfigError::BlockRoots {
             block_roots: volume.block_roots,
             limit: super::blocks::ROOT_LIMIT,
+        });
+    }
+    if volume.kept_tails > slot_count {
+        return Err(ConfigError::KeptTails {
+            kept_tails: volume.kept_tails,
+            slot_count,
         });
     }
     Ok((
@@ -648,13 +680,26 @@ impl ValidatedConfig {
         self.largest
     }
 
-    /// An empty volume's placeable units, `P - P mod c`, with `P` the
-    /// payload units and `c` the units of the largest object's first
-    /// extent.
+    /// An empty volume's placeable units: the sum over the payload's parts
+    /// of `L - L mod c`, with `L` a part's units and `c` the units of the
+    /// largest object's first extent. A payload of one part holds
+    /// `P - P mod c`, with `P` the payload units.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[inline]
     pub fn placeable_ceiling(&self) -> u64 {
-        super::extent::empty_placeable(self.geometry.payload_units(), self.largest.units(0))
+        super::extent::empty_placeable(
+            self.geometry.payload_units(),
+            self.geometry.metadata_units(),
+            self.largest.units(0),
+            self.payload_parts(),
+        )
+    }
+
+    /// The payload's part count, which the allocator takes at its start: [`part_count`](super::extent::part_count) of the payload units and the configured `payload_parts`.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub(crate) fn payload_parts(&self) -> u64 {
+        let asked = u64::from(self.volume.payload_parts);
+        super::extent::part_count(self.geometry.payload_units(), asked)
     }
 
     /// The free units of a volume that holds one object of `c` units, `c` the units of the largest object's
@@ -701,13 +746,26 @@ impl ValidatedConfig {
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[inline]
     pub fn structural_floor(&self, promises: u32) -> Result<u64, ConfigError> {
+        self.structural_floor_classed(promises, 0)
+    }
+
+    /// The structural floor of `low_units` for an owner admitting `large` PUTs of any admitted size and `small`
+    /// PUTs of [`PutClass::Small`](super::device::PutClass): `R + large × Cmax + small × min(Cmax, Csmall) + T`,
+    /// with `Csmall` the units of [`SMALL_EXTENT`](super::device::SMALL_EXTENT).
+    ///
+    /// # Errors
+    ///
+    /// As [`structural_floor`](Self::structural_floor).
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    #[inline]
+    pub fn structural_floor_classed(&self, large: u32, small: u32) -> Result<u64, ConfigError> {
         FloorTerms {
             reserve_units: self.volume.reserve_units,
             record_units: self.record_units,
             ceiling: self.placeable_ceiling(),
             marks: self.volume.maintenance,
         }
-        .floor(promises)
+        .floor_classed(large, small)
     }
 
     /// Lays out one allocation against the configured caps and record format.
@@ -760,10 +818,29 @@ impl FloorTerms {
     ///
     /// As [`ValidatedConfig::structural_floor`].
     #[inline]
+    #[cfg(test)]
     pub(crate) fn floor(self, promises: u32) -> Result<u64, ConfigError> {
+        self.floor_classed(promises, 0)
+    }
+
+    pub(crate) fn promised(self, large: u32, small: u32) -> Option<u64> {
+        let small_units = self.record_units.min(SMALL_UNITS);
+        u64::from(large)
+            .checked_mul(self.record_units)?
+            .checked_add(u64::from(small).checked_mul(small_units)?)
+    }
+
+    /// `floor_classed` implements [`ValidatedConfig::structural_floor_classed`].
+    ///
+    /// # Errors
+    ///
+    /// As [`ValidatedConfig::structural_floor`].
+    #[inline]
+    pub(crate) fn floor_classed(self, large: u32, small: u32) -> Result<u64, ConfigError> {
         let marks = self.marks.ok_or(ConfigError::FloorWithoutWatermarks)?;
-        let floor = u64::from(promises)
-            .checked_mul(self.record_units)
+        let promises = large.saturating_add(small);
+        let floor = self
+            .promised(large, small)
             .and_then(|units| units.checked_add(self.reserve_units))
             .and_then(|units| units.checked_add(marks.retired_units))
             .ok_or(ConfigError::FloorOverflow { promises })?;

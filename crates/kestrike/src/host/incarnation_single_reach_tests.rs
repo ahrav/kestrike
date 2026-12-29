@@ -174,7 +174,7 @@ impl Drive {
         }
     }
 
-    fn capture(self) -> Option<(CaptureConfig, EngineBudget, (u32, u32, u64))> {
+    fn capture(self) -> Option<(CaptureConfig, EngineBudget, super::PassShape)> {
         let names = self.steps().contains(&Step::Names);
         names.then(|| {
             let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
@@ -412,7 +412,7 @@ where
     let (wire, peer_wire) = (Wire::new(), Wire::new());
     let (receive, peer_pool) = (wire.pool(), peer_wire.pool());
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (peer_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (peer_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let nonce = |nonce: &mut [u8; 16]| {
         nonce[0] = 2;
         Ok(())
@@ -445,6 +445,7 @@ where
         execution: execution_bytes(),
         client,
         local,
+        state: std::path::Path::new("/srv/state"),
         plane: &mut plane,
         refusals: &mut refusals,
         device: Device {
@@ -501,6 +502,8 @@ where
             return None;
         }
         let idle = (volume.with_suffix(|log| log.is_open() && log.idle())).unwrap_or(false);
+        let waits = volume.with_suffix(|log| log.is_open() && !log.idle());
+        let waits = waits.unwrap_or(false);
         let step = steps.get(at).copied();
         let done = match step {
             None => {
@@ -509,13 +512,15 @@ where
                     let behind = std::mem::replace(&mut dropped, true);
                     served.set(status.filter(|status| behind && status.entry.is_some()));
                 }
-                let told = !failing.get() || served.get().is_some();
+                let drained = failing.get() || !waits;
+                let told = (!failing.get() || served.get().is_some()) && drained;
                 if told && ends.get().is_none() {
                     ends.set(Some((rig.writes(), shard_now(store))));
                 }
                 stop.store(told, Ordering::Release);
                 false
             }
+            Some(Step::Drops) if waits => false,
             Some(Step::Drops) => {
                 ends.set(Some((rig.writes(), shard_now(store))));
                 std::panic::resume_unwind(Box::new("the owner is dropped"))
@@ -574,6 +579,7 @@ where
         let (name, proven) = match held {
             Held::Driver { disk, .. } => ("driver", rig.stop(disk)),
             Held::Transport(_) => ("transport", true),
+            Held::Refused(_) => ("refused", true),
             Held::Table { .. } => ("table", false),
             Held::Volume { .. } => ("volume", false),
             Held::Owner(_) => ("owner", false),
@@ -679,6 +685,101 @@ fn a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_o
             (2, reach, first.label),
             "{reach:?}"
         );
+    }
+}
+
+#[test]
+fn an_unavailable_confirm_reread_ends_the_incarnation_and_the_next_start_serves() {
+    use crate::storage::store::Write;
+    for reach in [instance(), attached()] {
+        for commit in [false, true] {
+            let (store, mut local) = fresh_at(reach);
+            let device = media(MEDIA);
+            let world = (&store, &device);
+            let handed = (Handed::Single(reach), false);
+            let key = Key::Shard(shard());
+            let initial_commits = store.0.borrow().commit_count(&key);
+            let case = format!("{reach:?}, confirming write commits: {commit}");
+            let first = incarnation_over(
+                world,
+                &mut local,
+                handed,
+                Drive::Stops,
+                |disk, own, connects| {
+                    let behind = store.clone();
+                    Admitted(move |_| {
+                        connects.set(connects.get() + 1);
+                        behind.schedule(Arm::Timeout { commit });
+                        behind.schedule(Arm::Unavailable);
+                        Ok((disk, own, compared()))
+                    })
+                },
+            );
+            let check = SingleReachCheck::Reread(StoreError::Unavailable);
+            assert_eq!(
+                first.open,
+                Opening::Refused(Cause::Open(OpenReason::SingleReach(check))),
+                "{case}"
+            );
+            assert_eq!(first.exit, Exit::Rerun(Rerun::Unactivated), "{case}");
+            assert_eq!(first.left, None, "{case}: the incarnation never parks");
+            assert_eq!(first.custody, Some("driver"), "{case}");
+            assert!(
+                matches!(first.requests.as_slice(), [.., Request::Write(written, Write::Exact { .. }), Request::Read(read)] if *written == key && *read == key),
+                "{case}"
+            );
+            let part = first.recovery.recovery(0);
+            assert_eq!(
+                (part.kind, part.check, part.store, part.next),
+                (
+                    Some(RecoveryKind::Fresh),
+                    Some(RecoveryCheck::Confirm),
+                    Some(StoreClass::Unavailable),
+                    Some(RecoveryNext::Restart)
+                ),
+                "{case}"
+            );
+            let bumped = shard_now(&store);
+            assert_eq!(bumped.attempts, 1, "{case}");
+            let before_restart = initial_commits + 1 + usize::from(commit);
+            assert_eq!(
+                store.0.borrow().commit_count(&key),
+                before_restart,
+                "{case}"
+            );
+            assert_eq!(
+                store.0.borrow().acknowledged(&key).last(),
+                Some(&(initial_commits + 1)),
+                "{case}: only the bump was acknowledged"
+            );
+            assert!(bumped.label.is_none() && local.stands(), "{case}");
+            assert_eq!(first.writes, 0, "{case}: no format before confirmation");
+
+            let drive = Drive::Gets(&[2]);
+            let next = incarnation(world, &mut local, handed, drive);
+            assert!(
+                matches!(&next.open, Opening::Cold(g, a) if *g == bumped.generation && a.get() == 4),
+                "{case}: {:?}",
+                next.open
+            );
+            assert_eq!(next.fetched, [(Fetched::Missing, Vec::new())], "{case}");
+            assert_eq!(next.exit, Exit::Stopped, "{case}");
+            assert!(!local.stands(), "{case}: the restart releases the hold");
+            assert!(
+                store
+                    .0
+                    .borrow()
+                    .acknowledged(&key)
+                    .contains(&(before_restart + 1)),
+                "{case}: the restart's bump is acknowledged"
+            );
+            let served = shard_now(&store);
+            assert_eq!(
+                (served.attempts, served.active, served.owner),
+                (2, bumped.active, bumped.owner),
+                "{case}"
+            );
+        }
     }
 }
 
@@ -1220,10 +1321,11 @@ fn raced(store: &Shared) {
     crate::failover::takeover::tests::rewrite(store, naming(named_checkpoint()));
 }
 
-fn raced_and_unread(store: &Shared) {
-    raced(store);
-    store.schedule(Arm::Pass);
-    store.schedule(Arm::Unavailable);
+fn raced_page_cap(store: &Shared) {
+    crate::failover::takeover::tests::rewrite(store, |record| ShardRecord {
+        page_cap: record.page_cap.checked_add(1).unwrap(),
+        ..record
+    });
 }
 
 #[test]
@@ -1257,7 +1359,7 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         version: 7,
         ..crate::failover::restart::tests::past_limit(3)
     };
-    let unread = StoreError::Unavailable;
+    let successor = StoreError::Successor(crate::failover::records::SuccessorRule::PageCap);
     let rows = [
         (
             restart_over(suffixed),
@@ -1315,9 +1417,9 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         ),
         (
             fresh_at(instance()),
-            Meets::Behind(raced_and_unread),
-            (C::Reread(unread), 1),
-            (Fresh, RecoveryCheck::Confirm, Some(StoreClass::Unavailable)),
+            Meets::Behind(raced_page_cap),
+            (C::Reread(successor), 1),
+            (Fresh, RecoveryCheck::Confirm, Some(StoreClass::Successor)),
         ),
     ];
     for ((store, mut local), meets, (check, attempts), entry) in rows {
@@ -1341,6 +1443,13 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         assert_eq!(ran.exit, exit, "{arm}: {:?}", ran.open);
         assert_eq!(shard_now(&store).attempts, attempts, "{arm}");
         reads_its_entry(&ran, entry, &arm);
+        if let Meets::Config = meets {
+            assert_eq!(
+                ran.custody,
+                Some("refused"),
+                "{arm}: the stop is handed the custody of a connect that ran and refused"
+            );
+        }
     }
 }
 

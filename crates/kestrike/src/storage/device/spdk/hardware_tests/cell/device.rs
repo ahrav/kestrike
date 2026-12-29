@@ -25,7 +25,7 @@ use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
 use crate::failover::evidence::Pair;
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
+    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
 #[cfg(test)]
 use crate::storage::ControllerEvent;
@@ -179,9 +179,15 @@ pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
 }
 
-pub(crate) fn requested(depth: u16) -> SpdkConfig {
+pub(crate) fn queue_depth(depth: u16) -> u32 {
+    CONFIG.queue_depth.max(u32::from(depth))
+}
+
+pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
     SpdkConfig {
-        queue_depth: CONFIG.queue_depth.max(u32::from(depth)),
+        queue_depth: queue_depth(depth),
+        queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
+        timeout_io_us: None,
         ..CONFIG
     }
 }
@@ -189,10 +195,7 @@ pub(crate) fn requested(depth: u16) -> SpdkConfig {
 pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
     let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
     let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
-    SpdkConfig {
-        queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
-        ..requested(depth)
-    }
+    asked_of(depth, pairs)
 }
 
 pub(crate) const QUEUE_SHORT: &str = "queue-pairs";
@@ -230,13 +233,13 @@ pub(crate) fn io_shape(
 ) -> serde_json::Value {
     serde_json::json!({
         "table_depth": depth,
-        "queue_depth_requested": requested(depth).queue_depth,
+        "queue_depth_requested": queue_depth(depth),
         "read_ops": storage.read_ops,
         "read_commands": storage.read_commands,
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": reservation_commands,
-        "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
+        "buffer_bytes": arena.config().pool(PoolKind::ReceiveWrite).buffer_len,
     })
 }
 
@@ -376,6 +379,9 @@ pub(crate) fn pooled<E>(
     move |nvme| {
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
+            if let Some(roads) = DmaObserved::read(&host.0).movable {
+                return Err(Refused::new(format!("registration: Frames: {roads}")));
+            }
         }
         start(nvme)
     }
@@ -1073,7 +1079,10 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
         let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
-        let (io, short) = queued(io, granted(disk.attach_facts()));
+        let granted = granted(disk.attach_facts());
+        let part = granted.map(|(_, queue)| queue.part);
+        let (mut io, short) = queued(io, granted);
+        io["part_bytes"] = serde_json::json!(part);
         self.io = Some(io);
         if short {
             let _ = self.stop_driver(disk);
@@ -1092,7 +1101,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         ) {
             Ok(mut volume) => {
                 if self.bounded {
-                    super::binding::bounded(&mut volume);
+                    super::binding::bounded(&mut volume, None);
                 }
                 Ok(volume)
             }

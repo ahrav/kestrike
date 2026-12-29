@@ -1069,6 +1069,7 @@ fn sized(exercise: &Exercise, layout: &Layout) -> Result<Storage<TestPlatform>, 
     let wide = Wide {
         shape: &shape,
         width,
+        cut: None,
     };
     sizing::storage(&wide, pattern, layout)
 }
@@ -1242,11 +1243,12 @@ impl Behind {
         };
         let (named, unnamed): (BTreeSet<u64>, BTreeSet<u64>) = lost.partition(named);
         let covers = |account: &Account| account.accounts(&opening.reason_code);
+        let Self { refused, .. } = self;
         let (account, accounted) = match opening.open {
             Opened::Warm => (&self.account, unnamed.is_empty()),
             _ if killed.is_some() => (&None, unnamed.is_empty()),
             Opened::Refused => (&self.account, self.account.as_ref().is_some_and(covers)),
-            Opened::Cold => (&self.refused, self.refused.is_some()),
+            Opened::Cold => (refused, refused.is_some()),
         };
         let owes = |(killed, _): (&Killed, _)| {
             let below = unnamed.difference(&killed.above).copied().collect();

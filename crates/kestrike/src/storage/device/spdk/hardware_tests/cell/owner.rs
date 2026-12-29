@@ -407,6 +407,8 @@ impl Shape {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
+        volume.write_cut = values.read_buffer_bytes.unwrap_or(0);
+        (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
@@ -475,6 +477,10 @@ impl Shape {
         (validated.engine_budget().charge(total)).map_err(|error| {
             format!("storage: {:?}", crate::storage::InitError::Envelope(error))
         })?;
+        let validated = match values.kept_tails {
+            true => crate::host::plan::keeping(config, validated, &index, total).1,
+            false => validated,
+        };
         Ok((layout, validated, index))
     }
 

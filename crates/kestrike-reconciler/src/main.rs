@@ -32,7 +32,7 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::{LockedState, StateError};
-use kestrike_reconciler::{directory, status};
+use kestrike_reconciler::{base, directory, status};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
@@ -53,7 +53,14 @@ const FORMATS: [Format; 10] = [
         Versions::both(directory::READS.0, directory::READS.1),
         Access::Reads,
     ),
-    Format::Own(status::JSON, Versions::one(status::FORMAT), Access::Writes),
+    Format::Own(
+        status::JSON,
+        Versions {
+            reads: (base::HELD, status::FORMAT),
+            writes: (status::FORMAT, status::FORMAT),
+        },
+        Access::Both,
+    ),
     Format::Own(status::SEALED, Versions::one(SCHEMA as u32), Access::Writes),
 ];
 
@@ -174,9 +181,12 @@ fn check(config: &Path, candidate: &Path, words: &Words) -> u8 {
     let shown = candidate.display();
     match check::check(config, candidate, words) {
         Ok(checked) => {
+            let named = format!("kestrike-reconciler: candidate {shown}: ");
+            let outside: String = (checked.outside.iter())
+                .map(|line| format!("{named}{line}\n"))
+                .collect();
             let report = format!(
-                "kestrike-reconciler: candidate {shown}: {checked}\nkestrike-reconciler: candidate {shown}: \
-                 SHA-256 of its bytes {}\n",
+                "{named}{checked}\n{outside}{named}SHA-256 of its bytes {}\n",
                 checked.digest
             );
             cli::reported(report.as_bytes(), cli::EXIT_OK, format_args!(""))

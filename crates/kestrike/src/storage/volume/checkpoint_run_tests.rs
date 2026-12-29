@@ -549,6 +549,7 @@ fn read_slot(
     prefix: &[u8],
     named: crate::failover::records::NamedCheckpoint,
     entries: usize,
+    unreadable: Option<u32>,
 ) -> super::super::checkpoint::SlotLoad {
     let layout = test_layout();
     let mut reader = SlotReader::with_read_len(
@@ -561,10 +562,15 @@ fn read_slot(
         routing(4),
         (READ_LEN, WINDOWS),
     )
-    .unwrap();
+    .unwrap()
+    .reading_units(2, u64::MAX);
+    let at = |unit: u32| slot_start(named.slot) + u64::from(unit) * UNIT_LEN as u64;
     while let Some(range) = reader.next_read() {
         let start = range.start() as usize;
-        reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
+        match unreadable.is_some_and(|unit| (range.start()..range.end()).contains(&at(unit))) {
+            true => reader.unread(range),
+            false => reader.complete(range, &prefix[start..start + range.byte_len() as usize]),
+        }
     }
     reader.load()
 }
@@ -733,7 +739,7 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
         [(run.start as u64, JOIN)],
         "{write:?} {landing:?}: the run's write is the one write the device accepted in the prefix"
     );
-    let load = read_slot(write, &prefix, named, entries.len());
+    let load = read_slot(write, &prefix, named, entries.len(), None);
     assert_eq!(load.damage, None, "{write:?} {landing:?}: the named slot");
     assert_eq!(load.load(), GuardedLoad::Warm(entries.clone()));
     let start = slot_start(exposed) as usize;
@@ -743,7 +749,30 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
             prefix[at..at + UNIT_LEN] != retained[unit as usize][..]
         })
         .collect();
-    let load = read_slot(write, &prefix, torn, entries.len());
+    for unit in 1..RUN {
+        let load = read_slot(write, &prefix, named, entries.len(), Some(unit));
+        assert_eq!(load.lost, [unit], "{write:?}: a unit of the joined run");
+        assert_eq!(loaded(load.load()), outside_units(&entries, &[unit]));
+
+        let what = format!("{write:?} {landing:?}: unit {unit} of the torn run");
+        let load = read_slot(write, &prefix, torn, entries.len(), Some(unit));
+        let damage = load.damage.as_ref().expect("the unread unit");
+        let others: Vec<u32> = (damaged.iter().copied()).filter(|&at| at != unit).collect();
+        let gone: Vec<u32> = others.iter().copied().chain([unit]).collect();
+        let kept = outside_units(&entries, &gone);
+        assert_eq!(damage.failed, others, "{what}");
+        match kept.is_empty() {
+            true => {
+                assert_eq!((&load.lost[..], &damage.unread[..]), (&[][..], &[unit][..]));
+                assert!(!load.installable(), "{what}: no whole entry is left");
+            }
+            false => {
+                assert_eq!((&load.lost[..], &damage.unread[..]), (&[unit][..], &[][..]));
+                assert_eq!(loaded(load.load()), kept, "{what}");
+            }
+        }
+    }
+    let load = read_slot(write, &prefix, torn, entries.len(), None);
     let failed = (load.damage.as_ref()).map_or(Vec::new(), |damage| damage.failed.clone());
     let unread = (load.damage.as_ref()).map_or(Vec::new(), |damage| damage.unread.clone());
     assert_eq!(
@@ -1406,4 +1435,31 @@ fn an_encode_whose_input_is_above_its_budget_refuses_memory_with_its_reservation
         "each case: the stage's units or its refusal, the kept buffers left, whether the cut came back \
          empty, and whether the set holds a free slot once a returned reservation is released"
     );
+}
+
+fn cut_storage(cut: u32, join: u32) -> Storage<TestPlatform> {
+    prefixed_storage_with(|volume| {
+        volume.metadata_commands = 2;
+        volume.write_join = join;
+        volume.write_cut = cut;
+    })
+}
+
+#[test]
+fn attach_refuses_a_write_cut_off_the_unit_or_above_write_max() {
+    for transfer in [JOIN, JOIN / 2] {
+        for cut in [1, 4095, 6144, transfer + 4096, 2 * JOIN, u32::MAX] {
+            let refused = AttachError::WriteCut {
+                write_cut: cut,
+                write_max: transfer,
+            };
+            let attached = attached_runs(&cut_storage(cut, 0), JOIN, transfer);
+            assert_eq!(attached, Err(refused), "{cut}");
+        }
+        for cut in [0, 4096, transfer] {
+            let attached = attached_runs(&cut_storage(cut, 0), JOIN, transfer);
+            assert!(attached.is_ok(), "{cut}");
+        }
+        assert!(attached_runs(&cut_storage(4096, 4096), JOIN, transfer).is_ok());
+    }
 }

@@ -294,7 +294,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 56] = [
+pub(crate) const DECLINED: [Candidate; 59] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -577,7 +577,7 @@ pub(crate) const DECLINED: [Candidate; 56] = [
              and `hold_once` call it; `hold` is called by the native driver's attach, stop, \
              fence and teardown and their watchdogs, on a controller they hold, by the soak's \
              park and, in a test build, by the hardware cases and the cases that read a park; \
-             `hold_once` is called by the hosted client's three parks; no profile's plan \
+             `hold_once` is called by the hosted client's parks; no profile's plan \
              attaches a controller, runs a soak, starts a hosted client or runs such a case",
         ),
     },
@@ -667,12 +667,44 @@ pub(crate) const DECLINED: [Candidate; 56] = [
         function: "FailedWrites::record",
         file: "storage/failed_writes.rs",
         kind: Attempt::CompareExchange,
-        outcome: "tries the next entry; `false` once every entry is taken, and \
-                  `record_failed_write` returns both write marks for the dropped range",
+        outcome: "tries the next entry, first the empty ones and then those that hold a mark; \
+                  `false` once every entry is taken, and `record_failed_write` returns both \
+                  write marks for the dropped range",
         disposition: Disposition::Declined(
-            "the exchange expects zero, so it fails only at an entry that holds a range; \
-             the documentation permits `false` only when every entry is taken, and a fire \
-             at an empty entry passes over a free one",
+            "the exchange expects the zero or the mark it read, so it fails only at an entry \
+             that another call took since; the documentation permits `false` only when both \
+             passes over the entries fail, and a fire at a free entry passes over it",
+        ),
+    },
+    Candidate {
+        function: "FailedWrites::again",
+        file: "storage/failed_writes.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "`false`, as behind an exchange that lands; the entry takes no mark, and the \
+                  range's next path fault tries again",
+        disposition: Disposition::Declined(
+            "the call returns `false` whether its exchange lands or fails, and the exchange \
+             fails only where another call took the entry since the scan",
+        ),
+    },
+    Candidate {
+        function: "Kept::store",
+        file: "storage/kept.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "`false`; the place keeps its tag, and a hit reads its last unit from the device",
+        disposition: Disposition::Declined(
+            "the word reads zero ahead of the exchange, so it fails only where another store \
+             claimed the place in between, and that store keeps the same record's bytes",
+        ),
+    },
+    Candidate {
+        function: "Kept::refuse",
+        file: "storage/kept.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "returns; the place holds the tag that another call left",
+        disposition: Disposition::Declined(
+            "the tag it read is valid, and only another refusal or the extent's return changes a \
+             valid tag, so a failure leaves a place that hands out no byte of that record",
         ),
     },
     Candidate {

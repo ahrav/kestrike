@@ -71,7 +71,6 @@ const OUTSIDE: [&str; 4] = [
 /// The evidence directory's files by their path under it.
 type Files = BTreeMap<String, Vec<u8>>;
 
-/// `ONE_BUILD` serializes launcher runs that can build tools from an empty build directory.
 /// libtest's case threads share `ONE_BUILD` within the test process.
 /// If a case panics while holding `ONE_BUILD`, the next case acquires the poisoned lock.
 static ONE_BUILD: Mutex<()> = Mutex::new(());
@@ -1352,20 +1351,18 @@ fn fresh_image() -> String {
     let build = top.join("build");
     std::fs::create_dir(&build).expect("the build directory is made");
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
-    let output = one_build(|| {
-        output_quiet(
-            Command::new("bash")
-                .arg(&launcher)
-                .arg("--fresh-build")
-                .arg(&build)
-                .args(["gameday-judge", "--identity", "--evidence"])
-                .arg(top.join("absent"))
-                .arg("--record")
-                .arg(top.join("record.json"))
-                .env_remove("BASH_ENV"),
-        )
-        .expect("bash starts the launcher")
-    });
+    let output = output_quiet(
+        Command::new("bash")
+            .arg(&launcher)
+            .arg("--fresh-build")
+            .arg(&build)
+            .args(["gameday-judge", "--identity", "--evidence"])
+            .arg(top.join("absent"))
+            .arg("--record")
+            .arg(top.join("record.json"))
+            .env_remove("BASH_ENV"),
+    )
+    .expect("bash starts the launcher");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     let printed = String::from_utf8(output.stdout).expect("the tool writes UTF-8");

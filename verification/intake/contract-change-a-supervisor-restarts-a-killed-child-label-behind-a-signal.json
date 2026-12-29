@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-supervisor-restarts-a-killed-child-label-behind-a-signal",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-supervisor-restarts-a-killed-child in verification/obligations.json changes, and the record gains two tests. It said that the child behind a killed one starts \"with no label of a last end on its command line\". The shell now gives that start the label fault where the core names none (Shell::start in crates/kestrike/src/bind/supervise/shell.rs), so the owner's report entry states an end that nobody asked for. The clause opens \"with the label fault on its command line\" and ends \"starts the next child with none\". It states as well that the label is the words' alone: the core reads an end with no label behind a signal and behind each start that keeps the signal's label. The second test fails where the label goes back into the core, which then reads a start that served nothing as settled. The record's end line keeps signal=9 with label=none.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-supervisor-restarts-a-killed-child",
+    "reason": "That record states which label each start carries. The label behind a signal is the one that changed, and the added half holds that the shell forgets the signal at the next end."
+  }
+}

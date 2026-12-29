@@ -130,9 +130,14 @@
 //! the same way unless it holds another boot's ID, and a start leaves
 //! such an entry where it stands. A start whose listing of `<bind dir>`
 //! for such an entry fails in this read is refused with exit 1 as well,
-//! by a line that names no reboot, and removes no record; where the
-//! listing fails as the start reads the mark again ahead of its lay, the
-//! start is refused behind that removal and its first count. A start
+//! by a line that names no reboot, and removes no record, and so is one
+//! that finds, at the mark's name or at such a name, an entry that is no
+//! regular file, does not read or is not held by the mount of
+//! `<bind dir>` (it stands on another mount, as a file mounted over the
+//! name does, the kernel gives no mount ID for it, or its mount does not
+//! read); where the listing or the read of such an entry fails as the
+//! start reads the mark again ahead of its lay, the start is refused
+//! behind that removal and its first count. A start
 //! removes the mark of another boot,
 //! lays its own ahead of its arena's stage, on every host, whatever
 //! `--no-iommu` reads, and lifts it only behind a release that ran to its
@@ -193,7 +198,7 @@
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
-//! `--reserve` and under 64; the client sets its fetch box count to `min(16 × slots, UINT32_MAX)`,
+//! `--reserve` and under 64; the client sets its fetch box count to `min(32 × slots, UINT32_MAX)`,
 //! which the receive pool's buffers beyond the reserve must hold.
 //!
 //! ```text
@@ -589,6 +594,16 @@
 //! can end that park with no further act, and neither that timeout's
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.
+//! A turn of the serving loop that unwinds contains the client as well,
+//! and no supervisor is asked: the program then writes none of that
+//! native log and parks no thread at the unwind. The polling thread goes
+//! on to the ordered release, which makes the port's stop and gives a
+//! stage back only behind that stop's proof, so the memory stays held
+//! only where that stop stays unproven, and there the port asks to
+//! contain as above. From the unwind on each request word is answered
+//! `failed code=check:contained`; the stop returns on the containment's
+//! notice, and the starter then parks and publishes no `end` record, as
+//! the end of this section says.
 //!
 //! A start that ends at or behind its environment's native initialization
 //! with no stop of its port proven has its network function shown
@@ -602,7 +617,13 @@
 //! it does not, the start parks the same way in place of exiting: behind
 //! its attempt at the same `end` record where its starter did not
 //! unwind, whether or not that record's publication succeeded, and with
-//! no attempt at the record where the starter unwinds. The device may
+//! no attempt at the record where the starter unwinds. The starter can
+//! park so with no attempt at the record and no unwind of its own as
+//! well: where its start or its stop returned on a containment's notice
+//! and the polling thread had armed the hold by then, as it does behind
+//! a turn's unwind whose release leaves the function in reach. A starter
+//! that returns ahead of that arming parks with the contained line
+//! below instead. The device may
 //! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
@@ -619,6 +640,10 @@
 //! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
+//! The starter of a contained start parks as well, behind its reply to a
+//! loaded stop where one waits, since its start or its stop returned on the
+//! containment's notice and nothing else then holds the process; it makes
+//! one attempt at that same line, so a journal can hold the line twice.
 //! The parking thread first blocks SIGXFSZ, SIGPIPE and SIGTTOU on
 //! itself, so the line of a park that runs as a background job goes to
 //! its terminal under the terminal's `TOSTOP` and stops no thread. It

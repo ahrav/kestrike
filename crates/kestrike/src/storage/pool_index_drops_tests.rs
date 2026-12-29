@@ -1,5 +1,5 @@
-//! `PoolLedger::index_drops` counts the free runs the extent allocator's full run index has left out
-//! since initialization. Each stays free and reachable through first fit; a count that keeps rising shows
+//! `PoolLedger::index_drops` counts the free runs the extent allocator's run index has left out since
+//! initialization: on a volume of one part, as the scene's, the runs a full index left out. Each stays free and reachable through first fit; a count that keeps rising shows
 //! free runs outnumbering the index's `slot_count.div_ceil(8)` entries. A request that only unindexed runs
 //! fit is placed by address-ordered first fit through the summaries.
 //!

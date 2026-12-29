@@ -212,12 +212,70 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
             String::from_utf8_lossy(&record.stdout),
             format!(
                 "record: unread: OtherVersion {{ record: {other}, build: {} }}\n",
-                read.reads.1
+                read.writes.1
             ),
             "the word reads the mappings record and refuses one of format {other}: {}",
             String::from_utf8_lossy(&record.stderr)
         );
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bind_record_reads_a_record_of_format_5_as_the_same_record_of_format_4_and_refuses_one_with_no_mark()
+ {
+    use kestrike::bind::{DeviceKind, Mappings, Marks, NvmeBinding, WcManifest};
+    let dir = scratch("format-5-record");
+    let path = dir.join("mappings");
+    let record = Mappings {
+        instance: "i-0123456789abcdef0".into(),
+        boot: "6f2a9a1c-0000-4000-8000-000000000001".into(),
+        wc: WcManifest {
+            kernel: "6.1.0-wc".into(),
+            config_sha256: "aa".repeat(32),
+            patch: "wc-1".into(),
+            modules: Vec::new(),
+        },
+        nvme: Some(NvmeBinding {
+            volume: "vol-0123456789abcdef0".into(),
+            bdf: "0000:00:1f.0".into(),
+            nsid: 1,
+            sector_size: 512,
+            capacity: 64 << 30,
+            original_driver: "nvme".into(),
+            original_override: None,
+            kind: DeviceKind::Ebs,
+            serial: "vol0123456789abcdef0".into(),
+            pci: (0x1d0f, 0x8061),
+        }),
+        eni: None,
+        marks: Marks::default(),
+    };
+    record.write(&path).unwrap();
+    let printed = || {
+        let read = inspect(&[
+            "bind-record".as_ref(),
+            "--state-dir".as_ref(),
+            dir.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--address".as_ref(),
+            "0000:00:1f.0".as_ref(),
+        ]);
+        String::from_utf8(read.stdout).unwrap()
+    };
+    let four = printed();
+    let named = "record: instance=i-0123456789abcdef0 boot=6f2a9a1c-0000-4000-8000-000000000001 \
+                 nvme.volume=vol-0123456789abcdef0 nvme.bdf=0000:00:1f.0 eni.id=none eni.bdf=none\n";
+    assert!(four.starts_with(named), "{four}");
+    let text = fs::read_to_string(&path).unwrap();
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("the writer's format line");
+    fs::write(&path, format!("format=5\n{rest}nvme.mark=4711\n")).unwrap();
+    assert_eq!(printed(), four, "the same record in format 5");
+    fs::write(&path, format!("format=5\n{rest}")).unwrap();
+    assert_eq!(printed(), "record: unread: Format(\"nvme.mark\")\n");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1306,6 +1364,51 @@ mod volume {
             inside, 2,
             "the atomic and the sealed fixture lie in the declared range"
         );
+    }
+
+    /// The header records the 20,480-byte unit, the trailer occupies the final eight bytes, and the checksum field
+    /// holds the crc32c of the whole block with that field read as zero.
+    fn root_a_of_20480_bytes() -> Vec<u8> {
+        const LEN: usize = 20_480;
+        let mut block = ROOT_A.to_vec();
+        block.resize(LEN, 0);
+        block.copy_within(UNIT - 8..UNIT, LEN - 8);
+        block[UNIT - 8..UNIT].fill(0);
+        block[12..16].copy_from_slice(&20_480u32.to_le_bytes());
+        block[64..68].fill(0);
+        let crc = Crc32c::detect().checksum(&block);
+        block[64..68].copy_from_slice(&crc.to_le_bytes());
+        block
+    }
+
+    #[test]
+    fn a_whole_slot_a_of_20480_bytes_exits_0_with_its_unit_and_one_changed_byte_exits_1_with_its_length()
+     {
+        const NO_SLOT_B: &str =
+            "no slot B: no block from 4096 to 16384 records its offset as its unit";
+        let summary = "scanned [0, 36864) read-only: 9 units, 1 records found, 1 valid, 0 failed";
+        let mut image = root_a_of_20480_bytes();
+        image.resize(ROOTS, 0);
+        image.extend_from_slice(&golden());
+        let (status, stdout) = scanned("longer-root", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!(
+                "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 \
+                 sequence 3 unit 20480; {NO_SLOT_B}"
+            ),
+        );
+        assert_eq!(status, Some(0), "{stdout}");
+
+        image[20_479] ^= 1;
+        let (status, stdout) = scanned("longer-root-changed", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!("roots: slot A at 0 not whole (invalid) over 20480 bytes; {NO_SLOT_B}"),
+        );
+        assert_eq!(status, Some(1), "{stdout}");
     }
 
     #[test]
@@ -2667,7 +2770,7 @@ mod format_words {
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
     const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
-  --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
+  --command names the direction the answer is for, start where it is not given, and for a command that names a gate's installed release it is the word of the command that installed that release: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
   exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
@@ -2703,10 +2806,23 @@ mod format_words {
     }
 
     fn compared(dir: &Path, present: &str, target: &str) -> (Option<i32>, String, String) {
+        commanded(dir, present, target, None)
+    }
+
+    fn commanded(
+        dir: &Path,
+        present: &str,
+        target: &str,
+        command: Option<&str>,
+    ) -> (Option<i32>, String, String) {
         let (old, new) = (dir.join("present.set"), dir.join("target.set"));
         fs::write(&old, present).unwrap();
         fs::write(&new, target).unwrap();
-        let output = inspect(&words(&old, &new));
+        let mut args = words(&old, &new).to_vec();
+        if let Some(command) = command {
+            args.extend(["--command".as_ref(), OsStr::new(command)]);
+        }
+        let output = inspect(&args);
         (
             status(&output),
             String::from_utf8(output.stdout).unwrap(),
@@ -2811,8 +2927,9 @@ mod format_words {
         assert_ne!(old.lines().nth(1), both.lines().nth(1));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
-        assert_eq!(lines[2], "family=SuffixRun reads=1-1 writes=1-1");
-        assert_eq!(lines[7], "family=Probe reads=2-2 writes=2-2");
+        assert_eq!(lines[2], "family=SuffixBound reads=1-1 writes=1-1");
+        assert_eq!(lines[3], "family=SuffixRun reads=1-1 writes=1-1");
+        assert_eq!(lines[8], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
         assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
         let _ = fs::remove_dir_all(&dir);
@@ -2860,18 +2977,47 @@ mod format_words {
                 (&own, &ahead, unread("PresentReads")),
                 (&ahead, &own, unread("TargetReads")),
             ] {
-                fs::write(&old, present).unwrap();
-                fs::write(&new, target).unwrap();
-                let mut args = words(&old, &new).to_vec();
-                if let Some(command) = command {
-                    args.extend(["--command".as_ref(), OsStr::new(command)]);
-                }
-                let output = inspect(&args);
-                let read = (
-                    status(&output),
-                    String::from_utf8(output.stdout).unwrap(),
-                    String::from_utf8(output.stderr).unwrap(),
-                );
+                let read = commanded(&dir, present, target, command);
+                assert_eq!(read, expected, "{command:?}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_compare_refuses_a_set_with_no_suffix_bound_row_and_a_build_that_reads_bound_1_beside_a_writer_of_2()
+     {
+        const OLDER: &str = "family=SuffixBound reads=1-1 writes=1-1\n";
+        const READER: &str = "family=SuffixBound reads=1-2 writes=1-1\n";
+        const WRITER: &str = "family=SuffixBound reads=1-2 writes=2-2\n";
+        let dir = scratch("format-bound");
+        let own = String::from_utf8(inspect(&["format-set".as_ref()]).stdout).unwrap();
+        assert_eq!(own.matches(WRITER).count(), 1, "this build's own row");
+        let older = plain();
+        assert_eq!(older.matches(OLDER).count(), 1);
+        let (reader, writer) = (older.replace(OLDER, READER), older.replace(OLDER, WRITER));
+        let rowless = older.replace(OLDER, "");
+        let passed = (Some(0), "compatible\n".to_owned(), String::new());
+        let unread = |side: &str| {
+            let answer = format!("incompatible refusal={side}(SuffixBound)\n");
+            (Some(1), answer, String::new())
+        };
+        let (old, new) = (dir.join("present.set"), dir.join("target.set"));
+        let missing = "the family SuffixBound is missing";
+        let unset =
+            |name: &str, path: &Path| (Some(2), String::new(), refusal(name, path, missing));
+        for command in [None, Some("start"), Some("rollback")] {
+            for (present, target, expected) in [
+                (&older, &reader, passed.clone()),
+                (&reader, &older, passed.clone()),
+                (&reader, &writer, passed.clone()),
+                (&writer, &reader, passed.clone()),
+                (&older, &writer, unread("PresentReads")),
+                (&writer, &older, unread("TargetReads")),
+                (&reader, &rowless, unset("--target", &new)),
+                (&rowless, &reader, unset("--present", &old)),
+            ] {
+                let read = commanded(&dir, present, target, command);
                 assert_eq!(read, expected, "{command:?}");
             }
         }
@@ -3147,7 +3293,7 @@ mod plan_word {
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
-  for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+  for a sizing the plan admits, five lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the sizing
@@ -3197,11 +3343,15 @@ mod plan_word {
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
-             layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099\n\
+             layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
-             rest objects=1024 placed_bytes=253952\n",
-            charge(1 << 30, 1024, 253_888)
+             rest objects=1024 placed_bytes=253952\n\
+             journal ebs_blocks_a_second={} nvme_blocks_a_second={} hdd_blocks_a_second={}\n",
+            charge(1 << 30, 1024, 253_888),
+            559_232 + 1_118_465,
+            3_334_960,
+            559_510
         );
         assert_eq!(
             plan("1073741824", "1024", "253888"),
@@ -3209,8 +3359,8 @@ mod plan_word {
         );
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
-            units_bind.lines().last(),
-            Some("rest objects=3853 placed_bytes=253952")
+            units_bind.lines().nth(4),
+            Some("rest objects=3826 placed_bytes=253952")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
@@ -3218,7 +3368,7 @@ mod plan_word {
             (ended, lines[1], lines[4]),
             (
                 Some(0),
-                "layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099",
+                "layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099",
                 "rest objects=1024 placed_bytes=64"
             )
         );
@@ -3247,7 +3397,7 @@ mod plan_word {
             the values of object_bytes are refused: the largest object of 18446744073709551615 bytes passes its \
             limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
             object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume that a \
-            larger value laid out set keys_max to the volume record's entries less 64\n";
+            larger value laid out set keys_max to the count the start then names for the volume's record\n";
         assert_eq!(
             plan("1073741824", "1024", "18446744073709551615"),
             (Some(1), typed.to_owned(), String::new())
@@ -3295,7 +3445,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1713183820 headroom_bytes=1073741824 sum_bytes=3323796556"
+            "budgets start_bytes=1722326945 headroom_bytes=1073741824 sum_bytes=3332939681"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
@@ -4496,7 +4646,7 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
     };
     let absent = (
         Some(0),
-        "owners count=0 sum_bytes=0\n".to_owned(),
+        "owners count=0 sum_bytes=0 ended=0 ended_bytes=0\n".to_owned(),
         String::new(),
     );
     assert_eq!(owners(&[]), absent);
@@ -4516,15 +4666,31 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         "9 \"3\" /etc/kestrike-owner/d.conf\n",
     )
     .unwrap();
-    let listed = "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
-                  owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
-                  owners count=2 sum_bytes=5007\n";
+    let stands = dir.join("held");
+    fs::create_dir(&stands).unwrap();
+    fs::write(stands.join("arena"), "").unwrap();
+    let ended = "11 \"5\" /etc/kestrike-owner/e.conf\n";
+    fs::write(locks.join("budgets.3"), ended).unwrap();
+    fs::write(
+        locks.join("budgets.3.held"),
+        format!("{}\n", stands.display()),
+    )
+    .unwrap();
+    let listed = format!(
+        "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
+         owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
+         ended bytes=11 processor=5 name=/etc/kestrike-owner/e.conf (ended, its files stand under {})\n\
+         owners count=2 sum_bytes=5007 ended=1 ended_bytes=11\n",
+        stands.display()
+    );
     assert_eq!(
         owners(&[]),
-        (Some(0), listed.to_owned(), String::new()),
-        "a reading that lists an entry with no lock counts an owner that ended"
+        (Some(0), listed, String::new()),
+        "a reading that lists an ended owner with no file standing counts it, and one that passes over an \
+         ended owner whose files stand leaves out bytes a start counts"
     );
     assert!(!locks.join("budgets.2").exists());
+    assert!(locks.join("budgets.3.held").exists());
     fs::write(locks.join("budgets.1"), "7\n").unwrap();
     let (code, out, err) = owners(&[]);
     let unread = format!(
@@ -4594,7 +4760,7 @@ mod formats {
     const BUILD_B: &str =
         "executable-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    /// The 25 rows of a whole set, written out: a fixture, which no case takes from the build under test.
+    /// The 26 rows of a whole set, written out: a fixture, which no case takes from the build under test.
     const ROWS: &str = "\
 family=ShardRecord reads=2-4 writes=2-4
 family=VolumeRecord reads=2-4 writes=2-4
@@ -4621,6 +4787,7 @@ family=TakeoverFence reads=2-4294967295 writes=2-2
 family=WaveGrade reads=1-4294967295 writes=1-1
 family=GenerationWait reads=1-1 writes=1-1
 family=SuffixRun reads=0-1 writes=0-0
+family=SuffixBound reads=1-2 writes=2-2
 ";
 
     /// One entry as `format-set` prints a set: the form line, the digest line `build` and `rows`.
@@ -4773,10 +4940,10 @@ family=SuffixRun reads=0-1 writes=0-0
 
     /// `compare` ends 1 with the first family in which the two sets differ, in the read range or in the write
     /// range, at a range's low bound or at its high one, and prints the row of each side: the first of two
-    /// changed families is the one that stands first in the set's order. The comparison holds each of the 25
+    /// changed families is the one that stands first in the set's order. The comparison holds each of the 26
     /// families: with the one row of a family changed in its write range's high bound alone, which the case
     /// writes with the digit 1 ahead of the fixture's digits, the verdict names that family with both rows,
-    /// whichever of the 25 it is. A `compare` that passed over one family, or found a family's row by a part
+    /// whichever of the 26 it is. A `compare` that passed over one family, or found a family's row by a part
     /// of its name, would print `equal` for that family's row.
     #[test]
     fn compare_ends_1_with_the_first_family_whose_ranges_differ() {
@@ -4798,7 +4965,7 @@ family=SuffixRun reads=0-1 writes=0-0
                 "{changed}"
             );
         }
-        assert_eq!(ROWS.lines().count(), 25, "premise: the fixture's 25 rows");
+        assert_eq!(ROWS.lines().count(), 26, "premise: the fixture's 26 rows");
         for row in ROWS.lines() {
             let (name, _) = row["family=".len()..].split_once(' ').unwrap();
             let (head, high) = row.rsplit_once('-').unwrap();
@@ -4865,7 +5032,7 @@ family=SuffixRun reads=0-1 writes=0-0
         );
     }
 
-    /// A family beyond the 25 that one side alone names is no refused file: `compare` ends 1 and names that
+    /// A family beyond the 26 that one side alone names is no refused file: `compare` ends 1 and names that
     /// family and the side that holds it as the first difference, with that side's row. Where both sides name
     /// the family with other ranges, it is held by both and both rows stand under the verdict, for a read
     /// range that differs and for a write range that alone differs. A name in another case is another family:
@@ -5024,11 +5191,11 @@ family=SuffixRun reads=0-1 writes=0-0
         assert_ne!(second_form, whole, "premise: the form line is changed");
         for (file, refusal) in [
             (&other, "Line(6)"),
-            (&twice, "Repeated(28)"),
+            (&twice, "Repeated(29)"),
             (&downward, "Range(6)"),
             (&orphan, "Line(1)"),
             (&undigested, "Line(2)"),
-            (&ended, "Line(29)"),
+            (&ended, "Line(30)"),
             (&early, "Line(1)"),
             (&second_form, "Line(1)"),
         ] {
@@ -5090,8 +5257,8 @@ family=SuffixRun reads=0-1 writes=0-0
         }
     }
 
-    /// `listed` and `compare` read a valid file of sets above a mebibyte: 1,164 whole sets of 1,105 bytes
-    /// each, 1,286,220 bytes, every one of another digest. `listed` prints the file back and ends 0, and
+    /// `listed` and `compare` read a valid file of sets above a mebibyte: 1,164 whole sets of 1,145 bytes
+    /// each, 1,332,780 bytes, every one of another digest. `listed` prints the file back and ends 0, and
     /// `compare` ends 0 with `equal` for the file's last build as the one printed build, and with `equal`
     /// for each of the 1,164 builds where the file is the printed one as well. A word that refused a file
     /// above a mebibyte would end 2 with no entry and no verdict.
@@ -5105,8 +5272,8 @@ family=SuffixRun reads=0-1 writes=0-0
         let many = prints.concat();
         assert_eq!(
             (prints[0].len(), many.len()),
-            (1105, 1_286_220),
-            "premise: 1,164 prints of 1,105 bytes stand above a mebibyte"
+            (1145, 1_332_780),
+            "premise: 1,164 prints of 1,145 bytes stand above a mebibyte"
         );
         let file = files.write("many", &many);
         assert!(
@@ -5128,7 +5295,7 @@ family=SuffixRun reads=0-1 writes=0-0
 
     /// `compare` writes each verdict as it decides it and holds no report: over two files within the bound
     /// whose verdicts together exceed the memory the process may hold, it ends 1 with every verdict
-    /// written. The listed entry names a family beyond the 25 by 262,144 letters, and each of the printed
+    /// written. The listed entry names a family beyond the 26 by 262,144 letters, and each of the printed
     /// file's 1,000 builds of that digest differs in it, so each verdict repeats the name twice and the
     /// report holds more than 500 MiB; a shell sets the address space limit of the run to 256 MiB and becomes
     /// the program. A `compare` that gathered its report ahead of the first write would end there by a failed
