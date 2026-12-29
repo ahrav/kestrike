@@ -372,7 +372,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
                 "{phase}"
             );
         }
-        let (passed, record) = said(&turned, (incarnation as usize, Some(7)), tenure);
+        let (passed, record) = said(&turned, (incarnation as usize, Some(7), BOOT), tenure);
         assert!(passed, "{record}");
         assert_eq!(record["compare"], "edges", "{start}");
         records.push(record);
@@ -480,7 +480,7 @@ fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_
                 assert_eq!((counts.0, counts.1), ("kept", answered), "{kind:?}");
                 assert_eq!(report.start, "warm", "{kind:?}");
             }
-            let (passed, record) = said(&turned, (incarnation as usize, None), tenure);
+            let (passed, record) = said(&turned, (incarnation as usize, None, BOOT), tenure);
             assert!(passed, "{kind:?}: {record}");
         }
     }
@@ -576,6 +576,8 @@ fn seats_keep_the_owner_s_core_and_each_peer_s_core_to_themselves_on_the_owner_s
     );
 }
 
+pub(super) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+
 pub(super) fn words<'w>(
     pairs: &'w [(&'w str, String)],
 ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'w {
@@ -623,7 +625,7 @@ fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
 }
 
 #[test]
-fn the_record_of_each_life_names_its_build_its_commit_and_both_switches() {
+fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let pairs = [
         ("OWNER", "product".to_owned()),
@@ -637,13 +639,18 @@ fn the_record_of_each_life_names_its_build_its_commit_and_both_switches() {
         phases: Vec::new(),
         cut: None,
     };
-    let (passed, record) = said(&turned, (1, None), unmade);
+    let (passed, record) = said(&turned, (1, None, BOOT), unmade);
     let build = record["build"].as_object().expect("the build is an object");
     let of = |name: &str| build.get(name).cloned().unwrap_or_default();
     assert_eq!(of("executable"), "test");
     assert_eq!(of("commit"), commit);
     assert_eq!(of("measure"), cfg!(feature = "measure"));
-    assert!(!passed && build.len() == 4, "{record}");
+    let program = std::fs::read("/proc/self/exe").expect("the executable reads");
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(&program);
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(of("program_sha256"), digest);
+    assert!(!passed && build.len() == 5, "{record}");
+    assert_eq!(record["boot_id"], BOOT);
 }
 
 #[test]
