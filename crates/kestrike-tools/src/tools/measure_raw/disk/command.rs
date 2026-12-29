@@ -313,7 +313,17 @@ impl Command<'_> {
         if start_us.is_some_and(|start| start >= end_us) {
             return Err("--start-at-us stands at or behind the end of --limit-s".to_owned());
         }
-        if let Some(Length::Seconds { all, .. }) = self.asked.point.and_then(|point| point.length) {
+        if let Some(Length::Seconds { all, burst }) =
+            self.asked.point.and_then(|point| point.length)
+        {
+            let counted = all.saturating_sub(burst);
+            if counted.saturating_mul(1_000) < COUNTED_LEAST_MS {
+                return Err(format!(
+                    "--seconds {all} less --burst-s {burst} leaves {counted} s of count, under the \
+                     {} that a settled rate takes",
+                    COUNTED_LEAST_MS / 1_000
+                ));
+            }
             let left_us = end_us.saturating_sub(start_us.unwrap_or(0).max(now_us));
             if all.saturating_mul(1_000_000) > left_us {
                 return Err(format!(

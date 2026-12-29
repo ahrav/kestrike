@@ -70,7 +70,7 @@ sides' mean is outside 0.97 to 1.05 of the ceiling at saturation.
 A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form
   unlike     sides, ceiling, series or builds of different settings, two metrics in one call, or a raw side
-             of half or ninety that left out a burst of its own
+             of half or ninety that left out a burst of its own, by its settled or its load_ahead_s
   ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung
              states a load_ahead_s under the series' burst_s, a count that takes in the rung's own
              warm-up, or a point that was paced, late, too short or left a drive idle

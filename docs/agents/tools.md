@@ -4877,7 +4877,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   `fresh` or `preconditioned` by one write of the span, for `fresh` behind a new discard. The rest between the two is
   `conditioned_us` of the condition's record to `fio_start_us` of the point's, fio's start as a process. A point
   whose fio did not start states null there. A point whose `--seconds` cannot end inside `--limit-s` is refused
-  ahead of its condition, counted from `--start-at-us` where it is given and else from the admission.
+  ahead of its condition, counted from `--start-at-us` where it is given and else from the admission, and so is one
+  whose `--seconds` less `--burst-s` leave under five seconds of count.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
   record of a point reads `as-found`. `measure-host share` reads such a point under the condition of the
   condition record that its series names beside it; no ceiling and no share is read from the point alone.
@@ -5208,7 +5209,8 @@ without words prints the rows, the states, the words of a void pair and of a ref
   share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.
 - `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, and the mix at
   `saturation` to 1.10 of it beside an unpaced raw side. A raw side of `half` or `ninety` that left out a burst
-  of its own is refused as `unlike`: the cache side counts its whole phase.
+  of its own is refused as `unlike`: the cache side counts its whole phase. The burst is read from `settled` and,
+  where that is null, from a `load_ahead_s` above 0 of a rung.
 - Name the series of two builds in one call to see a change: each row then holds both, the first named ahead.
   The loads of one build also belong in one call, since a paced row takes its `limit` from the saturation's.
 - `ratio` compares the cache with the raw side of its own pair, and `share` with the ceiling. Read the states:

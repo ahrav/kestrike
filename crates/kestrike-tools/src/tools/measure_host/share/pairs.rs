@@ -268,20 +268,36 @@ impl Series {
 
     /// The figures of a paced load compare the raw side's whole run with the cache's whole phase.
     fn whole_run(&self, of: &str, raw: &Side) -> Result<(), Refusal> {
-        let own = settings::left_out(&raw.record, "settled").map_err(unread)?;
-        let own = own.filter(|_| self.load != Load::Saturation);
-        let none = ["0", "unstated"].map(|seconds| settings::burst(seconds, "unstated"));
-        match own.filter(|(_, burst)| !none.contains(burst)) {
-            None => Ok(()),
-            Some((_, burst)) => {
-                let (name, phase) = (&raw.record.name, self.phase().1);
-                let why = format!(
-                    "{of} left out a burst of {burst} by {name}, and the cache side counts its \
-                     whole {phase}"
-                );
-                Err(refusal("unlike", why))
-            }
+        if self.load == Load::Saturation {
+            return Ok(());
         }
+        let record = &raw.record;
+        let own = settings::left_out(record, "settled").map_err(unread)?;
+        let none = ["0", "unstated"].map(|seconds| settings::burst(seconds, "unstated"));
+        let burst = own.map(|(_, burst)| burst);
+        let burst = burst.filter(|burst| !none.contains(burst));
+        let mut ahead_s = 0;
+        for at in 0..record.count("rungs").map_err(unread)? {
+            let path = format!("rungs.{at}.load_ahead_s");
+            ahead_s = match record.at(&path) {
+                Err(_) | Ok(Value::Null) => ahead_s,
+                Ok(Value::Integer(own)) => ahead_s.max(*own),
+                Ok(_) => {
+                    let why = format!("{} holds another form of {path}", record.name);
+                    return Err(unread(why));
+                }
+            };
+        }
+        let left_out = match (burst, ahead_s) {
+            (Some(burst), _) => format!("a burst of {burst}"),
+            (None, 0) => return Ok(()),
+            (None, ahead_s) => format!("{ahead_s} seconds of load ahead of its count"),
+        };
+        let (name, phase) = (&record.name, self.phase().1);
+        let why = format!(
+            "{of} left out {left_out} by {name}, and the cache side counts its whole {phase}"
+        );
+        Err(refusal("unlike", why))
     }
 
     fn compared(

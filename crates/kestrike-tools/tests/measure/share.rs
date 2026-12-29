@@ -1754,6 +1754,24 @@ fn a_raw_side_is_held_to_what_fio_offered_and_to_a_condition_it_made_itself() {
         "the cache side counts its whole steady",
     ];
     refused("unlike", &reasons, &edited("hit", "half", burst));
+    let short: Edit = |name, text| match name {
+        "raw-3" => raw_settled_null(text),
+        _ => text,
+    };
+    judged(&edited("hit", "half", short));
+    let ahead: Edit = |name, text| match name {
+        "raw-3" => swapped(
+            raw_settled_null(text),
+            "\"depth\": 32, \"queues\": 2, \"pacing\"",
+            "\"load_ahead_s\": 29, \"depth\": 32, \"queues\": 2, \"pacing\"",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "the raw side of pair 4 left out 29 seconds of load ahead of its count by raw-3",
+        "the cache side counts its whole steady",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", ahead));
 }
 
 #[test]
