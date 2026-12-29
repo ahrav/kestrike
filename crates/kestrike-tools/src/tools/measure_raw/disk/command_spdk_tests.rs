@@ -1327,6 +1327,11 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
     let stopped = "trap 'echo \"did not shutdown within 10000 milliseconds\" >&2; exit 128' INT\n\
                    sleep 20 & wait; wait\n";
     let filled = "head -c 1048577 /dev/zero >&2\n";
+    let cut = "set +o posix\nulimit -S -f 2\nprintf '%03000d\\n' 0 >&2\n\
+               echo 'did not shutdown within 10 milliseconds' >&2; exit 1\n";
+    let second = "nvme_ctrlr.c:1281:nvme_ctrlr_shutdown_poll_async: *ERROR*: [0000:31:00.1, 0] did not \
+                  shutdown within 10000 milliseconds";
+    let long = format!("failed to start{}", "y".repeat(600));
     for (behavior, cause, line) in [
         row("failed to start", 128),
         row("did not shutdown within", 1),
@@ -1338,6 +1343,21 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
             filled.to_owned(),
             ended(0),
             "the file is longer than 1048576 bytes".to_owned(),
+        ),
+        (
+            cut.to_owned(),
+            ended(1),
+            format!("the last write is cut: {}", "0".repeat(512)),
+        ),
+        (
+            format!("echo 'a notice' >&2; echo '{second}' >&2; echo 'x failed to start' >&2\n"),
+            ended(0),
+            second.to_owned(),
+        ),
+        (
+            format!("echo '{long}' >&2\n"),
+            ended(0),
+            long[..512].to_owned(),
         ),
         (
             stopped.to_owned(),

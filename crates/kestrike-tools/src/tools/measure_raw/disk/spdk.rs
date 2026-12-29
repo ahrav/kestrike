@@ -45,6 +45,7 @@ const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
 const RECORD_MAX_BYTES: u64 = 1 << 20;
 const LOG_ROOM_BYTES: u64 = RECORD_MAX_BYTES + 1;
+const LINE_MAX_CHARS: usize = 512;
 const OUTPUT_MAX_BYTES: u64 = 1 << 26;
 const ENGINE: &str = "SPDK v25.05.1 git sha1 44b23be";
 /// A drive may still be writing when none of the `UNSTOPPED` lines appear.
@@ -188,6 +189,10 @@ fn manifest(path: &Path, owner: u32) -> Result<(), String> {
     Err(refused.to_owned())
 }
 
+fn bounded(line: &str) -> String {
+    line.chars().take(LINE_MAX_CHARS).collect()
+}
+
 fn opens(line: &str, codes: &[&str]) -> bool {
     let line = line.strip_prefix("kestrike-bind: ").unwrap_or_default();
     codes.iter().any(|code| line.starts_with(code))
@@ -261,7 +266,11 @@ impl Started {
 
     fn log(&self) -> Result<String, String> {
         let log = input::file(Path::new(&pinned(&self.err)), RECORD_MAX_BYTES)?;
-        Ok(String::from_utf8_lossy(&log).trim().to_owned())
+        let log = String::from_utf8_lossy(&log);
+        match log.rsplit('\n').next().filter(|cut| !cut.is_empty()) {
+            Some(cut) => Err(format!("the last write is cut: {}", bounded(cut))),
+            None => Ok(log.trim().to_owned()),
+        }
     }
 }
 
@@ -635,12 +644,12 @@ impl<'c> Seats<'c> {
         let line = match &log {
             Ok(log) => {
                 let unproven = |line: &&str| UNSTOPPED.iter().any(|text| line.contains(text));
-                log.lines().find(unproven)
+                log.lines().find(unproven).map(bounded)
             }
-            Err(unread) => Some(unread.as_str()),
+            Err(unread) => Some(unread.clone()),
         };
         if let Some(line) = line.filter(|_| !self.unproven()) {
-            self.unstopped = Some(line.to_owned());
+            self.unstopped = Some(line.clone());
             let cause =
                 ended.map_or_else(|cause| cause, |status| format!("fio ended with {status}"));
             let bound = format!("so its drives stay bound: {REBOOT}");
