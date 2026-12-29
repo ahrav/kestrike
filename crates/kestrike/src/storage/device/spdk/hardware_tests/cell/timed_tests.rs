@@ -2100,3 +2100,129 @@ fn a_planted_busy_share_matches_the_thread_s_schedstat_less_its_idle_turns() {
         "a busy share of {share_pct}"
     );
 }
+
+/// Operations that find no read event. A request stays in flight for `settles` settles, or ends at its start where `settles` is 0, and `own` holds what [`Ops::worked`] answers at each call, in order, and nothing behind its end.
+struct Working {
+    settles: u32,
+    flight: Option<(u64, u32)>,
+    outcome: Outcome,
+    own: Vec<[bool; 2]>,
+    asked: usize,
+}
+
+impl Working {
+    fn new(settles: u32, outcome: Outcome, own: &[[bool; 2]]) -> Self {
+        Self {
+            settles,
+            flight: None,
+            outcome,
+            own: own.to_vec(),
+            asked: 0,
+        }
+    }
+}
+
+impl Ops for Working {
+    fn start(&mut self, id: u64, _: Request) -> Option<Outcome> {
+        match self.settles {
+            0 => Some(self.outcome),
+            settles => {
+                self.flight = Some((id, settles));
+                None
+            }
+        }
+    }
+
+    fn worked(&mut self) -> [bool; 2] {
+        self.asked += 1;
+        (self.own.get(self.asked - 1).copied()).unwrap_or([false; 2])
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.flight = match self.flight.take() {
+            Some((id, 1)) => {
+                ended.push((id, self.outcome));
+                None
+            }
+            Some((id, left)) => Some((id, left - 1)),
+            None => None,
+        };
+    }
+}
+
+fn worked(ops: &mut Working, rows: &[Row], mode: Mode) -> Turns {
+    let now = Cell::new(1_000);
+    let mut clock = || {
+        now.set(now.get() + 10);
+        Some(now.get())
+    };
+    let mut samples = Vec::new();
+    let tape = (rows, &CLASSES[..]);
+    let ended = counted(
+        ops,
+        &mut clock,
+        tape,
+        mode,
+        bounds(1),
+        &mut kept(&mut samples),
+    );
+    ended.expect("the rows end").1
+}
+
+/// Each of the three things that put a turn at work does so alone, with no read event in any turn. A request that ends in a turn puts that turn at work, under the request's word. A request that starts in a turn and ends at its start does the same. A turn in which the operations report work of their own counts under what they report, here a fill's. Every other turn of the three loops is idle and not at work, and no turn is busy.
+#[test]
+fn a_turn_is_at_work_for_an_ended_request_for_a_started_one_and_for_the_operations_own_work_each_alone()
+ {
+    let one = [row(None, Op::Get, 7)];
+    let ended = worked(&mut Working::new(3, Outcome::Hit, &[]), &one, Mode::Closed);
+    assert_eq!((ended.busy, ended.idle, ended.work), (0, 3, 1), "{ended:?}");
+    assert!(
+        ended.get_us > 0 && ended.get_us == ended.work_us,
+        "{ended:?}"
+    );
+    assert_eq!(ended.fill_us, 0, "{ended:?}");
+
+    let filled = [row(None, Op::Fill, 7)];
+    let turn = worked(
+        &mut Working::new(3, Outcome::Acked, &[]),
+        &filled,
+        Mode::Closed,
+    );
+    assert_eq!((turn.work, turn.get_us), (1, 0), "{turn:?}");
+    assert_eq!(
+        turn.fill_us, turn.work_us,
+        "a fill's end counts under fills: {turn:?}"
+    );
+
+    let two = [row(Some(0), Op::Get, 7), row(Some(100), Op::Get, 8)];
+    let open = Mode::Open {
+        begin_us: 1_000,
+        until_us: None,
+    };
+    let started = worked(&mut Working::new(0, Outcome::Hit, &[]), &two, open);
+    assert!(
+        started.idle > 1,
+        "the second row waits for its time: {started:?}"
+    );
+    assert_eq!(
+        (started.busy, started.work),
+        (0, 1),
+        "the second row's turn alone"
+    );
+    assert!(
+        started.get_us > 0 && started.get_us == started.work_us,
+        "{started:?}"
+    );
+
+    let own = [[false; 2], [false; 2], [false, true]];
+    let mut ops = Working::new(3, Outcome::Hit, &own);
+    let both = worked(&mut ops, &one, Mode::Closed);
+    assert_eq!((both.busy, both.idle, both.work), (0, 3, 2), "{both:?}");
+    assert!(both.fill_us > 0 && both.get_us == ended.get_us, "{both:?}");
+    assert_eq!(
+        both.work_us,
+        both.get_us + both.fill_us,
+        "two turns, one of each"
+    );
+    assert_eq!(ops.asked as u64, both.idle + 1, "the loop asks once a turn");
+}
