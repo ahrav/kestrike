@@ -1096,6 +1096,56 @@ fn a_begin_in_every_turn_defers_the_maintenance_stage_four_turns_or_fifteen_micr
 const FLOOD_TURN_US: u64 = 5;
 const FLOOD_TURNS: u64 = 1_000_000 / FLOOD_TURN_US;
 
+fn left(scene: &Scene<'_, '_>) -> Option<u64> {
+    use crate::storage::{FillHold, HeldCause};
+    scene.owner.fills_held().map(|FillHold { cause, units }| {
+        assert_eq!(cause, HeldCause::LeftOut);
+        units
+    })
+}
+
+#[test]
+fn a_turn_whose_begin_defers_the_maintenance_stage_returns_no_left_run_and_the_turn_that_reaches_it_returns()
+ {
+    scene_roomy_over(roomy(), OWNER, &PRINCIPALS, |mut scene| {
+        scene.begin(OTHER, request(1, 1), 9);
+        let mut now = scene.turn * 100;
+        let mut begun_turn = |scene: &mut Scene<'_, '_>| {
+            now += 1;
+            let begin = scene.frame(OTHER, Kind::PutBegin, request(1, 1), 9, |_| {});
+            scene.inject(OTHER, &begin);
+            turn_at(scene, now);
+            scene.owner.maintain_passed()
+        };
+        let mut passed = (0, 0);
+        for _ in 0..400 {
+            passed = (passed.1, begun_turn(&mut scene));
+            if passed == (MAINTAIN_PASS_TURNS, 0) {
+                break;
+            }
+        }
+        assert_eq!(
+            passed,
+            (MAINTAIN_PASS_TURNS, 0),
+            "premise: a turn reaches the stage behind four that deferred it"
+        );
+        scene.owner.lay_left(3, 3);
+        assert_eq!(left(&scene), Some(3));
+        for turn in 1..=MAINTAIN_PASS_TURNS {
+            assert_eq!(
+                (begun_turn(&mut scene), left(&scene)),
+                (turn, Some(3)),
+                "turn {turn} takes a BEGIN and returns no run"
+            );
+        }
+        assert_eq!(
+            (begun_turn(&mut scene), left(&scene)),
+            (0, None),
+            "the turn that reaches the stage returns the runs"
+        );
+    });
+}
+
 fn flooded(mut scene: Scene<'_, '_>) -> u32 {
     scene.begin(OTHER, request(1, 1), 9);
     let object = payload(900, 4220);

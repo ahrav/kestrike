@@ -257,7 +257,7 @@ impl<P: Platform> Storage<P> {
             }));
         let left = (self.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         out.extents
-            .extend(left.runs.iter().map(|&(start, end)| Extent {
+            .extend(left.runs.iter().flatten().map(|&(start, end)| Extent {
                 start,
                 len: end - start,
                 slot: LEFT_OUT,

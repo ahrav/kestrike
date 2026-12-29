@@ -273,9 +273,6 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         fold: &mut dyn ChunkFold,
     ) -> TickReport {
         self.return_ended_lent();
-        if self.returning {
-            self.return_left();
-        }
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;

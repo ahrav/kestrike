@@ -79,7 +79,7 @@ pub struct PlacementReport {
 
 #[derive(Debug, Default)]
 pub(super) struct LeftOut {
-    pub(super) runs: Vec<(u64, u64)>,
+    pub(super) runs: Vec<Vec<(u64, u64)>>,
     pub(super) units: u64,
 }
 
