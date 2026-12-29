@@ -1453,7 +1453,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let plans = |clients: &u8| {
             Plan::of(&listing(config, *clients), CpuSet::empty(), entry.as_ref()).ok()
         };
-        let admitted = (1..=64).take_while(|clients| plans(clients).is_some());
+        let admitted = (1..=u8::MAX).take_while(|clients| plans(clients).is_some());
         let admitted = admitted.count() as u8;
         (admitted, plans(&admitted).expect("the most clients plan"))
     };
@@ -1551,11 +1551,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let (owner, put) = (&plan.owner, plan.owner.put);
     assert_eq!(pair.owner.peer_put_reserve, put.peer_puts);
-    assert_eq!(admitted, 4);
+    assert_eq!(admitted, 8);
+    let four = Plan::of(&crowd(4), CpuSet::empty(), None).expect("four clients plan");
     page.states(&format!(
-        "A client's session gets {} request slots, and {} where the owner has four clients.",
-        owner.caps.slots, fullest.owner.caps.slots
+        "A client's session gets {} request slots, {} where the owner has four clients and {} from the fifth \
+         client on.",
+        owner.caps.slots, four.owner.caps.slots, fullest.owner.caps.slots
     ));
+    let fifth = Plan::of(&crowd(5), CpuSet::empty(), None).expect("five clients plan");
+    assert_eq!(fifth.owner.caps.slots, fullest.owner.caps.slots);
     page.states(&format!(
         "The owner holds a client's gets and its puts on places of \
          their own: {} places for the gets of each of two clients, {} for the gets of an owner's one client, \
@@ -1592,7 +1596,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A put that finds no free run for its object waits for one, {} ms at the most, and each of the owner's \
          puts, {} on `ebs`, may wait at once. A client's waiting puts hold places of that client's own share, so they \
-         refuse no put of another client. Once the first put that waits has waited {} ms, no put behind it \
+         refuse no put of another client, while the clients number no more than the owner's puts; past that \
+         count the clients share the puts, and a put that waits holds a place that every client's BEGIN \
+         counts. Once the first put that waits has waited {} ms, no put behind it \
          takes a free run until it has its run or ends, so a put behind it can end at its own {} ms; while \
          the owner finds no object to evict for the run, the puts behind it take free runs again. Where the pool's \
          window makes the run, it reads the slots that start in one stretch of the volume, at most {} a turn, \
@@ -2186,11 +2192,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
         keys_max,
         ..two.clone()
     };
+    let small_at = |clients| {
+        let plan = Plan::of(
+            &listing(&classed(fewer + 1), clients),
+            CpuSet::empty(),
+            None,
+        );
+        plan.expect("the clients plan on ebs").shaped().small_puts
+    };
+    let writes = planned(&classed(fewer + 1)).shaped().write_commands;
+    assert_eq!((small_at(6), kept(&classed(fewer + 1), None)), (0, 0));
     page.states(&format!(
-        "The {} of an owner on `hdd` and the {} of one on `ebs` stand at every count of clients that those \
-         plans admit.",
+        "The {} of an owner on `hdd` stand at every count of clients that its plan admits. The {} of one on \
+         `ebs` stand up to {writes} clients: each client holds small puts of its own, so each can hold a put at \
+         once, and the kind's {writes} write commands cover no sixth. From the sixth client on the plan holds \
+         no small put, and the owner starts without them.",
         kept(&classed(524_224), Some(DeviceKind::Hdd)),
-        kept(&classed(fewer + 1), None)
+        small_at(writes as u8)
     ));
     let most = configured(16 * GIB, most_keys(16 * GIB, 20_000), 20_000, ENGINE_BYTES).unwrap();
     let bare = Plan::with_free(

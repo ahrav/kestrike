@@ -2294,6 +2294,18 @@ fn a_volume_lost_to_a_put_write_refuses_later_begins() {
 #[test]
 fn a_configuration_over_the_put_caps_refuses_start() {
     for (config, expected) in [
+        // A peer's share of three passes the two PUTs. A share of two is within them and shares them with the
+        // other peer's, so the PUT shape admits it and the peer's GET reserve refuses it.
+        (
+            OwnerConfig {
+                put: PutConfig {
+                    peer_puts: 3,
+                    ..OWNER.put
+                },
+                ..OWNER
+            },
+            OwnerError::Puts,
+        ),
         (
             OwnerConfig {
                 put: PutConfig {
@@ -2302,7 +2314,7 @@ fn a_configuration_over_the_put_caps_refuses_start() {
                 },
                 ..OWNER
             },
-            OwnerError::Puts,
+            OwnerError::GetReserve,
         ),
         (
             OwnerConfig {
@@ -10174,7 +10186,7 @@ fn start_admits_a_run_waiter_cap_from_one_to_puts_and_any_cap_without_puts() {
         (shaped(2, 1, 2), Ok(())),
         (shaped(0, 0, 0), Ok(())),
         (shaped(0, 0, 5), Ok(())),
-        (shaped(2, 2, 0), Err(OwnerError::Puts)),
+        (shaped(2, 3, 0), Err(OwnerError::Puts)),
         (shaped(3, 1, 4), refusal(4, 3)),
     ] {
         assert_eq!(start_or_retry(&storage(8), config), expected, "{config:?}");

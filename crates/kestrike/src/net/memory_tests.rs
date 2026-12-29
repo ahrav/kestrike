@@ -179,9 +179,14 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
         Some(EndpointConfigError::RequestSlots)
     );
     assert_eq!(
-        refused(|c| c.peer_requests = 3),
+        refused(|c| c.peer_requests = 9),
         Some(EndpointConfigError::PeerRequests),
-        "three peers' shares of three exceed eight slots"
+        "one peer's share of nine exceeds eight slots"
+    );
+    assert_eq!(
+        refused(|c| c.peer_requests = 3),
+        None,
+        "three peers of three share eight slots, which a rule over the sum of the shares refuses"
     );
     assert_eq!(
         refused(|c| c.peer_requests = 0),

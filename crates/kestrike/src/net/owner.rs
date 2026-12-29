@@ -108,7 +108,7 @@ pub struct OwnerConfig {
     pub lookup_work: usize,
     /// Table slots shared by the owner's operation records.
     pub request_slots: u32,
-    /// Live records one peer may hold across operations, active and draining together.
+    /// Live records one peer may hold across operations, active and draining together. Start leaves unchecked whether the peers' shares together pass `request_slots`: where they do, the peers share the table, and a request inside its peer's share is refused `RequestPressure` while every slot holds a record.
     pub peer_requests: u32,
     /// Live PUTs, active and draining, leave at least `get_reserve` request slots available to GETs: `put.puts` must be at most `request_slots - get_reserve`. `get_reserve` must be positive and at most `request_slots`. Each retired request slot reduces this headroom by one.
     pub get_reserve: u32,
@@ -288,7 +288,7 @@ pub enum OwnerError {
     NoMaintainer,
     /// The batch is below two, which bootstrap replies and the transfer core share, or the batch and the transport's posted receive ring together exceed the receive pool's control reserve.
     Batch,
-    /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
+    /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero or exceeds the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
     Requests,
     /// `config.serve.replies` specifies fewer than the required `floor` reply-ring entries.
     ReplyRing {
@@ -296,12 +296,12 @@ pub enum OwnerError {
         floor: u32,
     },
     /// One of these PUT limits is out of range:
-    /// - the peers' PUT shares exceed `put.puts`;
+    /// - a peer's PUT share exceeds `put.puts`, or its share of a class that class's count;
     /// - `put.puts` exceeds the request slots;
     /// - `put.puts` times `put.window` exceeds the receive pool's data cap;
     /// - `put.publish_tries` or `put.publish_work` is zero, at any `put.puts`;
     /// - `put.commands` is zero and the volume's `write_join` is nonzero;
-    /// - with `put.puts` positive, `put.commands` is zero, `put.get_backlog` is zero, the volume's write share (its queue depth less the read, metadata and reservation shares) numbers fewer than the peers, `put.command_bytes` is below one segment, `put.copy_bytes` is below two maximum datagrams, or `put.window` lies outside `1..=MAX_WINDOW`.
+    /// - with `put.puts` positive, `put.commands` is zero, `put.get_backlog` is zero, the volume's write share (its queue depth less the read, metadata and reservation shares) numbers fewer than the peers and fewer than `put.puts`, `put.command_bytes` is below one segment, `put.copy_bytes` is below two maximum datagrams, or `put.window` lies outside `1..=MAX_WINDOW`.
     Puts,
     /// `put.puts` is positive and `put.run_waiters` lies outside `1..=put.puts`.
     RunWaiters {
@@ -1785,12 +1785,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
         let (slots, share) = (config.request_slots, config.peer_requests);
-        let shares = u64::from(peers) * u64::from(share);
         if peers == 0
             || slots == 0
             || slots > super::requests::MAX_REQUEST_SLOTS
             || share == 0
-            || shares > u64::from(slots)
+            || share > slots
             || config.serve.slots < config.caps.slots
             || config.serve.replies == 0
             || !ServeCore::replies_fit(config.serve.replies, peers)

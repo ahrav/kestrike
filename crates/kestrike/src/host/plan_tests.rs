@@ -1935,9 +1935,9 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
     let (keys, words) = refusal(&sized(6, 5));
     assert_eq!(keys, ["client"]);
     assert!(
-        words.starts_with("5 clients pass the 4 large PUTs "),
-        "the plan divides the large PUTs ahead of the write share, so a plan that judged the share first \
-         answers in the share's words: {words}"
+        words.starts_with("5 clients pass the write share of 1 "),
+        "five clients share the 4 large PUTs, four of which stand at once, so a plan that asked a write command \
+         for one of them alone admits the five over a share of one: {words}"
     );
 }
 

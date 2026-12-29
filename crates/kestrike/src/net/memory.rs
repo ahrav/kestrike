@@ -89,7 +89,9 @@ pub struct EndpointConfig {
     pub peers: u16,
     /// Request slots in total, at most [`MAX_REQUEST_SLOTS`].
     pub request_slots: u32,
-    /// Live requests one peer may hold, active and draining together; at most `request_slots`.
+    /// Live requests one peer may hold, active and draining together; at most `request_slots`. Where the peers'
+    /// shares together pass `request_slots`, the peers share the table: a request inside its peer's share is
+    /// refused while every slot holds a request.
     pub peer_requests: u32,
     /// Receive buffers data use can never take; at least `batch`, below the receive pool's count.
     pub receive_reserve: u32,
@@ -103,7 +105,7 @@ pub enum EndpointConfigError {
     NoPeers,
     /// `request_slots` is zero or above [`MAX_REQUEST_SLOTS`].
     RequestSlots,
-    /// `peer_requests` is zero, or `peers * peer_requests` exceeds `request_slots`.
+    /// `peer_requests` is zero or exceeds `request_slots`.
     PeerRequests,
     /// The arena holds no pool of this packet kind.
     MissingKind(PoolKind),
@@ -160,8 +162,7 @@ impl EndpointConfig {
         if self.request_slots == 0 || self.request_slots > MAX_REQUEST_SLOTS {
             return Err(EndpointConfigError::RequestSlots);
         }
-        let shares = u64::from(self.peers) * u64::from(self.peer_requests);
-        if self.peer_requests == 0 || shares > u64::from(self.request_slots) {
+        if self.peer_requests == 0 || self.peer_requests > self.request_slots {
             return Err(EndpointConfigError::PeerRequests);
         }
         if let Some(kind) = PoolKind::PACKET

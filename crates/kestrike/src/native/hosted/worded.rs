@@ -100,7 +100,7 @@ impl Display for Worded<'_, EndpointConfigError> {
                 "the request slots, `slots`, are zero or above {MAX_REQUEST_SLOTS}"
             ),
             Endpoint::PeerRequests => f.write_str(
-                "the requests of one peer are zero or, over every peer, pass the request slots, `slots`",
+                "the requests of one peer are zero or pass the request slots, `slots`",
             ),
             Endpoint::MissingKind(kind) => write!(f, "the list holds no `{kind:?}` pool"),
             Endpoint::ReceiveRoom { data_room } => write!(

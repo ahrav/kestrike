@@ -22,7 +22,7 @@
 //! - LOWERED-FROM-THE-PLAN: the plan asks the driver for its table ([`Plan::spdk`]). Where the driver keeps
 //!   fewer commands, the serving start derives the rule again under the driver's answer and starts the owner
 //!   under [`lowered`], the plan's configuration with the request counts of that lower shape. [`lowered`]
-//!   refuses the start when those counts give a client zero GETs or zero large PUTs. The plan's
+//!   refuses the start when those counts give a client zero GETs or hold no large PUT. The plan's
 //!   storage, index and arena stand: every pool follows the byte grants, the buffer length, the reservation
 //!   limits or the small PUTs of the asked shape, which the serving gate holds the lower shape to, and the
 //!   storage's and the index's counts stand at or above the lower ones.
@@ -44,8 +44,8 @@
 //!   volume's, the last two by checked conversions that no value fails on the 64-bit targets the storage builds
 //!   for; a warm load's guard that passes its type and a sizing that keeps no object at rest, under the
 //!   three sizing keys; under the reservation pool's key, a reservation report above the storage driver's
-//!   largest command; and, under the clients' key, a client count above the smallest nonzero count of GETs,
-//!   large PUTs or small PUTs, and a client count the write share of the command table does
+//!   largest command; and, under the clients' key, a client count above the GETs or above nonzero small PUTs,
+//!   a shape with no large PUT, and a client count the write share of the command table does
 //!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
 //!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
 //!   refusal at the engine budget names the three sizing keys and `engine_bytes`.
@@ -89,10 +89,10 @@
 //!
 //! The plan refuses a reservation command count whose share of the command table, beside the attach shape's read
 //! and metadata shares, leaves a write no slot, by the comparison the attach makes; a client count that the
-//! write share so left does not cover, a write command for each client, by the comparison the owner's start
-//! makes; and a reservation report above the storage driver's largest command, by the driver's own constant:
-//! such a report can be issued on no device. A device that grants less than that command refuses, at its
-//! attach, a report above its grant; that ceiling is the device's.
+//! write share so left does not cover, a write command for each client that can hold a PUT at once, by the
+//! comparison the owner's start makes; and a reservation report above the storage driver's largest command, by
+//! the driver's own constant: such a report can be issued on no device. A device that grants less than that
+//! command refuses, at its attach, a report above its grant; that ceiling is the device's.
 //!
 //! The layout holds four checkpoint slots for every sizing, one above the format's least, and the records' rule
 //! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
@@ -725,6 +725,12 @@ fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfi
 /// of the small PUTs is that count divided by `clients.max(2)`, rounded down; one configured client holds every
 /// GET. A session gets `gets / clients.max(2)` GETs and a client's PUTs. The owner's table keeps the remainder of
 /// each division.
+///
+/// SHARED-LARGE-PUTS: where the large PUTs number fewer than `clients.max(2)`, each client's share of them is one
+/// and the clients share the places: the owner refuses a BEGIN past the large PUTs with request pressure,
+/// whichever clients hold them (`LiveCause::GlobalCap` of the owner's PUT core). A client's GET places stay its
+/// own at every count, since its share of the GETs is never raised: the clients' GET places together number at
+/// most the GETs, so no client's GET is refused for the GETs of another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Requests {
     gets: u32,
@@ -742,20 +748,24 @@ struct Requests {
 impl Requests {
     /// # Errors
     ///
-    /// `of` returns a message when a client's share of a nonzero count is zero. The message names the client
-    /// count, the smallest nonzero count and the most clients it admits.
+    /// `of` returns a message when a client's share of the GETs or of nonzero small PUTs is zero, or the shape
+    /// holds no large PUT. The message names the client count, the count that refuses and the most clients it
+    /// admits.
     fn of(shaped: &Shaped, clients: usize) -> Result<Self, String> {
         let (gets, large, small) = (shaped.gets, shaped.puts, shaped.small_puts);
         let parts = u32::try_from(clients.max(2)).unwrap_or(u32::MAX);
-        let classes = [("GETs", gets), ("large PUTs", large), ("small PUTs", small)];
-        let held = classes.into_iter().take(2 + usize::from(small > 0));
-        let least = held.min_by_key(|(_, places)| *places);
-        if let Some((class, places)) = least.filter(|(_, places)| *places < parts) {
+        // The large PUTs refuse a count of clients only where the shape holds none (SHARED-LARGE-PUTS).
+        let classes = [
+            ("GETs", gets, gets < parts),
+            ("large PUTs", large, large == 0),
+            ("small PUTs", small, small > 0 && small < parts),
+        ];
+        if let Some((class, places, _)) = classes.into_iter().find(|(_, _, refuses)| *refuses) {
             // One client takes `places / 2`, so one place admits zero clients.
             let most = if places < 2 { 0 } else { places };
             return Err(format!(
                 "{clients} clients pass the {places} {class} of an owner that holds {gets} GETs, {large} large \
-                 PUTs and {small} small PUTs: each client holds a place of each class, so these counts admit \
+                 PUTs and {small} small PUTs: each client holds a place of that class, so these counts admit \
                  {most} clients"
             ));
         }
@@ -765,7 +775,7 @@ impl Requests {
             small_puts: small,
             peer_gets: if clients <= 1 { gets } else { gets / parts },
             session_gets: gets / parts,
-            peer_puts: large / parts + small / parts,
+            peer_puts: (large / parts).max(1) + small / parts,
             peer_small_puts: small / parts,
         })
     }
@@ -1180,9 +1190,9 @@ impl Plan {
     ///   rule refuses, in the plan's words with both numbers: a rate that ends fewer commands in half the
     ///   Report deadline less a Report's own service than the kind's table holds, and grants that leave a
     ///   member under the kind's shape.
-    /// - The clients' key for a client count above the smallest nonzero count of GETs, large PUTs or small PUTs.
-    ///   The message identifies the limiting request count, the maximum client count and the keys that set the
-    ///   request counts.
+    /// - The clients' key for a client count above the GETs or above nonzero small PUTs, and for a shape with
+    ///   no large PUT. The message identifies the limiting request count, the maximum client count and the keys
+    ///   that set the request counts.
     /// - The plan names the largest object's key when the combined size of the object and its metadata exceeds
     ///   one extent's payload.
     /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
@@ -1517,8 +1527,9 @@ impl Plan {
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
         planned.endpoint(&arena).map_err(refused(&CLIENTS))?;
         // The owner's start refuses PUT slots over a write share that does not cover its peers, a write command
-        // for each client. The share is what the depth leaves beside the three shares, which the attach's
-        // comparison above holds under the depth, so the plan asks the owner's own comparison here.
+        // for each client that can hold a PUT at once. The share is what the depth leaves beside the three
+        // shares, which the attach's comparison above holds under the depth, so the plan asks the owner's own
+        // comparison here.
         let writes =
             u64::from(depth) - u64::from(reads) - u64::from(metadata) - u64::from(reserved);
         let clients = u16::try_from(planned.peers.len()).unwrap_or(u16::MAX);

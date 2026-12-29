@@ -188,23 +188,15 @@ fn a_client_past_the_places_of_the_smallest_class_is_refused_with_the_clients_ke
         `volume_bytes_per_sec` set the GETs and the large PUTs";
     const KIND: &str = "the configuration's `client.<n>` lines are the clients, and the GETs and the PUTs are \
         those of the device's kind, which no key sets";
-    const EACH: &str = "each client holds a place of each class, so these counts admit";
-    let [ebs, stated, nvme, hdd, _] = plans();
+    const EACH: &str = "each client holds a place of that class, so these counts admit";
+    let [ebs, _, nvme, hdd, _] = plans();
     let rows = [
         (
             &ebs,
-            4,
+            8,
             format!(
-                "5 clients pass the 4 large PUTs of an owner that holds 8 GETs, 4 large PUTs and 0 small \
-                 PUTs: {EACH} 4 clients; {EBS}"
-            ),
-        ),
-        (
-            &stated,
-            32,
-            format!(
-                "33 clients pass the 32 large PUTs of an owner that holds 128 GETs, 32 large PUTs and 0 \
-                 small PUTs: {EACH} 32 clients; {EBS}"
+                "9 clients pass the 8 GETs of an owner that holds 8 GETs, 4 large PUTs and 0 small PUTs: \
+                 {EACH} 8 clients; {EBS}"
             ),
         ),
         (
@@ -230,16 +222,10 @@ fn a_client_past_the_places_of_the_smallest_class_is_refused_with_the_clients_ke
     let puts = |clients| at(clients).map(|plan| (plan.shaped().puts, plan.owner.put.peer_puts));
     assert_eq!(puts(23), Ok((23, 1)));
     assert_eq!(puts(32), Ok((32, 1)));
-    let refused = at(33).expect_err("the 33rd client is refused");
-    assert_eq!(refused.keys, ["client"]);
-    let words = &refused.refusal;
-    assert!(
-        words.starts_with("33 clients pass the 32 large PUTs of an owner that holds "),
-        "{words}"
-    );
-    assert!(
-        words.ends_with(&format!("{EACH} 32 clients; {KIND}")),
-        "{words}"
+    assert_eq!(
+        puts(33),
+        Ok((32, 1)),
+        "a plan that divided the 32 large PUTs by 33 clients would refuse the 33rd"
     );
 }
 
@@ -642,6 +628,151 @@ fn five_clients_each_hold_25_gets_and_6_puts_at_once_and_a_place_past_a_share_is
             (complete, published),
             (GETS, PUTS),
             "client {peer}: a client that held a place of another's share would leave it one fewer"
+        );
+    }
+}
+
+/// SHARED-LARGE-PUTS at the plan: from the fifth client to the eighth an `ebs` owner's four large PUTs are fewer
+/// than its clients, and each client's share of them is one beside a GET place of its own. The table, the pools,
+/// the layout and the bursts are those of two clients.
+#[test]
+fn clients_past_the_large_puts_hold_one_of_them_each_and_a_get_place_of_their_own() {
+    let [ebs, ..] = plans();
+    let (name, config, kind) = &ebs;
+    let two = planned_as(&crowded(config.clone(), 2), *kind).expect("two clients plan");
+    let same = |plan: &Plan| {
+        (
+            plan.shaped(),
+            plan.layout(),
+            plan.pools.clone(),
+            plan.tick(),
+        )
+    };
+    for clients in 5..=8_u8 {
+        let plan = planned_as(&crowded(config.clone(), clients), *kind);
+        let plan = plan.unwrap_or_else(|refused| panic!("{name}, {clients} clients: {refused}"));
+        let owner = &plan.owner;
+        assert_eq!(
+            counts(owner),
+            [2, 2, 12, 12, 2, 1, 1, 1, 4, 1, 0, 0, 4, 8, 1],
+            "{name}, {clients} clients: a plan that divided the 4 large PUTs would give each client none"
+        );
+        let get_places = owner.peer_requests - owner.peer_put_reserve;
+        assert!(
+            u32::from(clients) * get_places <= plan.shaped().gets,
+            "{name}, {clients} clients: a share of the GETs raised as the PUTs' is would pass the 8 GETs"
+        );
+        assert!(
+            u32::from(clients) * owner.put.peer_puts > owner.put.puts,
+            "{name}, {clients} clients share the large PUTs"
+        );
+        assert_eq!(same(&plan), same(&two), "{name}, {clients} clients");
+    }
+}
+
+/// SHARED-LARGE-PUTS over the simulated wire: eight clients of an `ebs` owner that holds 8 GETs and 4 large PUTs.
+/// Four clients hold a PUT each, so the BEGIN of a fifth is refused for the owner's cap and for no share of its
+/// own. With the device still, each of the eight clients then holds a GET, and the device holds their eight
+/// reads at once beside the four PUTs. Behind the hold every GET ends complete, the four PUTs publish, and each
+/// of the other four clients publishes its PUT on a place the first four gave back.
+#[test]
+fn eight_clients_each_hold_a_get_at_once_and_share_the_four_large_puts() {
+    const CLIENTS: usize = 8;
+    const HOLDERS: [usize; 4] = [0, 1, 2, 3];
+    let config = crowded(lab().0, CLIENTS as u8);
+    let plan = planned(&config).expect("eight clients plan");
+    let owner = plan.owner;
+    assert_eq!((plan.shaped().gets, plan.shaped().puts), (8, 4));
+    assert_eq!((owner.caps.slots, owner.peer_requests), (2, 2));
+    assert_eq!((owner.put.peer_puts, owner.peer_put_reserve), (1, 1));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let len = object.len() as u32;
+    let everyone: Vec<usize> = (0..CLIENTS).collect();
+    let mut uploads: Vec<Vec<Upload>> = vec![vec![None; 1]; CLIENTS];
+    let mut fetches: Vec<Vec<Fetch>> = vec![vec![None; 1]; CLIENTS];
+    let mut puts: Vec<Option<UploadOutcome>> = vec![None; CLIENTS];
+    let mut gets: Vec<Vec<Got>> = vec![vec![None; 1]; CLIENTS];
+    let (mut seed, mut over, mut fifth) = (None, None, None);
+    let (mut step, mut rounds, mut standing) = (0, 0_u64, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let (now, control) = (round.now, round.control);
+        let reads = control.accepted(Operation::Read) - control.delivered(Operation::Read);
+        let clients = &mut *round.clients;
+        match step {
+            0 => {
+                let seeded = put(&mut clients[0], &mut seed, (object_key(1), 0), &object, now).0;
+                step += u8::from(seeded == Some(UploadOutcome::Published));
+            }
+            1 => step += u8::from(held_each(clients, &mut uploads, (&HOLDERS, 1), len, now)),
+            2 => {
+                let client = &mut clients[4];
+                let id = *over.get_or_insert_with(|| {
+                    let begun = client.put(named(4, 0), CacheVersion(0), now, 2_000_000);
+                    begun.expect("a session of 2 slots has room for a PUT")
+                });
+                fifth = client.put_outcome(id);
+                if fifth.is_some() && client.retire(id) {
+                    round.pace.set(u64::MAX);
+                    step += 1;
+                }
+            }
+            3 => {
+                read_each(clients, (&mut gets, &mut fetches), &everyone, now);
+                if reads == CLIENTS {
+                    standing.push(reads);
+                    round.pace.set(1);
+                    step += 1;
+                }
+            }
+            _ => {
+                read_each(clients, (&mut gets, &mut fetches), &everyone, now);
+                // The four clients that hold no PUT begin theirs once the first four have published.
+                let freed = HOLDERS.iter().all(|&peer| puts[peer].is_some());
+                for (peer, client) in clients.iter_mut().enumerate() {
+                    if puts[peer].is_none() && (freed || HOLDERS.contains(&peer)) {
+                        let named = (named(peer, 0), 0);
+                        puts[peer] = put(client, &mut uploads[peer][0], named, &object, now).0;
+                    }
+                }
+                let ended =
+                    gets.iter().flatten().all(Option::is_some) && puts.iter().all(Option::is_some);
+                round.stop.store(ended, Ordering::Relaxed);
+            }
+        }
+        if rounds == 40_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (CLIENTS, false), script);
+    assert_eq!(exit, Exit::Stopped);
+    let report = PUTS_REPORT
+        .take()
+        .expect("the tenure's owner reported its PUTs");
+    assert_eq!(
+        fifth,
+        Some(UploadOutcome::Failed(Status::RequestPressure)),
+        "step {step} of {rounds} rounds: an owner that held a fifth large PUT admits it"
+    );
+    assert_eq!(
+        (report.refused_global_cap, report.refused_peer_share),
+        (1, 0),
+        "the owner's cap refused the BEGIN, and no share of its client: {report:?}"
+    );
+    assert_eq!(
+        standing,
+        [CLIENTS],
+        "step {step} of {rounds} rounds: the device holds a read of each client's GET beside the four PUTs"
+    );
+    assert_eq!(report.live_peak, 4, "{report:?}");
+    let read = Some((Fetched::Complete, object));
+    for peer in 0..CLIENTS {
+        assert_eq!(
+            (&gets[peer][0], puts[peer]),
+            (&read, Some(UploadOutcome::Published)),
+            "client {peer}: a client that kept its place behind its PUT's end would leave another none"
         );
     }
 }
