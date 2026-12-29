@@ -451,3 +451,284 @@ fn a_close_sweep_removal_panic_poisons_the_shard_gate_even_during_unwinding() {
         );
     }
 }
+
+/// The storage's answer to a PUT's reservation, held to the log's own verdict on the same record. A seeded walk
+/// asks [`Storage::admits_fill_record`](super::owner::Storage::admits_fill_record) for a fill of some count of
+/// extents and then offers the log the widest record such a fill appends, a REPLACE of that many extents, through
+/// the log's own append. The answer is `HistoryFull` where the append refuses `Exhausted` or `Capacity`,
+/// `HistoryUnready` where it refuses `Reserved` or `Uncertified`, and `Ok` where it lands or refuses `Body`,
+/// `Queue` or `Stalled`, which stay the publication's. Behind each refusal the walk does what clears it (a higher
+/// reserved end, the sealed blocks written and certified, a higher floor), so it passes every arm of the plan
+/// before the tenure's bound ends it. A log that is not required answers `Ok`, a required log that never opened
+/// `HistoryUnready`, and a log closed behind its open `Ok`, since its refusal is the publication's.
+///
+/// The walk's limits reach neither a full queue nor a stalled block, so two rows behind it hold those. In each a
+/// first record is sealed into a block that no writer takes, with both ends past the next record. Under a queue of
+/// one block the log's append of a second record refuses `Queue`, and under an age bound of ten nanoseconds an
+/// append a hundred later refuses `Stalled`; the reservation answers `Ok` in both.
+#[test]
+fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_record() {
+    use super::FillReserveError::{HistoryFull, HistoryUnready};
+    use super::recovery::delta::{Cause, Record, UNIT_LEN, identity_of};
+    use super::recovery::delta_tests::{SESSION, shard, wide};
+    use super::recovery::suffix::{SuffixLimits, SuffixRefusal as Refusal};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    const REGION: u64 = 6;
+    let replace = |extents: usize| Record::Replace {
+        old: identity_of(&wide(0, 0, 1)),
+        cause: Cause::Evict,
+        new: wide(1, 100, extents),
+    };
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    assert_eq!(
+        s.admits_fill_record(1),
+        Ok(()),
+        "a log that is not required"
+    );
+    s.with_suffix(|log| log.require()).unwrap();
+    assert_eq!(
+        (
+            s.admits_fill_record(1),
+            s.with_suffix(|log| log.append(0, &replace(1)))
+        ),
+        (Err(HistoryUnready), Ok(Err(Refusal::Closed))),
+        "a required log that never opened"
+    );
+    // The log starts two blocks past the floor, so its capacity lies two blocks under its bound, and it holds one
+    // reserved block and an allowance of three uncertified ones.
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 4,
+        oldest_ns: 1 << 40,
+        uncertified: 3,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + REGION,
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let (start, mut floor) = (4, 2);
+    let own = Suffix {
+        session: SESSION,
+        start,
+        certified: start,
+        end: start + 1,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, floor));
+    assert_eq!(opened, Ok(true), "premise: the log opens");
+    let mut rng = crate::storage::seeded::SplitMix64::new(0x3568);
+    let mut seen = std::collections::BTreeSet::new();
+    for step in 0..4_000 {
+        let extents = [1, 2, 3, 40, 300, 2115][(rng.next_u64() % 6) as usize];
+        let asked = s.admits_fill_record(extents as u32);
+        let verdict = (s.with_suffix(|log| log.append(step, &replace(extents)))).unwrap();
+        let expected = match verdict {
+            Ok(_) | Err(Refusal::Body | Refusal::Queue | Refusal::Stalled) => Ok(()),
+            Err(Refusal::Exhausted | Refusal::Capacity) => Err(HistoryFull),
+            Err(Refusal::Reserved | Refusal::Uncertified) => Err(HistoryUnready),
+            Err(Refusal::Closed) => panic!("premise: the log stays open"),
+        };
+        assert_eq!(
+            asked, expected,
+            "step {step}, {extents} extents: the log's own verdict is {verdict:?}"
+        );
+        seen.insert(format!("{:?}", verdict.map(drop)));
+        let cleared = s.with_suffix(|log| match verdict {
+            Err(Refusal::Reserved) => log.extend(log.recorded().end + 1),
+            Err(Refusal::Capacity) => {
+                floor += 1;
+                log.covered(floor);
+            }
+            Err(Refusal::Uncertified | Refusal::Queue) => {
+                log.seal_cut();
+                let mut unit = Box::new([0; UNIT_LEN]);
+                while let Some(lsn) = log.take(&mut unit) {
+                    log.written(lsn);
+                }
+                log.certified(log.durable());
+            }
+            _ => {}
+        });
+        cleared.unwrap();
+        if verdict == Err(Refusal::Exhausted) {
+            break;
+        }
+    }
+    let arms = [
+        "Ok(())",
+        "Err(Body)",
+        "Err(Exhausted)",
+        "Err(Capacity)",
+        "Err(Reserved)",
+        "Err(Uncertified)",
+    ];
+    for arm in arms {
+        assert!(seen.contains(arm), "the walk passed {arm}: {seen:?}");
+    }
+    s.with_suffix(|log| log.close()).unwrap();
+    assert_eq!(
+        (
+            s.admits_fill_record(1),
+            s.with_suffix(|log| log.append(0, &replace(1)))
+        ),
+        (Ok(()), Ok(Err(Refusal::Closed))),
+        "a log closed behind its open stays with the publication's guard"
+    );
+    for (queue_blocks, (flush_ns, oldest_ns), refusal) in [
+        (1, (1 << 40, 1 << 50), Refusal::Queue),
+        (4, (5, 10), Refusal::Stalled),
+    ] {
+        let s = storage(16, &index_config(&[16], (1, 1), 2));
+        let limits = SuffixLimits {
+            flush_ns,
+            queue_blocks,
+            oldest_ns,
+            uncertified: 3,
+        };
+        let own = Suffix {
+            session: SESSION,
+            start: 0,
+            certified: 0,
+            end: 4,
+        };
+        s.with_suffix(|log| log.require()).unwrap();
+        let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+        assert_eq!(opened, Ok(true), "premise: the log opens");
+        let sealed = s.with_suffix(|log| (log.append(0, &replace(1)).is_ok(), log.seal_cut()));
+        assert_eq!(
+            sealed,
+            Ok((true, 1)),
+            "premise: one sealed block that no writer took"
+        );
+        assert_eq!(
+            (
+                s.admits_fill_record(1),
+                s.with_suffix(|log| log.append(100, &replace(1)))
+            ),
+            (Ok(()), Ok(Err(refusal))),
+            "a refusal the reservation leaves to the publication"
+        );
+    }
+}
+
+/// The record a reservation plans is a REPLACE of the FILL's extents, to the byte. An atomic block holds 3,980
+/// payload bytes behind a lead of 10, and each record's part takes a header of 16. 24 REPLACE records of one
+/// extent, 57 + 72 + 8 = 137 body bytes each, bring the open block to 10 + 24 × 153 = 3,682 bytes, which leaves a
+/// part 3,980 - 3,682 - 16 = 282 body bytes. A REPLACE of 19 extents, 57 + 72 + 8 × 19 = 281 bytes, ends in the
+/// open block and the reservation answers `Ok`. One of 20 extents, 289 bytes, ends in the next block, the
+/// reserved end, and the answer is `HistoryUnready`. An INSERT of 20 extents, 232 bytes, would end in the open
+/// block, so a plan that leaves the incumbent's identity out answers `Ok` there. The log's own append of each
+/// record agrees.
+#[test]
+fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
+    use super::FillReserveError::HistoryUnready;
+    use super::recovery::delta::{Cause, Record, identity_of};
+    use super::recovery::delta_tests::{SESSION, shard, wide};
+    use super::recovery::suffix::{SuffixLimits, SuffixRefusal as Refusal};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    let replace = |extents: usize| Record::Replace {
+        old: identity_of(&wide(0, 0, 1)),
+        cause: Cause::Evict,
+        new: wide(1, 100, extents),
+    };
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    // No flush comes due, so the open block takes every record that fits it, and the log holds one reserved block
+    // under a capacity and a bound that lie past it.
+    let limits = SuffixLimits {
+        flush_ns: 1 << 40,
+        queue_blocks: 4,
+        oldest_ns: 1 << 50,
+        uncertified: 3,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 6,
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let own = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 1,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    s.with_suffix(|log| log.require()).unwrap();
+    let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the log opens");
+    for now in 0..24 {
+        let appended = s.with_suffix(|log| log.append(now, &replace(1))).unwrap();
+        assert!(
+            appended.is_ok(),
+            "premise: record {now} lands: {appended:?}"
+        );
+    }
+    assert_eq!(
+        s.with_suffix(|log| log.head()),
+        Ok(0),
+        "premise: the 24 records lie in the open block"
+    );
+    assert_eq!(
+        (s.admits_fill_record(19), s.admits_fill_record(20)),
+        (Ok(()), Err(HistoryUnready))
+    );
+    let appended =
+        s.with_suffix(|log| (log.append(24, &replace(20)), log.append(24, &replace(19))));
+    assert!(
+        matches!(appended, Ok((Err(Refusal::Reserved), Ok(_)))),
+        "the log's own verdicts on the two records: {appended:?}"
+    );
+}
+
+/// A poisoned capture leaves a PUT's reservation to the publication's guard. Under a required log that never
+/// opened, which the reservation answers `HistoryUnready` while the capture is whole, the reservation behind the
+/// poison reads no log and answers `Ok`, and the try counts as no lost one.
+#[test]
+fn a_reservation_under_a_poisoned_capture_reads_no_log_and_answers_ok() {
+    use super::FillReserveError::HistoryUnready;
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    s.with_suffix(|log| log.require()).unwrap();
+    assert_eq!(
+        s.admits_fill_record(1),
+        Err(HistoryUnready),
+        "premise: the whole capture's answer"
+    );
+    s.pool().capture_lock().unwrap().poison();
+    assert_eq!(
+        s.with_suffix(|_| ()),
+        Err(CaptureError::Poisoned),
+        "premise: a poisoned capture"
+    );
+    assert_eq!((s.admits_fill_record(1), s.capture_lost()), (Ok(()), 0));
+}
+
+/// A storage that is still coming up is not asked for its log. Under a required log that never opened the
+/// reservation answers `HistoryUnready` while the storage takes fills. Once the readiness reads `Loading`, as an
+/// attach gate's pass leaves it, the word refuses fills `Bootstrapping`, which is what the claim behind the
+/// reservation returns, and the reservation answers `Ok` and leaves the fill to that refusal.
+#[test]
+fn a_reservation_on_a_storage_still_coming_up_leaves_the_fill_to_its_bootstrapping_refusal() {
+    use super::FillReserveError::HistoryUnready;
+    use super::reserve::ReserveError;
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    s.with_suffix(|log| log.require()).unwrap();
+    assert_eq!(
+        s.admits_fill_record(1),
+        Err(HistoryUnready),
+        "premise: the answer of a storage that takes fills"
+    );
+    assert_eq!(
+        (
+            super::store_tests::start_loading(&s),
+            s.readiness.fill_refusal()
+        ),
+        (
+            Ok(super::Readiness::Loading),
+            Some(ReserveError::Bootstrapping)
+        ),
+        "premise: a storage that is coming up"
+    );
+    assert_eq!(s.admits_fill_record(1), Ok(()));
+}

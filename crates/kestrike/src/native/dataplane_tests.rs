@@ -8,8 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use super::PATCHES;
 use super::burst::Unproven;
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current_eni, stations,
-    stop_allowed, stop_functions,
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current_eni, marked_eni,
+    stations, stop_allowed, stop_functions,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortError, PortReading, PortReport};
@@ -860,6 +860,78 @@ fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_recor
         [Some(LIVE), Some(LIVE)],
         "no claim writes"
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_claim_holds_the_recorded_function_to_the_record_s_mark_and_passes_a_record_with_none() {
+    let (host, root) = two_functions(LIVE);
+    let opened = std::cell::Cell::new(0);
+    let counted = |host: &Host, bdf: &str| {
+        opened.set(opened.get() + 1);
+        file_backed(host, bdf)
+    };
+    let stamp = |mark: &str| {
+        let file = host.pci(RECORDED).join(crate::bind::INSTANCE_MARK);
+        std::fs::write(file, mark).unwrap();
+    };
+    let mut marked = mappings(false);
+    marked.marks.eni = Some(crate::bind::InstanceMark::of(4712));
+    stamp("4712\n");
+    let own = claim(&host, &marked, counted).map(drop);
+    assert_eq!(own, Ok(()), "the function of the record's mark");
+    assert_eq!(opened.take(), 1, "one open, of the recorded function");
+    for (what, shown) in [
+        ("another interface at the address", "4713\n"),
+        ("a function that shows no mark", "none\n"),
+    ] {
+        stamp(shown);
+        let refused = claim(&host, &marked, counted).map(drop);
+        let function = DataplaneError::Inventory("function");
+        assert_eq!(refused, Err(function), "{what}");
+        assert_eq!(opened.take(), 0, "{what}: nothing is opened");
+        let unmarked = claim(&host, &mappings(false), counted).map(drop);
+        assert_eq!(unmarked, Ok(()), "{what}: a record that states no mark");
+        assert_eq!(opened.take(), 1, "{what}: a record that states no mark");
+    }
+    assert_eq!(
+        registers(&host),
+        [Some(LIVE), Some(LIVE)],
+        "no claim writes"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_owner_s_record_is_held_to_its_interface_s_mark_and_passes_with_no_interface_or_no_mark() {
+    let (host, root) = two_functions(LIVE);
+    let stamp = |bdf: &str, mark: &str| {
+        let file = host.pci(bdf).join(crate::bind::INSTANCE_MARK);
+        std::fs::write(file, mark).unwrap();
+    };
+    let mut marked = mappings(true);
+    marked.marks.nvme = Some(crate::bind::InstanceMark::of(4713));
+    marked.marks.eni = Some(crate::bind::InstanceMark::of(4712));
+    let mut alone = marked.clone();
+    (alone.eni, alone.marks.eni) = (None, None);
+    let function = Err(DataplaneError::Inventory("function"));
+    stamp(DECOY, "4712\n");
+    for (what, shown, held) in [
+        ("the interface of the record's mark", "4712\n", Ok(())),
+        (
+            "another interface at the address",
+            "4713\n",
+            function.clone(),
+        ),
+        ("a function that shows no mark", "none\n", function),
+    ] {
+        stamp(RECORDED, shown);
+        assert_eq!(marked_eni(&host, &marked), held, "{what}");
+        let passed = marked_eni(&host, &alone);
+        assert_eq!(passed, Ok(()), "{what}: a record of a controller alone");
+        let passed = marked_eni(&host, &mappings(true));
+        assert_eq!(passed, Ok(()), "{what}: a record that states no mark");
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 

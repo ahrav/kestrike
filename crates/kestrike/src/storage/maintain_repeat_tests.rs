@@ -260,7 +260,12 @@ fn a_busy_pool_gate_behind_the_second_victim_ends_the_stage_unfinished() {
         (2, 1, false, true),
         "{report:?}"
     );
-    assert_eq!(open(storage, &mut generous()).evicted, 3);
+    let behind = [(); 2].map(|()| open(storage, &mut generous()).evicted);
+    assert_eq!(
+        behind,
+        [2, 1],
+        "three free units are half of the mark, so the three victims the mark lacks leave two a call"
+    );
 }
 
 #[test]
@@ -283,7 +288,12 @@ fn a_busy_capture_mutex_behind_the_second_victim_ends_the_stage_with_no_third_se
         (2, 1, 2, false, true),
         "{report:?}"
     );
-    assert_eq!(open(storage, &mut generous()).evicted, 3);
+    let behind = [(); 2].map(|()| open(storage, &mut generous()).evicted);
+    assert_eq!(
+        behind,
+        [2, 1],
+        "three free units are half of the mark, so the three victims the mark lacks leave two a call"
+    );
 }
 
 #[test]

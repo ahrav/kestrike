@@ -31,6 +31,7 @@ use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{self, Block};
 use crate::storage::recovery::{next_session, session_at};
 use crate::storage::store_tests::client;
+use crate::storage::store_tests::format_fixture;
 use crate::storage::upcoming_session;
 use crate::storage::volume_fixture::{MEDIA, attach_under};
 use crate::storage::warm_sim as warm;
@@ -774,9 +775,7 @@ fn a_guarded_first_format_reads_both_slots_twice_and_then_each_signature_place_a
             let read = probes.iter().filter(|&&start| start == slot).count();
             assert_eq!(read, 2, "{write:?}: {starts:?}");
         }
-        volume
-            .format_from(fixture_format)
-            .expect("the look passed two invalid roots");
+        format_fixture(&mut volume).expect("the look passed two invalid roots");
         assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
         let surveyed = read(&control).split_off(reads.len());
         assert_eq!(surveyed, runs(SMALL_AT, SURVEY.0, SURVEY.1), "{write:?}");
@@ -928,9 +927,7 @@ fn a_failed_first_read_of_the_look_holds_a_first_format_back_and_the_next_attach
             "{write:?}"
         );
         assert_eq!(volume.first_format_held(), None, "{write:?}");
-        volume
-            .format_from(fixture_format)
-            .expect("the second look passed");
+        format_fixture(&mut volume).expect("the second look passed");
         assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
         assert_eq!(written(&control), ROOTS, "{write:?}");
         let surveyed: Vec<_> = commands(&control).into_iter().filter(region).collect();
