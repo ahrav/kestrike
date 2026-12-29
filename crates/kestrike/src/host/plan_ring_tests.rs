@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    CACHED_ROUNDS, DeviceKind, LAB, Plan, ROUND_US, Round, Stepping, Volume, changed_each,
+    CACHED_ROUNDS, DeviceKind, LAB, LIMITS, Plan, ROUND_US, Round, Stepping, Volume, changed_each,
     configured, created, first_generation, fresh_tests, laid, media, nvme_facts, opened, planned,
     planned_on, recorded_on, shared_table, single, single_reach_served, single_reach_serving,
     tenure_under, volume_record,
@@ -2151,6 +2151,8 @@ fn slow_volume() -> (Config, Plan, Volume) {
         endpoint: OWNER.endpoint,
         keys_max: 4096,
         object_bytes: 1 << 10,
+        volume_iops: Some(256_000),
+        volume_bytes_per_sec: Some(4_194_304_000),
         ..configured()
     };
     let plan = planned(&config).expect("the sizing plans");
@@ -3227,6 +3229,7 @@ fn a_cut_beside_journal_writes_of_5_milliseconds_restarts_on_each_acknowledged_r
         write_us: 5_000,
         removals_a_round: 12,
     };
+    LIMITS.set(Some(configured().limits));
     for drawn in [150, 311, 502, 760, 1_023, 1_400] {
         let planted = Planted {
             slow: Some(slow),
@@ -3253,4 +3256,5 @@ fn a_cut_beside_journal_writes_of_5_milliseconds_restarts_on_each_acknowledged_r
             "premise: the cut finds keys of both kinds: {back:?}"
         );
     }
+    LIMITS.set(None);
 }

@@ -2,9 +2,10 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
 use super::ring::filled_fresh;
-use super::{LAB, ROUND_US, Round, Stage, Stepping, opened, tenure_under};
+use super::{LAB, LIMITS, ROUND_US, Round, Stage, Stepping, opened, planned, tenure_under};
 use crate::failover::records::delta_blocks;
 use crate::host::Exit;
+use crate::host::config::Config;
 use crate::host::recover::Role;
 use crate::storage::IO_UNIT;
 use crate::storage::seeded::SplitMix64;
@@ -32,8 +33,15 @@ struct Waited {
 
 fn beside_a_pass() -> Waited {
     let filled = filled_fresh(MEMBERS, 8);
-    let (plan, volume) = (&filled.plan, &filled.volume);
+    let config = Config {
+        volume_iops: Some(256_000),
+        volume_bytes_per_sec: Some(4_194_304_000),
+        ..filled.config
+    };
+    let plan = &planned(&config).expect("a volume that states both rates plans");
+    let volume = &filled.volume;
     let layout = plan.layout();
+    assert_eq!(layout, filled.plan.layout());
     let region = delta_blocks(&layout);
     let journal = layout.units - region;
     let before = volume.shard().checkpoint.map(|named| named.session);
@@ -120,9 +128,11 @@ fn beside_a_pass() -> Waited {
         store_us: 5_000,
         ..LAB
     };
-    let bytes = filled.config.volume_bytes;
+    let bytes = config.volume_bytes;
     let restart = (Role::Restart, volume);
+    LIMITS.set(Some(config.limits));
     let (exit, _) = tenure_under(plan, bytes, restart, (2, Some(stepping)), script);
+    LIMITS.set(None);
     assert_eq!(exit, Exit::Stopped);
     waited
 }
