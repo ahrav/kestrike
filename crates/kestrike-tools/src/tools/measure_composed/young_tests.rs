@@ -179,3 +179,17 @@ fn the_tape_of_each_committed_workload_file_keeps_its_digest() {
         "{path}, seed 1"
     );
 }
+
+#[test]
+fn judge_and_record_refuse_a_workload_that_states_young_keys_and_name_the_measure_that_runs_it() {
+    let workload = fixture(Some("3"));
+    let refused = "the workload: composition.young_keys: 3: judge and record hold a run's rows to the tape whose gets ask the whole population; the cell's composed measure under KESTRIKE_CELL_ENDS=saturation reads a run of this file, and its cell-record states the count";
+    let judged = super::judged(workload.as_bytes(), &mut [], &[], None).map(drop);
+    assert_eq!(judged, Err(refused.to_owned()));
+    let recorded = super::command::recorded(workload.as_bytes(), &mut [], &[], &[]).map(drop);
+    assert_eq!(recorded, Err(refused.to_owned()));
+    let plain = fixture(None);
+    let other = super::judged(plain.as_bytes(), &mut [], &[], None).map(drop);
+    let other = other.unwrap_err();
+    assert!(other.starts_with("the composed file: "), "{other}");
+}
