@@ -381,7 +381,9 @@ fn a_fill_that_a_miss_asks_for_starts_ahead_of_a_row_that_is_due() {
 
 /// Two gets that miss are due at once, and the front is stepped again once the frames that end both stand in the link. One
 /// poll reads both, so both samples end at the one reading behind it, whatever the first of them costs the front's caller.
-/// Both start at the reading of the turn that sent them.
+/// That reading is the step's second, behind the one that opens the turn, so no start of the step stands ahead of it. The
+/// fills that the two misses ask for start behind it and leave in the same step. Both gets start at the reading of the
+/// turn that sent them.
 #[test]
 fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
     let sized = mixed(4);
@@ -399,13 +401,22 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
         if client.in_flight() == 2 && ends < 2 {
             return false;
         }
+        let readings = Cell::new(0);
         let take = &mut |sample: Sample| {
+            assert_eq!(readings.get(), 2, "a start ahead of the read of {sample:?}");
             read.push((sample.start_us, sample.end_us));
             clock.last_us.set(clock.last_us.get() + 1_000);
             Ok(())
         };
-        let step = front.step(&mut client, &mut || clock.read(0), take);
+        let clock = &mut || {
+            readings.set(readings.get() + 1);
+            clock.read(0)
+        };
+        let step = front.step(&mut client, clock, take);
         assert_eq!(step, Ok(false));
+        let sent = frames(&client.net, 1).into_iter();
+        let fills = sent.filter(|frame| frame.kind == Kind::PutBegin).count();
+        assert_eq!(fills, read.len(), "the fills that left");
         read.len() == 2
     });
     assert_eq!(read[0], read[1]);
@@ -414,7 +425,8 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
 /// The front under a clock that the case sets, over a client whose session stands and that the owner answers nothing
 /// meanwhile. A row starts at the first step that reads its intended time and not a microsecond ahead of it. A front of no
 /// flight or of nine, a front over another one's flights, a clock that goes back and a load's fill that failed are each a
-/// cut. A front that was cut answers its cut from then on, also where no flight of its own is left.
+/// cut. A front that was cut answers its cut from then on, also where no flight of its own is left. A caller that turns
+/// the client until it holds no flight goes on with another front, also at a time whose deadline lies past the clock's end.
 #[test]
 fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
     fn step(front: &mut Front<'_>, client: &mut TapeClient<'_>, at: u64) -> Result<bool, Cut> {
@@ -458,6 +470,13 @@ fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
         for at in [at + 9, at + 10] {
             assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
         }
+
+        let at = u64::MAX - WAIT_US;
+        let drop = &mut |_, _, _| Ok(());
+        client.turn(&mut || Some(at), drop).unwrap();
+        let mut tape = Front::tape((&rows, at), objects, FLIGHTS);
+        assert_eq!(step(&mut tape, client, at + 10), Ok(false));
+        assert_eq!(client.in_flight(), 1, "a row near the clock's end");
         true
     });
 }

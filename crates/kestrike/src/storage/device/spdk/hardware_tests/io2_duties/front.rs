@@ -11,15 +11,17 @@
 //! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front was given. A row that is due then waits, and
 //!   the wait stands inside its sample.
 //! - ENDS-AT-READ: a sample's end is the reading of the front's clock that stands directly behind the client's poll in
-//!   which it read the request's end. One reading ends each request of that poll. Where the front is stepped in both calls
+//!   which it read the request's end. One reading ends each request of that poll, and a step reads what stands ahead of
+//!   each start of its own, the making of a fill's bytes among them. Where the front is stepped in both calls
 //!   of the watch, a request is timed from its intended time to the client's first read behind the owner's send of its
 //!   reply. A duties' turn that the request waits out ahead of its service stands inside that interval, as it does for a
 //!   caller on another machine. No duties' turn behind the send does, and nothing else that the owner does there but the
 //!   rest of the poll that sent the reply.
 //! - LOAD-UNSAMPLED: a load hands out no sample.
-//! - ONE-FRONT: a front counts and samples the flights that it started and no other. It is cut where the client holds a
-//!   flight of another front, so a client goes from one front to the next once the first has answered that it is done.
-//!   The first cut ends a front: each later step answers it again and does nothing else.
+//! - ONE-FRONT: a front counts and samples the flights that it started and no other. It is cut where the client holds
+//!   another number of flights than the front has standing, so a client goes from one front to the next once the first has
+//!   answered that it is done. A caller that leaves a front ahead of that turns the client itself until it holds no
+//!   flight. The first cut ends a front: each later step answers it again and does nothing else.
 
 use std::collections::VecDeque;
 
@@ -112,9 +114,10 @@ impl<'r> Front<'r> {
         self.counts
     }
 
-    /// One step: starts what is due while a flight is free, turns `client` once, and hands `take` the sample of each
-    /// request of an open tape that ended. Returns whether the last request has ended. Ahead of the client's session a
-    /// step turns the client alone, and a row that is due by then waits for the session inside its sample.
+    /// One step: turns `client` and hands `take` the sample of each request of an open tape that ended, then starts what
+    /// is due while a flight is free, and turns `client` once more where it started something, so that it is sent in this
+    /// step. Returns whether the last request has ended. Ahead of the client's session a step turns the client alone, and
+    /// a row that is due by then waits for the session inside its sample.
     ///
     /// # Errors
     ///
@@ -149,6 +152,8 @@ impl<'r> Front<'r> {
         if client.in_flight() != self.standing {
             return Err(Cut::new("front: the client holds another front's flights"));
         }
+        self.turned(client, clock, take)?;
+        let standing = self.standing;
         while client.ready() && client.in_flight() < flights {
             let start_us = client.read(clock)?;
             let Some((intended_us, request)) = self.due(start_us)? else {
@@ -157,14 +162,26 @@ impl<'r> Front<'r> {
             client.start((intended_us, start_us), request, self.objects)?;
             self.standing += 1;
         }
+        if self.standing > standing {
+            self.turned(client, clock, take)?;
+        }
+        Ok(self.next == self.rows.len() && self.owed.is_empty() && self.standing == 0)
+    }
+
+    /// Turns `client` once, and hands `take` the sample of each request of an open tape that ended.
+    fn turned(
+        &mut self,
+        client: &mut TapeClient<'_>,
+        clock: &mut dyn FnMut() -> Option<u64>,
+        take: &mut dyn FnMut(Sample) -> Result<(), Cut>,
+    ) -> Result<(), Cut> {
         client.turn(clock, &mut |flight, outcome, end_us| {
             self.standing -= 1;
             match self.ended(&flight, outcome, end_us)? {
                 Some(sample) => take(sample),
                 None => Ok(()),
             }
-        })?;
-        Ok(self.next == self.rows.len() && self.owed.is_empty() && self.standing == 0)
+        })
     }
 
     /// Counts `flight`, whose end the client read as `outcome` in the poll behind which the clock read `end_us`, owes the

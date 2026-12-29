@@ -449,10 +449,10 @@ fn seed<S: Store, L: WatermarkLog>(
 /// open short on it could leave its volume with the rig.
 ///
 /// `watch` runs twice in each serving turn, on this thread: behind the owner's poll and behind the duties' turn
-/// ([`Turn::behind`]). A tenure whose set-up failed, or whose thread came to run a lane or a helper's job itself, ends
-/// with no further call of it, and where the thread came to that in the first call, ahead of the duties' turn. `watch`
-/// does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its hook: the owner takes no turn and
-/// reads no stop meanwhile.
+/// ([`Turn::behind`]). A tenure whose set-up failed ends with no call of it. The flags of a thread that came to run a lane
+/// or a helper's job itself are read ahead of the first call and ahead of the duties' turn, and the tenure ends at that
+/// reading with no further call. `watch` does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its
+/// hook: the owner takes no turn and reads no stop meanwhile.
 ///
 /// # Errors
 ///
