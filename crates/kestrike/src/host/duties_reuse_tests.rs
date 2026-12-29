@@ -520,3 +520,82 @@ fn the_time_beside_a_pass_s_units_follows_the_units_up_to_twice_those_of_the_mea
         "a measure with no unit count is taken as it stands, and a part of a microsecond counts as one"
     );
 }
+
+#[test]
+fn a_walk_rests_nineteen_times_a_batch_s_own_time_and_a_long_turn_lends_its_time_to_the_next_batches()
+ {
+    use crate::host::duties::capture::WalkShare;
+    let started = WalkShare::at(100);
+    assert_eq!(
+        [99, 100, 119, 138, 200].map(|now| started.lent_ns(now)),
+        [None, Some(0), Some(1_000), Some(2_000), Some(5_263)],
+        "19 us beyond the rest's end lend 1 us of walking, and 100 us lend 5,263 ns"
+    );
+    let rests = |own_ns, lent_ns| WalkShare::behind(100, own_ns, lent_ns);
+    assert_eq!(
+        [rests(1_500, 0), rests(1_200, 0), rests(1_700, 0)],
+        [WalkShare::at(130), WalkShare::at(124), WalkShare::at(134)],
+        "1.5 us of a batch and 28.5 us of rest are 30 us, a twentieth of it the batch; 24 and 34 us likewise"
+    );
+    assert_eq!(
+        (rests(1_500, 0).lent_ns(129), rests(1_500, 0).lent_ns(130)),
+        (None, Some(0)),
+        "the walk takes no batch on a turn inside the rest"
+    );
+    assert_eq!(
+        [rests(4_500, 5_263), rests(3_000, 1_000), rests(0, 0)],
+        [WalkShare::at(105), WalkShare::at(141), WalkShare::at(100)],
+        "4.5 us under 5,263 ns lent owe nothing and count up to 5 us; 3 us under 1 us lent owe 2 us, 38 us and 3"
+    );
+    assert_eq!(
+        [rests(50_000, 0), rests(50_001, 0), rests(10_000_000, 0)],
+        [WalkShare::at(1_100); 3],
+        "50 us of a batch rest a millisecond with their own time, and a longer batch rests no longer"
+    );
+    assert_eq!(
+        WalkShare::behind(u64::MAX - 5, u64::MAX, 0),
+        WalkShare::at(u64::MAX)
+    );
+}
+
+#[test]
+fn a_tenure_s_unmeasured_pass_counts_twenty_times_its_last_whole_walk_s_own_time_where_that_is_longer()
+ {
+    use crate::host::duties::capture::walked_over;
+    let turns = 3_700_000_u64.div_ceil(410);
+    assert_eq!(turns, 9_025);
+    assert_eq!(
+        [
+            walked_over(turns, 2, 0),
+            walked_over(turns, 2, 65_000_000),
+            walked_over(turns, 200, 65_000_000),
+            walked_over(turns, 0, 1),
+        ],
+        [18_050, 1_300_000, 1_805_000, 1],
+        "9,025 turns of 2 us are 18 ms; a walk whose batches took 65 ms takes 1.3 s at a twentieth; turns of 200 us \
+         take longer than that; a part of a microsecond counts as one"
+    );
+    assert_eq!(walked_over(u64::MAX, 2, u64::MAX), u64::MAX);
+}
+
+#[test]
+fn a_pass_measured_beside_no_eviction_counts_one_and_a_half_times_once_evictions_have_begun() {
+    use crate::host::duties::capture::evicted_over;
+    let (calm, outgrown) = beside_over(1_760_000, 43_634, 37_844);
+    assert_eq!(
+        (calm, outgrown),
+        (2_029_274, false),
+        "a pass of 1.76 s over 37,844 units is reckoned at 2.03 s over 43,634"
+    );
+    let blocks = |pass_us: u128| (pass_us * 3_946).div_ceil(1_000_000);
+    assert_eq!(
+        (blocks(2_490_000), blocks(calm), blocks(evicted_over(calm))),
+        (9_826, 8_008, 12_012),
+        "at 3,946 blocks a second the pass of 2.49 s lets in 9,826: the reckoning of 2.03 s leads by 8,008 and \
+         one and a half times it, 3.04 s, by 12,012"
+    );
+    assert_eq!(
+        [evicted_over(0), evicted_over(1), evicted_over(u128::MAX)],
+        [0, 2, u128::MAX]
+    );
+}
