@@ -118,8 +118,11 @@ impl Bound {
         let chunk = |most: usize, bytes: usize| most.min(CHUNK) * bytes;
         let nodes = self.nodes()?;
         let inserts = nodes.min(self.payload()?.div_ceil(PART_HEADER + INSERT_FIXED));
-        let fixed =
-            PARTS + waiting + chunk(inserts, size_of::<Held>()) + chunk(nodes, size_of::<Gone>());
+        let moves = if self.tails { size_of::<u64>() } else { 0 };
+        let fixed = PARTS
+            + waiting
+            + chunk(inserts, size_of::<Held>())
+            + chunk(nodes, size_of::<Gone>() + moves);
         let blocks = usize::try_from(self.blocks).ok()?;
         let landed = LANDED_READS.checked_mul(usize::try_from(read_len).ok()?)?;
         (blocks.checked_mul(A_BLOCK)?)
@@ -188,27 +191,21 @@ struct Gone {
 struct Slab<T> {
     chunks: Vec<Vec<T>>,
     len: usize,
-    most: usize,
 }
 
 impl<T> Default for Slab<T> {
     fn default() -> Self {
-        Self::new(0)
+        Self {
+            chunks: Vec::new(),
+            len: 0,
+        }
     }
 }
 
 impl<T> Slab<T> {
-    fn new(most: usize) -> Self {
-        Self {
-            chunks: Vec::new(),
-            len: 0,
-            most,
-        }
-    }
-
-    fn push(&mut self, item: T) -> u32 {
+    fn push(&mut self, item: T, most: u32) -> u32 {
         if self.len.is_multiple_of(CHUNK) {
-            let left = self.most.saturating_sub(self.len);
+            let left = (most as usize).saturating_sub(self.len);
             self.chunks.push(Vec::with_capacity(left.clamp(1, CHUNK)));
         }
         let at = self.len;
@@ -241,8 +238,9 @@ pub enum Placed {
 pub struct Table {
     held: Slab<Held>,
     gone: Slab<Gone>,
-    moves: Slab<u64>,
-    node: usize,
+    moves: Option<Box<Slab<u64>>>,
+    most: u32,
+    node: u32,
     buckets: Vec<u32>,
     free: u32,
     count: usize,
@@ -271,10 +269,11 @@ impl Table {
             return None;
         }
         Some(Self {
-            held: Slab::new(nodes),
-            gone: Slab::new(nodes),
-            moves: Slab::new(nodes),
-            node: bound.node(),
+            held: Slab::default(),
+            gone: Slab::default(),
+            moves: None,
+            most: nodes as u32,
+            node: bound.node() as u32,
             buckets: vec![0; nodes.next_power_of_two()],
             free: 0,
             count: 0,
@@ -291,8 +290,10 @@ impl Table {
 
     fn past(&self) -> bool {
         let live = self.count.min(self.slots);
-        let used =
-            self.count * HELD + self.spans * EXTENT + self.gone.len * self.node + live * LIVE;
+        let used = self.count * HELD
+            + self.spans * EXTENT
+            + self.gone.len * self.node as usize
+            + live * LIVE;
         used > self.pool || self.held.len.max(self.gone.len) >= (GONE - 1) as usize
     }
 
@@ -349,7 +350,7 @@ impl Table {
 
     fn hang(&mut self, bucket: usize, behind: u32, entry: Held) {
         let at = match self.free {
-            0 => self.held.push(entry),
+            0 => self.held.push(entry, self.most),
             free => {
                 let place = self.held.at_mut(free - 1);
                 self.free = place.next;
@@ -363,13 +364,14 @@ impl Table {
     pub fn shift(&mut self, moved: &Move) -> bool {
         let bucket = bucket_of(&moved.identity, self.buckets.len());
         let (mut node, mut known) = (self.buckets[bucket], false);
+        let moves = self.moves.get_or_insert_default();
         while node & GONE != 0 {
             let gone = self.gone.at((node & !GONE) - 1);
             if gone.identity == moved.identity {
                 if gone.moved == 0 {
                     return true;
                 }
-                *self.moves.at_mut(gone.moved - 1) = moved.to;
+                *moves.at_mut(gone.moved - 1) = moved.to;
                 known = true;
             }
             node = gone.next;
@@ -389,17 +391,18 @@ impl Table {
         if known {
             return true;
         }
-        let moves = self.moves.push(moved.to) + 1;
-        self.name(bucket, moved.identity, moves)
+        let at = moves.push(moved.to, self.most) + 1;
+        self.name(bucket, moved.identity, at)
     }
 
     fn name(&mut self, bucket: usize, identity: Identity, moved: u32) -> bool {
         let next = self.buckets[bucket];
-        let at = self.gone.push(Gone {
+        let named = Gone {
             identity,
             next,
             moved,
-        });
+        };
+        let at = self.gone.push(named, self.most);
         self.buckets[bucket] = (at + 1) | GONE;
         !self.past()
     }
@@ -460,6 +463,7 @@ impl Table {
         let removed = || nodes().filter(|gone| gone.moved == 0);
         let named = removed().map(|gone| fields(gone.identity));
         let excluded = Bucketed::new(removed().count(), named, |fields| &fields.0);
+        let moves = moves.unwrap_or_default();
         let mut moved = Vec::with_capacity(gone.len - removed().count());
         moved.extend(nodes().filter(|gone| gone.moved != 0).map(|gone| Shift {
             identity: gone.identity,
@@ -507,6 +511,7 @@ impl Table {
             |key| key,
         );
         let patch = Patch::new(excluded, keys, slots, spans);
+        let moved = moved.into_boxed_slice();
         (Live { held, order, moved }, patch)
     }
 }
@@ -614,8 +619,8 @@ pub struct LiveEntry<'a> {
 #[derive(Debug, Default)]
 pub struct Live {
     held: Slab<Held>,
-    order: Vec<u32>,
-    moved: Vec<Shift>,
+    order: Box<[u32]>,
+    moved: Box<[Shift]>,
 }
 
 impl Live {
