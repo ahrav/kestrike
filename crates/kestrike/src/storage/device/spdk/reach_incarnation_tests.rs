@@ -14,7 +14,7 @@ use crate::failover::restart::LocalSource;
 use crate::failover::restart::tests::shard_now;
 use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::host::fencer::{Admitted, Kept};
-use crate::host::incarnation::tests::single_reach::{Drive, Ran, Rig, Step, started};
+use crate::host::incarnation::tests::single_reach::{Drive, Ran, Rig, Step, started_as};
 use crate::host::incarnation::{Opening, Single};
 use crate::host::serve::tests::content;
 use crate::host::{Exit, Rerun};
@@ -53,6 +53,7 @@ struct Connects {
 }
 
 struct Device {
+    starts: Cell<u32>,
     setup: Setup,
     kind: DeviceKind,
     reach: Reach,
@@ -76,6 +77,7 @@ impl Device {
             fresh_tests::store(shared, volume)
         });
         Self {
+            starts: Cell::new(0),
             setup,
             kind,
             reach,
@@ -139,7 +141,9 @@ impl Device {
         let mut local = owner_records(setup);
         let device = (connect, Some(single), &arena);
         let drive = Drive::Serves(steps);
-        let ran = started(&self.store, &mut local, device, drive, &native);
+        self.starts.set(self.starts.get() + 1);
+        let run = crate::host::link::tests::run(self.starts.get());
+        let ran = started_as(run, &self.store, &mut local, device, drive, &native);
         (ran, count.get())
     }
 }
@@ -276,6 +280,29 @@ fn warm(ran: &Ran, epoch: u32, arm: &str) {
 fn an_incarnation_opens_a_blank_nvme_or_hdd_cold_and_warm_behind_a_stop_and_a_dropped_owner() {
     opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.0", true);
     opens_cold_then_warm_twice((3, DeviceKind::Hdd), "0000:6b:00.1", true);
+}
+
+#[test]
+fn each_start_s_bump_records_the_execution_of_its_own_run() {
+    let device = Device::blank((1, DeviceKind::Nvme), "0000:6b:01.2");
+    let bound = || {
+        let binding = shard_now(&device.store).binding.expect("a bound tenure");
+        binding.execution.bytes()
+    };
+    let (fresh, _) = device.start(&[Step::Fills(9), Step::Names]);
+    assert_eq!(fresh.exit, Exit::Stopped, "{:?}", fresh.open);
+    assert_eq!(
+        bound(),
+        [0, 0, 0, 0, 0, 0, 0, 2],
+        "the first run's incarnation is 2"
+    );
+    let (restart, _) = device.start(&[]);
+    assert_eq!(restart.exit, Exit::Stopped, "{:?}", restart.open);
+    assert_eq!(
+        bound(),
+        [0, 0, 0, 0, 0, 0, 0, 3],
+        "the second run's incarnation is 3"
+    );
 }
 
 #[test]

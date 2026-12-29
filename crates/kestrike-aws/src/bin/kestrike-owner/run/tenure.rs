@@ -96,7 +96,7 @@ use kestrike::failover::fresh::Refusals;
 use kestrike::failover::identity::Key;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::record::LocalRecord;
-use kestrike::failover::records::{EXECUTION, Execution, Host, ShardRecord, VolumeRecord};
+use kestrike::failover::records::{Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
 use kestrike::host::cause::Cause;
@@ -510,7 +510,7 @@ where
         },
         inputs: &inputs,
         instance: &unbound,
-        execution: Execution::new([0; EXECUTION]),
+        execution: run.1.execution(),
         client,
         local: &mut local,
         plane: &mut listing,
