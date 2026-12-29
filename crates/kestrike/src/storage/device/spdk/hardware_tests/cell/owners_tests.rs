@@ -425,7 +425,7 @@ struct Told {
     record: serde_json::Value,
 }
 
-/// One run of `owners` owners through the command's own process, with each owner's part cut down to its end.
+/// `told` runs the command with `owners` simulated owners and pairs each owner's termination details with the command-generated tenure record.
 fn told(owners: u8, plant: Plant) -> Told {
     told_of(Simulated::new(owners, plant))
 }
@@ -445,6 +445,12 @@ fn told_of(simulated: Simulated) -> Told {
         how,
     );
     let (_, served): (_, Served) = ran.expect("the process's loop returns");
+    let words = [
+        ("OWNER", "product".to_owned()),
+        ("SINCE_TRIM_BYTES", "0".to_owned()),
+    ];
+    let turned = asked_of(&super::shipped_tests::words(&words)).expect("the words read");
+    let turned = turned.expect("the product's owner is named");
     let mut part = |_: usize, tenure: Tenure<Report>| {
         let failed: Vec<_> = tenure
             .phases
@@ -455,7 +461,9 @@ fn told_of(simulated: Simulated) -> Told {
         let clean = report.is_ok_and(|report| report.closed_cleanly);
         let stands = clean && failed.is_empty() && tenure.cut.is_none();
         let ended = report.map_or_else(Clone::clone, |report| report.ended_by.clone());
-        let life = serde_json::json!({"clean": clean, "ended": ended, "cut": tenure.cut, "failed": failed});
+        let cut = tenure.cut.clone();
+        let (_, said) = super::counted::said(&turned, (1, None), tenure);
+        let life = serde_json::json!({"clean": clean, "ended": ended, "cut": cut, "failed": failed, "record": said});
         (stands, life)
     };
     let made = (
@@ -509,6 +517,21 @@ fn owners_are_served(owners: u8) {
         assert_eq!(foreign, &stated, "owner {at}");
         assert_eq!(part["base"], at as u64 * (2 << 30), "owner {at}");
         assert_eq!(part["range"], format!("{DRIVE}{owners}{at}"));
+        let life = &part["life"]["record"];
+        let phases = life["phases"].as_array();
+        let phases = phases.unwrap_or_else(|| panic!("owner {at}: {life:#}"));
+        let names: Vec<_> = phases.iter().map(|phase| phase["phase"].as_str()).collect();
+        let played = ["lay", "own", "hits", "new", "absent"].map(Some);
+        assert_eq!(names, played, "owner {at}: {life:#}");
+        for phase in phases {
+            assert!(phase["record_waits"]["fills"].is_u64(), "{phase:#}");
+            let laid = &phase["laid_ahead"];
+            let ahead = ["headers", "counts", "commands"].map(|count| &laid[count]);
+            assert_eq!(ahead, [&serde_json::json!(0); 3], "owner {at}: {phase:#}");
+        }
+        let words = [&life["seats"]["laid_lines"], &life["seats"]["changed_byte"]];
+        let said = [serde_json::json!("cache"), serde_json::json!(false)];
+        assert_eq!(words, said.each_ref(), "owner {at}: {life:#}");
     }
     let seats = &simulated.seats;
     let counts = (
