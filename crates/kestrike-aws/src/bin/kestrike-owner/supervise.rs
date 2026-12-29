@@ -47,7 +47,8 @@
 //!     supervisor took no digest inside its bound. Where that start's command names its program by one
 //!     reading, the line ends with ` program=` and the program's path, in the third line's spelling: the
 //!     path that start's supervisor started its child from, which it read once, at its own start, and
-//!     starts each later child from. A command names its program so where it holds the words ` run
+//!     starts each later child from. A line feed or a carriage return of that path reads as a blank, as
+//!     the record holds it. A command names its program so where it holds the words ` run
 //!     --config ` once, behind a program: the record writes a blank between two words and inside a word
 //!     alike, so a command that holds them twice, as one whose program's path holds them, gives no
 //!     `program=`. The third line reads this invocation's path. Where the two paths differ, as behind a

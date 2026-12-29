@@ -46,7 +46,8 @@
 //! - COMMAND-BY-PLACE: a start's command line is the text behind `command=` to the line's end, where that
 //!   field stands in its one place: behind `pid=` and `started=`, and behind the digest's field where the
 //!   line states one. The text is returned as the line holds it, the program and its words with a blank
-//!   between each two, so it does not tell a blank inside a word from one between two words. A `command=`
+//!   between each two, so it does not tell a blank inside a word from one between two words, and a line
+//!   feed or a carriage return of a word stands in it as a blank (LINES-WHOLE of `record`). A `command=`
 //!   in another place, as inside a command line, is no field.
 
 use std::collections::VecDeque;
