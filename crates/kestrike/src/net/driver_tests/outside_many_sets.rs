@@ -1,4 +1,4 @@
-use super::model::{Asks, End, First, Number, Order, Reads, Rules, Shows, Skips};
+use super::model::{Asks, End, First, Named, Number, Order, Reads, Rules, Shows, Skips};
 
 const FOLDER: Rules = Rules {
     order: Order::Commit,
@@ -13,6 +13,7 @@ const FOLDER: Rules = Rules {
     light: false,
     enters: false,
     first: First::Any,
+    named: Named::No,
     behind: false,
     debts: false,
     skew: 0,
@@ -402,6 +403,28 @@ fn reads() -> Vec<Set> {
     ]
 }
 
+fn named() -> Vec<Set> {
+    let named = |named: Named, asks: Asks| Rules {
+        named,
+        asks,
+        ..FOLDER
+    };
+    vec![
+        (
+            "named: the list under the number of its own snapshot",
+            named(Named::Snapshot, Asks::Number),
+        ),
+        (
+            "named: the list under the number that the get found",
+            named(Named::Found, Asks::Number),
+        ),
+        (
+            "named: the commit asks for the row alone",
+            named(Named::Snapshot, Asks::Row),
+        ),
+    ]
+}
+
 fn pairs() -> Vec<Set> {
     let alone = Rules { silent: 1, ..MOVES };
     vec![
@@ -449,7 +472,7 @@ fn pairs() -> Vec<Set> {
 
 pub(super) fn sets() -> Vec<Set> {
     let mut sets: Vec<Set> = Vec::new();
-    for (name, rules) in [numbers(), shows(), moves(), reads(), pairs()].concat() {
+    for (name, rules) in [numbers(), shows(), moves(), reads(), named(), pairs()].concat() {
         let guide = Rules {
             asks: match rules.skips {
                 Skips::Read => rules.asks,

@@ -33,14 +33,15 @@ impl Zone<'_, '_> {
                 self.purge_from(p.into(), name(list), 0, high.into());
             }
             Event::Get(p, list) => {
-                let value = before.slots[usize::from(list)].value;
-                let expected = match value {
-                    0 => Answer::Miss,
-                    value => Answer::Value(value.into()),
-                };
-                assert_eq!(self.get(p.into(), name(list)), expected, "{what}");
+                for (slot, value) in before.asked(rules, list) {
+                    let expected = match value {
+                        0 => Answer::Miss,
+                        value => Answer::Value(value.into()),
+                    };
+                    assert_eq!(self.get(p.into(), name(slot)), expected, "{what}");
+                }
                 walker.gets += 1;
-                walker.hits += u64::from(value != 0);
+                walker.hits += u64::from(before.answer(rules, list).1 != 0);
                 walker.wrong += u64::from(before.wrong_at(rules, list));
             }
             Event::Put(p) => {

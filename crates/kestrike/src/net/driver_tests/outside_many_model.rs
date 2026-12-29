@@ -66,6 +66,13 @@ pub(super) enum First {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Named {
+    No,
+    Snapshot,
+    Found,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Skips {
     Never,
     Read,
@@ -86,6 +93,7 @@ pub(super) struct Rules {
     pub(super) light: bool,
     pub(super) enters: bool,
     pub(super) first: First,
+    pub(super) named: Named,
     pub(super) behind: bool,
     pub(super) debts: bool,
     pub(super) skew: u8,
@@ -182,7 +190,7 @@ pub(super) struct Process {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct State {
     pub(super) store: Store,
-    pub(super) slots: [Slot; 2],
+    pub(super) slots: [Slot; SLOTS],
     pub(super) processes: [Process; 2],
     made: u8,
     values: u8,
@@ -208,6 +216,8 @@ pub(super) enum Event {
 }
 
 const PRESENT: u16 = 1 << 10;
+const SLOTS: usize = 10;
+const NAMES: u8 = 2;
 const NUMBER: u8 = 1;
 const ROWS: [u8; 2] = [2, 4];
 const AGAIN: u8 = 8;
@@ -412,7 +422,7 @@ impl State {
                 tick: 0,
                 debts: [0; 2],
             },
-            slots: [Slot::default(); 2],
+            slots: [Slot::default(); SLOTS],
             processes: [Process::default(); 2],
             made: 0,
             values: 2,
@@ -605,12 +615,42 @@ impl State {
         Some(())
     }
 
+    pub(super) fn asked(&self, rules: &Rules, list: u8) -> Vec<(u8, u16)> {
+        let number = self.slots[usize::from(list)].value;
+        let mut asked = vec![(list, number)];
+        if rules.named != Named::No && number != 0 {
+            let name = NAMES + (number - PRESENT) as u8;
+            asked.push((name, self.slots[usize::from(name)].value));
+        }
+        asked
+    }
+
+    pub(super) fn answer(&self, rules: &Rules, list: u8) -> (u8, u16) {
+        *self.asked(rules, list).last().expect("a slot")
+    }
+
     fn get(&mut self, rules: &Rules, at: usize, list: u8) -> Option<()> {
-        if self.slots[usize::from(list)].value != 0 {
+        let (slot, value) = self.answer(rules, list);
+        if value != 0 {
             return Some(());
         }
-        if self.open(list) || self.processes[at].fill.is_some() {
+        if self.open(slot) || self.processes[at].fill.is_some() {
             return None;
+        }
+        if rules.named != Named::No {
+            let number = self.store.number(rules, list, at);
+            let fill = |slot: u8, version: u8, value: u16| Fill {
+                slot,
+                version,
+                value,
+                way: Way::Held,
+            };
+            self.processes[at].fill = Some(match rules.named {
+                _ if slot == list => fill(slot, number, PRESENT + u16::from(number)),
+                Named::Found => fill(slot, 1, self.store.content(rules, list)),
+                _ => fill(NAMES + number, 1, self.store.content(rules, list)),
+            });
+            return Some(());
         }
         self.processes[at].fill = Some(Fill {
             slot: list,
@@ -738,7 +778,7 @@ impl State {
     }
 
     pub(super) fn wrong_at(&self, rules: &Rules, list: u8) -> bool {
-        let value = self.slots[usize::from(list)].value;
+        let (_, value) = self.answer(rules, list);
         value != 0 && value != self.store.content(rules, list)
     }
 
