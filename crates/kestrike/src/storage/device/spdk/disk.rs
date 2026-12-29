@@ -3114,8 +3114,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 // anything; one terminal per accepted token comes from its record; SPDK
 // transfers within the given range; a terminal is delivered only after a
 // healthy poll observed it; picks deliver at most the sink's room and keep
-// the rest staged; `Stopped` follows observed CC.EN = 0 and CSTS.RDY = 0
-// before the qpair is freed; status passes through raw; each value owns its
+// the rest staged; status passes through raw; each value owns its
 // qpair, and attach refuses a second driver on one controller; a submit that
 // unwinds after SPDK queued its command leaves it to the same disable proof,
 // and staging keeps its token, so later picks and quiesce run unchanged.
@@ -3125,6 +3124,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 // controller reads enabled and ready with CSTS.CFS and the failure flag
 // clear, and only for `own`, the pair `admit_medium` opens for.
 // I12: Each successful sink push counts as the token's sole report even if the pick later unwinds. On unwind, the driver retains the remaining queued terminals for a later pick.
+// When `H::DRIVER` is true, `quiesce` reports `Stopped` after observing `CC.EN = 0` and `CSTS.RDY = 0`.
 unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {

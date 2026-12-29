@@ -53,8 +53,10 @@ use std::time::{Duration, Instant};
 
 use super::held_directory::HeldDirectory;
 use super::host::Host;
+use super::kind::DeviceKind;
 use super::lock::{lock_directory_entry, open_directory};
 use super::mappings::canonical_bdf;
+use crate::storage::AttachShape;
 
 /// BUDGETS-SUMMED: the name of the table's lock in the device lock directory.
 pub(super) const TABLE_LOCK: &str = "budgets.lock";
@@ -80,8 +82,10 @@ const TABLE_POLL: Duration = Duration::from_millis(5);
 /// The length in bytes of one 2 MiB hugepage.
 const HUGEPAGE: u64 = 2 << 20;
 
-/// PROCESS-JUDGED: one owner's thread and its checking thread each run on a processor of their own.
-pub const OWNER_PROCESSORS: usize = 2;
+/// Each owner needs one processor for its thread and one per checking thread.
+pub const OWNER_PROCESSORS: usize = 1 + CHECKERS;
+
+const CHECKERS: usize = AttachShape::body_checkers(DeviceKind::Nvme);
 
 /// ENTRY-HELD: one owner's entry in the host's table. The entry's lock lasts as long as its open file.
 #[derive(Debug)]
@@ -408,10 +412,10 @@ impl Display for BudgetsRefusal {
                     write!(
                         f,
                         "this start's {owners} owners take {asked} processors, {OWNER_PROCESSORS} an owner \
-                         for its thread and its checking thread; the host's running owners leave {free} of \
-                         this start's {permitted} permitted processors free, {cores} of them below {limit}, \
-                         the native environment's limit on a core's number, below which each owner's \
-                         thread takes its own;"
+                         for its thread and its {CHECKERS} checking threads; the host's running owners leave \
+                         {free} of this start's {permitted} permitted processors free, {cores} of them \
+                         below {limit}, the native environment's limit on a core's number, below which \
+                         each owner's thread takes its own;"
                     )?;
                     for (name, processor) in standing {
                         match processor {
@@ -536,8 +540,6 @@ impl OwnerBudgets {
     /// - [`BudgetsRefusal::Memory`] when the read of `MemTotal` fails, before any access to `locks`.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Memory`] when `bytes` for each owner plus the standing byte
     ///   counts exceeds `MemTotal`.
-    /// - [`BudgetsRefusal::Owners`] with [`Short::Processors`] when fewer than `owners * OWNER_PROCESSORS`
-    ///   processors are free.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pages`] when a node has fewer free 2 MiB hugepages than its
     ///   owners' arenas map.
     pub fn admits(
@@ -586,8 +588,8 @@ impl OwnerBudgets {
             }
         };
         let (cores, free) = unnamed(&processors);
-        if free.len() < usize::from(owners) * OWNER_PROCESSORS || cores.len() < usize::from(owners)
-        {
+        let asked = usize::from(owners) * OWNER_PROCESSORS;
+        if (owners > 1 && free.len() < asked) || cores.len() < usize::from(owners) {
             return Err(short(unseated(&standing, &processors)));
         }
         let arena = seating.arena.div_ceil(HUGEPAGE);

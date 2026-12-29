@@ -381,6 +381,14 @@ fn the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_la
 /// The head that the inputs of the last of a drive's two ranges state for `slots`, over a store that holds
 /// the first range's record and its shard's, labelled `first` under `id` or with no label.
 pub(crate) fn stated(slots: HeadSlots, id: FormatId, first: Option<LabelState>) -> Option<Head> {
+    given(slots, id, first).expect("the store answers")
+}
+
+pub(crate) fn given(
+    slots: HeadSlots,
+    id: FormatId,
+    first: Option<LabelState>,
+) -> Result<Option<Head>, String> {
     use crate::failover::takeover::tests::{c_host, holder_of};
     use crate::storage::test_platform::TestPlatform;
     let first = first_shard(FIRST, first.map(|state| Label { state, id }));
@@ -395,9 +403,8 @@ pub(crate) fn stated(slots: HeadSlots, id: FormatId, first: Option<LabelState>) 
     let storage = plan.storage(TestPlatform::heap(4096)).unwrap();
     let range = entry(DeviceKind::Nvme, LAST);
     let own = (crate::storage::store_tests::shard(), holder_of(c_host()));
-    let given = inputs(&plan, &mut client(&store), own, (&storage, &range), slots);
-    let given = given.expect("the store answers");
-    given.expect("the plan's inputs").head()
+    let given = inputs(&plan, &mut client(&store), own, (&storage, &range), slots)?;
+    Ok(given.expect("the plan's inputs").head())
 }
 
 #[test]
@@ -441,4 +448,37 @@ fn an_owner_of_a_later_range_takes_its_inputs_from_the_constructor_that_states_i
             "owner {owner}: the constructor that states no head gives a later range no inputs"
         );
     }
+}
+
+fn drive_of(capacity: u64, name: &str) -> NvmeBinding {
+    NvmeBinding {
+        capacity,
+        ..entry(DeviceKind::Nvme, name)
+    }
+}
+
+/// The name of owner `index`'s range of a drive of two owners and `capacity` bytes, and the base of the slice
+/// that the owner's plan hands its driver.
+pub(crate) fn owned(index: u8, capacity: u64) -> (String, u64) {
+    let drive = drive_of(capacity, DRIVE);
+    let plan = Plan::of_owner(&shared_by(2), cpus(), Some(&drive), index).unwrap();
+    let name = plan.range().and_then(|range| range.name(DRIVE));
+    let slice = plan.spdk().slice.expect("a range's slice");
+    (name.expect("the range's name"), slice.base)
+}
+
+/// The active volume that a shard record of `name` names once a store kept it.
+pub(crate) fn kept_name(name: &str) -> String {
+    let record = first_shard(name, named(LabelState::Committed));
+    let (store, shard) = (stored(&[]), record.shard);
+    seed_shard(&store, record);
+    let read = client(&store).read::<ShardRecord>(Key::Shard(shard));
+    let record = read.expect("the kept record").into_value();
+    record.active.as_str().to_owned()
+}
+
+/// The base that the plan of the range named `name` hands its driver on a drive of `capacity` bytes.
+pub(crate) fn placed(name: &str, capacity: u64) -> u64 {
+    let plan = Plan::of_range(&shared_by(2), cpus(), &drive_of(capacity, name)).unwrap();
+    plan.spdk().slice.expect("a range's slice").base
 }

@@ -1,0 +1,462 @@
+//! [`road`] selects whole-device or per-range ownership from `config.owners`. [`Several`] holds the per-range
+//! plans in owner-index order.
+//!
+//! Invariants:
+//!
+//! - ONE-IS-WHOLE: for `config.owners == super::config::OWNERS`, [`road`] returns [`Road::Whole`] before
+//!   per-owner planning.
+//! - EVERY-OWNER-PLANNED: [`Several`] holds one [`Planned`] for each owner index. Each plan comes from
+//!   [`Plan::of_owner`] and each configuration from [`Config::owner`].
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use super::config::Config;
+use super::owner_body::{Owner, body};
+use super::owners::{self, Holding, Over, Owners, Ran};
+use super::plan::{Plan, Refused};
+use super::time_namespace;
+use crate::bind::{
+    BootMark, BudgetsRefusal, Host, NvmeBinding, OWNER_PROCESSORS, OwnerBudgets, Seat, Seating,
+};
+use crate::failover::records::delta_blocks;
+use crate::native::{ArenaRegistration, RegistrationError, Retained, Unregistered, Watchdog};
+use crate::storage::device::Native;
+use crate::storage::{BufferArena, CpuSet, Drive, HostShare, Platform, contain};
+
+const HUGEPAGE: u64 = 2 << 20;
+
+#[derive(Debug)]
+pub struct Planned {
+    pub config: Config,
+    pub plan: Plan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unplanned {
+    pub owner: u8,
+    pub refused: Refused,
+}
+
+#[derive(Debug)]
+pub struct Several {
+    owners: Vec<Planned>,
+}
+
+#[derive(Debug)]
+pub enum Road {
+    Whole,
+    Ranges(Several),
+}
+
+/// # Errors
+///
+/// [`road`] returns [`Unplanned`] with the index of the first owner that [`Plan::of_owner`] or
+/// [`Config::owner`] refuses.
+pub fn road(config: &Config, recovery: CpuSet, mapped: &NvmeBinding) -> Result<Road, Unplanned> {
+    if config.owners == super::config::OWNERS {
+        return Ok(Road::Whole);
+    }
+    let mut owners = Vec::with_capacity(usize::from(config.owners));
+    for owner in 0..config.owners {
+        let unplanned = |refused| Unplanned { owner, refused };
+        let plan = Plan::of_owner(config, recovery, Some(mapped), owner).map_err(unplanned)?;
+        let Some(config) = config.owner(owner) else {
+            let refusal = format!("owner {owner} has no configuration of its own");
+            return Err(unplanned(Refused {
+                keys: &["owners"],
+                refusal,
+            }));
+        };
+        owners.push(Planned { config, plan });
+    }
+    Ok(Road::Ranges(Several { owners }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cost {
+    pub owners: u8,
+    pub arena: u64,
+    pub budgets: u64,
+    pub journal: u64,
+    pub pass: u32,
+    pub share: HostShare,
+}
+
+impl Cost {
+    pub fn arenas(&self) -> u64 {
+        self.arena.saturating_mul(u64::from(self.owners))
+    }
+
+    pub fn hugepages(&self) -> u64 {
+        (self.arena.div_ceil(HUGEPAGE)).saturating_mul(u64::from(self.owners))
+    }
+
+    pub fn memory(&self) -> u64 {
+        self.budgets.saturating_mul(u64::from(self.owners))
+    }
+
+    pub fn journals(&self) -> u64 {
+        self.journal.saturating_mul(u64::from(self.owners))
+    }
+
+    pub fn passes(&self) -> u64 {
+        u64::from(self.pass).saturating_mul(u64::from(self.owners))
+    }
+
+    pub fn processors(&self) -> usize {
+        usize::from(self.owners).saturating_mul(OWNER_PROCESSORS)
+    }
+}
+
+#[derive(Debug)]
+pub enum Unfit {
+    Arena { owner: usize, refused: String },
+    Host(BudgetsRefusal),
+}
+
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Arena { owner, refused } => write!(f, "owner {owner}: {refused}"),
+            Self::Host(refused) => write!(f, "{refused}"),
+        }
+    }
+}
+
+impl Cost {
+    pub fn of<'p>(plans: impl IntoIterator<Item = &'p Plan>) -> Result<Option<Self>, Unfit> {
+        let mut cost: Option<Self> = None;
+        for (owner, plan) in plans.into_iter().enumerate() {
+            let arena = plan.backing();
+            let arena = arena.map_err(|refused| Unfit::Arena { owner, refused })?;
+            let layout = plan.layout();
+            let so_far = cost.unwrap_or(Self {
+                owners: 0,
+                arena: 0,
+                budgets: 0,
+                journal: 0,
+                pass: 0,
+                share: plan.recovery_share(),
+            });
+            cost = Some(Self {
+                owners: so_far.owners.saturating_add(1),
+                arena: so_far.arena.max(arena),
+                budgets: so_far.budgets.max(plan.budgets()),
+                journal: so_far.journal.max(delta_blocks(&layout)),
+                pass: so_far.pass.max(layout.slot_units),
+                share: so_far.share,
+            });
+        }
+        Ok(cost)
+    }
+}
+
+impl Several {
+    pub fn owners(&self) -> &[Planned] {
+        &self.owners
+    }
+
+    pub fn cost(&self) -> Result<Cost, Unfit> {
+        let cost = Cost::of(self.owners.iter().map(|planned| &planned.plan))?;
+        cost.ok_or(Unfit::Arena {
+            owner: 0,
+            refused: "the process plans no owner".to_owned(),
+        })
+    }
+
+    pub fn admitted(
+        &self,
+        host: &Host,
+        locks: &Path,
+        seating: &Seating<'_>,
+    ) -> Result<Admitted, Unfit> {
+        let cost = self.cost()?;
+        let seating = Seating {
+            arena: cost.arena,
+            ..*seating
+        };
+        OwnerBudgets::admits(host, locks, cost.owners, cost.budgets, &seating)
+            .map_err(Unfit::Host)?;
+        Ok(Admitted { cost })
+    }
+
+    pub fn run<H, O>(
+        &self,
+        admitted: &Admitted,
+        owners: Owners<'_, H>,
+        owner: &O,
+        said: &(dyn Fn(String) + Sync),
+    ) -> Result<Ran<H>, Unstarted>
+    where
+        H: Holding,
+        O: Owner<Seat = H::Seat>,
+    {
+        let (planned, given) = (self.owners.len(), owners.ranges.len());
+        if planned != given || usize::from(admitted.cost.owners) != planned {
+            return Err(Unstarted::Ranges {
+                planned,
+                given,
+                admitted: admitted.cost.owners,
+            });
+        }
+        bodies(owners, owner, said).map_err(Unstarted::Time)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Admitted {
+    cost: Cost,
+}
+
+impl Admitted {
+    pub fn cost(&self) -> Cost {
+        self.cost
+    }
+}
+
+pub fn stays(owner: usize) -> String {
+    format!(
+        "owner {owner} ended with a device of its registration not proven stopped: its arena stays mapped \
+         and the owner starts no more; keep this process running until it is contained, since its end \
+         gives the kernel memory that the device may still write; the boot's mark stands"
+    )
+}
+
+pub(crate) fn bodies<H, O>(
+    owners: Owners<'_, H>,
+    owner: &O,
+    said: &(dyn Fn(String) + Sync),
+) -> Result<Ran<H>, time_namespace::Refused>
+where
+    H: Holding,
+    O: Owner<Seat = H::Seat>,
+{
+    owners::run(owners, &|start| {
+        let at = start.owner;
+        let ending = body(owner, start);
+        if ending.held {
+            said(stays(at));
+        }
+        ending
+    })
+}
+
+#[derive(Debug)]
+pub enum Unstarted {
+    Ranges {
+        planned: usize,
+        given: usize,
+        admitted: u8,
+    },
+    Time(time_namespace::Refused),
+}
+
+pub trait Ports<P: Platform>: Sync {
+    type Up<'t>;
+    type Refusal;
+
+    fn up<'t>(
+        &self,
+        owner: usize,
+        arena: &'t BufferArena<P>,
+        registration: &mut ArenaRegistration<'t>,
+    ) -> Result<Self::Up<'t>, Self::Refusal>;
+
+    fn down<'t>(
+        &self,
+        owner: usize,
+        up: Self::Up<'t>,
+        registration: &mut ArenaRegistration<'t>,
+    ) -> bool;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ported<T> {
+    pub served: Option<T>,
+    pub proven: bool,
+}
+
+pub fn ported<'t, P, Q, T>(
+    ports: &Q,
+    owner: usize,
+    arena: &'t BufferArena<P>,
+    registration: &mut ArenaRegistration<'t>,
+    serve: impl FnOnce(&mut Q::Up<'t>, &mut ArenaRegistration<'t>) -> T,
+) -> Result<Ported<T>, Q::Refusal>
+where
+    P: Platform,
+    Q: Ports<P>,
+{
+    let mut up = ports.up(owner, arena, registration)?;
+    let served = contain(|| serve(&mut up, registration)).ok();
+    let proven = ports.down(owner, up, registration);
+    Ok(Ported { served, proven })
+}
+
+#[derive(Debug)]
+pub enum Held {
+    Loop,
+    Owners(Vec<usize>),
+    Function(String),
+    Unproven,
+    Proof(RegistrationError),
+    Undo,
+    Detach,
+}
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Loop => write!(
+                f,
+                "the drive's holder proved no disable of the controller, or a driver can still call it"
+            ),
+            Self::Owners(owners) => write!(
+                f,
+                "owners {owners:?} ended with a device of their registration not proven stopped"
+            ),
+            Self::Function(shown) => {
+                write!(f, "a listed network function is not shown stopped: {shown}")
+            }
+            Self::Unproven => write!(f, "the drive gave no proof of its stop"),
+            Self::Proof(refused) => write!(
+                f,
+                "the holder's registration refused the drive's stop proof: {refused:?}"
+            ),
+            Self::Undo => write!(f, "the holder's registration is not undone"),
+            Self::Detach => write!(f, "the drive's detach is refused"),
+        }
+    }
+}
+
+pub enum Left<'a> {
+    Registered(Box<ArenaRegistration<'a>>),
+    Retained(Retained<'a>),
+    Undone(Unregistered<'a>),
+}
+
+pub enum Closed<'l, 'a, N: Native> {
+    Released {
+        mark: Option<BootMark>,
+        undone: Unregistered<'a>,
+    },
+    Kept {
+        held: Held,
+        drive: Box<Drive<'l, N>>,
+        left: Left<'a>,
+    },
+}
+
+pub fn close<'l, 'a, N: Native>(
+    ran: Ran<Drive<'l, N>>,
+    functions: impl FnOnce() -> Result<(), String>,
+    mut registration: ArenaRegistration<'a>,
+    watchdog: &Watchdog,
+) -> Closed<'l, 'a, N> {
+    let Ran {
+        over,
+        holder: mut drive,
+        held,
+    } = ran;
+    let kept = |held, drive: Drive<'l, N>, left| Closed::Kept {
+        held,
+        drive: Box::new(drive),
+        left,
+    };
+    let registered = |registration| Left::Registered(Box::new(registration));
+    if over == Over::Kept {
+        return kept(Held::Loop, drive, registered(registration));
+    }
+    if !held.is_empty() {
+        return kept(Held::Owners(held), drive, registered(registration));
+    }
+    if let Err(shown) = functions() {
+        return kept(Held::Function(shown), drive, registered(registration));
+    }
+    let Some(proof) = drive.stop_proof() else {
+        return kept(Held::Unproven, drive, registered(registration));
+    };
+    if let Err(refused) = registration.device_stopped(proof) {
+        return kept(Held::Proof(refused), drive, registered(registration));
+    }
+    let undone = match registration.unregister(watchdog) {
+        Ok(undone) => undone,
+        Err(retained) => return kept(Held::Undo, drive, Left::Retained(retained)),
+    };
+    match drive.detach(&undone) {
+        Ok(mark) => Closed::Released { mark, undone },
+        Err(drive) => Closed::Kept {
+            held: Held::Detach,
+            drive,
+            left: Left::Undone(undone),
+        },
+    }
+}
+
+#[derive(Debug)]
+pub enum Unplaced {
+    Owner(usize),
+    Host(BudgetsRefusal),
+}
+
+impl std::fmt::Display for Unplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Owner(owner) => write!(f, "the process holds no place for owner {owner}"),
+            Self::Host(refused) => write!(f, "{refused}"),
+        }
+    }
+}
+
+pub struct Places<'a> {
+    host: &'a Host,
+    locks: &'a Path,
+    entries: Vec<Mutex<Option<OwnerBudgets>>>,
+}
+
+impl<'a> Places<'a> {
+    pub fn new(host: &'a Host, locks: &'a Path, owners: usize) -> Self {
+        Self {
+            host,
+            locks,
+            entries: (0..owners).map(|_| Mutex::new(None)).collect(),
+        }
+    }
+
+    fn entry(&self, owner: usize) -> Result<MutexGuard<'_, Option<OwnerBudgets>>, Unplaced> {
+        let entry = self.entries.get(owner).ok_or(Unplaced::Owner(owner))?;
+        Ok(entry.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn seat(
+        &self,
+        owner: usize,
+        name: &Path,
+        bytes: u64,
+        seating: &Seating<'_>,
+    ) -> Result<(Seat, Option<String>), Unplaced> {
+        let mut entry = self.entry(owner)?;
+        if let Some(entered) = entry.as_ref() {
+            let said = entered.rebind(seating.bind).map_err(Unplaced::Host)?;
+            return Ok((entered.seat().clone(), said));
+        }
+        let entered = OwnerBudgets::enter(self.host, self.locks, name, bytes, seating);
+        let entered = entered.map_err(Unplaced::Host)?;
+        let seat = entered.seat().clone();
+        *entry = Some(entered);
+        Ok((seat, None))
+    }
+
+    pub fn grow(&self, owner: usize, kept: u64) -> Result<(), Unplaced> {
+        let mut entry = self.entry(owner)?;
+        let entered = entry.as_mut().ok_or(Unplaced::Owner(owner))?;
+        entered
+            .grow(self.host, self.locks, kept)
+            .map_err(Unplaced::Host)
+    }
+}
+
+#[cfg(test)]
+#[path = "several_tests.rs"]
+mod tests;
