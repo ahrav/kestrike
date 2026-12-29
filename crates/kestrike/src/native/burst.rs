@@ -342,14 +342,11 @@ struct Route {
     headers: [u8; FRAME_OVERHEAD],
 }
 
-/// Consecutive DATA fragments of one request that leave from one source port
-/// before the request moves to the next port: 512 KiB of payload. A path that
-/// bounds the rate of each flow carries a longer request over the host's
-/// source ports in turn, so the request's rate can exceed one flow's bound.
-/// A request of at most one stripe leaves on one flow, in order; a longer one
-/// changes flows once per stripe, so its fragments can pass each other only
-/// where two stripes meet.
-pub(super) const STRIPE_FRAGMENTS: u32 = 64;
+/// DATA fragments of one request that leave from one source port before the
+/// request moves to the next port. A request of `n` fragments leaves over
+/// `min(n, ports)` flows, and the sum of those flows' rate limits bounds the
+/// request's rate.
+pub(super) const STRIPE_FRAGMENTS: u32 = 1;
 
 /// The offset from the base port of the source port a datagram leaves from,
 /// modulo the host's `ports`: its first frame's wire slot, the high 16 bits of
@@ -370,8 +367,18 @@ fn source_offset(header: &[u8], ports: u16) -> u16 {
         }
         _ => 0,
     };
-    // A slot is below 2^16 and a stripe below 2^26, so the sum stays inside a `u32`.
-    ((u32::from(slot) + stripe) % u32::from(ports.max(1))) as u16
+    // A slot is below 2^16 and a stripe below 2^32, so the sum stays inside a `u64`.
+    ((u64::from(slot) + u64::from(stripe)) % u64::from(ports.max(1))) as u16
+}
+
+/// When `ports >= 2`, positive `resend` values cycle through the `ports - 1` offsets following `first` in wraparound order.
+#[inline(always)]
+fn resent_offset(first: u16, resend: u8, ports: u16) -> u16 {
+    if resend == 0 || ports < 2 {
+        return first;
+    }
+    let moved = 1 + (u32::from(resend) - 1) % (u32::from(ports) - 1);
+    ((u32::from(first) + moved) % u32::from(ports)) as u16
 }
 
 /// Writes the source port and the IPv4 and UDP lengths of a datagram of `payload_len` UDP payload bytes into a [`Route`]'s headers; `build` bounds the payload below the IPv4 limit.
@@ -603,8 +610,9 @@ impl<'a, P: Port> Burst<'a, P> {
         let [header, payload, receive] = pools;
         let roles = [header.role(), payload.role(), receive.role()]
             == [Role::Header, Role::Payload, Role::Receive];
+        let (kind, stride) = header.served();
         let layout = if roles {
-            PacketLayout::of(header.served().1)
+            PacketLayout::of(stride, PacketLayout::private(kind))
         } else {
             None
         };
@@ -910,7 +918,11 @@ impl<'a, P: Port> Burst<'a, P> {
         Some(outcome)
     }
 
-    fn transmit(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+    fn transmit(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
         if self.link != Link::Up {
             return Err(DatagramError::Closed);
         }
@@ -926,8 +938,9 @@ impl<'a, P: Port> Burst<'a, P> {
         }
         let limit = batch.len().min(self.chains.len());
         let mut built = 0;
-        for datagram in &batch[..limit] {
-            match self.build(datagram) {
+        for (at, datagram) in batch[..limit].iter().enumerate() {
+            let resend = resends.get(at).copied().unwrap_or(0);
+            match self.build(datagram, resend) {
                 Ok(chain) => {
                     self.chains[built] = chain;
                     built += 1;
@@ -992,7 +1005,11 @@ impl<'a, P: Port> Burst<'a, P> {
     }
 
     /// Builds one datagram's chain, or the reason with nothing held.
-    fn build(&mut self, datagram: &Outgoing<'_, 'a>) -> Result<*mut sys::rte_mbuf, Unbuilt> {
+    fn build(
+        &mut self,
+        datagram: &Outgoing<'_, 'a>,
+        resend: u8,
+    ) -> Result<*mut sys::rte_mbuf, Unbuilt> {
         if self.wire.peer(datagram.peer).is_none() {
             return Err(Unbuilt::Unsendable);
         }
@@ -1054,10 +1071,11 @@ impl<'a, P: Port> Burst<'a, P> {
             total,
             segments: retained + 1,
         };
-        self.head(buffer, datagram, shape, tail).inspect_err(|_| {
-            // SAFETY: as above.
-            unsafe { self.release(tail) };
-        })
+        self.head(buffer, (datagram, resend), shape, tail)
+            .inspect_err(|_| {
+                // SAFETY: as above.
+                unsafe { self.release(tail) };
+            })
     }
 
     /// One payload descriptor over `source`, holding its device reference, chained before `next`.
@@ -1112,7 +1130,7 @@ impl<'a, P: Port> Burst<'a, P> {
     fn head(
         &mut self,
         mut buffer: Buffer<'a>,
-        datagram: &Outgoing<'_, 'a>,
+        (datagram, resend): (&Outgoing<'_, 'a>, u8),
         shape: Shape,
         next: *mut sys::rte_mbuf,
     ) -> Result<*mut sys::rte_mbuf, Unbuilt> {
@@ -1135,7 +1153,8 @@ impl<'a, P: Port> Burst<'a, P> {
             .ok_or(Unbuilt::Unsendable)?;
         let local = self.wire.local();
         *wire = route.headers;
-        let offset = source_offset(datagram.header, local.ports);
+        let first = source_offset(datagram.header, local.ports);
+        let offset = resent_offset(first, resend, local.ports);
         stamp(wire, local.port + offset, (total - FRAME_OVERHEAD) as u16);
         let mut at = FRAME_OVERHEAD + datagram.header.len();
         // A lone frame header, `HEADER_LEN` bytes long, copies as one fixed-size block; a packed or short header copies by its length.
@@ -1447,7 +1466,15 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        self.transmit(batch)
+        self.transmit(batch, &[])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        self.transmit(batch, resends)
     }
 }
 
@@ -1510,7 +1537,7 @@ mod expiry_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{STRIPE_FRAGMENTS, source_offset};
+    use super::{STRIPE_FRAGMENTS, resent_offset, source_offset};
     use crate::net::{HEADER_LEN, INDEX_AT, KIND_AT, Kind, REQUEST_AT};
 
     /// The source port's offset reads a wire slot only from a header long enough to hold one and wraps it to the
@@ -1544,6 +1571,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_resent_datagram_leaves_from_another_port_than_its_first_send() {
+        let moved: Vec<u16> = (0..=9).map(|resend| resent_offset(1, resend, 8)).collect();
+        assert_eq!(
+            moved,
+            [1, 2, 3, 4, 5, 6, 7, 0, 2, 3],
+            "resends 0 to 9 of a datagram whose first send leaves from port 1 of eight"
+        );
+        for ports in 2..=8u16 {
+            for first in 0..ports {
+                for resend in 1..=u8::MAX {
+                    let port = resent_offset(first, resend, ports);
+                    assert!(
+                        port < ports && port != first,
+                        "resend {resend} from port {first} of {ports}"
+                    );
+                    if ports > 2 && resend < u8::MAX {
+                        assert_ne!(
+                            port,
+                            resent_offset(first, resend + 1, ports),
+                            "resends {resend} and the next from port {first} of {ports}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            [0, 1, 200].map(|resend| resent_offset(0, resend, 1)),
+            [0; 3],
+            "a host with one source port has one flow"
+        );
+        assert_eq!(resent_offset(65_534, 1, u16::MAX), 0, "the last port wraps");
+    }
+
     /// A header of `len` bytes of kind `kind` whose wire slot is `slot` and whose index field holds `index`.
     fn header(len: usize, kind: Kind, slot: u16, index: u32) -> Vec<u8> {
         let mut header = vec![0; len];
@@ -1560,40 +1621,44 @@ mod tests {
     /// stripe `ports` later returns to the first. The index field moves a frame of another kind nowhere, and
     /// neither does a DATA header that ends before its index.
     #[test]
-    fn a_data_fragment_leaves_one_port_further_for_each_stripe_before_it() {
+    fn a_data_fragment_leaves_one_port_further_for_each_fragment_before_it() {
         const SLOT: u16 = 6;
         let offset = |index: u32| source_offset(&header(HEADER_LEN, Kind::Data, SLOT, index), 8);
-        let stripe = STRIPE_FRAGMENTS;
+        assert_eq!(STRIPE_FRAGMENTS, 1, "each fragment is a stripe");
         let own = SLOT % 8;
         assert_eq!(
-            [0, 1, stripe - 1].map(offset),
-            [own; 3],
-            "the first stripe leaves from the request's own port"
+            [0, 1, 2, 7, 8, 9].map(offset),
+            [own, own + 1, 0, own - 1, own, own + 1],
+            "each fragment leaves one port further, wrapping at eight ports"
+        );
+        let mut left = [0u32; 8];
+        for index in 0..31 {
+            left[usize::from(offset(index))] += 1;
+        }
+        assert_eq!(
+            left,
+            [4, 4, 4, 4, 4, 3, 4, 4],
+            "the 31 fragments of 253,888 bytes by source port, from the port of slot 6 on"
         );
         assert_eq!(
-            [stripe, 2 * stripe - 1, 2 * stripe, 7 * stripe].map(offset),
-            [own + 1, own + 1, (own + 2) % 8, (own + 7) % 8],
-            "each later stripe leaves one port further, wrapping at eight ports"
+            offset(u32::MAX),
+            ((u64::from(SLOT) + u64::from(u32::MAX)) % 8) as u16,
+            "the last index a header can carry wraps too"
         );
         assert_eq!(
-            [8 * stripe, u32::MAX].map(offset),
-            [own, (own + ((u32::MAX / stripe) % 8) as u16) % 8],
-            "the stripe eight later shares the first one's port, and the last index a header can carry wraps too"
-        );
-        assert_eq!(
-            source_offset(&header(HEADER_LEN, Kind::Data, SLOT, 5 * stripe), 1),
+            source_offset(&header(HEADER_LEN, Kind::Data, SLOT, 5), 1),
             0,
             "a host with one source port has one flow"
         );
-        for kind in [Kind::Start, Kind::Ack, Kind::Complete, Kind::PutData] {
+        for kind in [Kind::Ack, Kind::Error, Kind::PutData] {
             assert_eq!(
-                source_offset(&header(HEADER_LEN, kind, SLOT, 3 * stripe), 8),
+                source_offset(&header(HEADER_LEN, kind, SLOT, 3), 8),
                 own,
                 "{kind:?} leaves from its request's port whatever its index field holds"
             );
         }
         assert_eq!(
-            source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3 * stripe), 8),
+            source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3), 8),
             own,
             "a DATA header one byte short of its index leaves from its request's port"
         );

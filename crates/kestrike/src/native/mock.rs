@@ -164,7 +164,8 @@ pub(super) unsafe fn unarmed_pool_over(
     role: Role,
 ) -> MockPool {
     let spec = arena.config().pool(kind);
-    let layout = PacketLayout::of(spec.buffer_len as usize).unwrap();
+    let private = PacketLayout::private(kind);
+    let layout = PacketLayout::of(spec.buffer_len as usize, private).unwrap();
     let base =
         arena.backing().base().as_ptr().addr() + arena.config().start(kind) + layout.mbuf_offset;
     // SAFETY: the caller keeps the arena and its backing live while the state is read.
@@ -184,6 +185,7 @@ pub(super) unsafe fn unarmed_pool_over(
             init_mbuf(
                 object(base, spec.buffer_len as usize, index),
                 pool.mp,
+                private,
                 (layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize) as u16,
             )
         };
@@ -224,7 +226,7 @@ pub(super) unsafe fn payload_pool_over(arena: &BufferArena<TestPlatform>, count:
     let pool = mock(state);
     for index in 0..count {
         // SAFETY: each descriptor lies inside the leaked memory.
-        unsafe { init_mbuf(object(base, stride, index), pool.mp, 0) };
+        unsafe { init_mbuf(object(base, stride, index), pool.mp, PRIVATE, 0) };
     }
     pool.arm();
     pool
@@ -243,12 +245,17 @@ pub(super) fn object(base: usize, stride: usize, index: u32) -> *mut sys::rte_mb
     std::ptr::with_exposed_provenance_mut(base + index as usize * stride)
 }
 
-/// Writes the mbuf fields the ops read: `pool`, `buf_addr`, `priv_size`, `buf_len`, `nb_segs`, `refcnt`, and a zeroed private area.
+/// Writes the mbuf fields the ops read: `pool`, `buf_addr`, `priv_size`, `buf_len`, `nb_segs`, `refcnt`, and a zeroed private area of `private` bytes.
 ///
 /// # Safety
 ///
 /// `mbuf` names writable memory for an mbuf and its private area.
-unsafe fn init_mbuf(mbuf: *mut sys::rte_mbuf, mp: *mut sys::rte_mempool, buf_len: u16) {
+unsafe fn init_mbuf(
+    mbuf: *mut sys::rte_mbuf,
+    mp: *mut sys::rte_mempool,
+    private: usize,
+    buf_len: u16,
+) {
     // SAFETY: the caller's contract; an all-zero mbuf is a valid start.
     unsafe {
         mbuf.write(std::mem::zeroed());
@@ -256,15 +263,13 @@ unsafe fn init_mbuf(mbuf: *mut sys::rte_mbuf, mp: *mut sys::rte_mempool, buf_len
         m.pool = mp;
         m.buf_addr = mbuf
             .cast::<u8>()
-            .wrapping_add(size_of::<sys::rte_mbuf>() + PRIVATE)
+            .wrapping_add(size_of::<sys::rte_mbuf>() + private)
             .cast();
-        m.priv_size = PRIVATE as u16;
+        m.priv_size = private as u16;
         m.__bindgen_anon_2.__bindgen_anon_1.buf_len = buf_len;
         m.__bindgen_anon_1.__bindgen_anon_1.nb_segs = 1;
         m.__bindgen_anon_1.__bindgen_anon_1.refcnt = 1;
-        mbuf.wrapping_add(1)
-            .cast::<[u8; PRIVATE]>()
-            .write([0; PRIVATE]);
+        mbuf.wrapping_add(1).cast::<u8>().write_bytes(0, private);
     }
 }
 

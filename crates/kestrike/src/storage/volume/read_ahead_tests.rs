@@ -116,6 +116,71 @@ fn granted_reads_stream_two_commands_at_a_time_in_payload_order() {
     assert_eq!(most, 2, "two commands outstanding at once");
 }
 
+/// `places_through_a_read` returns the minimum observed count of unlent places and the count at `ReadStatus::Complete`. It attempts two grants per nonterminal tick.
+fn places_through_a_read(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    body: u32,
+) -> (usize, usize) {
+    let placed = record(0, 0, body, SESSION, 1);
+    place(volume.storage(), control, &placed);
+    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    let (mut bytes, mut fewest) = (Vec::new(), volume.places.len());
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..64 {
+        step(volume, control, 0, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { chunk, .. } => bytes.extend_from_slice(chunk.bytes()),
+                ReadEvent::Done { status, .. } => {
+                    assert_eq!(status, ReadStatus::Complete);
+                    assert_eq!(bytes, placed.payload);
+                    return (fewest, volume.places.len());
+                }
+            }
+        }
+        let _ = volume.grant_read(op);
+        let _ = volume.grant_read(op);
+        fewest = fewest.min(volume.places.len());
+    }
+    panic!("no Done\n{}", control.describe());
+}
+
+#[test]
+fn a_read_with_a_command_ahead_borrows_one_of_the_volume_s_places_until_it_ends_and_a_read_of_one_command_none()
+ {
+    let storage = storage_reading_ahead(2);
+    let arena = arena_with_read_len(2 * CHUNK);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    assert_eq!(volume.places.len(), 2, "one for each read operation");
+    // Three reads borrowing from two places must reuse a returned place.
+    for _ in 0..3 {
+        assert_eq!(
+            places_through_a_read(&mut volume, &control, 5 * CHUNK),
+            (1, 2)
+        );
+    }
+    assert_eq!(places_through_a_read(&mut volume, &control, CHUNK), (2, 2));
+}
+
+#[test]
+fn a_volume_that_reads_no_command_ahead_keeps_no_places_and_a_read_s_record_fits_eight_cache_lines()
+{
+    let storage = super::volume_tests::storage_shared(2, 2);
+    let arena = arena_with_read_len(2 * CHUNK);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    assert_eq!(
+        places_through_a_read(&mut volume, &control, 5 * CHUNK),
+        (0, 0)
+    );
+    let bytes = size_of::<super::read::ReadRecord<'_>>();
+    assert!(
+        bytes <= 8 * 64,
+        "a read's record holds {bytes} bytes: seven lines for the owner's road, and an eighth for the tickets \
+         of the checking thread's jobs in its stage, its commands ahead and the bytes it keeps behind its end"
+    );
+}
+
 /// A grant whose command ahead the device queue refused as full keeps the grant in the waiting set, and the next tick with room submits that command ahead while the current command is still outstanding.
 #[test]
 fn a_tick_retries_a_command_ahead_the_queue_refused_as_full() {

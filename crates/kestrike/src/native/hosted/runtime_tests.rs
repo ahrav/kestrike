@@ -521,10 +521,7 @@ impl Gate {
         let Some((withholds, reply)) = cut.withholds.zip(reply) else {
             return true;
         };
-        let judged = matches!(
-            reply.kind,
-            Kind::Start | Kind::Data | Kind::Complete | Kind::Error
-        );
+        let judged = matches!(reply.kind, Kind::Data | Kind::Error);
         if !judged {
             return true;
         }
@@ -3221,7 +3218,7 @@ fn a_packet_buffer_outside_the_native_pool_s_room_is_refused_ahead_of_any_stage(
         )
     };
     assert!(room(refused(sized(receive, 8))), "8 KiB holds no frame");
-    let stated = mbuf_room(8 << 10).expect("8 KiB has a room an mbuf states");
+    let stated = mbuf_room(receive, 8 << 10).expect("8 KiB has a room an mbuf states");
     assert!(!holds_frame(stated), "the port's predicate refuses it too");
     assert_eq!(
         refused(sized(receive, 128)),
@@ -3229,7 +3226,7 @@ fn a_packet_buffer_outside_the_native_pool_s_room_is_refused_ahead_of_any_stage(
     );
     assert_eq!(refused(sized(header, 128)), ConfigError::PacketRoom(header));
     for kib in [16, 32, 64] {
-        let stated = mbuf_room((kib as usize) << 10);
+        let stated = mbuf_room(receive, (kib as usize) << 10);
         assert!(stated.is_some_and(holds_frame), "{kib} KiB");
         let taken = sized(receive, kib).validate();
         assert!(taken.is_ok(), "{kib} KiB: {:?}", taken.err());
@@ -3560,9 +3557,7 @@ fn an_admitted_stopped_put_does_not_witness_a_payload_send() {
 
 /// The fragments of the object a stopped get's history asks for, and the owner's replies to that get by kind and index.
 const FRAGMENTS: u32 = 3;
-const START: (Kind, u32) = (Kind::Start, 0);
 const DATA: [(Kind, u32); FRAGMENTS as usize] = [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 2)];
-const COMPLETE: (Kind, u32) = (Kind::Complete, FRAGMENTS);
 
 /// One history of a get the stop finds pending: the replies its cut withholds, the replies that must have crossed and been withheld for the cut to count as made, and the received fragments the engine then holds.
 struct History {
@@ -3575,7 +3570,7 @@ struct History {
 /// The history of a get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, which holds its one data lease.
 const MIDDLE_GAP: History = History {
     withholds: |kind, index| kind == Kind::Data && index == 1,
-    crossed: &[START, DATA[0], DATA[2]],
+    crossed: &[DATA[0], DATA[2]],
     withheld: &[DATA[1]],
     held: 1,
 };
@@ -3659,23 +3654,6 @@ fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
     );
 }
 
-/// A get whose object was copied whole, stopped with its COMPLETE withheld: the driver copied all three fragments and returned their leases, so the receive view holds no data lease at the last finished turn. The ticket reads `Stopped` with no object, and nothing is left behind the body's return.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_stopped_get_whose_object_was_copied_whole_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
- {
-    let history = History {
-        withholds: |kind, _| kind == Kind::Complete,
-        crossed: &[START, DATA[0], DATA[1], DATA[2]],
-        withheld: &[COMPLETE],
-        held: 0,
-    };
-    stopped_get(&history, None, false);
-}
-
 /// A get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, and the receive view holds one data lease at the last finished turn. The stop's close of the driver returns it: nothing is left behind the body's return.
 #[cfg_attr(
     miri,
@@ -3686,19 +3664,36 @@ fn a_stopped_get_in_a_middle_gap_holds_one_data_lease_and_leaves_none_behind_the
     stopped_get(&MIDDLE_GAP, None, false);
 }
 
-/// A get stopped with its DATA ahead of its START: the START is withheld, so the engine holds all three fragments unbound, and the receive view holds three data leases at the last finished turn. The stop's close of the driver returns them: nothing is left behind the body's return.
+/// Withholding DATA[0] keeps DATA[1] and DATA[2] buffered in the engine. The receive view holds their two leases at the last completed turn; the stop's close of the driver returns both before the body returns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stopped_get_with_data_ahead_of_its_start_holds_three_data_leases_and_leaves_none_behind_the_body_s_return()
+fn a_stopped_get_behind_a_gap_at_its_first_fragment_holds_two_data_leases_and_leaves_none_behind_the_body_s_return()
  {
     let history = History {
-        withholds: |kind, _| kind == Kind::Start,
-        crossed: &DATA,
-        withheld: &[START],
-        held: 3,
+        withholds: |kind, index| kind == Kind::Data && index == 0,
+        crossed: &[DATA[1], DATA[2]],
+        withheld: &[DATA[0]],
+        held: 2,
+    };
+    stopped_get(&history, None, false);
+}
+
+/// With DATA[2] withheld, the receive view holds zero data leases at the last completed turn and when the body returns.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stopped_get_whose_last_fragment_is_withheld_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
+ {
+    let history = History {
+        withholds: |kind, index| kind == Kind::Data && index == 2,
+        crossed: &[DATA[0], DATA[1]],
+        withheld: &[DATA[2]],
+        held: 0,
     };
     stopped_get(&history, None, false);
 }
@@ -3714,7 +3709,7 @@ fn a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behin
     let history = History {
         withholds: |_, _| true,
         crossed: &[],
-        withheld: &[START, DATA[0], DATA[1], DATA[2]],
+        withheld: &DATA,
         held: 0,
     };
     stopped_get(&history, None, false);
@@ -4467,7 +4462,7 @@ fn a_turn_s_retirements_free_their_entries_in_entry_order_whatever_the_order_of_
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with the contended status, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
+/// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with status 30, `Covered`, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4491,7 +4486,7 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
         assert_eq!(refused.outcome(), Outcome::Failed, "version {fenced}");
         assert_eq!(
             refused.status(),
-            Some(Status::Contended as u16),
+            Some(Status::Covered as u16),
             "version {fenced}"
         );
         assert_eq!(
@@ -4596,7 +4591,7 @@ fn a_put_answered_in_the_turn_that_recovers_the_port_reads_published_through_its
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// A get of a stored object whose caller is parked in its wait before the polling thread turns again, answered in a turn whose reclaim holds the polling thread until that caller has reported its read and the runtime's clock has crossed the get's deadline of one second. With `offers`, the case steps the turns one at a time and submits an invalidate of another key ahead of each, so the turn that takes the get's COMPLETE also sends an INVALIDATE behind its poll's ask.
+/// A get of a stored object whose caller is parked in its wait before the polling thread turns again, answered in a turn whose reclaim holds the polling thread until that caller has reported its read and the runtime's clock has crossed the get's deadline of one second. With `offers`, the case steps the turns one at a time and submits an invalidate of another key ahead of each, so the turn that takes the get's DATA also sends an INVALIDATE behind its poll's ask.
 fn get_answered_in_a_recovering_turn(offers: bool) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
@@ -4611,12 +4606,12 @@ fn get_answered_in_a_recovering_turn(offers: bool) {
     let submitted = handle.get(KEY, 0, deadline_us);
     let submitted = submitted.expect("the table takes the get");
     let (waiter, read) = parked_waiter(&gate, &handle, submitted.ticket);
-    let told = gate.recovers(Kind::Complete, &handle, deadline_us, read);
+    let told = gate.recovers(Kind::Data, &handle, deadline_us, read);
     let recovered = if offers {
         // Each step is one turn. An invalidate submitted ahead of a step starts in that step's turn, whose offers send its INVALIDATE behind the poll's ask.
         let mut step = 0u8;
         loop {
-            assert!(step < 6, "the owner's COMPLETE comes in within six turns");
+            assert!(step < 6, "the owner's DATA comes in within six turns");
             step += 1;
             let purge = handle.invalidate([step; 32], 5, 5, 0, handle.now_us() + FAR_US);
             // The invalidate's own ending is not this case's: the turns behind the recovery or the stop end it.
@@ -4628,7 +4623,7 @@ fn get_answered_in_a_recovering_turn(offers: bool) {
                 assert_eq!(
                     did.as_deref(),
                     Some(&[Did::Cleanup, Did::Purge][..]),
-                    "the premise: the turn that took the COMPLETE sent an INVALIDATE behind its poll's ask"
+                    "the premise: the turn that took the DATA sent an INVALIDATE behind its poll's ask"
                 );
                 break recovered;
             }
@@ -4653,7 +4648,7 @@ fn get_answered_in_a_recovering_turn(offers: bool) {
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the get's caller is parked in its wait, the client takes the get's COMPLETE in a turn whose reclaim then holds the polling thread, and that hold ends only once the caller has reported that it read `Complete` with the object's bytes and the runtime's clock has crossed the get's deadline. The publication of that turn woke the parked caller. No result is counted late.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the get's caller is parked in its wait, the client takes the get's DATA in a turn whose reclaim then holds the polling thread, and that hold ends only once the caller has reported that it read `Complete` with the object's bytes and the runtime's clock has crossed the get's deadline. The publication of that turn woke the parked caller. No result is counted late.
 ///
 /// The case rejects a turn whose poll runs the port's recovery ahead of the turn's publication: the parked caller then reads the table's `Expired` at its deadline, and the hit that the turn publishes behind the recovery is dropped and counted late. It rejects a publication that wakes no parked caller and a reclaim that holds the table's lock, as the put's case does.
 #[cfg_attr(
@@ -4665,7 +4660,7 @@ fn a_get_answered_in_the_turn_that_recovers_the_port_reads_its_hit_through_its_w
     get_answered_in_a_recovering_turn(false);
 }
 
-/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, where the recovering turn sends behind its poll's ask: the turn that takes the get's COMPLETE also starts an invalidate, whose INVALIDATE its offers send behind the poll's ask, and the parked caller still reads its hit while the recovery holds the polling thread.
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, where the recovering turn sends behind its poll's ask: the turn that takes the get's DATA also starts an invalidate, whose INVALIDATE its offers send behind the poll's ask, and the parked caller still reads its hit while the recovery holds the polling thread.
 ///
 /// The case rejects a loan that makes the reclaim a poll asked for from a later send of the same turn: the recovery then runs inside that turn's offers, ahead of its publication, and the parked caller reads `Expired` at its deadline.
 #[cfg_attr(
@@ -5723,4 +5718,71 @@ fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_nam
             "the initialization binds its thread to core {core}; ahead of it the thread was allowed {before:?}"
         );
     });
+}
+
+/// THE FUNCTION IS STOPPED WHERE A START ENDS, for a start that its
+/// environment's stage refused, by what the release shows. A refusal ahead
+/// of the native initialization probed nothing, and the function is not
+/// asked. A refusal behind it whose release stopped nothing owes the ask,
+/// and the start is in reach exactly where that ask fails. An environment
+/// that a refused page hold left live and not ready is released as a start
+/// that attached no port: its release asked the claim's stop at the port's
+/// stop stage, so the function is not asked a second time, and a release
+/// held at that stage is in reach with no ask.
+///
+/// The case rejects a reading that asks the function again behind a
+/// release that asked it, and one that takes a pin refused ahead of the
+/// initialization as probed.
+#[test]
+fn an_environment_s_refusal_asks_the_function_s_stop_once_and_only_behind_its_probe() {
+    use super::super::env::EnvError;
+    use super::super::pin::{PinError, PinStep};
+    use super::runtime::in_reach;
+
+    type Refused = bringup::StartError<String>;
+    let at = |step, code| Refused::Environment(EnvError::Pin(PinError { step, code }));
+    let whole = |stages: &[ReleaseStage]| {
+        Ok(ReleaseReport {
+            stages: stages.to_vec(),
+        })
+    };
+    let (arena, finish) = (ReleaseStage::ArenaRelease, ReleaseStage::EnvironmentFinish);
+    let stopped = whole(&[ReleaseStage::PortStop, finish, arena]);
+    let held = Err(bringup::Held {
+        stage: ReleaseStage::PortStop,
+        cause: bringup::Cause::Unproven,
+        ran: Vec::new(),
+    });
+    let page = || at(PinStep::Page, libc::ENOMEM);
+    // Each row: the refusal, its release, the answer of a stop that fails, and whether the stop was asked.
+    let rows = [
+        (at(PinStep::Posture, 0), whole(&[arena]), false, false),
+        (
+            at(PinStep::Library, libc::ENOSYS),
+            whole(&[arena]),
+            false,
+            false,
+        ),
+        (
+            Refused::Environment(EnvError::Init(-1)),
+            whole(&[arena]),
+            true,
+            true,
+        ),
+        (page(), whole(&[arena]), true, true),
+        (page(), stopped, false, false),
+        (page(), held, true, false),
+    ];
+    for (refused, release, reach, asks) in rows {
+        let asked = std::cell::Cell::new(false);
+        let failing = || {
+            asked.set(true);
+            Err(std::io::Error::other("the function's stop is not shown"))
+        };
+        assert_eq!(
+            (in_reach(Some(&refused), &release, failing), asked.get()),
+            (reach, asks),
+            "{refused:?} behind {release:?}"
+        );
+    }
 }

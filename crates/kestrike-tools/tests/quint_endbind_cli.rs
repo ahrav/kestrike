@@ -8,8 +8,8 @@ use crate::quint_check::tree;
 use crate::quint_family_cli::member;
 use crate::quint_starting_cli::{SILENT, declared, listing, run, verify_in};
 
-fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
-    verify_in("endbindCase", case, invariant, step)
+pub(super) fn verify(family: &str, case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
+    verify_in(&format!("{family}Case"), case, invariant, step)
 }
 
 fn model() -> String {
@@ -63,7 +63,11 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_root_invariant_and_mod
         assert_eq!(run.code, Some(1), "{case}: {run:?}");
         assert_eq!(run.out, format!("Evidence: {{dir}}/out\nRUN  {case}\n"));
         assert_eq!(run.err, format!("quint-check: {case}: {wanted}\n"));
-        assert_eq!(argv, Some(verify(case, invariant, step)), "{case}");
+        assert_eq!(
+            argv,
+            Some(verify("endbind", case, invariant, step)),
+            "{case}"
+        );
         let instance = &run.files[&format!("out/{case}/case.qnt")];
         let import = format!("import endbind({bindings}).* from \"./endbind\"");
         assert!(instance.contains(&import), "{case}: {instance}");
@@ -291,7 +295,17 @@ const CASES: [(&str, &str); 69] = [
 
 #[test]
 fn the_tool_lists_the_family_s_cases_at_their_place_with_the_outcomes_the_registry_pins() {
-    let pairs: Vec<&str> = (CASES.iter())
+    listed_as_registered("endbind", &CASES, "creation-", Some("standbys-typecheck"));
+}
+
+pub(super) fn listed_as_registered(
+    family: &str,
+    cases: &[(&str, &str)],
+    ahead: &str,
+    next: Option<&str>,
+) {
+    let prefix = format!("{family}-");
+    let pairs: Vec<&str> = (cases.iter())
         .flat_map(|(name, _)| ["--case", *name])
         .collect();
     let (code, out, err) = listing(&pairs);
@@ -307,13 +321,14 @@ fn the_tool_lists_the_family_s_cases_at_their_place_with_the_outcomes_the_regist
     let Value::Object(pins) = member(&registry, "cases") else {
         panic!("the registry holds its cases");
     };
-    assert_eq!(listed.len(), CASES.len());
-    for (case, (name, outcome)) in listed.iter().zip(CASES) {
+    assert_eq!(listed.len(), cases.len());
+    for (case, &(name, outcome)) in listed.iter().zip(cases) {
         let Value::Object(case) = case else {
             panic!("a listed case is an object");
         };
         assert_eq!(json::text(member(case, "name")), format!("\"{name}\""));
-        assert_eq!(json::text(member(case, "family")), r#""endbind""#, "{name}");
+        let owner = json::text(member(case, "family"));
+        assert_eq!(owner, format!("\"{family}\""), "{name}");
         assert_eq!(declared(case), outcome, "{name}");
         let Value::Object(pin) = member(pins, name) else {
             panic!("the registry pins {name}");
@@ -324,8 +339,8 @@ fn the_tool_lists_the_family_s_cases_at_their_place_with_the_outcomes_the_regist
         assert_eq!(pin.get("distinct").is_some(), counted, "{name}");
         assert_eq!(pin.len(), 1 + usize::from(counted), "{name}");
     }
-    let prefixed = |name: &&str| name.starts_with("endbind-");
-    let named: Vec<&str> = CASES.iter().map(|(name, _)| *name).collect();
+    let prefixed = |name: &&str| name.starts_with(&prefix);
+    let named: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
     let pinned: Vec<&str> = pins.iter().filter_map(|(name, _)| name.to_str()).collect();
     let mut sorted = named.clone();
     sorted.sort_unstable();
@@ -356,28 +371,25 @@ fn the_tool_lists_the_family_s_cases_at_their_place_with_the_outcomes_the_regist
             _ => panic!("a listed case is an object"),
         })
         .collect();
-    let own =
-        |(name, family): &(String, String)| name.starts_with("endbind-") || family == "endbind";
+    let own = |(name, owner): &(String, String)| name.starts_with(&prefix) || owner == family;
     let first = whole.iter().position(own);
     let first = first.expect("the listing holds the family");
-    let behind = first + CASES.len();
+    let behind = first + cases.len();
     let listed: Vec<&str> = whole[first..behind]
         .iter()
         .map(|(name, _)| name.as_str())
         .collect();
     assert_eq!(listed, named);
-    assert!(
-        whole[first - 1].0.starts_with("creation-"),
-        "{}",
-        whole[first - 1].0
-    );
-    assert_eq!(whole[behind].0, "standbys-typecheck");
-    assert_eq!(whole.iter().filter(|case| own(case)).count(), CASES.len());
+    let before = &whole[first - 1].0;
+    assert!(before.starts_with(ahead), "{before}");
+    assert_eq!(whole.get(behind).map(|(name, _)| name.as_str()), next);
+    assert_eq!(whole.iter().filter(|case| own(case)).count(), cases.len());
 
-    let (code, out, err) = listing(&["--case", "endbind-typecheck", "--case", "endbind-replay"]);
+    let (typecheck, unknown) = (format!("{family}-typecheck"), format!("{family}-unknown"));
+    let (code, out, err) = listing(&["--case", &typecheck, "--case", &unknown]);
     assert_eq!((code, out.as_str()), (Some(2), ""));
     assert_eq!(
         err,
-        "quint-check: error: unknown cases: ['endbind-replay']\n"
+        format!("quint-check: error: unknown cases: ['{unknown}']\n")
     );
 }

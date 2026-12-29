@@ -156,13 +156,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let part = &eleven[eleven.len() - TAG_LEN - 30..eleven.len() - TAG_LEN];
     assert_eq!(part, expected);
     assert_eq!(eleven[48 + 256..48 + 265], [1, 0, 0, 0, 0, 0, 0, 0, 7]);
-    for found in [8_u16, 13] {
+    for found in [8_u16, 14] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Schema { found }));
     }
-    for found in [9_u16, 10, 12] {
+    for found in [9_u16, 10, 12, 13] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
@@ -381,6 +381,7 @@ fn kept(installed: Option<u64>, omitted: Option<u64>, expired: Option<u64>) -> V
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -464,6 +465,15 @@ fn an_unread_first_damage_beside_a_failed_unit_reads_at_schemas_11_and_12_and_re
     let sealed = writer.seal(&state(), &[later], 0, 0).unwrap();
     let report = Reader::default().accept(&sealed, key).unwrap();
     assert_eq!((report.schema, report.entries), (12, vec![later]));
+    let one = entry(1, Some(3));
+    let id = (host(1), &KEY, [9; 16]);
+    for (schema, sealed) in [
+        (12, sealed_as::<ENTRY_12>(12, id, &state(), &[one], (1, 0))),
+        (13, sealed_as::<ENTRY_13>(13, id, &state(), &[one], (1, 0))),
+    ] {
+        let report = Reader::default().accept(&sealed, key).unwrap();
+        assert_eq!((report.schema, report.entries), (schema, vec![one]));
+    }
     assert_eq!(nine.encode_as::<ENTRY_9>(), Err(ReportError::Field));
     assert_eq!(later.encode_as::<ENTRY_10>(), Err(ReportError::Field));
     assert!(entry(0, None).encode_as::<ENTRY_9>().is_ok());
@@ -644,15 +654,18 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
         .collect();
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let bytes = writer.seal(&state(), &entries, 0, 0).unwrap();
-    assert_eq!((bytes.len(), MAX_LEN), (73_698, 73_698));
+    assert_eq!(
+        (bytes.len(), report_len(MAX_ENTRIES, SCHEMA)),
+        (73_698, Some(73_698))
+    );
     assert_eq!(
         bytes.len(),
         48 + 265 + 9 + 128 * (548 + 9 + 9 + 5 + 1 + 1) + 32
     );
     assert_eq!(
-        18 * 4_096 - bytes.len(),
-        30,
-        "REPORT-BOUNDED's 73,728 bytes"
+        (20 * 4_096 - bytes.len(), 20 * 4_096 - MAX_LEN),
+        (8_222, 3_358),
+        "REPORT-BOUNDED's 81,920 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, &report.entries), (12, &entries));
@@ -755,6 +768,217 @@ fn a_schema_12_entry_carries_five_owner_counts_in_its_last_25_bytes_and_the_earl
             "byte {at} at {value}"
         );
     }
+}
+
+#[test]
+fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_last_38_bytes_and_the_earlier_forms_carry_none()
+ {
+    let plain = kept(Some(5), Some(3), Some(3));
+    let narrow = VolumeEntry {
+        read_errors: Some(254),
+        write_errors: Some(7),
+        ..plain
+    };
+    let held = VolumeEntry {
+        read_failed: Some(0x0102_0304),
+        write_failed: Some(7),
+        holds_refused: Some(0x0506),
+        holdings: Holdings {
+            members: Some(131_008),
+            free_slots: Some(64),
+            free_units: Gauge::known(868_978, 1_000_000),
+            slots_floor: Some(true),
+        },
+        retention: narrow.retention.map(|account| Retention {
+            suffix_wide: Some(0x0708),
+            ..account
+        }),
+        ..narrow
+    };
+    let bytes = held.encode_as::<ENTRY_13>().unwrap();
+    assert_eq!(bytes.len(), 611);
+    let mut tail = vec![
+        1, 2, 3, 4, 0, 0, 0, 7, 0, 0, 5, 6, 0, 1, 0xFF, 0xC0, 0, 0, 0, 64,
+    ];
+    tail.extend([1, 0, 0, 0, 0, 0, 0x0D, 0x42, 0x72]);
+    tail.extend([0, 0, 0, 0, 0, 0x0F, 0x42, 0x40, 0x11]);
+    assert_eq!(bytes[573..], tail);
+    assert_eq!(bytes[571..573], [254, 7]);
+    assert_eq!(VolumeEntry::decode_as(&bytes), Ok(held));
+    let wide = ACCOUNT + 14;
+    let twelve = narrow.encode_as::<ENTRY_12>().unwrap();
+    assert_eq!(twelve[wide..wide + 4], [0; 4]);
+    assert_eq!(bytes[wide..wide + 4], [0, 0, 7, 8]);
+    assert_eq!(bytes[..wide], twelve[..wide]);
+    assert_eq!(bytes[wide + 4..573], twelve[wide + 4..]);
+    let absent = narrow.encode_as::<ENTRY_13>().unwrap();
+    assert_eq!(absent[573..593], [255; 20]);
+    assert_eq!(absent[593..], [0; 18]);
+    assert_eq!(absent[wide..wide + 4], [255; 4]);
+    assert_eq!(VolumeEntry::decode_as(&absent), Ok(narrow));
+    let most = VolumeEntry {
+        write_errors: Some(254),
+        read_failed: Some(u32::MAX),
+        write_failed: Some(u32::MAX - 1),
+        retention: narrow.retention.map(|account| Retention {
+            suffix_wide: Some(u64::MAX),
+            ..account
+        }),
+        ..narrow
+    };
+    let bytes = most.encode_as::<ENTRY_13>().unwrap();
+    assert_eq!(bytes[573..581], [255, 255, 255, 254, 255, 255, 255, 254]);
+    assert_eq!(bytes[wide..wide + 4], [255, 255, 255, 254]);
+    let read = VolumeEntry::decode_as(&bytes).unwrap();
+    let account = read.retention.unwrap();
+    assert_eq!(
+        (read.read_failed, read.write_failed, account.suffix_wide),
+        (Some(u32::MAX - 1), Some(u32::MAX - 1), Some(0xFFFF_FFFE))
+    );
+    for (byte, wide, read) in [
+        (Some(3), Some(3), true),
+        (Some(3), Some(4), false),
+        (Some(254), Some(253), false),
+        (Some(254), Some(254), true),
+        (Some(254), Some(300), true),
+        (None, Some(300), true),
+        (Some(253), None, true),
+    ] {
+        let reads = VolumeEntry {
+            read_errors: byte,
+            read_failed: wide,
+            ..narrow
+        };
+        let writes = VolumeEntry {
+            write_errors: byte,
+            write_failed: wide,
+            ..narrow
+        };
+        for entry in [reads, writes] {
+            let encoded = entry.encode_as::<ENTRY_13>();
+            let decoded = encoded.and_then(|bytes| VolumeEntry::decode_as(&bytes));
+            let stated = if read {
+                Ok(entry)
+            } else {
+                Err(ReportError::Field)
+            };
+            assert_eq!(decoded, stated, "{byte:?} beside {wide:?}");
+        }
+    }
+    let none = Holdings::UNAVAILABLE;
+    let known = [
+        VolumeEntry {
+            read_failed: Some(0),
+            ..plain
+        },
+        VolumeEntry {
+            write_failed: Some(0),
+            ..plain
+        },
+        VolumeEntry {
+            holds_refused: Some(0),
+            ..narrow
+        },
+        VolumeEntry {
+            holdings: Holdings {
+                members: Some(0),
+                ..none
+            },
+            ..narrow
+        },
+        VolumeEntry {
+            holdings: Holdings {
+                free_slots: Some(0),
+                ..none
+            },
+            ..narrow
+        },
+        VolumeEntry {
+            holdings: Holdings {
+                free_units: Gauge::known(0, 1),
+                ..none
+            },
+            ..narrow
+        },
+        VolumeEntry {
+            holdings: Holdings {
+                slots_floor: Some(false),
+                ..none
+            },
+            ..narrow
+        },
+        VolumeEntry {
+            retention: narrow.retention.map(|account| Retention {
+                suffix_wide: Some(0),
+                ..account
+            }),
+            ..narrow
+        },
+    ];
+    let valued = VolumeEntry {
+        holds_refused: Some(7),
+        ..narrow
+    };
+    let without = |entry: VolumeEntry| VolumeEntry {
+        read_failed: None,
+        write_failed: None,
+        holds_refused: None,
+        holdings: none,
+        retention: entry.retention.map(|account| Retention {
+            suffix_wide: None,
+            ..account
+        }),
+        ..entry
+    };
+    for entry in known.into_iter().chain([valued]) {
+        let stated = without(entry);
+        let twelve = entry.encode_as::<ENTRY_12>().unwrap();
+        assert_eq!(VolumeEntry::decode_as(&twelve), Ok(stated));
+        assert_eq!(
+            entry.encode_as::<ENTRY_11>(),
+            stated.encode_as::<ENTRY_11>()
+        );
+        assert_eq!(
+            entry.encode_as::<ENTRY_10>(),
+            stated.encode_as::<ENTRY_10>()
+        );
+        let bytes = entry.encode_as::<ENTRY_13>().unwrap();
+        assert_eq!(VolumeEntry::decode_as(&bytes), Ok(entry));
+    }
+    for (at, value, refusal) in [
+        (593, 2, ReportError::Flag),
+        (601, 1, ReportError::Flag),
+        (610, 0x01, ReportError::Flag),
+        (610, 0x20, ReportError::Flag),
+        (610, 0x12, ReportError::Flag),
+    ] {
+        let mut edited = absent;
+        edited[at] = value;
+        let read = VolumeEntry::decode_as(&edited);
+        assert_eq!(read, Err(refusal), "byte {at} at {value}");
+    }
+    let mut over = absent;
+    (over[593], over[601], over[609]) = (1, 2, 1);
+    assert_eq!(VolumeEntry::decode_as(&over), Err(ReportError::Field));
+    let mut floor = absent;
+    floor[610] = 0x10;
+    let read = VolumeEntry::decode_as(&floor).unwrap();
+    assert_eq!(read.holdings.slots_floor, Some(false));
+    let mut padded = twelve;
+    padded[wide + 3] = 1;
+    assert_eq!(VolumeEntry::decode_as(&padded), Err(ReportError::Flag));
+    let id = (host(1), &KEY, [9; 16]);
+    let sealed = sealed_as::<ENTRY_13>(13, id, &state(), &[held], (1, 0));
+    assert_eq!(sealed.len(), 354 + 611);
+    let report = Reader::default().accept(&sealed, key).unwrap();
+    assert_eq!((report.schema, report.entries), (13, vec![held]));
+    let earlier = sealed_as::<ENTRY_12>(12, id, &state(), &[held], (1, 0));
+    let report = Reader::default().accept(&earlier, key).unwrap();
+    assert_eq!((report.schema, report.entries), (12, vec![without(held)]));
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    let written = writer.seal(&state(), &[held], 0, 0).unwrap();
+    let report = Reader::default().accept(&written, key).unwrap();
+    assert_eq!((report.schema, report.entries), (12, vec![without(held)]));
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
