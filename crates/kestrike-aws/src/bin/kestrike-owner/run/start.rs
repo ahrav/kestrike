@@ -96,7 +96,7 @@ use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::Ended as Label;
-use kestrike::host::config::Config;
+use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
@@ -713,6 +713,10 @@ impl Start<'_> {
         if let Some(stands) = lock.held_note(pool) {
             lines.say(stands);
         }
+        lines.say(match config.clock {
+            ClockSource::Segment => "the clock source this start loaded: segment",
+            ClockSource::Fixture => "the clock source this start loaded: fixture",
+        });
         // CLOCKS-AHEAD-OF-THE-MARK: a wait for the segment's first trusted reading holds no mark, no device, no
         // arena and no port.
         let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
