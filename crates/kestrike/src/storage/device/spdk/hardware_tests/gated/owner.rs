@@ -764,7 +764,7 @@ struct Scope<'d> {
     ceiling_ns: u64,
     /// What the first serving turn read of the recovery of a restart that opened warm, and null for every other
     /// accepted open: the entries that its load installed, those that its conversion omitted, and the suffix records
-    /// that it replayed.
+    /// that the recovery read whole ([`Replayed`]).
     recovered: OnceLock<Value>,
 }
 
@@ -2423,14 +2423,25 @@ where
                         return Some(Exit::Fault(why.clone()));
                     }
                     let (open, fresh, session) = accepted.get()?;
-                    scope.recovered.get_or_init(|| {
-                        let warm = owner.recovery_report().warm;
-                        let replayed = replayed.counted().filter(|_| open == Opened::Warm);
-                        replayed.map_or(Value::Null, |replayed| {
-                            let (installed, omitted) = (warm.installed, warm.omitted);
-                            json!({"installed": installed, "omitted": omitted, "replayed": replayed})
-                        })
-                    });
+                    if scope.recovered.get().is_none() {
+                        let recovery = match (open, restarting.get()) {
+                            (Opened::Warm, Some(_)) => {
+                                let loaded = crate::host::serve::tests::loaded_record(owner);
+                                let counted = loaded.and_then(|loaded| replayed.counted(&loaded));
+                                let Some(counted) = counted else {
+                                    return Some(Exit::Fault("replayed records".to_owned()));
+                                };
+                                let warm = owner.recovery_report().warm;
+                                let (installed, omitted) = (warm.installed, warm.omitted);
+                                json!({"installed": installed, "omitted": omitted, "replayed": counted})
+                            }
+                            _ => {
+                                replayed.ended();
+                                Value::Null
+                            }
+                        };
+                        let _ = scope.recovered.set(recovery);
+                    }
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }

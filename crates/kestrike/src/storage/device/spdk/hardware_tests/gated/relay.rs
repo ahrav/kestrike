@@ -68,8 +68,9 @@ impl<D: Disk> Sampled<D> {
         }
         // SAFETY: `memory` is the prefix of one arena buffer that the submit handed the driver, so `byte_len`
         // mapped, initialized bytes stand at its address. The driver reported the read's end, so the device has
-        // finished writing the buffer, and the submit's caller takes the buffer back only when this completion
-        // reaches its sink, behind this call. The slice ends with the call.
+        // finished writing the buffer. The submit's caller takes the buffer back when this completion reaches its
+        // sink, behind this call, or at a quiesce that returns `Stopped`, and `reads` holds no entry behind such a
+        // stop. The slice ends with the call.
         let bytes = unsafe {
             std::slice::from_raw_parts(memory.addr().as_ptr(), memory.byte_len() as usize)
         };
@@ -86,7 +87,8 @@ impl<D: Disk> Sampled<D> {
 
 // SAFETY: `Sampled<D>` passes each unsafe submission's arguments unchanged to `D`, so the caller's `Disk` obligations
 // cover the inner call. `landed` reads a read's memory at that read's completion, ahead of the completion's push to
-// the caller's sink.
+// the caller's sink, and `quiesce` forgets every outstanding read at a proven stop. A pick hands on each completion
+// that the inner driver pushed, behind an unwind too (I12).
 unsafe impl<D: Disk> Disk for Sampled<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.sample();
@@ -175,24 +177,33 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
             self.sample();
             return;
         }
-        // An inner pick that unwinds leaves no ring and none of the outstanding reads: the ring looks at no later
-        // poll of the driver, and no later completion under a token of theirs is taken as one of them.
+        // An inner pick or an observer that unwinds leaves no ring and none of the outstanding reads: the ring looks
+        // at no later poll of the driver, and no later completion under a token of theirs is taken as one of them.
         let (ring, mut reads) = (self.ring.take(), std::mem::take(&mut self.reads));
         let mut picked = std::mem::take(&mut self.picked);
         picked.clear();
         picked.reserve(256);
-        (self.disk).pick_completions(&mut CompletionSink::new(&mut picked, sink.remaining()));
-        let at_ns = now_ns();
-        self.sample();
-        if let Some(ring) = &ring {
-            ring.looked(at_ns, &picked, self.lost.get());
-        }
-        // The inner sink took at most `sink.remaining()` completions, so each push lands.
+        let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (self.disk).pick_completions(&mut CompletionSink::new(&mut picked, sink.remaining()));
+            let timed = ring.as_ref().map(|ring| (ring, now_ns()));
+            self.sample();
+            if let Some((ring, at_ns)) = timed {
+                ring.looked(at_ns, &picked, self.lost.get());
+            }
+            for completion in &picked {
+                self.landed(&mut reads, completion);
+            }
+        }));
+        // Each push of the inner driver is its token's sole report (I12), so the caller gets it although the pick
+        // or an observer unwound. The inner sink took at most `sink.remaining()` completions, so each push lands.
         for completion in picked.drain(..) {
-            self.landed(&mut reads, &completion);
             let _ = sink.push(completion);
         }
-        (self.ring, self.reads, self.picked) = (ring, reads, picked);
+        self.picked = picked;
+        if let Err(payload) = looked {
+            std::panic::resume_unwind(payload);
+        }
+        (self.ring, self.reads) = (ring, reads);
     }
 
     fn drained(&self) -> bool {
@@ -207,6 +218,9 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
 
     fn quiesce(&mut self) -> QuiesceStatus {
         let status = self.disk.quiesce();
+        if status == QuiesceStatus::Stopped {
+            self.reads.clear();
+        }
         self.sample();
         status
     }

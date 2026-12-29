@@ -888,6 +888,11 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(second.installed, 0);
     let (start, open) = at_open.borrow()[1].clone();
     assert_eq!(
+        start["recovery"],
+        serde_json::json!({"installed": 0, "omitted": 0, "replayed": 0}),
+        "a warm restart behind a tenure with no act"
+    );
+    assert_eq!(
         (&start["checkpoint_named"], &start["seeded"]),
         (&true.into(), &serde_json::json!([]))
     );
@@ -1137,6 +1142,11 @@ fn a_restart_over_a_record_that_names_no_checkpoint_states_the_open_as_its_first
     );
     assert_eq!(start["first_publish"]["cause"], "cold-open", "{start}");
     assert!(start["first_publish"]["turn_us"].is_u64(), "{start}");
+    assert_eq!(
+        start.get("recovery"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
 }
 
 fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {

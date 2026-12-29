@@ -1,11 +1,15 @@
+use std::rc::Rc;
+
 use super::super::cell::cap::Capped;
 use super::relay::{Relayed, Sampled};
+use super::replayed_tests::{REGION, at, begun, loaded, suffix, two_fills};
 use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{
-    Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
+    Fault, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
 };
+use crate::storage::recovery::delta_tests::SESSION;
 use crate::storage::{
-    CommandToken, CompletionSink, DeviceRange, Disk, Fenced, PoolKind, QuiesceStatus,
+    CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk, Fenced, PoolKind, QuiesceStatus,
     ReservationCommand,
 };
 
@@ -89,6 +93,99 @@ fn a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss
 fn pick(disk: &mut Relayed<SimDisk>) {
     let mut scratch = Vec::with_capacity(1);
     disk.pick_completions(&mut CompletionSink::new(&mut scratch, 1));
+}
+
+/// The relay hands the count the bytes of a read of the journal once its completion states the whole transfer, and
+/// of no other read. The device is modeled and moves no byte of memory, so each row's buffer holds a block of two
+/// records from the start, and a row that takes the bytes of a failed read, of a short one, of one outside the
+/// journal or of one that a stop ended counts them. Behind the false stop the device still reports the read, with
+/// the buffer kept alive here.
+#[test]
+fn the_relay_hands_the_count_the_bytes_of_a_whole_read_of_the_journal_alone() {
+    let journal = at(0);
+    let ahead = DeviceRange::new(journal.start() - u64::from(BLOCK), BLOCK).unwrap();
+    let past = DeviceRange::new(at(REGION - 1).end(), BLOCK).unwrap();
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+    let rows = [
+        ("a whole read", journal, None, false, Some(2)),
+        ("a failed read", journal, Some(failed), false, None),
+        (
+            "a short read",
+            journal,
+            Some(Fault::Short { units: 0 }),
+            false,
+            None,
+        ),
+        ("a read ahead of the journal", ahead, None, false, None),
+        ("a read past the journal", past, None, false, None),
+        ("a read behind a stop", journal, None, true, None),
+    ];
+    for (name, device, fault, stops, expected) in rows {
+        let arena = crate::storage::gate_fixture::arena();
+        let modeled = Mode::Modeled {
+            backing_len: arena.backing().extent(),
+        };
+        let (disk, control) = sim(config(modeled));
+        let capped = Capped::new(disk, 32 * u64::from(BLOCK))
+            .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+        let record = loaded(0, &[suffix(SESSION, 0, 1, 1)]);
+        let replayed = Rc::new(begun(&record));
+        let mut disk = Relayed::tapped(capped, None, Rc::clone(&replayed));
+        let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        buffer.bytes_mut()[..BLOCK as usize].copy_from_slice(&two_fills(SESSION, 0)[..]);
+        let (token, memory) = (CommandToken::from_raw(1), buffer.range(BLOCK).unwrap());
+        // SAFETY: the modeled device never accesses `memory`, `buffer` outlives every call of the driver, and `token` is this driver's only command.
+        unsafe { disk.submit_read(token, device, memory) }.unwrap();
+        if let Some(fault) = fault {
+            control.fault(token, fault);
+        }
+        if stops {
+            control.set_quiesce(QuiesceMode::FalseStopped);
+            assert_eq!(disk.quiesce(), QuiesceStatus::Stopped, "{name}");
+        }
+        control.tick(4);
+        let mut picked = Vec::with_capacity(4);
+        disk.pick_completions(&mut CompletionSink::new(&mut picked, 4));
+        let tokens: Vec<_> = picked.iter().map(|done| done.token).collect();
+        assert_eq!(tokens, [token], "premise: {name}: the read's completion");
+        assert_eq!(replayed.counted(&record), expected, "{name}");
+        drop(buffer);
+    }
+}
+
+/// A pick of the inner driver that unwinds behind its pushes has made each pushed completion's one report. While a
+/// read of the journal is outstanding the relay stages the pick's completions, and its caller still finds in its
+/// sink what the driver pushed there; a later pick delivers the one the sink had no room for, once, and the relay
+/// takes that one's bytes for no count.
+#[test]
+fn a_pick_that_unwinds_beside_a_read_of_the_journal_leaves_what_it_pushed_in_the_caller_s_sink() {
+    let (disk, control) = simulated();
+    let capped = Capped::new(disk, 32 * u64::from(BLOCK))
+        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+    let record = loaded(1, &[suffix(SESSION, 1, 1, 2)]);
+    let replayed = Rc::new(begun(&record));
+    let mut disk = Relayed::tapped(capped, None, Rc::clone(&replayed));
+    let arena = crate::storage::gate_fixture::arena();
+    let buffers = [0, 1].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
+    let tokens = [1, 2].map(CommandToken::from_raw);
+    for ((token, buffer), lsn) in tokens.iter().zip(&buffers).zip(0..) {
+        // SAFETY: The simulated device writes each buffer only during driver and control calls on this thread. Both buffers outlive the picks of their completions below, and no reference to their bytes is formed.
+        unsafe { disk.submit_read(*token, at(lsn), buffer.range(BLOCK).unwrap()) }.unwrap();
+        control.post(*token);
+    }
+    let mut poll = |unwinds: bool| {
+        control.unwind_next(unwinds.then_some(Unwind::Pushed));
+        let mut picked = Vec::with_capacity(1);
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            disk.pick_completions(&mut CompletionSink::new(&mut picked, 1));
+        }));
+        let tokens: Vec<_> = picked.iter().map(|done| done.token).collect();
+        (polled.is_err(), tokens)
+    };
+    assert_eq!(poll(true), (true, vec![tokens[0]]));
+    assert_eq!(poll(false), (false, vec![tokens[1]]));
+    assert_eq!(replayed.counted(&record), None);
+    drop(buffers);
 }
 
 #[test]

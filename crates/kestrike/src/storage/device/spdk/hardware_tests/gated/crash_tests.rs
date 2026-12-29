@@ -152,8 +152,8 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
 
 /// `tenure` runs the tenure of start `ordinal` on the calling thread under the watch of `given`'s instant, while
 /// `commands` runs on a thread of its own once the open record stands. A park or a raised `kill` ends the tenure
-/// as a kill does; the end of `commands` asks for its stop. It returns the tenure, what `commands` returned and
-/// how often the owner parked.
+/// as a kill does; the end of `commands` asks for its stop where no `kill` is raised. It returns the tenure, what
+/// `commands` returned and how often the owner parked.
 fn tenure<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
@@ -187,12 +187,16 @@ fn tenure<T: Send>(
     let open = cycle.dir().join(record_name("open", ordinal));
     let (tenured, done) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
-            let _requested = Raised(&requested);
+            let requested = Raised(&requested);
             let begun = Reading::now();
             while !open.exists() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            commands(&kill)
+            let done = commands(&kill);
+            if kill.load(Ordering::Acquire) {
+                std::mem::forget(requested);
+            }
+            done
         });
         let turns = PacedTicks::default();
         let run = Run {

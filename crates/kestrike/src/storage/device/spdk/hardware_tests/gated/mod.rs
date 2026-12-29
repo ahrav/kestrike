@@ -42,6 +42,7 @@ mod relay_tests;
 pub(super) mod replace;
 mod replace_tests;
 mod replayed;
+mod replayed_tests;
 mod returned;
 mod returned_tests;
 pub(super) mod root;
