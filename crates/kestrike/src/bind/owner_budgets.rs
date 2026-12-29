@@ -207,10 +207,12 @@ impl Seat {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Running {
+pub struct Counted {
     pub name: String,
     pub bytes: u64,
     pub processor: Option<u32>,
+    /// WHAT-STANDS-COUNTS: the owner's process ended and its start's directory holds an entry.
+    pub ended: bool,
 }
 
 /// [`OwnerBudgets::enter`] returns a `BudgetsRefusal` when it refuses a start.
@@ -352,7 +354,7 @@ impl OwnerBudgets {
         &self.seat
     }
 
-    pub fn running(locks: &Path) -> Result<Vec<Running>, BudgetsRefusal> {
+    pub fn counted(locks: &Path) -> Result<Vec<Counted>, BudgetsRefusal> {
         match open_directory(locks) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             _ => {}
@@ -365,13 +367,13 @@ impl OwnerBudgets {
             ended,
             ..
         } = standing(&table, "").map_err(at)?;
-        let running = owners.into_iter().zip(processors).zip(ended);
-        Ok(running
-            .filter(|(_, ended)| !ended)
-            .map(|(((name, bytes), processor), _)| Running {
+        let counted = owners.into_iter().zip(processors).zip(ended);
+        Ok(counted
+            .map(|(((name, bytes), processor), ended)| Counted {
                 name,
                 bytes,
                 processor,
+                ended,
             })
             .collect())
     }

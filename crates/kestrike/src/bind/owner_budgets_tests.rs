@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::fixture::Fixture;
 use super::host::Host;
-use super::owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seating, TABLE_LOCK};
+use super::owner_budgets::{BudgetsRefusal, Counted, NodePages, OwnerBudgets, Seating, TABLE_LOCK};
 use super::replay_control;
 
 const A: &str = "/etc/kestrike-owner/a.conf";
@@ -875,18 +875,19 @@ fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_it
         )],
         "a start that refuses an entry with no processor, or that passes it over, says nothing of it"
     );
-    let running = OwnerBudgets::running(&locks).expect("the table reads");
-    let listed = |name: &str, bytes, processor| Running {
+    let running = OwnerBudgets::counted(&locks).expect("the table reads");
+    let listed = |name: &str, bytes, processor| Counted {
         name: name.to_owned(),
         bytes,
         processor,
+        ended: false,
     };
     assert_eq!(running, [listed(A, 5_000, None), listed(B, 1, Some(2))]);
     let refused = seated(host, &locks, C, &[2], None).expect_err("no free processor");
     let held = format!(" {A} holds a processor its entry does not name, {B} holds processor 2,");
     assert_eq!(refused.to_string(), unseated(1, 0, &held, C));
     drop(earlier);
-    let absent = OwnerBudgets::running(&locks.join("absent")).expect("no directory");
+    let absent = OwnerBudgets::counted(&locks.join("absent")).expect("no directory");
     assert_eq!(absent, []);
     assert!(!locks.join("absent").exists());
 }
@@ -1044,12 +1045,17 @@ fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_pr
         matches!(over, BudgetsRefusal::Over { .. }) && said.contains(&counted),
         "{said}"
     );
-    let running = OwnerBudgets::running(&locks).unwrap();
-    let listed: Vec<&str> = running
+    let running = OwnerBudgets::counted(&locks).unwrap();
+    let listed: Vec<(&str, bool)> = running
         .iter()
-        .map(|running| running.name.as_str())
+        .map(|counted| (counted.name.as_str(), counted.ended))
         .collect();
-    assert_eq!(listed, [B, C, D], "an ended owner is no running one");
+    let ended = format!("{A} (ended, its files stand under {owner})");
+    let all = [(ended.as_str(), true), (B, false), (C, false), (D, false)];
+    assert_eq!(
+        listed, all,
+        "an ended owner whose files stand is listed as ended"
+    );
 
     let restart = Seating {
         permitted: &[0, 1, 2, 3],
@@ -1154,11 +1160,12 @@ fn a_running_owner_s_entry_reads_as_one_line_to_a_build_whose_entries_stand_alon
         "beside a running owner of each build, the second with one line and no file beside it",
     );
     assert_eq!(c.seat().processor(), 1, "processors 3 and 2 are taken");
-    let running = OwnerBudgets::running(&locks).unwrap();
-    let stated = |name: &str, bytes: u64, processor: u32| Running {
+    let running = OwnerBudgets::counted(&locks).unwrap();
+    let stated = |name: &str, bytes: u64, processor: u32| Counted {
         name: name.to_owned(),
         bytes,
         processor: Some(processor),
+        ended: false,
     };
     assert_eq!(
         running,
