@@ -3140,19 +3140,27 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
   the extent (raise it to the extent and run again); where both held, run again only once a list is free as
   well. Where the soak's DMA policy and the host's IOMMU and VFIO modes admit no address mode, a run and the
-  acceptance mode each end ahead of everything they build, with no storage and no arena and the native
-  environment not started, on a line that names the policy and the posture the host showed. On a host with no
-  guest IOMMU and VFIO in no-IOMMU mode, started without `KESTRIKE_ALLOW_NO_IOMMU=1`, it reads
+  acceptance mode that reach that check each end there, with no storage and no arena built and the native
+  environment not started, on a line that names the policy and the posture the host showed. A run has opened
+  its receipt and its `soak-store` by then, so the copy of the store behind each run is owed behind this one as
+  well. On a host with no guest IOMMU and VFIO in no-IOMMU mode, started without `KESTRIKE_ALLOW_NO_IOMMU=1`,
+  the line reads
   `kestrike-soak: DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }`.
   `allow_no_iommu` reads `true` where the command gives that word. `guest_iommu` says whether the kernel's IOMMU
   class lists a guest IOMMU unit and `vfio_no_iommu` whether VFIO runs in no-IOMMU mode, each `None` where the
-  host gave no reading; `movable` reads `None` on this line. A cause line and a remedy line follow that line in
-  the words that `kestrike-bind` prints behind `Posture`, with `KESTRIKE_ALLOW_NO_IOMMU=1` in the place of
-  `--allow-no-iommu`: give that word only on a host of the no-IOMMU allowlist, and change the module's parameter
-  only once every binding of the host is released. `kestrike-soak: registration: Mode` is the later refusal,
-  behind a posture that passed that check: DPDK chose an address mode that the posture does not take, or the
-  posture changed since the check. The same two lines follow it, and its act is the tail of its remedy line:
-  escalate with the output to `{escalation_owner}`.
+  host gave no reading. `movable` is `None` on this line whatever the kernel's two settings are, so the line
+  says nothing of the roads on which the kernel moves a huge page, neither that one stands open nor that both
+  are closed: [A host whose kernel can move its huge pages](#a-host-whose-kernel-can-move-its-huge-pages) holds
+  the two settings, which a host of the no-IOMMU allowlist needs closed ahead of a start with the word. A cause
+  line and a remedy line follow the policy's line in the words that `kestrike-bind` prints behind `Posture`,
+  with `KESTRIKE_ALLOW_NO_IOMMU=1` in the place of `--allow-no-iommu`: give that word only on a host of the
+  no-IOMMU allowlist, and change the module's parameter only once every binding of the host is released.
+  `kestrike-soak: registration: Mode` is the later refusal, behind a posture that passed that check: DPDK chose
+  an address mode that the posture does not take, or the posture changed since the check. The same two lines
+  follow it. This page gives it one act, the one its remedy line ends on, to escalate with the output: a
+  posture that changed between the check and the registration changed under a standing binding, which the rule
+  above forbids, so the page gives no remedy by hand there, and the remedy that the line prints for each listed
+  cause is for a host ahead of its binding. The escalation goes to `{escalation_owner}`.
 - A run names one CPU to the native environment, which takes a CPU below 128 alone. A start that stands on a
   higher CPU takes an allowed one below 128. Where its thread is allowed none, the line
   `kestrike-soak: environment core: this thread runs on CPU <n> and may use no CPU below 128` ends with the act:
@@ -3504,8 +3512,10 @@ once. The kernel moves such a page by itself on two roads:
   `vm.enable_soft_offline` is 1, its default.
 
 Behind such a move the device can read and write memory of another owner. So the start of an owner, of
-`kestrike-client` and of `kestrike-soak` refuses such a host, ahead of every device. The line of the refusal holds
-`no IOMMU pins a huge page here`, what stood and the act. A host with a guest IOMMU needs none of this.
+`kestrike-client` and of `kestrike-soak` refuses such a host, ahead of every device. Where the start's policy
+allows a host with no IOMMU, the line of the refusal holds `no IOMMU pins a huge page here`, what stood and the
+act. Where its policy forbids such a host, the start is refused for its policy, and that refusal names no road
+and no act, whatever the two settings are. A host with a guest IOMMU needs none of this.
 
 A line that says `CmaTotal of /proc/meminfo` or `vm.enable_soft_offline` `gives no reading` shows no open road. The
 start did not read the kernel's own file, and the line names the cause: a mount stands over `/proc/meminfo` or over
