@@ -773,9 +773,13 @@ impl Stated {
                 }
                 End::Refused(code) => {
                     *self.refused.entry(code).or_default() += 1;
-                    if fill && !again {
+                    if !again {
+                        let word = send.op.word();
                         self.fail(|| {
-                            format!("send {index}, a counted fill, was refused {}", reason(code))
+                            format!(
+                                "send {index}, a counted {word}, was refused {}",
+                                reason(code)
+                            )
                         });
                     }
                 }
@@ -1207,7 +1211,8 @@ pub(super) fn phased(
     let until = waits.now()?.saturating_add(waits.wait_ns);
     let unserved = "the owner reached no serving turn within the wait";
     waits.until(until, unserved, || ended().map(|()| flags.live()))?;
-    let unready = "the peer reached no READY, or the owner's journal stayed closed, within the wait";
+    let unready =
+        "the peer reached no READY, or the owner's journal stayed closed, within the wait";
     waits.until(until, unready, || ended().and_then(|()| peer.ready()))?;
     for &ask in asks {
         if ask.gets() && load.evicting() {

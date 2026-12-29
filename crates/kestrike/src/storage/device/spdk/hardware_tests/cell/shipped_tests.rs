@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
 use super::counted::{beside, logged, seated, unattended};
-use super::loads::{Ask, Load, Pace, Tenure};
+use super::loads::{Ask, Load, Pace, Said, Tenure, record};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
 use super::shipped::{
@@ -299,6 +299,11 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             .filter_map(|phase| phase.failed.clone())
             .collect();
         assert_eq!(failed, Vec::<String>::new(), "{start}");
+        let said = Said::checked(0, Some("the simulated drive".into())).expect("the run's words");
+        let owner = serde_json::to_value(&report).expect("the report as a value");
+        let made = record(Default::default(), &said, &owner, &mut tenure.phases, None);
+        let made = made.expect("the life's record");
+        assert_eq!(made["exit"], 0, "{start}: {made:#}");
         let last = asks.len() - 1;
         let bytes = KEYS / 2 * (4_160 + 200_064);
         assert_eq!(

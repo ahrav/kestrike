@@ -24,6 +24,7 @@ const CLASSES: [Class; 2] = [
 ];
 const BEGIN: u64 = 5_000_000;
 const STORAGE_PRESSURE: u8 = 9;
+const REQUEST_PRESSURE: u8 = 7;
 const IN_PROGRESS: u8 = 25;
 const MISSING: u8 = 1;
 const INTEGRITY_ERROR: u8 = 16;
@@ -257,7 +258,7 @@ fn a_phase_fails_past_one_late_send_in_a_thousand() {
 }
 
 #[test]
-fn a_refused_fill_counts_under_its_reason_and_is_no_end() {
+fn a_refused_fill_or_get_counts_under_its_reason_is_no_end_and_fails_a_counted_phase() {
     let mut load = load(4, Compare::Whole);
     let fills = Ask::Fills {
         pace: Pace::Closed,
@@ -284,6 +285,21 @@ fn a_refused_fill_counts_under_its_reason_and_is_no_end() {
         json!({"StoragePressure": 1, "InProgress": 1})
     );
     assert_eq!(said["ended"], 1);
+    let mut laid = self::load(4, Compare::Whole);
+    laid.phase(Ask::Standing).unwrap();
+    let pace = Pace::Half(2_000);
+    let gets = laid.phase(Ask::Hits { pace, sends: 2 }).unwrap().sends;
+    let refused = [
+        answered(&gets[0], 0, 40_000),
+        ended(&gets[1], End::Refused(REQUEST_PRESSURE)),
+    ];
+    let hits = counted(pace, &gets, &refused);
+    assert_eq!((hits.ended, hits.missed), (1, 0));
+    assert_eq!(hits.refused.get(&REQUEST_PRESSURE), Some(&1));
+    assert_eq!(
+        hits.failed.as_deref(),
+        Some("send 1, a counted get, was refused RequestPressure")
+    );
     let damaged = [ended(&sends[0], End::Refused(INTEGRITY_ERROR))];
     let stated = counted(Pace::Closed, &sends[..1], &damaged);
     assert_eq!(
