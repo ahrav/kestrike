@@ -737,18 +737,13 @@ fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfi
 }
 
 /// The request counts an owner's endpoint takes from a shape's GETs and PUTs.
-///
-/// The owner's table holds a slot for each GET and each PUT. A client's share of the GETs, of the large PUTs and
-/// of the small PUTs is that count divided by `clients.max(2)`, rounded down; one configured client holds every
-/// GET. A session gets `gets / clients.max(2)` GETs and a client's PUTs. The owner's table keeps the remainder of
-/// each division.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Requests {
     gets: u32,
     puts: u32,
     small_puts: u32,
-    /// GET places of one client.
-    peer_gets: u32,
+    own_gets: u32,
+    common_gets: u32,
     /// GETs of one session.
     session_gets: u32,
     /// PUTs of one client.
@@ -778,12 +773,20 @@ impl Requests {
                  {most} clients"
             ));
         }
+        let (own_gets, common_gets, session_gets) = if clients <= 1 {
+            (gets, 0, gets / parts)
+        } else {
+            let own = (gets / parts).div_ceil(2);
+            let common = gets - parts * own;
+            (own, common, own + common)
+        };
         Ok(Self {
             gets,
             puts: large + small,
             small_puts: small,
-            peer_gets: if clients <= 1 { gets } else { gets / parts },
-            session_gets: gets / parts,
+            own_gets,
+            common_gets,
+            session_gets,
             peer_puts: large / parts + small / parts,
             peer_small_puts: small / parts,
             commands: match shaped.read_buffer_bytes < shaped.shape.buffer_bytes {
@@ -817,8 +820,9 @@ impl Requests {
                 ..config.serve
             },
             request_slots: self.slots(),
-            peer_requests: self.peer_gets + self.peer_puts,
+            peer_requests: self.own_gets + self.peer_puts,
             peer_put_reserve: self.peer_puts,
+            common_gets: self.common_gets,
             put: PutConfig {
                 puts: self.puts,
                 peer_puts: self.peer_puts,
@@ -874,6 +878,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
         get_reserve: 1,
         peer_get_reserve: 1,
         peer_put_reserve: 0,
+        common_gets: 0,
         maintain_work: 0,
         caller_maintains: false,
         maintain_by_marks: false,

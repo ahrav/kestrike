@@ -238,6 +238,7 @@ struct Scene<'s, 'm> {
     coverage: Option<StoreClient<Shared, MemLog>>,
     /// What each later owner starts over, the last first: a storage of its own and its device.
     spares: Vec<(&'s Storage<TestPlatform>, Device<'s, 'm>)>,
+    later: super::OwnerConfig,
     /// The owner's address, which every owner of the scene joins, and the pool it receives into.
     address: LinkEnd<'m>,
     owner_receive: &'m PacketPool<'m>,
@@ -498,6 +499,7 @@ fn scene_of(
         receive: &receive,
         coverage: Some(coverage),
         spares,
+        later: FOUR_SLOTS,
         address,
         owner_receive: &owner_receive,
         launched: 1,
@@ -1038,7 +1040,7 @@ impl<'m> Scene<'_, 'm> {
             storage,
             self.owner_receive,
             vec![self.address.rejoin()],
-            (FOUR_SLOTS, &PRINCIPALS[..1]),
+            (self.later, &PRINCIPALS[..1]),
             nonce,
         )
         .map_err(|(refused, _)| refused)

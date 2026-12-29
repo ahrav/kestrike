@@ -1026,6 +1026,7 @@ pub(super) enum Plant {
     AnswerUnspaced,
     RingUnchecked,
     MaintenanceUnchecked,
+    CommonKept,
 }
 
 #[cfg(test)]

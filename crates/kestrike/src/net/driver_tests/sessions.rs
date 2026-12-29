@@ -12,13 +12,13 @@ use crate::net::driver::{
 use crate::net::fetch::FetchConfig;
 use crate::net::frame::{Kind, Status};
 use crate::net::link::{Faults, LinkEnd, TxRelease};
-use crate::net::owner_tests::{client_config, key, payload};
+use crate::net::owner_tests::{FOUR_SLOTS, client_config, key, payload};
 use crate::net::parked_tests::NAME;
 use crate::net::put_tests::dropped_unrun;
 use crate::net::requests::RequestId;
 use crate::net::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::net::upload::{PrepareRefused, UploadOutcome};
-use crate::net::{CONFIRM_REPEATS, RETRY_DOUBLINGS};
+use crate::net::{CONFIRM_REPEATS, Caps, OwnerConfig, RETRY_DOUBLINGS};
 use crate::storage::owner_fixture::SimControl;
 use crate::storage::{CacheVersion, EngineBudget};
 
@@ -978,6 +978,44 @@ fn the_driver_serves_after_each_of_two_relaunches(puts_alone: bool) {
         serve(&mut scene, 3, puts_alone);
         scene.drain();
         assert_eq!(scene.driver.session_generation(0), 3);
+    });
+}
+
+#[test]
+fn a_driver_holds_in_flight_the_slots_each_later_owner_gives_and_none_of_its_gets_is_refused() {
+    let giving = |slots| OwnerConfig {
+        caps: Caps {
+            slots,
+            ..FOUR_SLOTS.caps
+        },
+        request_slots: slots + FOUR_SLOTS.put.puts,
+        peer_requests: 2,
+        peer_put_reserve: 1,
+        common_gets: slots - 1,
+        ..FOUR_SLOTS
+    };
+    let gets = |scene: &mut Scene<'_, '_>, name| {
+        let ids = [(); 5].map(|()| scene.submit(key(name), Request::Get, &[], 400_000));
+        scene.round();
+        let (census, _) = scene.driver.client().admission_state();
+        let ends = ids.map(|id| scene.end(id, 4_000).outcome);
+        (census.active + census.draining, ends)
+    };
+    scene_built(0x2E1B, slot_zero, &[], 2, |mut scene| {
+        scene.open(1);
+        serve(&mut scene, 1, false);
+        assert_eq!(gets(&mut scene, 1), (4, [Outcome::Complete; 5]));
+        for (name, slots) in [(2, 2), (3, 3)] {
+            scene.later = giving(slots);
+            relaunch(&mut scene, false, 4_000, 0);
+            serve(&mut scene, name, false);
+            assert_eq!(
+                gets(&mut scene, name),
+                (slots, [Outcome::Complete; 5]),
+                "a driver that kept the slots of its last session would send past the owner's {slots}"
+            );
+        }
+        scene.drain();
     });
 }
 

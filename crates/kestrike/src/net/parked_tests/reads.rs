@@ -646,7 +646,7 @@ fn start_refuses_a_ring_narrower_than_one_peers_waiting_reads_need() {
     );
     assert_eq!(
         narrow.unwrap_err().to_string(),
-        "serve.replies is 1, below 2: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests and caps.slots less those PUTs",
+        "serve.replies is 1, below 2: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests with common_gets and caps.slots less those PUTs",
         "the refusal's message names both counts and the rule"
     );
     assert_eq!(

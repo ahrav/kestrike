@@ -145,6 +145,8 @@ mod client_route_full_table_tests;
 #[cfg(test)]
 mod closed_put_drain_tests;
 #[cfg(test)]
+mod common_gets_tests;
+#[cfg(test)]
 mod composed_custody_tests;
 #[cfg(test)]
 mod composed_down_link_tests;
