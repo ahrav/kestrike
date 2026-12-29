@@ -945,7 +945,10 @@ fn several_run(
             cpus: &|| Ok(cpus),
             mapped: &|_| Ok(drive.clone()),
             memory: &|| Ok(BUDGETS),
-            entered: &|_, _, _, sample| seated(sample),
+            entered: &|_, _, _, sample| {
+                let said = vec!["body checks: what the seat lacks".to_owned()];
+                seated(sample).map(|seat| Seated { said, ..seat })
+            },
             locks,
             err: &mut direct,
             lines: &handoffs,
@@ -1016,12 +1019,13 @@ fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahea
         "the road of one owner says nothing of owners: {}",
         unstated.1
     );
-    assert!(
-        unstated
-            .1
-            .contains("kestrike-owner: run: body checks: 0 of "),
-        "a start on one recovery processor says which checking threads its plan lacks: {}",
-        unstated.1
+    let checks: Vec<&str> = (unstated.1.lines())
+        .filter(|line| line.contains("body checks: "))
+        .collect();
+    assert_eq!(
+        checks,
+        ["kestrike-owner: run: body checks: what the seat lacks"],
+        "a start writes what its seat lacks, and once"
     );
     removed([files, state]);
 }
