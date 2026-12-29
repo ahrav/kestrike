@@ -260,7 +260,7 @@ pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
-        suffix_wide: None,
+        suffix_wide: Some(0),
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -295,7 +295,6 @@ pub(crate) fn unit_disputed() -> Twin<Option<Retention>> {
 pub(crate) fn block_disputed() -> Twin<Option<Retention>> {
     let failed = Retention {
         suffix_unread: 1,
-        suffix_wide: None,
         ..retention_damage().clean.unwrap()
     };
     let disputed = Retention {

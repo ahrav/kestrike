@@ -1981,6 +1981,7 @@ fn fields_and_fixtures() {
             write_errors: Some(0),
             read_failed: Some(0),
             write_failed: Some(0),
+            holds_refused: Some(0),
             // The object uses one of the fixture's eight slots and one of its 128 units. The seven free slots
             // exceed `min_free_slots` (1).
             holdings: Holdings {

@@ -2870,7 +2870,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             write_errors: Some(crate::failover::report::command_errors(reads.write_errors)),
             read_failed: Some(crate::failover::report::wide_count(reads.read_errors)),
             write_failed: Some(crate::failover::report::wide_count(reads.write_errors)),
-            holds_refused: None,
+            holds_refused: (self.volume.storage().pool_report())
+                .map(|pool| crate::failover::report::wide_count(pool.holds_refused)),
             holdings: (self.volume.storage().domain_report())
                 .map_or(Holdings::UNAVAILABLE, |domain| Holdings::of(&domain)),
         })
