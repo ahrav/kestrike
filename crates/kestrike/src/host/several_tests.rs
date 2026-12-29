@@ -22,7 +22,7 @@ use crate::host::plan::{Plan, Refused};
 use crate::host::recover_reach_tests::mapped;
 use crate::native::{ArenaRegistration, DeviceLease, Environment, Watchdog, registration_tests};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{BufferArena, HostShare, Slice, Storage};
+use crate::storage::{BufferArena, EngineBudget, HostShare, Slice, Storage};
 
 const DRIVE: &str = "vol-0123456789abcde";
 const CAPACITY: u64 = 5_625_000_000_000;
@@ -499,6 +499,7 @@ impl Ports<TestPlatform> for Lone {
         _: usize,
         _: &'t BufferArena<TestPlatform>,
         registration: &mut ArenaRegistration<'t>,
+        _: &mut EngineBudget,
     ) -> Result<DeviceLease, String> {
         self.ups.fetch_add(1, Ordering::AcqRel);
         self.guarded
@@ -646,21 +647,25 @@ impl Owner for Framed {
     }
 
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
-        let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>| match self.turn {
-            Turn::Serves => {
-                let free = self.ports.serial.try_hold().is_some();
-                self.ports.guarded.lock().unwrap().push(!free);
-                7
-            }
-            _ => panic!("planted in a turn behind the port"),
-        };
+        let mut budget = EngineBudget::unlimited();
+        let serve =
+            |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>, _: &mut EngineBudget| match self
+                .turn
+            {
+                Turn::Serves => {
+                    let free = self.ports.serial.try_hold().is_some();
+                    self.ports.guarded.lock().unwrap().push(!free);
+                    7
+                }
+                _ => panic!("planted in a turn behind the port"),
+            };
         let ported = match self.turn {
             Turn::StrikesBare => {
                 let mut up = self
                     .ports
-                    .up(held.owner, held.arena, held.registration)
+                    .up(held.owner, held.arena, held.registration, &mut budget)
                     .unwrap();
-                let served = serve(&mut up, held.registration);
+                let served = serve(&mut up, held.registration, &mut budget);
                 let proven = self.ports.down(held.owner, up, held.registration);
                 Ported {
                     served: Some(served),
@@ -672,6 +677,7 @@ impl Owner for Framed {
                 held.owner,
                 held.arena,
                 held.registration,
+                &mut budget,
                 &self.ports.serial,
                 serve,
             )
@@ -862,43 +868,6 @@ fn the_holder_s_turn_runs_under_the_serial_lock_and_is_passed_over_one_drain_bou
     );
 }
 
-const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
-
-#[test]
-fn an_owner_s_mark_of_the_boot_stands_in_its_own_directory_behind_a_port_whose_stop_is_unproven() {
-    use super::{Marked, under_mark};
-
-    let setup = Setup::new();
-    let lock = &setup.lock;
-    let stands = || lock.current_boot_mark(BOOT).is_some();
-    let unlisted = under_mark(lock, Some(BOOT), false, || (stands(), false));
-    assert!(
-        matches!(unlisted, Ok((false, None))) && !stands(),
-        "an owner on a host with an IOMMU lays no mark: {unlisted:?}"
-    );
-    let proven = under_mark(lock, Some(BOOT), true, || (stands(), true));
-    assert!(
-        matches!(proven, Ok((true, None))) && !stands(),
-        "the mark stands while the port is up and is lifted behind its proven stop: {proven:?}"
-    );
-    let unread = under_mark(lock, None, true, || ((), true));
-    assert!(
-        matches!(unread, Err(Marked::Unread)) && !stands(),
-        "a listed host whose boot does not read brings no port up: {unread:?}"
-    );
-    let unproven = under_mark(lock, Some(BOOT), true, || (stands(), false));
-    assert!(
-        matches!(unproven, Ok((true, None))) && stands(),
-        "the mark stands behind a port whose stop is unproven: {unproven:?}"
-    );
-    let called = std::cell::Cell::new(false);
-    let next = under_mark(lock, Some(BOOT), true, || (called.set(true), true));
-    assert!(
-        matches!(next, Err(Marked::Stands(_))) && !called.get() && stands(),
-        "the owner's next start of the boot is refused ahead of its port: {next:?}"
-    );
-}
-
 struct Lends {
     lent: Vec<bool>,
     closed: bool,
@@ -993,7 +962,8 @@ impl Owner for Crowd {
 
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
         let (owner, stop) = (held.owner, held.stop);
-        let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>| {
+        let mut budget = EngineBudget::unlimited();
+        let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>, _: &mut EngineBudget| {
             self.began[owner].fetch_add(1, Ordering::AcqRel);
             while !stop.load(Ordering::Acquire) {
                 std::thread::yield_now();
@@ -1005,6 +975,7 @@ impl Owner for Crowd {
             owner,
             held.arena,
             held.registration,
+            &mut budget,
             serial,
             serve,
         );

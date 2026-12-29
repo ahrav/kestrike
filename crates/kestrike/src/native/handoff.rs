@@ -30,9 +30,9 @@
 //!   one for each descriptor it writes lines to, and none for each line.
 
 use std::io::{self, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -111,7 +111,7 @@ pub struct Handoff {
     line_bytes: usize,
     drain: Option<JoinHandle<()>>,
     /// Disconnects when the drain thread's loop has ended.
-    ended: Receiver<()>,
+    ended: Mutex<Receiver<()>>,
 }
 
 #[derive(Clone)]
@@ -203,7 +203,7 @@ impl Handoff {
             counts,
             line_bytes,
             drain: Some(drain),
-            ended,
+            ended: Mutex::new(ended),
         })
     }
 
@@ -260,7 +260,8 @@ impl Handoff {
         let Some(drain) = self.drain.take() else {
             return;
         };
-        match self.ended.recv_timeout(bound) {
+        let ended = self.ended.get_mut().unwrap_or_else(PoisonError::into_inner);
+        match ended.recv_timeout(bound) {
             // The loop ended and the thread is at its exit: the join waits for that exit alone.
             Err(RecvTimeoutError::Disconnected) => forget_payload(drain.join()),
             // The thread sends nothing on this channel, so every other answer is the bound's.

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{Places, Ported, Ports, Serial, Serialized, Several, ported};
-use crate::bind::{BootMarkRefusal, OwnerLock, Seating};
+use crate::bind::{OwnerLock, Seating};
 use crate::failover::report::Ended;
 use crate::host::config::Config;
 use crate::host::link::Incarnation;
@@ -86,6 +86,7 @@ thread_local! {
 struct Slot {
     plan: Option<Plan>,
     budget: Option<EngineBudget>,
+    port_out: bool,
 }
 
 pub struct Parts<'a, F, Q, S> {
@@ -94,7 +95,6 @@ pub struct Parts<'a, F, Q, S> {
     pub permitted: &'a [u32],
     pub standing: u32,
     pub controller: Option<&'a str>,
-    pub boot: Option<&'a str>,
     pub bind: &'a (dyn Fn(u32) -> io::Result<Option<io::Error>> + Sync),
     pub frames: &'a F,
     pub ports: &'a Q,
@@ -128,6 +128,12 @@ impl<'a, F, N, Q, S> Ranged<'a, F, N, Q, S> {
         let slot = self.slots.get(owner);
         let slot = slot.ok_or_else(|| format!("the process plans no owner {owner}"))?;
         Ok(slot.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn port_out(&self, owner: usize, out: bool) {
+        if let Ok(mut slot) = self.slot(owner) {
+            slot.port_out = out;
+        }
     }
 
     fn plan(&self, owner: usize) -> Result<Plan, String> {
@@ -294,7 +300,9 @@ where
             ));
             return unserved(Ended::Fault);
         }
-        let serve = |port: &mut Q::Up<'t>, registration: &mut ArenaRegistration<'t>| {
+        let serve = |port: &mut Q::Up<'t>,
+                     registration: &mut ArenaRegistration<'t>,
+                     budget: &mut EngineBudget| {
             self.parts.serves.serve(Frame {
                 owner,
                 config: &planned.config,
@@ -308,33 +316,27 @@ where
                 registration,
                 seat,
                 port,
-                budget: &mut budget,
+                budget,
                 stop,
                 report,
             })
         };
-        let listed = plan.dataplane().dma.allow_no_iommu;
-        let port = || {
-            let (ports, serial) = (self.parts.ports, &self.serial);
-            let ported = ported(ports, owner, arena, registration, serial, serve);
-            let proven = match &ported {
-                Ok(ported) => ported.proven,
-                Err(_) => registration.devices() == 0,
-            };
-            (ported, proven)
+        let (ports, serial) = (self.parts.ports, &self.serial);
+        self.port_out(owner, true);
+        let ported = ported(
+            ports,
+            owner,
+            arena,
+            registration,
+            &mut budget,
+            serial,
+            serve,
+        );
+        let out = match &ported {
+            Ok(ported) => !ported.proven,
+            Err(_) => registration.port_counted(),
         };
-        let (ported, unlifted) = match under_mark(lock, self.parts.boot, listed, port) {
-            Ok(ran) => ran,
-            Err(marked) => {
-                say(format!(
-                    "the mark of the boot in its state directory: {marked}"
-                ));
-                return unserved(Ended::Fault);
-            }
-        };
-        if let Some(unlifted) = unlifted {
-            say(unlifted.to_string());
-        }
+        self.port_out(owner, out);
         match ported {
             Err(refused) => {
                 say(format!("its port is refused: {refused:?}"));
@@ -357,6 +359,10 @@ where
         let first = self.parts.several.owners().first();
         let first = first.ok_or("the process plans no owner")?;
         self.parts.frames.watchdog(first.plan.dataplane().teardown)
+    }
+
+    fn port_stopped(&self, owner: usize) -> bool {
+        self.slot(owner).is_ok_and(|slot| !slot.port_out)
     }
 
     fn room(&self, place: &mut usize, kept: Kept) -> bool {
@@ -459,47 +465,6 @@ impl<H: Holding> Holding for Guarded<'_, H> {
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         self.holder.ended_proof(range)
     }
-}
-
-#[derive(Debug)]
-pub enum Marked {
-    Stands(BootMarkRefusal),
-    Unread,
-    Lay(BootMarkRefusal),
-}
-
-impl std::fmt::Display for Marked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Stands(refused) => write!(f, "{refused}"),
-            Self::Unread => write!(
-                f,
-                "the host's boot id cannot be read, so no mark of the boot is laid, and this host may run \
-                 without an IOMMU"
-            ),
-            Self::Lay(refused) => write!(f, "{refused}"),
-        }
-    }
-}
-
-pub fn under_mark<T>(
-    lock: &OwnerLock,
-    boot: Option<&str>,
-    listed: bool,
-    port: impl FnOnce() -> (T, bool),
-) -> Result<(T, Option<BootMarkRefusal>), Marked> {
-    lock.admit_boot(boot).map_err(Marked::Stands)?;
-    let laid = match (listed, boot) {
-        (false, _) => None,
-        (true, Some(boot)) => Some(lock.lay_boot_mark(boot).map_err(Marked::Lay)?),
-        (true, None) => return Err(Marked::Unread),
-    };
-    let (served, proven) = port();
-    let unlifted = match (proven, laid) {
-        (true, Some(laid)) => lock.lift_boot_mark(laid).err(),
-        _ => None,
-    };
-    Ok((served, unlifted))
 }
 
 pub struct Linux<'e> {

@@ -267,11 +267,12 @@ mod wire_tests;
 
 pub use bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several};
 pub use bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
-    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up, short_pool,
+    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, OwnerPorts, PortOf,
+    PortRefused, PortUp, Release, ReleaseReport, ReleaseStage, Returned, Stage, StartError, Why,
+    bring_up, short_pool,
 };
 #[cfg(test)]
-pub(crate) use bringup::{Native, Stages, run};
+pub(crate) use bringup::{Native, Raised, Shared, Stages, run};
 pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, PortCounts, Prepared,
     TxBurst, Unproven,
@@ -279,8 +280,8 @@ pub use burst::{
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
-    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port,
-    attach_port_in, marked_eni, owner_pools, owners_devices, start_port, stations, stop_port,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port_in,
+    marked_eni, owner_pools, owners_devices, start_port, stations, stop_port,
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};

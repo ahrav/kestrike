@@ -202,6 +202,10 @@ pub trait Owner: Sync {
         Duration::from_micros(PATIENCE_US)
     }
 
+    fn port_stopped(&self, _owner: usize) -> bool {
+        false
+    }
+
     fn room(&self, place: &mut Self::Place, kept: Kept) -> bool;
 
     fn refused(&self, owner: usize, step: Step, refusal: Self::Refusal);

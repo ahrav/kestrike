@@ -422,7 +422,7 @@ where
     let vet =
         |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
             role.set(Some(named));
-            kestrike::host::ranges::vet(plan, client, named, volume, shard)
+            kestrike::host::ranges::vet(plan, client, (named, &config.state), volume, shard)
         };
     let install = Cell::new(None::<String>);
     let late = Cell::new(None::<String>);

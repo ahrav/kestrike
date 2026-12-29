@@ -1,7 +1,9 @@
+use std::path::Path;
+
 use super::inputs::Inputs;
 use super::plan::Plan;
 use super::recover::{Role, labeled};
-use crate::bind::NvmeBinding;
+use crate::bind::{NvmeBinding, recorded_volumes};
 use crate::failover::identity::{DRIVE_DIGITS, Split};
 use crate::failover::poll::Holder;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
@@ -42,13 +44,29 @@ fn read_volume<S: Store, L: WatermarkLog>(
     }
 }
 
-pub(crate) fn first_start<S: Store, L: WatermarkLog>(
+fn shown_alone(plan: &Plan, state: &Path, own: &str) -> bool {
+    let root = match plan.range() {
+        Some(_) => state.parent(),
+        None => Some(state),
+    };
+    let Some(Ok(volumes)) = root.map(recorded_volumes) else {
+        return false;
+    };
+    let own_split = Split::of(own).map(|(drive, split)| (drive, split.count()));
+    let same = |name: &String| {
+        let split = Split::of(name).map(|(drive, split)| (drive, split.count()));
+        name == own || (split.is_some() && split == own_split)
+    };
+    volumes.iter().any(|name| name == own) && volumes.iter().all(same)
+}
+
+pub(crate) fn one_layout<S: Store, L: WatermarkLog>(
     plan: &Plan,
     client: &mut Client<S, L>,
-    role: Role,
+    (role, state): (Role, &Path),
     volume: &VolumeRecord,
 ) -> Result<(), String> {
-    if role != Role::Fresh {
+    if role != Role::Fresh && shown_alone(plan, state, volume.volume.as_str()) {
         return Ok(());
     }
     for name in other_layouts(plan, volume.volume.as_str()) {
@@ -74,12 +92,12 @@ pub(crate) fn first_start<S: Store, L: WatermarkLog>(
 pub fn vet<S: Store, L: WatermarkLog>(
     plan: &Plan,
     client: &mut Client<S, L>,
-    role: Role,
+    start: (Role, &Path),
     volume: &VolumeRecord,
     shard: &ShardRecord,
 ) -> Result<(), String> {
     plan.vet(volume, shard)?;
-    first_start(plan, client, role, volume)
+    one_layout(plan, client, start, volume)
 }
 
 pub fn head<S: Store, L: WatermarkLog>(

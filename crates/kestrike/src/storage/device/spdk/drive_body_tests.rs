@@ -594,6 +594,7 @@ struct Quiet {
     unwinds: bool,
     deaf: bool,
     unmapped: bool,
+    bare: bool,
     released: AtomicBool,
     places: [AtomicU64; 2],
     began: [AtomicU64; 2],
@@ -618,6 +619,7 @@ impl Quiet {
             unwinds: false,
             deaf: false,
             unmapped: false,
+            bare: false,
             released: AtomicBool::new(false),
             places: [AtomicU64::new(0), AtomicU64::new(0)],
             began: [AtomicU64::new(0), AtomicU64::new(0)],
@@ -637,6 +639,11 @@ impl Quiet {
 
     fn unmapped(mut self) -> Self {
         self.unmapped = true;
+        self
+    }
+
+    fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
 
@@ -698,6 +705,10 @@ impl owner_body::Owner for Quiet {
     }
 
     fn serial(&self) {}
+
+    fn port_stopped(&self, _: usize) -> bool {
+        !self.bare
+    }
 
     fn register<'a>(
         &self,
@@ -1200,6 +1211,7 @@ impl crate::host::several::Ports<TestPlatform> for Leased {
         _: usize,
         _: &'t BufferArena<TestPlatform>,
         registration: &mut ArenaRegistration<'t>,
+        _: &mut crate::storage::EngineBudget,
     ) -> Result<crate::native::DeviceLease, String> {
         self.ups.fetch_add(1, Ordering::AcqRel);
         Ok(registration.device_attached())
@@ -1339,7 +1351,6 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         permitted: &permitted,
         standing: 64,
         controller: None,
-        boot: Some(BOOT),
         bind: &bind,
         frames: &frames,
         ports: &ports,
@@ -1347,9 +1358,15 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         said: &said,
     });
     let begun = || [0, 1].map(|owner| serves.began[owner].load(Ordering::Acquire));
+    let stopped = || [0, 1].map(|owner| owner_body::Owner::port_stopped(&ranged, owner));
+    let up = Cell::new(false);
     let ran = looped_by(
         crate::host::several::guarded(drive, ranged.serial(), &said),
-        |stop| stop.store(begun() == [1, 1], Ordering::Release),
+        |stop| {
+            let serving = begun() == [1, 1];
+            up.set(up.get() || (serving && stopped() == [false, false]));
+            stop.store(serving, Ordering::Release);
+        },
         || begun().contains(&0),
         |owners| {
             let ran = several.run(&admitted, owners, &ranged, &said);
@@ -1365,6 +1382,10 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         (ran.over, &ran.held[..]),
         (crate::host::owners::Over::Requested, &[][..]),
         "each owner ended whole"
+    );
+    assert!(
+        up.get() && stopped() == [true, true],
+        "each owner's port reads not stopped while it serves and stopped behind its proven end"
     );
     let mut told = lines.lock().unwrap().clone();
     told.sort();
@@ -1473,7 +1494,6 @@ fn an_owner_whose_first_plan_is_refused_behind_its_entry_leaves_the_host_s_table
         permitted: &permitted,
         standing: 64,
         controller: None,
-        boot: Some(BOOT),
         bind: &bind,
         frames: &frames,
         ports: &ports,
@@ -1550,6 +1570,26 @@ fn a_panic_of_an_owner_outside_its_tenure_is_contained_the_owner_starts_no_more_
             Err(crate::bind::BootMarkRefusal::Taken)
         ),
         "the mark stands"
+    );
+}
+
+#[test]
+fn a_contained_panic_of_an_owner_whose_port_is_not_known_stopped_reads_a_lost_port_at_its_neighbour_s_end()
+ {
+    use crate::host::several::{unstarted, unwound};
+
+    let (drive, _registration) = leased_drive("several-unwinds-bare");
+    let quiet = Quiet::new(true, false).unwinding().bare();
+    let mut behind = 0;
+    let ran = looped(drive, &quiet, |stop| {
+        behind += u32::from(quiet.places[1].load(Ordering::Acquire) == 2);
+        stop.store(behind > 200, Ordering::Release);
+    });
+    assert_eq!(ran.held, [1]);
+    assert_eq!(
+        *quiet.said.lock().unwrap(),
+        [unwound(1), unstarted(0, 1)],
+        "the neighbour's end names the port of the owner that unwound"
     );
 }
 

@@ -16,10 +16,13 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::AUTHORITY_NAME;
 use super::binder::{BindError, BindRequest, OtherRecord, mappings_path};
+use super::held_directory::HeldDirectory;
 use super::host::Host;
 use super::lock::OwnerLock;
 use super::mappings::{Mappings, MappingsError};
+use crate::failover::record::{LocalRecord, RECORD_BYTES};
 use crate::storage::AttachShape;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,32 @@ fn owner_index(directory: &Path) -> Option<u8> {
 
 fn owners(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     (0..AttachShape::NVME_OWNERS).map(|index| root.join(format!("owner.{index}")))
+}
+
+/// `recorded_volumes` returns the volume names in the local records of `root` and of each `owner.<k>` below it.
+///
+/// # Errors
+///
+/// `recorded_volumes` returns `InvalidData` if decoding fails. It skips missing records and propagates other
+/// directory-open and record-read errors.
+pub(crate) fn recorded_volumes(root: &Path) -> io::Result<Vec<String>> {
+    let mut volumes = Vec::new();
+    for directory in std::iter::once(root.to_owned()).chain(owners(root)) {
+        let read = HeldDirectory::open(&directory).and_then(|directory| {
+            let name = OsStr::new(AUTHORITY_NAME);
+            Mappings::read_bytes_in(&directory, name, RECORD_BYTES as u64, |_| true)
+        });
+        match read {
+            Ok(bytes) => {
+                let record = LocalRecord::decode(&bytes);
+                let record = record.map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+                volumes.push(record.binding().volume.clone());
+            }
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(volumes)
 }
 
 fn record(directory: &Path) -> Result<Option<Mappings>, MappingsError> {
