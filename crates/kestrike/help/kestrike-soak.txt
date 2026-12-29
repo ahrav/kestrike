@@ -641,7 +641,9 @@ its length in bytes, with a last line `end`, so that a record cut short
 does not read. The record lists the files as they stand at that write: a
 file that the native library makes or lengthens behind it is in no record
 until the run's next attach, and a later run checks the listed files at
-their listed lengths alone. Where that directory holds no file beside `arena` at
+their listed lengths alone. A later run leaves a file that no record lists
+as it stands, so its memory stays allocated until the next boot. Where that
+directory holds no file beside `arena` at
 an attach, no file of the start holds the native library's memory: the run
 attaches nothing and ends at exit status 2 with a line that begins
 `kestrike-soak: held memory: the native library made no file in`, and it

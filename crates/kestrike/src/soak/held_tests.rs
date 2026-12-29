@@ -271,6 +271,41 @@ fn a_start_beside_a_killed_start_goes_on_in_its_own_directory_and_leaves_the_kil
 }
 
 #[test]
+fn a_file_made_behind_a_killed_start_s_record_stands_through_the_next_start_and_its_clean_end() {
+    let rig = Rig::new("0000:6a:1b.0");
+    killed(&rig);
+    let dead = rig.pool.join(names(&rig.pool).remove(0)).join("0");
+    fs::write(dead.join("library-1"), [0; 8192]).unwrap();
+    let record = rig.record(&[(0, &FILES)]);
+    let later = |name: &str, bytes| (name.to_owned(), bytes);
+    let files = vec![
+        later("arena", PAGE),
+        later(LIBRARY, 4096),
+        later("library-1", 8192),
+    ];
+    let left = (
+        (Some(rig.boot.clone()), Some(record)),
+        vec![("0".to_owned(), files)],
+    );
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        left,
+        "premise: the killed start's directory holds a file that its record does not list"
+    );
+
+    let mut next = start(&rig);
+    let ran = ran(&rig, &mut next);
+    assert_eq!((ran.judged, ran.ended), (Ok(Judged::Accepted), Ok(())));
+    assert_eq!(
+        (rig.stands(), rig.held()),
+        left,
+        "behind the next start's run and clean end the unlisted file stands at its length beside the \
+         listed two, and the record and the mark stand as the kill left them. A start that removes or \
+         takes over what the record does not list gives a killed start's pages back to the pool"
+    );
+}
+
+#[test]
 fn a_start_is_refused_in_its_own_words_where_the_memory_behind_the_mark_is_not_shown_held() {
     let pool = |rig: &Rig| rig.pool.display().to_string();
     let reboot = "reboot the host before the next run on this state directory";
