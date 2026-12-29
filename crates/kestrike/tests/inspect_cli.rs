@@ -22,7 +22,7 @@ const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan; --help as the one argument prints each command's form, and as the one argument behind a command that command's usage
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -30,6 +30,23 @@ const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial 
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
   exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared
+";
+
+/// The form of each command as `--help` prints it, written out: the image scan's, the nine words' in the order
+/// the scan's usage names them, and the two options that answer ahead of every command.
+const FORMS: &str = "\
+kestrike-inspect --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
+kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
+kestrike-inspect clock-writer --pid <n> [--segment <path>]
+kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
+kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
+kestrike-inspect format-set
+kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
+kestrike-inspect owners [--locks <dir>]
+kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
+kestrike-inspect formats listed <file> or formats compare <listed file> <printed file>
+kestrike-inspect --version
+kestrike-inspect [<command>] --help
 ";
 
 #[path = "../src/scratch.rs"]
@@ -4673,6 +4690,98 @@ fn build_is_the_image_scan_s_unknown_argument() {
         String::from_utf8_lossy(&output.stderr),
         format!("kestrike-inspect: unknown argument build; {SCAN_USAGE}")
     );
+}
+
+/// `--help` or `-h` as the one argument prints the form of each command on standard output, with the lines of
+/// the scan's usage behind them, and ends 0 with nothing on standard error. As the one argument behind a
+/// command's word it prints that command's usage. The forms are written out in [`FORMS`], and each command's
+/// usage is taken from the line that command ends a refused command line with, the program's name in the
+/// place of `give`: an inspector that left a command out of the forms, or that answered a word with another
+/// command's usage, fails. In another place the option is the argument its command reads there, so an
+/// inspector that answered it anywhere fails the last three runs: behind `--image` it names a file that does
+/// not stand, and given twice it is the scan's unknown argument. A help text that standard output refuses
+/// ends 2 with a line that names the write.
+#[test]
+fn help_prints_each_command_s_form_and_behind_a_command_s_word_the_usage_of_its_refusals() {
+    let words = [
+        "clock-probe",
+        "clock-writer",
+        "bind-record",
+        "bind-starts",
+        "format-set",
+        "format-compare",
+        "owners",
+        "plan",
+        "formats",
+    ];
+    let (_, scan) = SCAN_USAGE.split_once('\n').unwrap();
+    for asked in ["--help", "-h"] {
+        let answered = inspect(&[asked.as_ref()]);
+        assert_eq!(
+            String::from_utf8_lossy(&answered.stdout),
+            format!("{FORMS}{scan}"),
+            "{asked}"
+        );
+        assert_eq!(String::from_utf8_lossy(&answered.stderr), "", "{asked}");
+        assert_eq!(status(&answered), Some(0), "{asked}");
+        for word in words {
+            let refused = inspect(&[word.as_ref(), "--bogus".as_ref()]);
+            let refusal = String::from_utf8_lossy(&refused.stderr);
+            let (_, usage) = refusal
+                .split_once("give ")
+                .expect("premise: a refused command line ends with the command's usage");
+            assert_eq!(status(&refused), Some(2), "premise: {word}: {refusal}");
+            let answered = inspect(&[word.as_ref(), asked.as_ref()]);
+            assert_eq!(
+                String::from_utf8_lossy(&answered.stdout),
+                format!("kestrike-inspect {usage}"),
+                "{word} {asked}"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&answered.stderr),
+                "",
+                "{word} {asked}"
+            );
+            assert_eq!(status(&answered), Some(0), "{word} {asked}");
+        }
+    }
+    let valued = inspect(&["--image".as_ref(), "--help".as_ref()]);
+    let stderr = String::from_utf8_lossy(&valued.stderr);
+    assert!(
+        stderr.starts_with("kestrike-inspect: opening \"--help\": "),
+        "{stderr}"
+    );
+    assert_eq!((status(&valued), &valued.stdout[..]), (Some(2), &b""[..]));
+    let twice = inspect(&["--help".as_ref(), "--help".as_ref()]);
+    assert_eq!(
+        String::from_utf8_lossy(&twice.stderr),
+        format!("kestrike-inspect: unknown argument --help; {SCAN_USAGE}")
+    );
+    assert_eq!((status(&twice), &twice.stdout[..]), (Some(2), &b""[..]));
+    let behind = inspect(&["plan".as_ref(), "--keys-max".as_ref(), "--help".as_ref()]);
+    let stderr = String::from_utf8_lossy(&behind.stderr);
+    assert!(
+        stderr.starts_with(
+            "kestrike-inspect: plan: --volume-bytes, --keys-max and --object-bytes are required; "
+        ),
+        "{stderr}"
+    );
+    assert_eq!((status(&behind), &behind.stdout[..]), (Some(2), &b""[..]));
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("premise: /dev/full opens for writing");
+    let unwritten = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .arg("--help")
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&unwritten.stderr),
+        "kestrike-inspect: --help: writing the answer: No space left on device (os error 28)\n"
+    );
+    assert_eq!(status(&unwritten), Some(2));
 }
 
 /// The inspector's own word `format-set` prints no set where it cannot read its file: a copy of the inspector

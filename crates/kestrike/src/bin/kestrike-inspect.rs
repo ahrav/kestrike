@@ -10,12 +10,16 @@
 //! kestrike-inspect format-set
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
 //! kestrike-inspect owners [--locks <dir>]
-//! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
+//! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
 //! kestrike-inspect --version
+//! kestrike-inspect [<command>] --help
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
-//! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
+//! status. Behind it, `--help` or `-h` as the one argument prints each command's form on standard output, and
+//! as the one argument behind a command's word that command's usage, the text a refused command line of the
+//! command ends with, and exits 0, or 2 where standard output takes no text (`help`). Otherwise the first
+//! argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
@@ -157,7 +161,7 @@ mod clock_probe {
     };
     use kestrike::storage::{ClockScale, PhysicalClock, SegmentV2, Trust};
 
-    const USAGE: &str = "give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>";
+    pub(super) const USAGE: &str = "give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>";
 
     /// The time between two readings of a wait.
     pub(super) const PAUSE: Duration = Duration::from_millis(10);
@@ -685,7 +689,7 @@ mod clock_writer {
 
     use kestrike::storage::portable::{DEFAULT_SEGMENT, inspect_writer};
 
-    const USAGE: &str = "give clock-writer --pid <n> [--segment <path>]";
+    pub(super) const USAGE: &str = "give clock-writer --pid <n> [--segment <path>]";
 
     #[derive(Debug, PartialEq, Eq)]
     pub(super) struct Words {
@@ -817,7 +821,7 @@ mod formats {
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
     use kestrike::version;
 
-    const USAGE: &str =
+    pub(super) const USAGE: &str =
         "give formats listed <file> or formats compare <listed file> <printed file>";
 
     /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
@@ -985,8 +989,8 @@ mod bind_words {
         Asked, Host, LEAST_RAN, Lost, SysfsKernel, bounded, pause, record_reads, series,
     };
 
-    const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
-    const RECORD: &str =
+    pub(super) const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
+    pub(super) const RECORD: &str =
         "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
 
     pub(super) fn refused(word: &str, sentence: &str) -> ExitCode {
@@ -1157,13 +1161,13 @@ mod format_words {
 
     use super::bind_words::{options, refused};
 
-    const SET: &str = "give format-set
+    pub(super) const SET: &str = "give format-set
   prints format-set=<form>, then executable-sha256= with the SHA-256 of the regular file at /proc/self/exe, which on the kernel's own /proc is the file the kernel started, the kestrike-inspect executable where the program is started by its path, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
   the digest is of that file alone: a release lists a set under the digest of the executable that seals a host's report
   exit 0: the set is printed
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
 
-    const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
+    pub(super) const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
   --command names the direction the answer is for, start where it is not given, and for a command that names a gate's installed release it is the word of the command that installed that release: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
   exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
@@ -1262,7 +1266,7 @@ mod plan_word {
     use super::bind_words::{options, refused, text};
     use super::format_words::put;
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
+    pub(super) const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
@@ -1356,7 +1360,7 @@ mod owners_word {
     use super::bind_words::{options, refused};
     use super::format_words::put;
 
-    const OWNERS: &str = "give owners [--locks <dir>]
+    pub(super) const OWNERS: &str = "give owners [--locks <dir>]
   reads the host's table of owner budgets in <dir>, /run/kestrike-bind without --locks, under the table's lock, as a start of an owner does; run it as the owners' user
   prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; one line for each ended owner whose start's files stand: ended, with the same keys, its name followed by where the files stand, and a processor that a start reads as free; then one line owners, with count and sum_bytes of the running owners and ended and ended_bytes of the ended ones, whose bytes a start counts for the node of their processor
   an entry whose owner ended with no file standing is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, and none is made
@@ -1407,7 +1411,7 @@ mod owners_word {
 }
 
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan; --help as the one argument prints each command's form, and as the one argument behind a command that command's usage
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -1428,6 +1432,49 @@ fn standard_output() -> io::Result<File> {
 
 fn usage(message: &str) -> ExitCode {
     refused(format_args!("{message}; {SCAN_USAGE}"))
+}
+
+/// The usage of each command, the image scan's first under the empty word and the others in the order the
+/// scan's usage names their words. A usage opens with `give`, the word that a refusal's sentence goes on with.
+const USAGES: [(&str, &str); 10] = [
+    ("", SCAN_USAGE),
+    ("clock-probe", clock_probe::USAGE),
+    ("clock-writer", clock_writer::USAGE),
+    ("bind-record", bind_words::RECORD),
+    ("bind-starts", bind_words::STARTS),
+    ("format-set", format_words::SET),
+    ("format-compare", format_words::COMPARE),
+    ("owners", owners_word::OWNERS),
+    ("plan", plan_word::PLAN),
+    ("formats", formats::USAGE),
+];
+
+/// The text that `--help` or `-h` asks for, or none where `words` ask for no help.
+///
+/// As the one argument, the option asks for the form of each command, one a line, and behind the forms the
+/// lines of the scan's usage, the command that no word names. As the one argument behind a command's word it
+/// asks for that command's usage. Each form is a usage's first line with the program's name in the place of
+/// `give`. In every other place the option is the argument its command reads there: behind `--image` it is
+/// that option's value, a path.
+fn help(words: &[OsString]) -> Option<String> {
+    let asks = |word: &OsString| word == "--help" || word == "-h";
+    let shown = |usage: &str| usage.replacen("give", "kestrike-inspect", 1);
+    match words {
+        [only] if asks(only) => {
+            let forms = USAGES.map(|(_, usage)| shown(usage.lines().next().unwrap_or(usage)));
+            let scan = SCAN_USAGE.split_once('\n').map_or("", |(_, lines)| lines);
+            Some(format!(
+                "{}\nkestrike-inspect --version\nkestrike-inspect [<command>] --help\n{scan}\n",
+                forms.join("\n")
+            ))
+        }
+        [word, only] if asks(only) => {
+            let named = |(name, _): &&(&str, &str)| !name.is_empty() && word == name;
+            let (_, usage) = USAGES.iter().find(named)?;
+            Some(format!("{}\n", shown(usage)))
+        }
+        _ => None,
+    }
 }
 
 fn main() -> ExitCode {
@@ -1452,6 +1499,13 @@ fn main() -> ExitCode {
     };
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-inspect", REVISION, &FORMATS));
+    }
+    if let Some(text) = help(&words) {
+        // A write at the process's file size limit comes back as that write's error, as in each command.
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        return format_words::put("--help", &text, 0);
     }
     let mut args = words.into_iter().peekable();
     // The command words, one arm each; a first argument that is none of them belongs to the image scan.
