@@ -67,7 +67,7 @@ pub(super) fn ready(slots: usize) -> Storage<TestPlatform> {
     storage
 }
 
-fn publish(storage: &Storage<TestPlatform>, n: u8) -> usize {
+pub(super) fn publish(storage: &Storage<TestPlatform>, n: u8) -> usize {
     super::lookup_tests::publish(storage, key(n), DEADLINE, &body(n)).slot_index()
 }
 
@@ -75,11 +75,11 @@ pub(super) fn generous() -> WorkBudget {
     WorkBudget::new(1 << 16)
 }
 
-fn evict(storage: &Storage<TestPlatform>) -> EvictReport {
+pub(super) fn evict(storage: &Storage<TestPlatform>) -> EvictReport {
     storage.evict_step(&mut generous(), |_, _| true).unwrap()
 }
 
-fn victim(report: &EvictReport) -> Option<usize> {
+pub(super) fn victim(report: &EvictReport) -> Option<usize> {
     match report.commit {
         Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
         _ => None,
@@ -88,7 +88,7 @@ fn victim(report: &EvictReport) -> Option<usize> {
 
 /// The domain's members head to tail, its hand and counts, after checking
 /// its structure.
-fn domain(storage: &Storage<TestPlatform>) -> (Vec<usize>, u32, u32, u32) {
+pub(super) fn domain(storage: &Storage<TestPlatform>) -> (Vec<usize>, u32, u32, u32) {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
@@ -127,7 +127,7 @@ fn join(storage: &Storage<TestPlatform>, n: u8) -> super::FillFollower<'_, TestP
 }
 
 /// Every slot's hint, by hits: one lookup, the lease dropped at once.
-fn hit(storage: &Storage<TestPlatform>, n: u8) {
+pub(super) fn hit(storage: &Storage<TestPlatform>, n: u8) {
     let mut reader = storage.register().unwrap();
     drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
 }

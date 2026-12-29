@@ -6,6 +6,10 @@
 //! A domain is a doubly linked list of slots, newest member at the head,
 //! plus a hand that the SIEVE selection moves from the tail toward the head
 //! (Zhang et al., *SIEVE is Simpler than LRU*, NSDI 2024, Algorithm 1).
+//! The scout (see the `scout` module) moves a read member from the hand's
+//! head side to its tail side, so the members on the head side of the
+//! hand's lie in the order they linked, and the head is the newest member
+//! the scout has not passed.
 //! Each slot's links and state take 8 bytes and three word bits:
 //!
 //! - `prev`, one step toward the head, is the `u32` at bytes 28 to 31 of the
@@ -77,6 +81,15 @@
 //! `covered` names a member, every member from the tail through `covered`
 //! was already linked when `covered` was set.
 //!
+//! Scout repair: unlinking the slot the scout names moves the scout to its
+//! head-side neighbour, or to rest when the slot was the head, and a member
+//! that links while the scout rests becomes the scout's. A write of the
+//! hand through the queue that is no step past examined members, and a step
+//! past the scout's member, send the scout back to the hand, so while the
+//! hand names a member the scout names that member, one on its head side,
+//! or none. A load's relink leaves the hand on no member, and the scout is
+//! read only behind the hand's return to the tail, which sends it back.
+//!
 //! SIEVE's visited bit lives in each slot's lifetime word (see the `word`
 //! module), beside the incarnation it describes: the registered retain sets
 //! it in the exchange that takes its right, the hand clears it under the
@@ -110,6 +123,11 @@ pub(crate) const POLICY_NONE: u32 = u32::MAX;
 /// A retired slot's `next` link holds this value exactly while the slot's
 /// units count in the domain's `apart_units`.
 pub(crate) const POLICY_APART: u32 = u32::MAX - 1;
+
+/// The scout's value while every member from the hand's to the head is
+/// examined: it rests until a member links or the hand returns to the tail.
+/// No slot index reaches it, as none reaches [`POLICY_NONE`].
+pub(crate) const SCOUT_RESTS: u32 = u32::MAX - 1;
 
 /// One slot's policy fields as the queue reaches them: the head-side link
 /// and the lifetime word that holds the policy bits. The volume's
@@ -174,6 +192,10 @@ pub(crate) struct Domain {
     /// The member the next selection examines, or [`POLICY_NONE`] to start
     /// from the tail.
     pub hand: u32,
+    /// The member the scout examines next, on the head side of the hand's
+    /// member; [`POLICY_NONE`] to start at the hand's member; or
+    /// [`SCOUT_RESTS`] once it examined the head.
+    pub scout: u32,
     /// `covered` names a linked member or equals [`POLICY_NONE`].
     pub covered: u32,
     /// Linked members.
@@ -206,6 +228,7 @@ impl Domain {
         head: POLICY_NONE,
         tail: POLICY_NONE,
         hand: POLICY_NONE,
+        scout: POLICY_NONE,
         covered: POLICY_NONE,
         members: 0,
         detached: 0,
@@ -307,6 +330,9 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         self.next[slot] = head;
         self.domain.head = slot as u32;
         self.domain.members += 1;
+        if self.domain.scout == SCOUT_RESTS {
+            self.domain.scout = slot as u32;
+        }
         write(LINKED)
     }
 
@@ -404,6 +430,12 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         let next = self.next[slot];
         if self.domain.hand == slot as u32 {
             self.domain.hand = prev;
+        }
+        if self.domain.scout == slot as u32 {
+            self.domain.scout = match prev {
+                POLICY_NONE => SCOUT_RESTS,
+                prev => prev,
+            };
         }
         if self.domain.covered == slot as u32 {
             self.domain.covered = next;
@@ -546,8 +578,74 @@ impl<S: PolicySlot> Queue<'_, S> {
         }
     }
 
+    /// Sets the hand to a member the caller did not reach by single steps
+    /// from the hand's member, so the scout starts again at the hand.
     pub(crate) fn set_hand(&mut self, hand: u32) {
         self.domain.hand = hand;
+        self.domain.scout = POLICY_NONE;
+    }
+
+    /// Sets the hand to `hand` behind a selection that examined the members
+    /// from the hand's to `hand`'s tail-side neighbour and no other;
+    /// `passed_scout` says that the scout's member was among them, and the
+    /// scout then starts again at the hand.
+    #[inline(always)]
+    pub(crate) fn step_hand(&mut self, hand: u32, passed_scout: bool) {
+        self.domain.hand = hand;
+        if passed_scout {
+            self.domain.scout = POLICY_NONE;
+        }
+    }
+
+    /// Whether `member` is the one the scout examines next.
+    #[inline(always)]
+    pub(crate) fn is_scout(&self, member: u32) -> bool {
+        self.domain.scout == member
+    }
+
+    /// Where the scout examines next: see [`Domain::scout`].
+    pub(crate) fn scout(&self) -> u32 {
+        self.domain.scout
+    }
+
+    pub(crate) fn set_scout(&mut self, scout: u32) {
+        self.domain.scout = scout;
+    }
+
+    /// Moves the member `slot`, on the head side of the hand's member `hand`,
+    /// to `hand`'s tail side: the place the member has once the hand passed
+    /// it. The members on either side of `slot` join, and `covered` moves
+    /// from `slot` as it does in an unlink.
+    ///
+    /// # Panics
+    ///
+    /// - If `slot`'s word has a reserved bit set.
+    /// - If `slot` is no member, is the hand's member or is the tail.
+    #[inline(always)]
+    pub(crate) fn pass(&mut self, slot: usize, hand: u32) {
+        let (prev, next) = (self.slots[slot].prev(), self.next[slot]);
+        assert!(
+            member(self.bits(slot)) && slot as u32 != hand && next != POLICY_NONE,
+            "the scout passes a member on the head side of the hand"
+        );
+        if self.domain.covered == slot as u32 {
+            self.domain.covered = next;
+        }
+        if prev == POLICY_NONE {
+            self.domain.head = next;
+        } else {
+            self.next[prev as usize] = next;
+        }
+        self.slots[next as usize].set_prev(prev);
+        let behind = self.next[hand as usize];
+        self.next[slot] = behind;
+        self.slots[slot].set_prev(hand);
+        self.next[hand as usize] = slot as u32;
+        if behind == POLICY_NONE {
+            self.domain.tail = slot as u32;
+        } else {
+            self.slots[behind as usize].set_prev(slot as u32);
+        }
     }
 
     pub(crate) fn domain(&self) -> &Domain {
@@ -556,6 +654,7 @@ impl<S: PolicySlot> Queue<'_, S> {
 
     pub(crate) fn return_to_tail(&mut self) -> u32 {
         self.domain.hand = self.domain.tail;
+        self.domain.scout = POLICY_NONE;
         self.domain.tail
     }
 
@@ -586,11 +685,19 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     let mut prev = POLICY_NONE;
     let mut at = domain.head;
     let mut hand_found = domain.hand == POLICY_NONE;
+    let mut scout_found = matches!(domain.scout, POLICY_NONE | SCOUT_RESTS);
     let mut covered_found = domain.covered == POLICY_NONE;
     while at != POLICY_NONE {
         let node = nodes[at as usize];
         assert_eq!(node.prev, prev, "back link of {at}");
         assert_eq!(node.state, LINKED, "member {at} state");
+        // From the head, the scout's member comes no later than the hand's.
+        scout_found |= domain.scout == at;
+        assert!(
+            scout_found || domain.hand != at,
+            "scout {} on the tail side of the hand {at}",
+            domain.scout
+        );
         hand_found |= domain.hand == at;
         covered_found |= domain.covered == at;
         seen += 1;
@@ -601,6 +708,7 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     assert_eq!(domain.tail, prev, "tail");
     assert_eq!(seen, domain.members, "count");
     assert!(hand_found, "hand {} names no member", domain.hand);
+    assert!(scout_found, "scout {} names no member", domain.scout);
     assert!(covered_found, "covered {} names no member", domain.covered);
     let detached = nodes
         .iter()

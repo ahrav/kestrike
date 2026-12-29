@@ -30,6 +30,13 @@
 //! the clean reserve `R` plus the escrow `U` of units promised to builders,
 //! and some detached extent waits for readers.
 //!
+//! Scout. A step whose predicate reads no shortage selects nothing, and its
+//! hold makes the hand's passes over read members instead, at most
+//! `scout::VISITS` members a step (see the `scout` module), so that a later
+//! selection finds its victim at the hand. A hand that names no member is
+//! set on the tail there, and the sweep's step and count begin with the
+//! next selection, as they do where a selection sets the hand on the tail.
+//!
 //! Commit. After the pool gate is released, exact removal of the copied
 //! identity under the shard gate, routed from the copied fingerprint without
 //! a hash pass, refusing a victim whose fingerprint has a current,
@@ -332,7 +339,21 @@ impl<P: Platform> Storage<P> {
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
             let place = match admit(tables, budget) {
-                Admit::Rest => return None,
+                Admit::Rest => {
+                    if tables.places() == 0 && tables.domain.members >= 2 {
+                        if tables.domain.hand == POLICY_NONE {
+                            // The hand passed the head. The scout works
+                            // from the tail, and the sweep's step and count
+                            // begin with the next selection.
+                            tables.queue().return_to_tail();
+                            self.maintain.sweep.defer();
+                        }
+                        let newest = self.newest(live, tables.domain);
+                        let steps = budget.remaining().saturating_sub(reserve);
+                        super::scout::ahead(tables, live, newest, steps, budget);
+                    }
+                    return None;
+                }
                 Admit::Policy => None,
                 Admit::Place(units) => Some(units),
             };
@@ -364,9 +385,7 @@ impl<P: Platform> Storage<P> {
             }
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
-            let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
-            let kept = tables.domain.bound_since.clamp(1, limit.max(1));
-            let newest = Newest::of(live, tables.domain, kept, &self.maintain.sweep);
+            let newest = self.newest(live, tables.domain);
             let chosen = select_within_allowance(
                 tables,
                 live,
@@ -486,6 +505,14 @@ impl<P: Platform> Storage<P> {
         }
         framed.mark_pending = live.pending_mark().is_pending();
         Ok(framed)
+    }
+
+    /// The newest members' bounds for a selection or a scout under the hold
+    /// that read `domain`.
+    fn newest<'a>(&'a self, live: &'a Pool, domain: &Domain) -> Newest<'a> {
+        let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
+        let kept = domain.bound_since.clamp(1, limit.max(1));
+        Newest::of(live, domain, kept, &self.maintain.sweep)
     }
 
     fn shard_poisoned(&self, fingerprint: u64) -> bool {
@@ -700,6 +727,10 @@ fn select(
 ) -> Option<Victim> {
     if tables.domain.hand == POLICY_NONE {
         newest.restart(&mut tables.queue());
+    } else if newest.sweep.deferred() {
+        // The scout set the hand on the tail, and its sweep begins with this
+        // selection, as it does where the selection sets the hand there.
+        newest.begin();
     }
     let at = tables.queue().start();
     let ordered = tables.places() != 0;
@@ -713,7 +744,8 @@ fn select(
         if candidate(current) && !newest.turns(tables.domain, at) {
             let victim = Victim::read(live, slot, word::incarnation(current));
             *ahead = newer;
-            tables.queue().set_hand(newer);
+            let passed = tables.queue().is_scout(at);
+            tables.queue().step_hand(newer, passed);
             prefetch_after_selection(tables, live, slot, newer);
             report.visited += 1;
             return Some(victim);
@@ -728,12 +760,13 @@ fn select(
             let rest = following.prev();
             if candidate(after) && !newest.turns(tables.domain, next) {
                 record.ident.fetch_and(!VISITED, Ordering::Relaxed);
+                let passed = tables.queue().is_scout(at) || tables.queue().is_scout(next);
                 if newer == POLICY_NONE {
                     newest.restart(&mut tables.queue());
                 }
                 let victim = Victim::read(live, next as usize, word::incarnation(after));
                 *ahead = rest;
-                tables.queue().set_hand(rest);
+                tables.queue().step_hand(rest, passed);
                 prefetch_after_selection(tables, live, next as usize, rest);
                 report.visited += 2;
                 report.cleared += 1;
@@ -1039,7 +1072,7 @@ const NEWEST_SHARE: u32 = 10;
 const VICTIMS_A_MEMBER: u64 = 4;
 
 #[derive(Clone, Copy)]
-struct Newest<'a> {
+pub(super) struct Newest<'a> {
     steps: &'a [AtomicU64],
     sweep: &'a SweepWords,
     kept: u64,
@@ -1078,7 +1111,7 @@ impl<'a> Newest<'a> {
     }
 
     #[inline(always)]
-    fn spares(self, domain: &Domain, member: u32) -> bool {
+    pub(super) fn spares(self, domain: &Domain, member: u32) -> bool {
         self.above(domain, member, self.spared)
     }
 
@@ -1097,12 +1130,17 @@ impl<'a> Newest<'a> {
     }
 
     fn restart(self, queue: &mut Queue<'_>) -> u32 {
+        self.begin();
+        queue.return_to_tail()
+    }
+
+    /// Begins a sweep at this hold's insertion step.
+    fn begin(self) {
         let begun = Sweep {
             start: self.clock,
             victims: 0,
         };
         self.sweep.write(begun);
-        queue.return_to_tail()
     }
 }
 
@@ -1117,6 +1155,9 @@ pub(super) struct SweepWords {
     start: AtomicU64,
     victims: std::sync::atomic::AtomicU32,
     loaded: AtomicU64,
+    /// Set while the scout has set the hand on the tail and no selection
+    /// has begun the sweep there.
+    deferred: std::sync::atomic::AtomicBool,
 }
 
 impl SweepWords {
@@ -1125,6 +1166,7 @@ impl SweepWords {
             start: AtomicU64::new(0),
             victims: std::sync::atomic::AtomicU32::new(0),
             loaded: AtomicU64::new(0),
+            deferred: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1138,6 +1180,15 @@ impl SweepWords {
     fn write(&self, sweep: Sweep) {
         self.start.store(sweep.start, Ordering::Relaxed);
         self.victims.store(sweep.victims, Ordering::Relaxed);
+        self.deferred.store(false, Ordering::Relaxed);
+    }
+
+    fn defer(&self) {
+        self.deferred.store(true, Ordering::Relaxed);
+    }
+
+    fn deferred(&self) -> bool {
+        self.deferred.load(Ordering::Relaxed)
     }
 
     fn count(&self) {
@@ -1242,12 +1293,16 @@ fn walk(
     let mut walked = Walked::default();
     let (mut whole, mut wholes, mut moved) = (at == queue.tail(), 0, false);
     let mut visited = 0;
+    // Whether the hand examined the scout's member: the scout then starts
+    // again at the hand.
+    let mut passed = false;
     while at != POLICY_NONE {
         if visited == visits {
             walked.budget_exhausted = true;
             break;
         }
         visited += 1;
+        passed |= queue.is_scout(at);
         let slot = at as usize;
         let record = &records[slot];
         let current = record.ident.load(Ordering::Relaxed) & read_bits(ordered);
@@ -1281,6 +1336,7 @@ fn walk(
                         break;
                     }
                     visited += 1;
+                    passed |= queue.is_scout(at);
                     walked.held += 1;
                     at = record.prev();
                 }
@@ -1296,6 +1352,7 @@ fn walk(
                         break;
                     }
                     visited += 1;
+                    passed |= queue.is_scout(at);
                     record.ident.fetch_and(!VISITED, Ordering::Relaxed);
                     at = record.prev();
                 }
@@ -1306,7 +1363,7 @@ fn walk(
                 turned = true;
             }
             Visit::Candidate(incarnation) => {
-                queue.set_hand(newer);
+                queue.step_hand(newer, passed);
                 walked.found = Some((slot, incarnation, newer));
                 walked.visited = visited;
                 return walked;
@@ -1322,7 +1379,7 @@ fn walk(
             (whole, moved) = (true, false);
         }
     }
-    queue.set_hand(at);
+    queue.step_hand(at, passed);
     walked.visited = visited;
     walked
 }
@@ -1434,7 +1491,7 @@ fn visit(current: u64) -> Visit {
 }
 
 #[inline(always)]
-fn clearable(current: u64) -> bool {
+pub(super) fn clearable(current: u64) -> bool {
     let set = SlotState::Resident.bits() | VISITED;
     current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set
         && word::refs(current) == 1

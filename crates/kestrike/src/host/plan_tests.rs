@@ -10169,6 +10169,84 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
 }
 
 #[test]
+fn a_full_owner_whose_residents_are_each_read_behind_their_put_has_room_for_every_put() {
+    use crate::storage::{Maintained, WorkBudget};
+    const KEYS: u64 = 65_536;
+    const TURNS: u64 = 400_000;
+    let sized = |volume_bytes| Config {
+        keys_max: KEYS,
+        volume_bytes,
+        ..configured()
+    };
+    let prefix = planned_on(&sized(1 << 30), DeviceKind::Ebs)
+        .expect("the keys plan")
+        .layout()
+        .units;
+    let config = sized((prefix + KEYS * 22 / 10) * IO_UNIT as u64);
+    let plan = planned_on(&config, DeviceKind::Ebs).expect("the sizing plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let caps = plan.owner(&storage).expect("the plan's owner");
+    assert_eq!(
+        caps.maintain_work,
+        storage.maintain_minimum(),
+        "premise: an owner on `ebs` funds a turn's maintenance with its storage's least"
+    );
+    let work = || WorkBudget::new(1 << 16);
+    let laid = Cell::new(0_u64);
+    let fill = || {
+        let Ok(reserved) = storage.reserve(Some(4), Some(4_096), &mut work()) else {
+            return false;
+        };
+        let Ok(completed) = reserved.complete(numbered(laid.get()), u64::MAX, &mut work()) else {
+            panic!("object {} binds", laid.get());
+        };
+        assert!(completed.publish(4, &mut work()).is_ok());
+        laid.set(laid.get() + 1);
+        true
+    };
+    let mut reader = storage.register().expect("a reader registers");
+    let (mut waiting, mut stop, mut longest, mut evicted, mut read) =
+        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+    for turn in 0..TURNS {
+        // Each object is read in the turn behind its put.
+        while read < laid.get() {
+            let found = reader.lookup(&numbered(read), 4, &mut work());
+            assert!(found.is_ok(), "object {read} is read behind its put");
+            read += 1;
+        }
+        waiting += (turn + 1) * 11 / 20 - turn * 11 / 20;
+        let before = waiting;
+        while waiting > 0 && fill() {
+            waiting -= 1;
+        }
+        stop = if waiting > 0 && waiting == before {
+            stop + 1
+        } else {
+            0
+        };
+        longest = longest.max(stop);
+        match storage.maintain(&mut WorkBudget::new(caps.maintain_work)) {
+            Ok(Maintained::Open(report)) => evicted += report.evicted as u64,
+            other => panic!("an open report: {other:?}"),
+        }
+    }
+    assert!(
+        evicted >= 2 * KEYS,
+        "premise: the hand came round the {KEYS} residents twice, {evicted} victims"
+    );
+    assert_eq!(
+        longest, 0,
+        "a put found no room for {longest} turns in a row, at {} steps a turn. A victim a turn costs the \
+         hand one visit where the scout passed the read residents in the calls that had no victim to \
+         take. The wrong form leaves every read resident for the hand, which then crosses all of them \
+         each time it comes round while the puts wait",
+        caps.maintain_work
+    );
+}
+
+#[test]
 fn the_plan_asks_eight_payload_parts_for_nvme_and_one_for_each_other_kind_and_for_no_mapped_device()
 {
     let parts = |entry: Option<&NvmeBinding>| {
