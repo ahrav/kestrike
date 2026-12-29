@@ -141,7 +141,7 @@ impl RunNode {
 
 /// The index state the allocator's root record carries.
 ///
-/// Invariants, true after every call: tree `t` is empty exactly when `roots[t]` is [`NONE`] and its `mask` bit is clear; `heights[t]` counts its inner levels; `firsts[t]` is the leaf a descent through child 0 from `roots[t]` reaches; `count` keys are indexed, at most `capacity`; `spare` heads the chain of every node no tree holds.
+/// Invariants, true after every call: tree `t` is empty exactly when `roots[t]` is [`NONE`] and its `mask` bit is clear; `heights[t]` counts its inner levels; `firsts[t]` is the leaf a descent through child 0 from `roots[t]` reaches; `count` keys are indexed, at most `capacity`; `spare` heads the chain of every node no tree holds; `longest` is the key [`longest_rank`] ranks highest of the indexed keys, or zero while the index holds none.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IndexHeads {
@@ -151,6 +151,7 @@ pub(crate) struct IndexHeads {
     mask: [u64; MASK_WORDS],
     count: u64,
     pub(super) capacity: u64,
+    longest: u64,
     spare: u32,
 }
 
@@ -163,6 +164,7 @@ impl Default for IndexHeads {
             mask: [0; MASK_WORDS],
             count: 0,
             capacity: 0,
+            longest: 0,
             spare: NONE,
         }
     }
@@ -210,6 +212,16 @@ pub(super) fn tree_of(key: u64) -> usize {
     match (key >> START_BITS) as usize {
         len if len < TREES => len,
         _ => 0,
+    }
+}
+
+/// Orders the keys by the run [`ExtentAllocator::index_longest`] names: a key of tree 0 ranks above every key of an exact tree and among the keys of tree 0 by key order; a key of an exact tree ranks by its length and, among the keys of one length, above every higher start. Zero, which is no key, ranks below every key.
+#[inline(always)]
+fn longest_rank(key: u64) -> u64 {
+    if key >> START_BITS >= TREES as u64 {
+        key
+    } else {
+        key ^ ((1 << START_BITS) - 1)
     }
 }
 
@@ -388,19 +400,29 @@ impl ExtentAllocator<'_> {
         })
     }
 
-    /// `index_longest` uses tree 0's largest key when that tree is nonempty; otherwise it uses the first key of the highest-numbered nonempty exact tree. The lookup preserves the visit count.
+    /// `index_longest` names the run of tree 0's largest key when that tree is nonempty; otherwise the run of the first key of the highest-numbered nonempty exact tree. It reads the key the heads keep, in one load, and preserves the visit count.
+    #[inline(always)]
     pub(super) fn index_longest(&self) -> Option<(u64, u64)> {
+        let key = self.root.index.longest;
+        (key != 0).then(|| key_run(key))
+    }
+
+    /// The key [`index_longest`](Self::index_longest) names, read from the trees: tree 0's largest key down its last children, else the first key of the highest-numbered nonempty exact tree, else zero. The end of a fill stores it, and so does a removal of the kept key from a leaf that holds no neighbour of it.
+    #[inline(never)]
+    pub(super) fn longest_walk(&self) -> u64 {
         let heads = &self.root.index;
         if heads.mask[0] & 1 != 0 {
             let mut node = &self.nodes[heads.roots[0] as usize];
             for _ in 0..heads.heights[0] {
                 node = &self.nodes[node.child(node.children() - 1) as usize];
             }
-            return Some(key_run(node.0[node.len() - 1]));
+            return node.0[node.len() - 1];
         }
-        let word = (0..MASK_WORDS).rev().find(|&word| heads.mask[word] != 0)?;
+        let Some(word) = (0..MASK_WORDS).rev().find(|&word| heads.mask[word] != 0) else {
+            return 0;
+        };
         let tree = word * 64 + 63 - heads.mask[word].leading_zeros() as usize;
-        Some(key_run(self.nodes[heads.firsts[tree] as usize].0[0]))
+        self.nodes[heads.firsts[tree] as usize].0[0]
     }
 
     /// [`index_best_fit`](Self::index_best_fit) for `n` of at least 256 units in tree 0, which holds a key.
@@ -498,6 +520,9 @@ impl ExtentAllocator<'_> {
     pub(super) fn index_attach(&mut self, key: u64, position: Position) {
         let leaf = position.leaf;
         self.root.index.count += 1;
+        if longest_rank(key) > longest_rank(self.root.index.longest) {
+            self.root.index.longest = key;
+        }
         if leaf != NONE && self.nodes[leaf as usize].0[KEYS - 1] == EMPTY {
             self.nodes[leaf as usize].insert_key(key);
         } else {
@@ -615,6 +640,18 @@ impl ExtentAllocator<'_> {
             traced,
         } = found;
         let node = &mut self.nodes[leaf as usize];
+        // The kept key's neighbour in its leaf ranks next: the key below tree 0's largest, or the key above an
+        // exact tree's first.
+        let kept = key == self.root.index.longest;
+        let next = match (kept, tree) {
+            (false, _) => 0,
+            (true, 0) => match node.rank(key) {
+                0 => 0,
+                at => node.0[at - 1],
+            },
+            (true, _) if node.0[1] != EMPTY => node.0[1],
+            (true, _) => 0,
+        };
         if traced || node.0[0] != key {
             node.remove_key(key);
         } else {
@@ -625,6 +662,12 @@ impl ExtentAllocator<'_> {
         let low = if root { 0 } else { MIN_KEYS - 1 };
         if self.nodes[leaf as usize].0[low] == EMPTY {
             self.remove_slow(found);
+        }
+        if kept {
+            self.root.index.longest = match next {
+                0 => self.longest_walk(),
+                next => next,
+            };
         }
     }
 
@@ -904,6 +947,7 @@ impl ExtentAllocator<'_> {
                 self.link_leaves(tree, placing);
             }
         }
+        self.root.index.longest = self.longest_walk();
     }
 
     /// Takes `count` nodes from the spare chain and returns the first; `index_init` links the chain in table order and a fill only takes from it, so the nodes are consecutive.
@@ -1057,6 +1101,11 @@ impl ExtentAllocator<'_> {
             count += keys;
         }
         assert_eq!(heads.count, count as u64, "key count");
+        assert_eq!(
+            heads.longest,
+            self.longest_walk(),
+            "the kept key is the key the trees name longest"
+        );
         assert!(heads.count <= heads.capacity, "count within capacity");
         let mut spare = heads.spare;
         while spare != NONE {
