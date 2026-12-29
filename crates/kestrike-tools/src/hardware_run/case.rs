@@ -505,7 +505,11 @@ impl Execution<'_> {
     /// print. A transcript that the host module's reader does not return fails the role ahead of
     /// every verdict, by a sentence with its path that is the role's first failure where no
     /// earlier one stands, and the entry then holds none of `summary`, `executed`,
-    /// `witness_counts`, `missing_witnesses` and `closed`.
+    /// `witness_counts`, `missing_witnesses` and `closed`. A role that declares a kill fails, by
+    /// the words of a case that was not killed at its declared point, where the entry holds no
+    /// `killed`, where the case's status is not -9, and where what the lane stored of its kill
+    /// holds `ended`: the leader had then ended ahead of the lane's send, as by a SIGKILL of its
+    /// own, and the kill at the declared point did not end it.
     #[expect(clippy::too_many_arguments)]
     fn after_case(
         &mut self,
@@ -638,9 +642,11 @@ impl Execution<'_> {
             )
         });
         if role.get("kill").is_some() {
+            // A stored kill that holds `ended` found the leader ended ahead of the lane's send.
+            let ended = |killed: &Value| matches!(killed, Value::Object(kill) if kill.get("ended").is_some());
             if entry.get("custody").is_some() && entry.get("killed").is_some() {
                 self.fail(text!(id, "'s process group outlived its scheduled SIGKILL"));
-            } else if entry.get("killed").is_none() || status != Some(-libc::SIGKILL) {
+            } else if entry.get("killed").is_none_or(ended) || status != Some(-libc::SIGKILL) {
                 let shown = status.map_or_else(|| "None".to_owned(), |status| status.to_string());
                 self.fail(text!(
                     id,

@@ -1396,6 +1396,7 @@ fn killed_at_its_point(label: &str, dead: bool) -> Ran {
 /// member beside an exit of -9 for the declared kill credits both arms.
 #[test]
 fn a_kill_role_whose_leader_had_ended_ahead_of_the_lane_s_kill_is_failed() {
+    assert!(!mark(&document(), "kill-ended").is_empty());
     let ended = |ran: &Ran| match ran.get("killed") {
         Value::Object(killed) => {
             assert_eq!(killed.get("kind"), Some(&text("killed")), "{killed:?}");
@@ -1758,10 +1759,11 @@ const FAMILIES: [Family; 1] = [Family {
 
 /// The marks of the head's `in_source`, one for each value this file holds in the place of a
 /// recorded one.
-const MARKS: [&str; 8] = [
+const MARKS: [&str; 9] = [
     "after-signal",
     "evidence-closed",
     "integer-bound",
+    "kill-ended",
     "listing-signal",
     "mappings-unchanged",
     "outlived",
