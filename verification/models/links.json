@@ -374,7 +374,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OTimeout",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn tick<C, P: Platform>(", "digest": "0dd8c1efb9b92e54f37678593af0aa4bf608adb6e340fa784a97454624adb81f"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn tick<C, P: Platform>(", "digest": "790cf467b15434d28519b88f09c498d277d5991d22b3ccaf5398df2047ed96e2"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn ending(&self, status: Status) -> Status", "digest": "2d234f207a822f3f1883998b6a0b7a292aff4456f8fa035b75d3c6c5778944f9"}
       ],
       "note": "`tick` fails each PUT whose deadline passed and that is not draining, `TimedOut` unless a wait for a free run names its own status, which for a waiting claim is the status of the refusal its last claim met, and for a claim whose latest ask the suffix log refused `Contended` where the tenure requires a log that never opened and `ObjectPressure` otherwise; such a waiter's deadline is the earlier of its own and `run_wait_us` behind the turn its wait began. `Put::ending` answers `UnknownOutcome` instead when the PUT holds no stage, as after an unwind of its stage; Lifecycle has no unwind, and its `OTimeout` always fails `TimedOut`. A ready PUT whose publication waits for the suffix log's room ends `ObjectPressure` at its deadline, the status of a record the log refuses, where the model fails `TimedOut`."
