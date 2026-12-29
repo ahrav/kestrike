@@ -310,6 +310,17 @@ impl Record {
         self.append("status", incarnation, at_us, fields.as_bytes())
     }
 
+    pub(super) fn counts(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        reports_late: Option<u32>,
+    ) -> io::Result<()> {
+        let late = reports_late.map_or_else(|| "none".to_owned(), |late| late.to_string());
+        let fields = format!("reports_late={late}");
+        self.append("counts", incarnation, at_us, fields.as_bytes())
+    }
+
     /// The `end` line of the child of `incarnation`, whose wait returned `waited` at `at_us`, under `label`.
     ///
     /// # Errors
