@@ -8404,14 +8404,16 @@ fn the_directory_check_holds_the_saved_path_where_the_given_path_still_leads_to_
 /// holds its directory by descriptor, and the saved canonical path is what the check holds to it. With the
 /// owner's own link led to another private directory behind the acquisition, the check admits the lock, whose
 /// records go on in the directory it holds, and admits it as well once that directory is open to others for
-/// reading: the given path's end is an entry of the walk and no state directory. With the link's directory
-/// opened to others for writing, the given path is one another user can lead elsewhere, and the check refuses.
+/// reading: the given path's end is an entry of the walk and no state directory. With that directory opened to
+/// others for writing, the given path ends at an entry another user can change, and the check refuses. With
+/// the link's directory opened to others for writing, the given path is one another user can lead elsewhere,
+/// and the check refuses. With the link taken away, the given path names no entry, and the check refuses.
 /// A check that held the given path's end to the lock's directory would refuse the first; one that judged that
-/// end as a state directory would refuse the second; one that walked the saved path alone would admit the
-/// third.
+/// end as a state directory would refuse the second; one that walked the directory above the given path's
+/// last name alone would admit the third; one that walked the saved path alone would admit the last three.
 #[test]
 fn the_directory_check_judges_the_given_path_and_does_not_hold_where_it_ends() {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, symlink};
     let linked = Linked::new();
     let owner = fs::metadata("/proc/thread-self").unwrap().uid();
     let elsewhere = linked.setup.state.with_extension("elsewhere");
@@ -8422,20 +8424,29 @@ fn the_directory_check_judges_the_given_path_and_does_not_hold_where_it_ends() {
     let led_elsewhere = linked.led(&elsewhere);
     fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
     let led_to_a_readable_directory = linked.setup.lock.check_authority_directory();
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o777)).unwrap();
+    let led_to_a_shared_directory = linked.setup.lock.check_authority_directory();
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(&linked.above, fs::Permissions::from_mode(0o777)).unwrap();
     let through_a_shared_directory = linked.setup.lock.check_authority_directory();
     fs::set_permissions(&linked.above, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_file(&linked.link).unwrap();
+    let by_no_entry = linked.setup.lock.check_authority_directory();
+    symlink(&elsewhere, &linked.link).unwrap();
     fs::remove_dir(&elsewhere).unwrap();
+    let refused = Err(AdmissionError::StateDirectory);
     assert_eq!(
         (
             led_elsewhere,
             led_to_a_readable_directory,
-            through_a_shared_directory
+            led_to_a_shared_directory,
+            through_a_shared_directory,
+            by_no_entry
         ),
-        (Ok(owner), Ok(owner), Err(AdmissionError::StateDirectory)),
+        (Ok(owner), Ok(owner), refused, refused, refused),
         "(the check with the owner's own link led to another private directory, the same with that \
-         directory open to its group and others for reading, the same with the link's directory open to \
-         them for writing)"
+         directory open to its group and others for reading, the same with it open to them for writing, \
+         the same with the link's directory open to them for writing, the same with the link taken away)"
     );
 }
 
