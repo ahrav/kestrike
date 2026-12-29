@@ -75,10 +75,11 @@ struct Wired {
     /// The requests that the owner has taken up: a fill by its authority, and a get by a fragment of its reply ahead of
     /// the object's last one.
     taken: BTreeSet<u64>,
-    /// The kind of the frame that ended each answered request.
-    answered: BTreeMap<u64, Kind>,
-    /// The answered requests whose sample was handed over.
-    sampled: BTreeSet<u64>,
+    /// The requests whose end was seen.
+    answered: BTreeSet<u64>,
+    /// The requests whose end was first seen ahead of this call of the watch, each with the kind of the frame. Each gives
+    /// its sample in this call.
+    due: BTreeMap<u64, Kind>,
     /// The most requests that stood asked and not answered behind a turn of the client.
     most: usize,
     /// The requests that the owner had taken up when it sent the first end.
@@ -92,6 +93,7 @@ impl Wired {
     /// it, as while the log is not open, with `ObjectPressure`, and where the publication meets a hold of another thread,
     /// with `Contended`. Each status has other causes too. A refusal of any other status fails the case.
     fn ahead(&mut self, net: &RefCell<Net<'_>>) {
+        self.due.clear();
         for frame in frames(net, 0) {
             let id = frame.request;
             if !self.asked.contains_key(&id) {
@@ -112,7 +114,9 @@ impl Wired {
                 if self.answered.is_empty() {
                     self.together = self.taken.len();
                 }
-                self.answered.entry(id).or_insert(frame.kind);
+                if self.answered.insert(id) {
+                    self.due.insert(id, frame.kind);
+                }
             }
         }
     }
@@ -131,7 +135,8 @@ impl Wired {
     }
 
     /// Holds `sample`, which a turn hands over, to the one frame that ended its request: a frame that stood in the link
-    /// ahead of that turn, stands there no more, is of the kind that the outcome asks for, and gave no sample yet.
+    /// ahead of this call of the watch and of no earlier one, stands there no more, is of the kind that the outcome asks
+    /// for, and gave no sample yet.
     fn sampled(&mut self, net: &RefCell<Net<'_>>, sample: &Sample) {
         let asked = (sample.op, key_bytes(sample.key));
         let kind = match sample.outcome {
@@ -146,13 +151,14 @@ impl Wired {
                 .iter()
                 .any(|frame| (frame.request, frame.kind) == (*id, kind))
         };
-        let ended = self.answered.iter().find(|&(id, ended)| {
-            self.asked[id] == asked && *ended == kind && !self.sampled.contains(id) && read(id)
-        });
+        let ended = self
+            .due
+            .iter()
+            .find(|&(id, ended)| self.asked[id] == asked && *ended == kind && read(id));
         let id = *ended
             .unwrap_or_else(|| panic!("no frame ended {sample:?}"))
             .0;
-        self.sampled.insert(id);
+        self.due.remove(&id);
     }
 }
 
@@ -220,29 +226,35 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
         let net = Rc::clone(&client.net);
         wired.ahead(&net);
         let received = || net.borrow().report(0).delivered;
-        let before = received();
-        let read = &mut || clock.read(received());
+        let readings = Cell::new(0);
+        let read = &mut || {
+            readings.set(readings.get() + 1);
+            clock.read(received())
+        };
         let ended = match left.stretches.last_mut() {
             None => {
                 let none = &mut |sample| panic!("a load's sample: {sample:?}");
-                front.step(&mut client, read, none)
+                front.step(&mut client, read, none).unwrap()
             }
             Some(stretch) => {
                 left.checkpoints += usize::from(fresh);
                 let take = &mut |sample: Sample| {
                     assert!(!turn.behind, "read behind the duties' turn: {sample:?}");
                     wired.sampled(&net, &sample);
-                    assert!(received() > before, "read a call late: {sample:?}");
+                    assert_eq!(readings.get(), 2, "read a poll late: {sample:?}");
                     let read = (clock.last_us.get(), clock.received.get());
                     assert_eq!((sample.end_us, received()), read, "read behind the end");
                     stretch.samples.push(sample);
                     Ok(())
                 };
-                front.step(&mut client, read, take)
+                let ended = front.step(&mut client, read, take).unwrap();
+                let due = &wired.due;
+                assert!(due.is_empty(), "ends read with no sample: {due:?}");
+                ended
             }
         };
         wired.behind(&net);
-        if !ended.unwrap() {
+        if !ended {
             return false;
         }
         match left.stretches.last_mut() {
