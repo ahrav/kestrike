@@ -337,7 +337,7 @@ pub struct Counters {
     pub refusals: Option<AdmissionRefusals>,
     /// Entries that hold something at this call, each once: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. An entry outside the count is not thereby free: one that retired at its last generation, and one a proven stop discharged with its buffer gone, take no further request. A count, at the width the contract gives every count.
     pub entries_in_use: u64,
-    /// Calls refused `Busy`.
+    /// The lends, puts and submits refused `Busy`, and no rekey.
     pub busy: u64,
     /// Results that a reply of the owner decided and that were dropped behind a terminal or a cancel: the table's, and the driver's own as of the last finished turn. A cancelled put's conclusive answer counts here when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not. The count says of no request whether it took effect. The sum of the two counts saturates at the largest value.
     pub late_results: u64,
@@ -513,7 +513,7 @@ impl Handle {
     ///
     /// A session ends with a commit, and the runtime opens the next one under the new key by its session policy, which succeeds once the owner holds that key at that epoch. Until then every request ends [`Outcome::OwnerUnavailable`], unsent: rekey the owner first, and count the gap as an outage. An error inside the commit, which is a defect, contains the runtime.
     ///
-    /// The count of `Busy` refusals in [`Counters::busy`] counts no rekey. A deadline not after the call reads [`Rekeyed::Expired`].
+    /// The count of `Busy` refusals in [`Counters::busy`] counts no rekey. The call's answers come in this order: a closed table first, `Contained` ahead of `Stopped`; then another rekey's place, `Busy`; then the deadline, so a deadline not after the call reads [`Rekeyed::Expired`] behind those two refusals and not ahead of them.
     pub fn rekey(&self, key_epoch: u32, key: PrincipalKey, deadline_us: u64) -> Rekeyed {
         (self.shell.lock).rekey(Rekey::new(key_epoch, *key.bytes()), deadline_us)
     }
