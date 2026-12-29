@@ -1239,8 +1239,9 @@ fn a_read_whose_last_command_the_poll_at_its_deadline_submits_ends_stalled() {
     assert_eq!((reads, marked, failure), (1, 1, Some(stalled)));
 }
 
-/// A take begins no device work. A read of four commands keeps a grant while its first command is out, and that
-/// command's completion stands posted. Across one take the first buffer's bytes reach the read, the device accepts
+/// A take submits no command of a read whose check passes. A read of four commands keeps a grant while its first
+/// command is out, and that command's completion stands posted. Across one take the first buffer's bytes reach
+/// the read, the device accepts
 /// no command, the table holds one command fewer and none new, and the read's handle stands among the grants held
 /// back; the grant given behind the take then submits the read's second command. A take that serves the reads
 /// with a submit quota spends the kept grant in the pass that verifies the buffer, and a take that grants at the

@@ -3111,9 +3111,11 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   takes behind that poll and the judgment behind the last take. The poll is one whole poll and may dispatch:
   it gives a waiting read its command and submits what any poll submits. Behind it the soak takes the
   completions the device hands over, of any command, and checks what is verifiable of each read it took. The
-  takes release no submission: until it has judged, the soak submits no command, gives no read its next
-  command and advances no fill, and a take reaps the device's completions through a pick that leaves each
-  command written and not yet released to the device as it stands, one the poll wrote among them. A take is
+  takes release no submission: until it has judged, the soak gives no read its next command and advances no
+  fill, and a take reaps the device's completions through a pick that leaves each command written and not yet
+  released to the device as it stands, one the poll wrote among them. A take can write one kind of command: the
+  second read of a read that failed its check or, on the kinds `nvme` and `hdd`, that the device failed or cut
+  short. No take releases it: it waits, written, for the next whole poll. A take is
   idle where it takes no completion from the device, applies none and leaves no read it took waiting for its
   check. The taking has three exits: an idle take, a ledger with no read left to judge, and a bound. The
   bound: the soak makes at most one take more than the commands the volume held behind the poll, the

@@ -159,7 +159,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// It then serves the reads with a submit quota of zero, pass after pass, until the ready set is empty, the output has fewer than two spare slots, or a pass pushed no event and folded no byte; each earlier pass pushed an event or folded a byte, and both are finite.
     /// It is no bounded tick: one call folds every arrived byte, at the most `read_ops * (1 + read_ahead)` read-response buffers, so the owner's turn does not call it.
     ///
-    /// The call submits no command: no joined run, no Report, no metadata command, no command of a kept grant or of a waiting read and no following read. It grants no read a command.
+    /// The call submits no joined run, no Report, no metadata command, no command of a kept grant or of a waiting read and no following read, and it grants no read a command.
+    /// It can write one kind of command: the second read ([`second_read`](Self::second_read)) of a read that failed its check or, on the kinds `nvme` and `hdd`, that the device failed or cut short. No take releases it: it waits, written, for the next whole poll or a `ring`.
     /// It ends a command in two ways, each a local expiry with no submission and no driver abort. Its deadline passes abandon a Report past its deadline ([`authority_deadlines`](Self::authority_deadlines)). A pass ends a read as a tick's does: `TimedOut` at or past the read's own deadline, which detaches that read's outstanding commands in the table, `Lost` on a lost volume and `Quiesced` on a closed one.
     /// The next whole tick keeps the flush of the open runs, a due Report, the metadata step, a following read, and the proof of a quiesce with the failing of the unwound writes behind it.
     /// A loss the call observes withdraws readiness where it halts the metadata, at the call's start and behind its pick.

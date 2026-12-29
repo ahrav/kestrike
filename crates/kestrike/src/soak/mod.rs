@@ -1481,8 +1481,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// and the bound. A take is idle where its pick took no entry from the device's queue, of a command or of
     /// none, it applied no terminal, and it left no completion it took waiting. The takes number at most the
     /// command slots the table holds occupied behind the poll, attached and abandoned alike, and one. That bound
-    /// counts terminals and no entries of the device's queue. No take submits a command, so no slot yields a
-    /// second terminal: where each take ends a command, as many takes as the table held commands end them all,
+    /// counts terminals and no entries of the device's queue. The second read that a take can write is released by
+    /// no take, so no slot yields a second terminal within the takes: where each take ends a command, as many
+    /// takes as the table held commands end them all,
     /// and the one further take leaves room for a single take that ends no command. A take spends one of the
     /// bound however many entries its pick takes, and a take whose pick takes only entries that end no command
     /// spends one and ends none: a completion that matches no command, a child of a command that the namespace
@@ -1543,11 +1544,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// One take of what the device hands over, with no device work begun and no submission released: the volume
-    /// applies the terminals one reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's
-    /// bytes join their read, and an outcome settles its read as at a poll. The take submits no command, advances
-    /// no fill and runs no maintenance, and the grant a chunk's read is due joins `ungranted` in place of being
-    /// given. `now` is the soak's last reading of its clock. Returns whether the take was busy, the reverse of
+    /// One take of what the device hands over, with no submission released: the volume applies the terminals one
+    /// reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's bytes join their read,
+    /// and an outcome settles its read as at a poll. The take gives no read its next command, advances no fill and
+    /// runs no maintenance, and the grant a chunk's read is due joins `ungranted` in place of being given. It can
+    /// write one kind of command: the second read of a read that failed its check or, on the kinds `nvme` and
+    /// `hdd`, that the device failed or cut short. No take releases it: it waits, written, for the next whole poll.
+    /// `now` is the soak's last reading of its clock. Returns whether the take was busy, the reverse of
     /// idle: its pick took a completion from the device, it applied a terminal, or it left a completion it took
     /// waiting for its verification or its outcome.
     fn take(&mut self, now: u64, ungranted: &mut Vec<ReadOp>) -> bool {
