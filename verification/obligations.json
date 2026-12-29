@@ -28485,7 +28485,7 @@
     {
       "id": "single-reach-reopen-under-fair-starts-model",
       "property": "I6; Reopens; AdmissionPath; NameKept; NamedBehindRelease",
-      "transition": "one single-reach device and owner in the reopen mode of tla/Recovery.tla: fresh and restart acquisition, exact-version store operations with uncertain replies and one possible late settlement, a durable local hold, two root slots that may be blank, torn or whole, one checkpoint name, and up to three stops; E is exact below four and saturates at four while each write still changes the version basis",
+      "transition": "one single-reach device and owner in the reopen mode of tla/Recovery.tla: fresh and restart acquisition, exact-version store operations with uncertain replies, further asks of one write and the late settlement of at most two copies of it, a durable local hold, two root slots that may be blank, torn or whole, one checkpoint name, and up to three stops; E is exact below four and saturates at four while each write still changes the version basis",
       "invariant": "From each reachable non-Live configuration, fair starts and fair progress after the store heals lead to Live, provided the record and the store client stay usable, each exit of the library is followed by a next start, attempts still have room to bump, acknowledged device writes persist, and any nonverifying name has a droppable refusal. This covers a fresh confirmation whose reply is lost and whose diagnostic reread is unavailable: the child ends, the hold stays and the next start releases it behind its own bump. A verifying name admits warm and no step clears or changes it, and cold admission requires the name to be absent. No checkpoint is named while the local hold stands. Two premises lie outside the model. A load refused with the cause Clock, or as Memory with no cause, keeps its name and ends held; the separate held-name case shows that repeated starts then never reach Live, and the clock's healing is an environment premise. The tree's owner program starts no child behind a store request that ended unknown or unavailable, where a person makes the next start, and on a host without an IOMMU a killed run leaves the mark of the boot, which refuses each start until a reboot; the model covers neither. The model supplies no bound on restart time and does not prove Rust conformance.",
       "job": "tlc",
       "module": "pr",
@@ -28714,6 +28714,38 @@
         }
       ],
       "reference": "property-catalog-ownership-identity D3, which serves ownership-identity-persistence-device R4, and its falsifiers: a decoder without the rule admits a designated record, a planted census entry trips the store check, a survey row planted as replacing trips the loop check; failover/flip.rs taken_over and transferred need a stored standby and flipped a stored spare, which no decodable format-4 record holds; the zone loop decides a loss only after a complete loss run with no shard unread (failover/zone_loop/plan.rs), so the loop test runs the configured run with every shard read; the loss run is a count of complete views in the loop's memory and no clock; Zone::protected holds for every record of Instance or Attached reach (failover/zone_loop/plan.rs), so the survey gives a single-reach shard at E > 0 the state Protected with its host-side blocker or none, or the earlier state of its record (RetirementRequested, VolumeImpaired, its own volume's LossUnconfirmed or, outside warm-up, the LossUnconfirmed of an owner with no fresh report) with that state's blocker, closes its exposure clock in every such state, and leaves it out of the start order's per-owner count; the status report reads its standby state unneeded, so the shard counts in no standby slot and the count of standbys past their target leaves it out; every reconciler step behind the StandbyGate runs in test builds and in a build under the lab cfg alone"
+    },
+    {
+      "id": "single-reach-store-write-asked-again-model",
+      "property": "AsksHoldOneWrite; OneAskBehindSilence; MovedByAnother; GoesOnByOwnWrite",
+      "transition": "one single-reach owner in the reopen mode of tla/Recovery.tla whose attempt sends several asks of one conditional write on one basis: a throttled reply or a silent ask leaves the old value, a commit, or a copy that can settle later, with at most two copies of one basis outstanding, across three stops and the starts behind them",
+      "invariant": "Each uncertain ask of a basis carries the bytes the attempt still sends, at most one ask follows a silent one, a caller told that the record moved has no commit of its own on that basis, and an attempt passes a write only in the step that commits the write on its basis. The model sets no bound on the asks behind throttled replies and holds no deadline and no pause between them. It runs one process at a time and names no session, so it claims nothing of a reused epoch, and it does not prove Rust conformance.",
+      "job": "tlc",
+      "module": "pr",
+      "tests": [
+        "reopen-safety",
+        "ReopenNoAckBehindDoubt",
+        "ReopenNoSecondCopy"
+      ],
+      "controls": [
+        {
+          "test": "reopen-later-ask-encoded-anew",
+          "violation": "AsksHoldOneWrite"
+        },
+        {
+          "test": "reopen-third-ask-behind-silence",
+          "violation": "OneAskBehindSilence"
+        },
+        {
+          "test": "reopen-later-refusal-reads-moved",
+          "violation": "MovedByAnother"
+        },
+        {
+          "test": "reopen-goes-on-by-a-read-between-asks",
+          "violation": "GoesOnByOwnWrite"
+        }
+      ],
+      "reference": "tla/README.md, Reopening one device. The first two properties restate the guard of the step they read, so their controls are reachable counterexamples to the weakened guards."
     },
     {
       "id": "single-reach-successor-write-exact-version",
