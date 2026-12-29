@@ -106,12 +106,6 @@ pub(super) struct Capture {
     pub(super) refused: u64,
     pub(super) abandoned: u64,
     pub(super) side_list: bool,
-    /// The turns on which the journal cell refused a pass's unit command `Busy`, at its write or at its read-back,
-    /// over every pass of the tenure, from zero when the tenure's duties take their capture policy. At either site
-    /// the pass holds no command of its own in the cell, so the cell refuses it for the suffix: a block write staged
-    /// or outstanding, its result not yet taken, or a sealed block that waits. The count is of refused attempts and
-    /// measures no time: a turn that attempts no stage, because a suffix step holds the set, the policy paces the
-    /// write or the capture mutex is busy, counts none. [`Duties::captures`] does not report it.
     pub(super) busy: u64,
     #[cfg(test)]
     pub(super) published: u64,
@@ -155,6 +149,9 @@ pub(super) struct Capture {
     began_moving: bool,
     /// `timed` stays true after the tenure measures its first pass that began with a moving head.
     timed: bool,
+    /// `earlier` stores the two passes preceding `measured`, newest first, each with its `measured_units`.
+    /// Unfilled slots contain `(0, 0, 0)`.
+    pub(super) earlier: [(u64, u64, u64); 2],
     pub(super) pace: Pace,
     pub(super) lets: u64,
     /// `asked` records the inputs of the projection's last run. `due_ahead` records whether that run found a
@@ -431,6 +428,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             measured_units: 0,
             began_moving: false,
             timed: false,
+            earlier: [(0, 0, 0); 2],
             pace: Pace::default(),
             lets: 0,
             asked: None,
@@ -526,7 +524,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 unit: Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..),
                 ..
             } if dropped && self.set_here() => {
-                owner.release_unit_turn();
                 self.end_stage(staged);
                 self.abandon(counter)
             }
@@ -800,11 +797,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             unit_ns: capture.policy.paced_unit_ns(),
             timed: capture.timed,
             pass: match capture.measured {
-                Some((run_us, beside_us)) => PassTime::Measured {
-                    run_us,
-                    beside_us,
-                    units: capture.measured_units,
-                },
+                Some((run_us, beside_us)) => PassTime::Measured([
+                    (run_us, beside_us, capture.measured_units),
+                    capture.earlier[0],
+                    capture.earlier[1],
+                ]),
                 None => PassTime::Walked {
                     trips_us,
                     n_max: capture.policy.n_max() as u64,
@@ -814,6 +811,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             },
         };
         let share = |units, journal| owner.unit_share_span(units, journal);
+        #[cfg(test)]
+        let asked = Asked {
+            members: super::capture_tests::projected_members().unwrap_or(asked.members),
+            ..asked
+        };
         #[cfg(test)]
         let kept = capture.asked.is_some_and(|last| !asked.moved_from(&last));
         if capture.asked.is_none_or(|last| asked.moved_from(&last)) {
@@ -860,15 +862,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|record| record.cut)
     }
 
-    fn journal_presses(&mut self, storage: &crate::storage::Storage<P>) -> bool {
+    fn press_by_journal(&mut self, storage: &crate::storage::Storage<P>, now_ns: u64) {
         let margin = self.bounds.margin;
         let capture = self.counts();
-        if capture.policy.unit_price().is_some() {
-            return false;
+        if capture.policy.pressed() {
+            return;
         }
         let lets = capture.lets.max(margin);
-        let left = storage.with_suffix_counted(|log| log.headroom());
-        matches!(left, Ok(Some((left, _))) if left <= lets)
+        let graded = capture.policy.graded();
+        let read = storage.with_suffix_counted(|log| (log.headroom(), log.exit_reach()));
+        let Ok((Some((left, _)), half)) = read else {
+            return;
+        };
+        let capture = self.counts();
+        if left <= lets || (graded && left < half / 2) {
+            capture.policy.press(now_ns);
+        } else if graded && left < half {
+            capture.policy.press_half(now_ns);
+        }
     }
 
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
@@ -1090,7 +1101,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         Pass::Finishing { counter }
     }
 
-    /// Stages or adopts one unit command: a write the policy paces, then its read-back. A busy journal cell, an
+    /// Stages or adopts one unit command: a write the policy paces, then its read-back. An
     /// unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a
     /// later turn, and a turn on which the cell refused it `Busy` counts in the tenure's `busy`.
     pub(super) fn unit<'a, D: Disk, T: Datagrams<'a>>(
@@ -1128,7 +1139,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         // A halted pass ends at a unit with no command outstanding, so the volume keeps the custody of one it issued.
         let unstaged = matches!(unit, Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..));
         if unstaged && self.halted(owner) {
-            owner.release_unit_turn();
             self.end_stage(staged);
             self.release(owner);
             return self.abandon(counter);
@@ -1145,8 +1155,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 };
                 // The walk took the side list, and no removal saves into it after that.
                 let due = self.counts().policy.unit_due(nanos(now), 0);
-                if due && self.journal_presses(storage) {
-                    self.counts().policy.press(nanos(now));
+                if due {
+                    self.press_by_journal(storage, nanos(now));
                 }
                 owner.price_units(self.counts().policy.unit_price());
                 if due && owner.unit_share_holds(count) {
@@ -1198,14 +1208,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     _ => Unit::Read(at, at.saturating_add(count)),
                 }),
                 Some(UnitDone::Read { .. }) => {
-                    unreachable!("the journal cell holds one unit command: the staged write")
+                    unreachable!("the unit cell holds one unit command: the staged write")
                 }
             },
             Unit::Reading(at, end) => match owner.take_unit_for(&mut staged) {
                 None => Some(unit),
                 Some(UnitDone::Failed { .. }) => again(&mut retries, Unit::Read(at, end)),
                 Some(UnitDone::Written { .. }) => {
-                    unreachable!("the journal cell holds one unit command: the staged read-back")
+                    unreachable!("the unit cell holds one unit command: the staged read-back")
                 }
                 Some(UnitDone::Read { .. }) => {
                     let unequal = (at..end).find(|&unit| !staged.unit_verified(unit));
@@ -1236,7 +1246,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 retries,
             },
             None => {
-                owner.release_unit_turn();
                 self.end_stage(staged);
                 self.abandon(counter)
             }
@@ -1431,6 +1440,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         {
             let written = proved.saturating_sub(from);
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
+            if let Some(last) = capture.measured {
+                capture.earlier = [(last.0, last.1, capture.measured_units), capture.earlier[0]];
+            }
             capture.measured = Some((written.div_ceil(runs.max(1)), beside));
             capture.measured_units = units;
             capture.timed |= capture.began_moving;
@@ -1691,11 +1703,10 @@ impl Pace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PassTime {
-    Measured {
-        run_us: u64,
-        beside_us: u64,
-        units: u64,
-    },
+    /// `Measured` stores the tenure's last three measured passes, newest first. Each entry holds the microseconds
+    /// of one run of units, the microseconds beside the units and the units the pass was timed at; unfilled
+    /// entries contain `(0, 0, 0)`. The projection takes the maximum of the three projected durations.
+    Measured([(u64, u64, u64); 3]),
     Walked {
         trips_us: u64,
         n_max: u64,
@@ -1806,15 +1817,17 @@ impl Asked {
         let shared_us = share(units.saturating_mul(2), fastest);
         let asked_us = u128::from(paced_us.max(shared_us));
         let (pass_us, outgrown) = match self.pass {
-            PassTime::Measured {
-                run_us,
-                beside_us,
-                units: timed,
-            } => {
-                let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
-                let (beside_us, outgrown) = beside_over(beside_us, units, timed);
-                let pass_us = beside_us.saturating_add(measured_us.max(asked_us));
-                (pass_us, outgrown)
+            PassTime::Measured(passes) => {
+                let taken = |(run_us, beside_us, timed): (u64, u64, u64)| {
+                    let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
+                    let (beside_us, outgrown) = beside_over(beside_us, units, timed);
+                    (
+                        beside_us.saturating_add(measured_us.max(asked_us)),
+                        outgrown,
+                    )
+                };
+                let [newest, earlier, earliest] = passes.map(taken);
+                (newest.0.max(earlier.0).max(earliest.0), newest.1)
             }
             PassTime::Walked {
                 trips_us,

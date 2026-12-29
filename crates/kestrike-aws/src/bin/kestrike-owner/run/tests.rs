@@ -1807,12 +1807,8 @@ fn a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expect
     assert_eq!(permits_format(Content::Format), Ok(()));
 }
 
-/// The lab configuration, which a lab host's owner starts from, names a largest object that rests in one
-/// extent, as the plan lays it out: the plan builds no sequence arena, and the storage refuses each fill of
-/// two extents or more. The size is an extent's payload, 62 units of 4,096 bytes, less the 64 bytes an
-/// object's metadata may take: 253,888 bytes. The plan's layout holds an entry for each key and 64 spare
-/// entries, so the lab configuration's 1,024 keys lay out 1,088 entries. A lab
-/// configuration whose largest object spans two extents fails it.
+/// The lab configuration caps each object at 253,888 bytes so it fits in one extent: 62 × 4,096 payload bytes
+/// minus 64 bytes for metadata.
 #[test]
 fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
     let (files, state, config) = lab_host("run-extent", None);
@@ -1823,7 +1819,7 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
         let plan = Plan::of(config, recovery, None).map_err(|refused| refused.to_string());
         plan.map(|plan| plan.layout().entries)
     };
-    assert_eq!(entries(&loaded), Ok(1_088));
+    assert_eq!(entries(&loaded), Ok(1_156));
     let wider = Config {
         object_bytes: 253_889,
         ..loaded
@@ -1831,7 +1827,7 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
     let refused = "the values of object_bytes are refused: the largest object of 253889 bytes passes its limit of \
                    253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
                    object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume \
-                   that a larger value laid out set keys_max to the volume record's entries less 64";
+                   that a larger value laid out set keys_max to the count the start then names for the volume's record";
     assert_eq!(entries(&wider), Err(refused.to_owned()));
     removed([files, state]);
 }

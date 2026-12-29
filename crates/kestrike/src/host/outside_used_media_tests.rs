@@ -279,7 +279,7 @@ fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_obj
         let layout = plan.layout();
         let cleared = 256 - (layout.units - delta_blocks(&layout));
         assert_eq!(
-            cleared, 135,
+            cleared, 127,
             "the megabyte ends inside the first record's two hundred blocks"
         );
         zero(volume, 0..256);
