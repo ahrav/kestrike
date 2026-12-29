@@ -90,6 +90,7 @@
 //! directory are the supervisor's (the module `supervise`), which takes each open's line from this run's
 //! standard output, and reads this run's status against the table of `exits` (`exits::exited`).
 
+mod clock;
 mod exits;
 mod hold;
 mod lines;

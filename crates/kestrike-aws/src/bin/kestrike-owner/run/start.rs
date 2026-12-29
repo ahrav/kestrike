@@ -42,6 +42,15 @@
 //!   holds the mappings to the instance and the boot its reader gave (`Mappings::check_current`): a start
 //!   whose pair does not read, or whose mappings are another instance's or another boot's, ends there, on a
 //!   listed host and on an unlisted one.
+//! - CLOCKS-AHEAD-OF-THE-MARK: under the owner lock, behind the proof of a quiet boot and ahead of the mark's
+//!   rule, the start builds the incarnation's two clock providers from the configuration's key `clock`
+//!   (`clock::clocks`), over the default paths of the bounded-clock daemon's segment and of the hypervisor's
+//!   marker device and under the plan's clock contract. Under the word `segment` the step can wait, up to that
+//!   function's bound and while the stop guard's flag reads unset, for a first trusted reading; it holds the
+//!   owner lock and the plan's storage, and no mark, device, arena or port. A construction the reader refuses
+//!   ends the run with `End::Failed` and the refusal in its line. An untrusted reading and a stop request
+//!   that ended the wait end no start: the start goes on with the providers it has, and the fixture stands in
+//!   for neither.
 //! - ORDER: under the mark's rule the start reads the mappings and the verified assignment with the binding
 //!   its admission checks admit, ends short where that assignment gives no permission to format
 //!   (`permits_format`), builds the qualification and both lab gates from that assignment, opens the file
@@ -98,8 +107,10 @@ use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
 use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
+use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
+use super::clock::clocks;
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, hold, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
@@ -702,6 +713,13 @@ impl Start<'_> {
         if let Some(stands) = lock.held_note(pool) {
             lines.say(stands);
         }
+        // CLOCKS-AHEAD-OF-THE-MARK: a wait for the segment's first trusted reading holds no mark, no device, no
+        // arena and no port.
+        let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+        let clocks = match clocks(config.clock, paths, &plan::CLOCK, stop.flag()) {
+            Ok(clocks) => clocks,
+            Err(refused) => return failed(format!("the clock's reader is refused: {refused:?}")),
+        };
         // The steps under the mark and the bring-up with its release, to the custody they left.
         let up = |lock: &mut OwnerLock| {
             let short = |line: String| Custody::Released(((End::Failed, line), false));
@@ -814,6 +832,7 @@ impl Start<'_> {
                         local,
                         metadata,
                         storage,
+                        clocks,
                         cpus,
                         stop: stop.flag(),
                         out: &lines.out,

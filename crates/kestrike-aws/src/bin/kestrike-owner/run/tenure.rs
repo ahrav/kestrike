@@ -106,7 +106,7 @@ use kestrike::host::duties::{STATUS_US, StoppedFills, StrayedRoll};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
 };
-use kestrike::host::lab::{LabHanded, lab_clock};
+use kestrike::host::lab::LabHanded;
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
 use kestrike::host::plan::{self, Hosted, Plan};
@@ -120,6 +120,7 @@ use kestrike::storage::device::connect::ConnectError;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
 
+use super::clock::Clocks;
 use super::hold::hold;
 use super::lines::{kept_panic, said};
 use super::stage::Stage;
@@ -141,9 +142,9 @@ const PARK_US: u64 = 1_000_000;
 
 /// What the start hands the body beside the dataplane: the gates, the plan and the configuration it was
 /// built from, the endpoint's caps the plan gave over the storage, the run and the label of the volume's
-/// last end, the inputs of the sequences, the store's client, the host-local records, the storage, and the
-/// process's stop flag and two handoffs, and the write end of its supervisor's status pipe where it was
-/// given one.
+/// last end, the inputs of the sequences, the store's client, the host-local records, the storage, the two
+/// clock providers the start built from the configuration's word, and the process's stop flag and two
+/// handoffs, and the write end of its supervisor's status pipe where it was given one.
 pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
@@ -162,6 +163,9 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) local: FreshRecords<'l>,
     pub(crate) metadata: &'p dyn Metadata,
     pub(crate) storage: &'p Storage<LinuxPlatform>,
+    /// The two clock providers, of the kind the configuration's key `clock` names: one for the judgment of a
+    /// planned restart's next start and one for the volume's attachment.
+    pub(crate) clocks: Clocks,
     /// The CPUs the store lane runs on, the recovery helpers' set.
     pub(crate) cpus: CpuSet,
     pub(crate) stop: &'p AtomicBool,
@@ -397,6 +401,7 @@ where
         mut local,
         metadata,
         storage,
+        clocks,
         cpus,
         stop,
         out,
@@ -469,7 +474,7 @@ where
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
     let (hosted, reader) = Hosted::read_at_once(
-        lab_clock(),
+        clocks.restart,
         LinuxPlatform,
         Box::new(BootClock::default()),
         *dataplane.budget,
@@ -525,7 +530,7 @@ where
         recovery: &mut recovery,
         attachment: Attachment {
             storage,
-            clock: lab_clock(),
+            clock: clocks.attachment,
             depth: plan.depth(),
             grant: plan.grant(),
             tick: plan.tick(),

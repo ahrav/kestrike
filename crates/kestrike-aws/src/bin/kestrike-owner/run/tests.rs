@@ -2,8 +2,10 @@
 //! status 2 ahead of the owner lock, the bind of its thread to the owner's CPU, the rule of the boot's mark
 //! around the dataplane's start, what keeps the process behind that start, the lab configuration's object
 //! size, the end of an incarnation by its exit, by a store cycle's end and by a standby's wait, the two
-//! callers of the composition's park, the run's end behind its handoffs, and its handoffs in a child process
-//! whose standard output is a pipe nobody reads or a regular file at its size limit.
+//! callers of the composition's park, the run's end behind its handoffs, its handoffs in a child process
+//! whose standard output is a pipe nobody reads or a regular file at its size limit, and the incarnation's
+//! two clocks: that both follow the configuration's word, that no fixture stands in for a missing segment,
+//! and that the incarnation and the start take them from the one function that builds them.
 //!
 //! A run behind its plan binds its thread and installs the process's one stop guard. So each run of a case
 //! has a thread of its own, and the runs of this module go one at a time ([`ran_in`]). The cases need a
@@ -15,7 +17,10 @@
 //! No case runs the body of the dataplane, and none passes the assignment's admission: the host of a case
 //! shows no instance as the binder stamps one, and this target's test build links the kernel crate without
 //! its doubles. So the gates' construction, the store client's open, the bring-up and the incarnation's call
-//! are held by no case of this module.
+//! are held by no case of this module. The clocks' cases call the function that builds the two providers,
+//! over a segment file of their own and a marker path that names no file, and start no owner: no case holds
+//! the function's wait beside a daemon that writes, and the start's call of the function and the
+//! incarnation's two uses of its result are held by their text alone.
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -36,7 +41,7 @@ use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
-use kestrike::host::config::Config;
+use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::cycle::CycleEnd;
 use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
@@ -49,11 +54,13 @@ use kestrike::native::{
     StartError,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
+use kestrike::storage::portable::{Reading, Trust, Untrusted};
 use kestrike::storage::store::{
     Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
 };
 use kestrike::storage::{BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, ServingClock};
 
+use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
@@ -2605,15 +2612,21 @@ fn piped() {
     drop((stop, unread));
 }
 
+/// A path under the temporary directory that this call alone names: `tag` with the process's ID and the
+/// realtime clock's nanoseconds.
+fn unnamed(tag: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let name = format!("kestrike-owner-{tag}-{}-{stamp}", std::process::id());
+    std::env::temp_dir().join(name)
+}
+
 /// A new regular file that holds one line, with the soft file size limit of this one-case child set to the
 /// file's size: a write that would grow it is refused. Returns its path, the file and that size.
 pub(crate) fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
     one_case_child();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    let name = format!("kestrike-owner-{tag}-limit-{}-{stamp}", std::process::id());
-    let path = std::env::temp_dir().join(name);
+    let path = unnamed(&format!("{tag}-limit"));
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .create_new(true)
@@ -3160,4 +3173,70 @@ fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_pas
             assert!(!source.contains(name), "{file} names {name}");
         }
     }
+}
+
+/// The bytes of a protocol v2 segment of the bounded-clock daemon, 80 bytes, little-endian: the magic number,
+/// at 8 the segment's size, at 12 the layout version 2, at 14 the generation 2, an even one above zero, and at
+/// 68, in the body, the clock status 3, disrupted. Every other byte is zero.
+fn disrupted_segment() -> [u8; 80] {
+    let mut segment = [0_u8; 80];
+    segment[..8].copy_from_slice(&[0x4E, 0x5A, 0x4D, 0x41, 0x00, 0x02, 0x42, 0x43]);
+    segment[8..12].copy_from_slice(&80_u32.to_le_bytes());
+    segment[12..14].copy_from_slice(&2_u16.to_le_bytes());
+    segment[14..16].copy_from_slice(&2_u16.to_le_bytes());
+    segment[68..72].copy_from_slice(&3_i32.to_le_bytes());
+    segment
+}
+
+/// One reading of each provider that the function builds for `source` over the two paths, under the plan's
+/// contract and a stop flag that stays unset: the restart's, then the attachment's.
+fn read_under(source: ClockSource, segment: &Path, marker: &Path) -> (Reading, Reading) {
+    let stop = AtomicBool::new(false);
+    let made = clocks(source, (segment, marker), &plan::CLOCK, &stop);
+    let Clocks {
+        mut restart,
+        mut attachment,
+    } = made.expect("a reader on an admitted target with admitted settings");
+    (restart.read(), attachment.read())
+}
+
+/// Both providers follow the configuration's word. The segment is a file the case writes, whose status reads
+/// disrupted, and the marker's path names no file. Under `fixture` each provider reads the fixture's
+/// interval, 2023-11-14T22:13:20Z and two milliseconds behind it, trusted, whatever the segment holds.
+/// Under `segment` each is a reader of the case's file and reads untrusted as disrupted, the verdict a
+/// reader gives on the status ahead of the marker, the instants and the writer. A function that kept the
+/// fixture for either place under `segment`, or that exchanged the two words, reads otherwise in one of
+/// the four readings. On AArch64 the attachment reader's wait over a segment that nobody writes ends
+/// behind one second.
+#[test]
+fn both_clocks_of_an_owner_follow_its_configuration_s_word() {
+    let (segment, marker) = (unnamed("clock-segment"), unnamed("clock-marker"));
+    std::fs::write(&segment, disrupted_segment()).expect("the case's segment");
+    let fixture = read_under(ClockSource::Fixture, &segment, &marker);
+    let (restart, attachment) = read_under(ClockSource::Segment, &segment, &marker);
+    std::fs::remove_file(&segment).expect("the case's segment is removed");
+    let fixed = Reading {
+        earliest: 1_700_000_000_000_000_000,
+        latest: 1_700_000_000_002_000_000,
+        trust: Trust::Trusted,
+    };
+    assert_eq!(fixture, (fixed, fixed), "under `fixture`");
+    let disrupted = Trust::Untrusted(Untrusted::Disrupted);
+    assert_eq!(
+        (restart.trust, attachment.trust),
+        (disrupted, disrupted),
+        "under `segment`"
+    );
+}
+
+/// No fixture stands in for a missing segment. Under `segment`, over a segment path and a marker path that
+/// name no file, both providers are readers of that path, and each reads untrusted as missing: the volume
+/// and the restart's judgment then refuse by their own rules. A function that fell back to the lab clock
+/// where the segment does not open would read trusted here.
+#[test]
+fn a_missing_segment_leaves_both_clocks_its_readers_and_the_fixture_stands_in_for_neither() {
+    let (segment, marker) = (unnamed("clock-no-segment"), unnamed("clock-no-marker"));
+    let (restart, attachment) = read_under(ClockSource::Segment, &segment, &marker);
+    let missing = Trust::Untrusted(Untrusted::Missing);
+    assert_eq!((restart.trust, attachment.trust), (missing, missing));
 }
