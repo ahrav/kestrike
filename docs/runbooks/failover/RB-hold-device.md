@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 89 |
+| Revision | 90 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -607,7 +607,10 @@ restart's entry shows that request as `entries.recovery.check` `not-holding`, `e
   `hold-device` fired with check `unobserved` on every rerun.
 - **Target proof:** the shard record names the alarm's host owner at the same `(g, E)` across reruns.
 - **Action:** read the device's registrant count: `TBD - BLOCKS EXECUTION` (no production command reads a
-  reservation). A count of `N_reg` is the full table REGISTER-ROOM refuses: the hold ends by itself when the named
+  reservation). That read is a Reservation Report and no other reservation command: a Register from another host
+  leaves a registrant that the volume record does not list, and a serving owner whose poll reads one under a key
+  that no ended attach carries withdraws, requests the flip and ends `retire` (`NotSole::ForeignRegistrant`,
+  `Exit::Retire`). A count of `N_reg` is the full table REGISTER-ROOM refuses: the hold ends by itself when the named
   standby takes over, since the takeover registers into that table and preempts the holder. A count of
   `N_reg + 1` is a table above the bound: a takeover that registered into a full table and whose host stopped
   before its preempt left its registration, holding nothing, beside the holder, and this host was designated over
@@ -642,7 +645,9 @@ restart's entry shows that request as `entries.recovery.check` `not-holding`, `e
   is not listed, or it holds and the check reads `unobserved`.
 - **Target proof:** the volume record of the shard's active volume ([reading a store record](README.md#reading-a-store-record)).
 - **Action:** read the device's registrants: `TBD - BLOCKS EXECUTION` (no production command reads a
-  reservation). Group the registrants by key and put each key through the four tests of `EndedPreempt::target`
+  reservation). That read is a Reservation Report and no other reservation command, as in step F0's Action: a
+  Register from another host ends a serving owner `retire`. Group the registrants by key and put each key through
+  the four tests of `EndedPreempt::target`
   (`storage/device/reservation.rs`). The tests read the key, whatever pairs the record lists under it:
   1. No registrant under the key holds the reservation.
   2. No pair the record lists under the key pins an entry of another kind than `Ended`
