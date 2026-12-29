@@ -234,7 +234,8 @@ mod cases {
                     drop(go.expect("the writer holds the FIFO's other end"));
                     let asked =
                         WaitIdOptions::STOPPED | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-                    waitid(WaitId::Pid(writer), asked).expect("the writer is waited for");
+                    rustix::io::retry_on_intr(|| waitid(WaitId::Pid(writer), asked))
+                        .expect("the writer is waited for");
                 }
                 first + limit + Duration::from_nanos(1)
             })?;
@@ -273,8 +274,9 @@ mod cases {
         let mut reaped = None;
         let lost = install_with(&file, b"", 0o755, "exit 0", LIMIT, |child| {
             let writer = rustix::process::Pid::from_child(child);
-            let waited =
-                rustix::process::waitpid(Some(writer), rustix::process::WaitOptions::empty());
+            let waited = rustix::io::retry_on_intr(|| {
+                rustix::process::waitpid(Some(writer), rustix::process::WaitOptions::empty())
+            });
             reaped = Some(waited.is_ok_and(|ended| ended.is_some()));
             stopped_at_its_open(child, LIMIT, Instant::now)
         })

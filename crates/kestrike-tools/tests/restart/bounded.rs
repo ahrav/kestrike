@@ -191,7 +191,8 @@ fn a_killed_child_that_ends_inside_the_reading_past_the_limit_is_reaped() {
         if read == 2 {
             kill_process(child, Signal::KILL).expect("the child gets its signal");
             let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-            waitid(WaitId::Pid(child), ended).expect("the child's end is waited for");
+            rustix::io::retry_on_intr(|| waitid(WaitId::Pid(child), ended))
+                .expect("the child's end is waited for");
         }
         first + limit + Duration::from_nanos(1)
     };
