@@ -15,7 +15,7 @@ use spdk_sys as sys;
 use super::pci::{Command, nothing_pending, quiet_command};
 
 /// `DEV_CTL` corresponds to `ENA_REGS_DEV_CTL_OFF` in `ena_regs_defs.h`.
-const DEV_CTL: u64 = 0x54;
+pub(crate) const DEV_CTL: u64 = 0x54;
 /// `ENA_REGS_DEV_CTL_DEV_RESET_MASK`, line 101. The reset reason field in bits 28 to 31 stays 0, which is `ENA_REGS_RESET_NORMAL` of line 9.
 pub(crate) const DEV_RESET: u32 = 0x1;
 const CONTROLLER_NUMBERS: u32 = 0x00ff_ffff;
@@ -34,7 +34,7 @@ const WIDTHS: std::ops::RangeInclusive<u32> = 32..=48;
 /// `ENA_REGS_DEV_STS_READY_MASK`, line 114.
 const READY: u32 = 0x1;
 /// `ENA_REGS_DEV_STS_RESET_IN_PROGRESS_MASK`, line 119.
-const RESET_IN_PROGRESS: u32 = 0x8;
+pub(crate) const RESET_IN_PROGRESS: u32 = 0x8;
 
 /// The first pause of a wait. Each later one is twice the one before it, up to [`INTERVAL`].
 const FIRST: Duration = Duration::from_millis(1);
@@ -54,7 +54,7 @@ pub(crate) enum Register {
     AenqBaseHi,
 }
 
-const QUEUE_ADDRESSES: [Register; 6] = [
+pub(crate) const QUEUE_ADDRESSES: [Register; 6] = [
     Register::AqBaseLo,
     Register::AqBaseHi,
     Register::AcqBaseLo,
@@ -64,7 +64,7 @@ const QUEUE_ADDRESSES: [Register; 6] = [
 ];
 
 impl Register {
-    const fn offset(self) -> u64 {
+    pub(crate) const fn offset(self) -> u64 {
         match self {
             Self::Version => 0x0,
             Self::ControllerVersion => 0x4,
@@ -79,7 +79,7 @@ impl Register {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Version => "VERSION",
             Self::ControllerVersion => "CONTROLLER_VERSION",
@@ -101,43 +101,51 @@ pub(crate) trait DeviceRegisters {
     fn control(&self, value: u32) -> io::Result<()>;
 }
 
-fn reset_shown(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum At {
+    Command,
+    Registers,
+    Reset,
+    ReadBack,
+}
+
+pub(crate) fn reset_shown(
     command: impl Fn() -> io::Result<u16>,
     pending: impl Fn() -> io::Result<()>,
     registers: &(impl DeviceRegisters + ?Sized),
     mut pause: impl FnMut(Duration),
-) -> Result<(), String> {
-    quiet_command(command())?;
-    let read = |register: Register| match registers.read(register) {
-        Ok(u32::MAX) => Err(format!("{} reads all ones", register.name())),
+) -> Result<(), (At, String)> {
+    quiet_command(command()).map_err(|why| (At::Command, why))?;
+    let read = |at, register: Register| match registers.read(register) {
+        Ok(u32::MAX) => Err((at, format!("{} reads all ones", register.name()))),
         Ok(value) => Ok(value),
-        Err(error) => Err(format!("{}: {error}", register.name())),
+        Err(error) => Err((at, format!("{}: {error}", register.name()))),
     };
-    read(Register::Version)?;
-    let controller = read(Register::ControllerVersion)?;
+    read(At::Registers, Register::Version)?;
+    let controller = read(At::Registers, Register::ControllerVersion)?;
     if controller & CONTROLLER_NUMBERS < LEAST_CONTROLLER {
         let why = format!("CONTROLLER_VERSION {controller:#010x} is below the driver's least");
-        return Err(why);
+        return Err((At::Registers, why));
     }
-    let caps = read(Register::Caps)?;
+    let caps = read(At::Registers, Register::Caps)?;
     let width = (caps & ADDRESS_WIDTH) >> ADDRESS_WIDTH_SHIFT;
     if !WIDTHS.contains(&width) {
         let why = format!("CAPS {caps:#010x} states an address width of {width} bits");
-        return Err(why);
+        return Err((At::Registers, why));
     }
     let timeout = TIMEOUT_UNIT * ((caps & RESET_TIMEOUT) >> RESET_TIMEOUT_SHIFT);
     if timeout.is_zero() {
         let why = format!("CAPS {caps:#010x} states no reset timeout");
-        return Err(why);
+        return Err((At::Registers, why));
     }
-    let status = read(Register::DevSts)?;
+    let status = read(At::Registers, Register::DevSts)?;
     if status & READY == 0 {
         let why = format!("DEV_STS {status:#010x} reads ready clear");
-        return Err(why);
+        return Err((At::Registers, why));
     }
     if status & RESET_IN_PROGRESS != 0 {
         let why = format!("DEV_STS {status:#010x} reads a reset in progress ahead of the write");
-        return Err(why);
+        return Err((At::Registers, why));
     }
     let mut awaited = |set: bool| {
         let (mut waited, mut next) = (Duration::ZERO, FIRST);
@@ -145,33 +153,35 @@ fn reset_shown(
             pause(next);
             waited += next;
             next = INTERVAL.min(next * 2);
-            let status = read(Register::DevSts)?;
+            let status = read(At::Reset, Register::DevSts)?;
             if (status & RESET_IN_PROGRESS != 0) == set {
                 return Ok(());
             }
         }
         let stayed = if set { "clear" } else { "set" };
         let why = format!("reset in progress stayed {stayed} in DEV_STS for {timeout:?}");
-        Err(why)
+        Err((At::Reset, why))
     };
-    (registers.control(DEV_RESET)).map_err(|error| format!("the reset's write: {error}"))?;
+    (registers.control(DEV_RESET))
+        .map_err(|error| (At::Reset, format!("the reset's write: {error}")))?;
     awaited(true)?;
-    (registers.control(0)).map_err(|error| format!("the write of DEV_CTL 0: {error}"))?;
+    (registers.control(0))
+        .map_err(|error| (At::Reset, format!("the write of DEV_CTL 0: {error}")))?;
     awaited(false)?;
-    let status = read(Register::DevSts)?;
+    let status = read(At::ReadBack, Register::DevSts)?;
     if status & (READY | RESET_IN_PROGRESS) != READY {
         let why = format!("DEV_STS {status:#010x} does not read ready with no reset in progress");
-        return Err(why);
+        return Err((At::ReadBack, why));
     }
     for register in QUEUE_ADDRESSES {
-        let address = read(register)?;
+        let address = read(At::ReadBack, register)?;
         if address != 0 {
             let why = format!("{} reads {address:#010x}", register.name());
-            return Err(why);
+            return Err((At::ReadBack, why));
         }
     }
-    quiet_command(command())?;
-    nothing_pending(pending())
+    quiet_command(command()).map_err(|why| (At::ReadBack, why))?;
+    nothing_pending(pending()).map_err(|why| (At::ReadBack, why))
 }
 
 pub(crate) fn reset_behind(
@@ -184,7 +194,7 @@ pub(crate) fn reset_behind(
         registers,
         std::thread::sleep,
     )
-    .map_err(io::Error::other)
+    .map_err(|(_, why)| io::Error::other(why))
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -124,6 +124,8 @@ mod place;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 mod quiet;
 #[cfg(test)]
+mod quiet_port;
+#[cfg(test)]
 mod reach_tests;
 #[cfg(test)]
 mod record_tests;
