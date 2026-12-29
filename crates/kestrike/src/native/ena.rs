@@ -90,6 +90,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use spdk_sys as sys;
 
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
+use super::ena_reset::{PortRegisters, reset_behind};
 use super::env::{Environment, capture, echo};
 use super::handoff::Handoff;
 use super::mempool::PacketMempool;
@@ -330,6 +331,7 @@ enum Driver {
         reset: Box<dyn FnMut() -> (c_int, String)>,
         /// Returns the close's result.
         close: Box<dyn Fn() -> c_int>,
+        registers: std::rc::Rc<dyn super::ena_reset::DeviceRegisters>,
     },
 }
 
@@ -929,6 +931,9 @@ impl<'e> EnaPort<'e> {
     /// then give all five; a name whose lookup has not concluded is
     /// looked up again at that read, which is no fetch.
     pub fn allowances(&self) -> Option<[u64; ALLOWANCES.len()]> {
+        if self.is_stopped() {
+            return None;
+        }
         all_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
@@ -941,6 +946,9 @@ impl<'e> EnaPort<'e> {
 
     /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the read by ID gives none ([`counted`]) and the IDs found read absent together.
     fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
+        if self.is_stopped() {
+            return [None; ALLOWANCES.len()];
+        }
         each_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
@@ -1036,6 +1044,13 @@ fn port_at(bdf: &str) -> Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError
     // SAFETY: `id` names a port and `mac` is writable.
     native("mac", unsafe { sys::rte_eth_macaddr_get(id, &mut mac) })?;
     Ok((id, info, mac.addr_bytes))
+}
+
+pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
+    match port_at(bdf) {
+        Ok((id, ..)) => Ok(PortRegisters(id)),
+        Err(error) => Err(io::Error::other(format!("{error:?}"))),
+    }
 }
 
 /// The name of the driver that serves the port `info` was read from.
@@ -1145,6 +1160,9 @@ unsafe impl Port for EnaPort<'_> {
     }
 
     fn egress_exceeded(&self) -> Option<u64> {
+        if self.is_stopped() {
+            return None;
+        }
         xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?).map(|[count]| count)
     }
 
@@ -1177,6 +1195,10 @@ unsafe impl Port for EnaPort<'_> {
         // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear, and the function showed no request pending behind that.
         if self.state != State::Stopped && unsafe { self.stop_driver() } != 0 {
             // The driver kept its queues and the packets on them; bus mastering stays off.
+            self.lost();
+            return Err(Unproven);
+        }
+        if self.state != State::Stopped && self.reset_device().is_err() {
             self.lost();
             return Err(Unproven);
         }
@@ -1328,6 +1350,15 @@ impl EnaPort<'_> {
         }
     }
 
+    fn reset_device(&self) -> io::Result<()> {
+        let command = self.pci.register();
+        match &self.driver {
+            Driver::Native => reset_behind(command, &PortRegisters(self.id)),
+            #[cfg(test)]
+            Driver::Scripted { registers, .. } => reset_behind(command, &**registers),
+        }
+    }
+
     /// Marks the stop unproven and, when the port's queues may name arena memory, asks the supervisor to contain.
     fn lost(&mut self) {
         self.state = State::Lost;
@@ -1387,6 +1418,7 @@ impl EnaPort<'_> {
                 stop: Box::new(|_| 0),
                 reset: Box::new(|| (-libc::ENODEV, String::new())),
                 close: Box::new(|| 0),
+                registers: std::rc::Rc::new(super::ena_reset::tests::Card::serving()),
             },
             lines: None,
             _env: PhantomData,
@@ -1411,6 +1443,14 @@ impl EnaPort<'_> {
             unreachable!("a detached port's driver is scripted");
         };
         *scripted = Box::new(stop);
+        self
+    }
+
+    pub(crate) fn device(mut self, card: std::rc::Rc<super::ena_reset::tests::Card>) -> Self {
+        let Driver::Scripted { registers, .. } = &mut self.driver else {
+            unreachable!("a detached port's driver is scripted");
+        };
+        *registers = card;
         self
     }
 

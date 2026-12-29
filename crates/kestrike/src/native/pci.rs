@@ -59,7 +59,6 @@ use crate::bind::{Host, local_fs};
 
 const COMMAND: u64 = 0x04;
 /// Memory-space enable: the function decodes its memory registers only while this bit of the command register is set.
-#[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) const MEMORY: u16 = 1 << 1;
 pub(crate) const BUS_MASTER: u16 = 1 << 2;
 const STATUS: u64 = 0x06;
@@ -162,6 +161,10 @@ impl Function {
     /// Whether the function advertises function-level reset in its PCI Express capability.
     pub fn flr(&self) -> bool {
         self.flr
+    }
+
+    pub(crate) fn register(&self) -> &Command {
+        &self.command
     }
 
     /// Reads the command register, as [`Command::command`] reads it, for a case's stop certificate.
@@ -382,6 +385,33 @@ impl Command {
             .run
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+pub(crate) fn quiet_command(read: io::Result<u16>) -> Result<u16, String> {
+    let command = match read {
+        Ok(command) => command,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            return Err("the command register reads all zeroes".to_owned());
+        }
+        Err(error) => return Err(format!("the command register: {error}")),
+    };
+    let why = if command == u16::MAX {
+        "the command register reads all ones"
+    } else if command & MEMORY == 0 {
+        "memory decoding reads clear"
+    } else if command & BUS_MASTER != 0 {
+        "bus mastering reads set"
+    } else {
+        return Ok(command);
+    };
+    Err(why.to_owned())
+}
+
+pub(crate) fn nothing_pending(read: io::Result<()>) -> Result<(), String> {
+    read.map_err(|error| match error.kind() {
+        io::ErrorKind::TimedOut => "Transactions Pending stayed set through its wait".to_owned(),
+        _ => format!("Transactions Pending: {error}"),
+    })
 }
 
 fn read_u16(config: &File, at: u64) -> io::Result<u16> {

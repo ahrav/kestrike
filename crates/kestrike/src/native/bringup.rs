@@ -217,7 +217,7 @@ use super::dataplane::{
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
 use super::ena::{
-    EnaPort, PortError, PortReading, Unclosed, identified, unkept, unmarked, unreset,
+    EnaPort, PortError, PortReading, Unclosed, identified, registers_at, unkept, unmarked, unreset,
 };
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo};
 use super::handoff::Handoff;
@@ -1378,7 +1378,15 @@ impl<P: Platform> Stages<P> for Native {
         controller: bool,
     ) -> Result<(), Unproven> {
         let port = |bdf: &str| EnaPort::read(env, bdf);
-        stop_allowed(&Host::system(), mappings, port, controller, Command::open)
+        let host = Host::system();
+        stop_allowed(
+            &host,
+            mappings,
+            port,
+            controller,
+            Command::open,
+            registers_at,
+        )
     }
 
     fn claims(&self) -> bool {

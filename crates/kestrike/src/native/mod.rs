@@ -213,6 +213,7 @@ mod dataplane_tests;
 mod device_file;
 mod dma;
 mod ena;
+mod ena_reset;
 #[cfg(test)]
 mod ena_reset_log_tests;
 #[cfg(test)]
@@ -291,6 +292,11 @@ pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };
 #[cfg(test)]
+pub(crate) use ena_reset::{
+    At, DEV_CTL, DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, READS, RESET_IN_PROGRESS, Register,
+    reset_shown,
+};
+#[cfg(test)]
 pub(crate) use env::init_tests::held_start;
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};
 #[cfg(test)]
@@ -304,7 +310,7 @@ pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
-pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
+pub(crate) use pci::{Command, nothing_pending, quiet_command};
 pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{

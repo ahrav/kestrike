@@ -48,6 +48,7 @@ use std::sync::Arc;
 use super::burst::Unproven;
 use super::dma::DmaReport;
 use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport, identified};
+use super::ena_reset::{DeviceRegisters, reset_behind};
 use super::env::{Environment, PciAddress};
 use super::mempool::PacketMempool;
 use super::pci::{BUS_MASTER, Command};
@@ -509,12 +510,13 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 /// [`Unproven`] where a recorded function's address or `config` path is refused, its driver link
 /// cannot be read or names a UIO driver, and as [`stop_functions`] over `open` of each function it
 /// opens.
-pub(crate) fn stop_allowed(
+pub(crate) fn stop_allowed<R: DeviceRegisters>(
     host: &Host,
     mappings: &Mappings,
     port: impl Fn(&str) -> PortReading,
     controller: bool,
     open: impl Fn(&Host, &str) -> io::Result<Command>,
+    registers: impl Fn(&str) -> io::Result<R>,
 ) -> Result<(), Unproven> {
     let interface = mappings.eni.as_ref().map(|eni| eni.eni.bdf.as_str());
     let probed = allowed(mappings).filter_map(|(bdf, _)| {
@@ -528,16 +530,26 @@ pub(crate) fn stop_allowed(
             Some(Some(driver)) if driver != VFIO => None,
             Some(None) if absent(&config) => None,
             Some(_) => {
-                let held = if interface == Some(bdf) {
-                    controls(&port(bdf))
+                let stop = if interface != Some(bdf) {
+                    Ok(if controller { Stop::Clear } else { Stop::Read })
+                } else if controls(&port(bdf)) {
+                    registers(bdf).map(Stop::Reset)
                 } else {
-                    controller
+                    return unjudged();
                 };
-                Some(open(host, bdf).map(|command| (command, held)))
+                Some(open(host, bdf).and_then(|command| Ok((command, stop?))))
             }
         }
     });
     stop_functions(probed)
+}
+
+/// Selects how [`stop_functions`] stops one function.
+#[derive(Debug)]
+pub(crate) enum Stop<R> {
+    Read,
+    Clear,
+    Reset(R),
 }
 
 /// Whether the function whose `config` stands at `config`, a path the bind module judged, has left
@@ -574,12 +586,19 @@ fn absent(config: &Path) -> bool {
 /// [`Unproven`] where a function did not open, its clear failed or did not read back, with no
 /// control shown its command register reads bus mastering on or cannot be read, or, on either arm,
 /// its Transactions Pending stays set through the wait or cannot be read.
-pub(crate) fn stop_functions(
-    functions: impl IntoIterator<Item = io::Result<(Command, bool)>>,
+pub(crate) fn stop_functions<R: DeviceRegisters>(
+    functions: impl IntoIterator<Item = io::Result<(Command, Stop<R>)>>,
 ) -> Result<(), Unproven> {
     let mut proven = true;
     for function in functions {
-        let stopped = function.and_then(|(command, held)| shown_stopped(&command, held));
+        let stopped = function.and_then(|(command, stop)| match stop {
+            Stop::Read => shown_stopped(&command, false),
+            Stop::Clear => shown_stopped(&command, true),
+            Stop::Reset(registers) => {
+                shown_stopped(&command, true)?;
+                reset_behind(&command, &registers)
+            }
+        });
         proven &= stopped.is_ok();
     }
     if proven { Ok(()) } else { Err(Unproven) }
