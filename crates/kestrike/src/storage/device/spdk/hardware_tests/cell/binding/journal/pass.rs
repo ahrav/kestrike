@@ -11,7 +11,6 @@ use std::time::Instant;
 use super::super::super::journal::{Admit, Clock, Ended};
 use super::super::super::owner::{CellRig, Cut, EVENTS, idle};
 use super::Store;
-use crate::failover::records::UNIT_ENTRIES;
 use crate::storage::checkpoint::{self, Checkpoint, StagedCheckpoint, Units, publish};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
