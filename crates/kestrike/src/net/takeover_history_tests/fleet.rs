@@ -194,6 +194,8 @@ mod lost_owner_tests;
 #[cfg(test)]
 mod lost_tests;
 #[cfg(test)]
+mod open_write_tests;
+#[cfg(test)]
 mod own_build_tests;
 #[cfg(test)]
 mod owner_tests;
@@ -3012,8 +3014,6 @@ struct Cell {
     reports: usize,
     /// The tenures that closed with their serving duties' open at `Opened`.
     duty_opened: u32,
-    /// Whether the teardown of a tenure of this cell raised its suffix log's durable prefix.
-    sealed: bool,
     /// Each closed tenure whose serving duties ended at an exit, with that exit and the shard's records of the exit's
     /// turn and of the close ([`ExitRecords`]), read with no request, in close order.
     duty_exits: Vec<(Tenure, crate::host::Exit, ExitRecords)>,
@@ -3322,7 +3322,6 @@ impl Cell {
             withdrawals: 0,
             reports: 0,
             duty_opened: 0,
-            sealed: false,
             duty_exits: Vec::new(),
             lines: Vec::new(),
             waited: std::collections::BTreeMap::new(),
@@ -4414,6 +4413,9 @@ struct Fleet<'c> {
     /// The kept-owner case's knob: every teardown after a `Rerun` or `Held` exit reads as one whose owner kept its
     /// custody, as a teardown that ran past its patience does.
     kept_owner: bool,
+    /// `metadata_fails` identifies the target cell and tenure for a one-shot `-EIO` on a checkpoint-slot or
+    /// delta-block write.
+    metadata_fails: Option<(usize, Tenure)>,
     /// For each cell whose tenure named an exit with a GET in flight at the cell: that tenure, and the round at which
     /// [`Fleet::tear_down_ended`] first held its teardown for the GET.
     exit_waits: std::collections::BTreeMap<usize, (Tenure, u64)>,
@@ -4679,6 +4681,7 @@ impl<'c> Fleet<'c> {
             horizon: hosts::HORIZON_ROUNDS,
             witness_hold: None,
             kept_owner: false,
+            metadata_fails: None,
             exit_waits: std::collections::BTreeMap::new(),
             park_unpublished: false,
             restart_in_sweep: false,
@@ -5291,6 +5294,7 @@ impl<'c> Fleet<'c> {
         }
         self.stall_watch(live);
         self.ended_round(live);
+        self.fail_metadata_write(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
@@ -5418,6 +5422,39 @@ impl<'c> Fleet<'c> {
         }
     }
 
+    /// When the target tenure steps unfenced, [`Fleet::fail_metadata_write`] injects `-EIO` before one pending
+    /// write executes if its starting unit lies in a checkpoint slot or delta block.
+    fn fail_metadata_write(&mut self, live: &Live<'_>) {
+        use crate::storage::device::DeviceStatus;
+        use crate::storage::device::sim::{Fault, Stage};
+        const EIO: i32 = 5;
+        let Some((at, tenure)) = self.metadata_fails else {
+            return;
+        };
+        let serving = live[at].as_ref().filter(|serving| serving.tenure == tenure);
+        let Some(serving) = serving.filter(|_| self.stepping(at)) else {
+            return;
+        };
+        if serving.fenced(serving.deposed()) {
+            return;
+        }
+        let metadata = records::FIRST_SLOT_UNIT..layout().units;
+        let ready = serving.control.ready(Stage::Execute);
+        let candidates = serving.control.candidates(Stage::Execute);
+        for (token, candidate) in ready.into_iter().zip(candidates) {
+            let [.., write, _, _, high, mid, low] = candidate.0;
+            let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+            let failed = Fault::Status(DeviceStatus::Kernel(-EIO));
+            if write == 1
+                && metadata.contains(&unit)
+                && serving.control.try_fault(token, failed).is_ok()
+            {
+                self.metadata_fails = None;
+                return;
+            }
+        }
+    }
+
     /// Ends `serving`, a tenure of cell `at`, as `serve` ends its process at an exit: the cell's close, then
     /// `serve::teardown`, which closes the owner and drains it inside [`TEARDOWN_ROUNDS`] while the drain's device
     /// rounds run and end with one more sample of the device (`Serving::tear_down`). Lists the tenure in
@@ -5437,15 +5474,19 @@ impl<'c> Fleet<'c> {
         let durable = || storage.with_suffix(|log| log.durable()).ok();
         let before = durable();
         let served = serving.owner.authority_report().state == State::Serving;
+        let fills = self.cells[at].world.journaled_fills(&serving);
         let shut = serving.tear_down(TEARDOWN_ROUNDS) && !self.kept_owner;
-        let wrote = matches!((before, durable()), (Some(before), Some(after)) if after > before);
+        let after = durable();
+        let wrote = matches!((before, after), (Some(before), Some(after)) if after > before);
         let shard = self.cells[at].placement.shard.get();
         assert!(
             served || !wrote,
             "shard {shard}: the teardown of {tenure:?} raised the journal's durable prefix under an authority \
              that did not serve at the close"
         );
-        self.cells[at].sealed |= wrote;
+        if let Some(after) = after {
+            self.cells[at].world.join_durable(&fills, after);
+        }
         self.torn.push((shard, tenure, shut));
         shut
     }
@@ -6751,8 +6792,7 @@ impl<'c> Fleet<'c> {
             .iter()
             .zip(&histories)
             .map(|(cell, (_, history))| {
-                let suffixed = self.config.scenario.plans() || cell.sealed;
-                match suffixed && restored_a_suffix(history, &cell.recoveries) {
+                match self.config.scenario.plans() && restored_a_suffix(history, &cell.recoveries) {
                     true => (Judged::Undecided, Vec::new()),
                     false => cell.judgment(),
                 }

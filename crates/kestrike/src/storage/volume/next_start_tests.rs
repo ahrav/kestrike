@@ -1579,6 +1579,7 @@ const RATED: AskedShape = (
         clients: 2,
         extents: 1,
         open_writes: None,
+        free_slots: None,
     },
 );
 
