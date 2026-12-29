@@ -13,7 +13,7 @@ use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
 use crate::net::{
-    Datagrams, FRAGMENT_LEN, Keys, Kind, OwnerConfig, PacketPool, PutConfig, RequestId,
+    Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, PutConfig, RequestId,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
@@ -152,8 +152,8 @@ pub(super) fn endpoint<'k, 'm, 'a, T>(
     }
 }
 
-/// The bytes of fragment `index` of a fill of `len` bytes, none behind the last one: each fragment but the last is
-/// [`FRAGMENT_LEN`] long on this wire, so the client is not asked.
+/// The bytes of fragment `index` of a fill of `len` bytes, none behind the last one. This wire has one cut, which the
+/// product's [`FragmentGeometry`] gives, so the client is not asked.
 pub(super) fn fragment<'m, T: Datagrams<'m>>(
     client: &crate::net::Client<'m, T>,
     fill: RequestId,
@@ -161,8 +161,10 @@ pub(super) fn fragment<'m, T: Datagrams<'m>>(
     len: usize,
 ) -> Option<Range<usize>> {
     let _ = (client, fill);
-    let start = index as usize * FRAGMENT_LEN as usize;
-    (start < len).then(|| start..len.min(start + FRAGMENT_LEN as usize))
+    let total = len as u64;
+    let held = u64::from(index) < FragmentGeometry::fragments(total);
+    let range = held.then(|| FragmentGeometry::fragment(index, total))?;
+    Some(range.start as usize..range.end as usize)
 }
 
 /// The kind of the frame that ends a get which hits: this owner sends it behind the object's last DATA frame.
