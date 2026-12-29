@@ -69,8 +69,8 @@ mod capture;
 #[cfg(test)]
 pub(crate) use capture::NO_SIDE_CAP;
 pub use capture::{
-    Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, CutIntact, SideCap,
-    SideMark, Unvisited,
+    Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, Captured, CutIntact,
+    SideCap, SideMark, Unvisited,
 };
 mod capture_policy;
 pub use capture_policy::{CaptureConfig, CapturePolicy};
@@ -121,6 +121,8 @@ mod guarded_load_cold_tests;
 pub(crate) mod io_share;
 #[cfg(test)]
 mod io_share_tests;
+#[cfg(test)]
+mod placed_unit_tests;
 pub use io_share::HostShare;
 pub(crate) use io_share::{IoClass, IoShare};
 mod journal;

@@ -3337,7 +3337,7 @@ fn cut_of(entries: &[CaptureEntry], walked: usize) -> Cut {
         .start((1, CaptureEpoch::default()), 1, 0, 0, true, cap)
         .unwrap();
     for entry in &entries[walked..] {
-        capture.removed(1, entry.clone());
+        capture.removed(1, entry.clone(), None);
     }
     capture.advance(1).unwrap();
     let saved = capture.take_saved().unwrap();

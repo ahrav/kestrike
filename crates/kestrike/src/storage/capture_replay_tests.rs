@@ -492,7 +492,10 @@ impl<'s> Replay<'s> {
         // What each resident slot's tables hold of its entry, read as a scan or a removal reads it.
         let stored: Vec<Option<CaptureEntry>> = (0..SLOTS)
             .map(|slot| match pool.gate_state(slot).0 {
-                SlotState::Resident => pool.capture_entry(&mut tables, slot).ok(),
+                SlotState::Resident => {
+                    let entry = pool.capture_entry(&mut tables, slot).ok();
+                    entry.map(|(entry, _)| entry)
+                }
                 _ => None,
             })
             .collect();

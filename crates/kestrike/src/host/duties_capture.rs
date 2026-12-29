@@ -1625,8 +1625,8 @@ pub(super) fn walk_turn<P: Platform>(
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_walk(counter, slots, |entry, visited| {
-        copied = copied && cut.push_marked(entry, visited, &budget).is_ok();
+    let visited = storage.capture_walk(counter, slots, |entry, captured| {
+        copied = copied && cut.push_captured(entry, captured, &budget).is_ok();
     });
     match visited {
         // `copied` turns false only inside the sink, which `capture_walk` runs for an unabandoned pass.
@@ -1639,6 +1639,9 @@ pub(super) fn walk_turn<P: Platform>(
                 cut.save(saved);
                 if let Some(pair) = storage.capture_key_pair() {
                     cut.key(pair);
+                }
+                if let Some(payload_units) = storage.tail_payload() {
+                    cut.state_places(payload_units);
                 }
                 let input = cut.bytes();
                 Walked::Done(cut, input)
