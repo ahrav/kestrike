@@ -4205,8 +4205,6 @@ fn an_end_of_the_own_entry_seen_at_a_report_reread_refuses_with_no_flip() {
     }
 }
 
-/// Report #1 alone establishes `DuplicateOwnRecord` when it lists a second record under the own host ID.
-/// Ending the own entry after Report #1 preserves both the `DuplicateOwnRecord` refusal and its flip target.
 #[test]
 fn a_second_own_record_keeps_its_flip_beside_an_end_of_the_own_entry_behind_the_report() {
     let store = store(shard_record(4), volume_record());

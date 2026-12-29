@@ -656,8 +656,6 @@ impl Store for Asking {
         (written, pace)
     }
 
-    /// If a nonzero pause would end `FULL_US` or more after the first throttled ask began, `pause` returns `None`
-    /// and preserves the clock reading.
     fn pause(&mut self, us: u64) -> Option<u64> {
         let now = self.clock.get()?.saturating_add(us);
         let spent =
