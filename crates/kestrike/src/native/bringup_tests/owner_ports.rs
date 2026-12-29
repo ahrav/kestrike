@@ -798,3 +798,154 @@ fn a_port_dropped_behind_its_stop_leaves_its_proof_once_and_a_lost_one_leaves_no
         assert_eq!(registration.devices(), u32::from(deaf));
     }
 }
+
+/// A supervisor whose `contain` never returns, as the owner program's own does.
+struct Parks(Mutex<std::sync::mpsc::Sender<()>>);
+
+impl crate::native::Supervisor for Parks {
+    fn contain(&self) {
+        self.0.lock().unwrap().send(()).unwrap();
+        loop {
+            thread::park();
+        }
+    }
+}
+
+/// Owner 0's stop shows no reset. Owner 1 stops behind that, on the program's supervisor or on one that
+/// returns, and each owner that ended within the bound is listed with the proof of its port.
+fn ended_beside_a_lost_port(slot: u8, parks: bool) -> Vec<(usize, bool)> {
+    let env: &'static Environment = Box::leak(Box::new(Environment::detached()));
+    let records: &'static [Mappings] = Box::leak(Box::new([record(slot, 0), record(slot, 1)]));
+    let mut rigged = Rigged::new(env.registrations(), records);
+    let (asks, asked) = std::sync::mpsc::channel();
+    if parks {
+        rigged.shared.supervisor = Arc::new(Parks(Mutex::new(asks)));
+    } else {
+        drop(asks);
+    }
+    let deaf = true;
+    rigged.tell(
+        0,
+        Told {
+            deaf,
+            ..Told::default()
+        },
+    );
+    let rigged: &'static Rigged<'static> = Box::leak(Box::new(rigged));
+    let serial: &'static Serial = Box::leak(Box::default());
+    let both: &'static Barrier = Box::leak(Box::new(Barrier::new(2)));
+    let (ends, ended) = std::sync::mpsc::channel();
+    let mut asked = Some(asked);
+    for owner in 0..2 {
+        let (ends, asked) = (ends.clone(), asked.take_if(|_| owner == 1));
+        thread::spawn(move || {
+            let arena = &*Box::leak(Box::new(new_arena_of_config()));
+            let mut registration = registered(rigged.shared.registrations, arena);
+            let ran = tenure(rigged, serial, owner, arena, &mut registration, |_| {
+                both.wait();
+                if let Some(asked) = asked {
+                    let _ = asked.recv();
+                }
+            });
+            let ran = ran.expect("each port comes up");
+            assert_eq!(ran.served, Some(()));
+            std::mem::forget(registration);
+            ends.send((owner, ran.proven)).unwrap();
+        });
+    }
+    let mut ran: Vec<(usize, bool)> = (0..2)
+        .map_while(|_| ended.recv_timeout(Duration::from_secs(5)).ok())
+        .collect();
+    ran.sort_unstable();
+    ran
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn control_a_supervisor_that_returns_ends_the_owner_of_a_lost_port_and_its_neighbour_s_stop_proves()
+{
+    assert_eq!(
+        ended_beside_a_lost_port(0x68, false),
+        [(0, false), (1, true)]
+    );
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_port_whose_stop_shows_no_reset_ends_its_own_owner_and_holds_no_neighbour_s_stop_back() {
+    assert_eq!(
+        ended_beside_a_lost_port(0x69, true),
+        [(0, false), (1, true)],
+        "the lost port's owner returns, and its neighbour's port goes down with its stop proven"
+    );
+}
+
+#[cfg_attr(miri, ignore = "starts a native environment in a child")]
+#[test]
+fn an_attach_that_unwinds_gives_its_thread_s_lcore_back() {
+    const ID: &str =
+        "native::bringup_tests::owner_ports::an_attach_that_unwinds_gives_its_thread_s_lcore_back";
+    crate::exact_child::run(ID, Duration::from_secs(120), || {
+        let mut opts = spdk_sys::spdk_env_opts {
+            opts_size: size_of::<spdk_sys::spdk_env_opts>(),
+            ..Default::default()
+        };
+        // SAFETY: `opts` is a sized options structure and its name is a static C string.
+        let started = unsafe {
+            spdk_sys::spdk_env_opts_init(&mut opts);
+            opts.name = c"kestrike-owner-ports".as_ptr();
+            opts.no_pci = true;
+            opts.no_huge = true;
+            opts.mem_size = 64;
+            opts.shm_id = -1;
+            spdk_sys::spdk_env_init(&opts)
+        };
+        assert_eq!(started, 0);
+        let env = Environment::detached();
+        let records = [record(0x6a, 0), record(0x6a, 1)];
+        let mut rigged = Rigged::new(env.registrations(), &records);
+        rigged.pause = Arc::new(|act| {
+            if act == (0, Step::Up(Stage::PortAttach)) {
+                panic!("planted in the attach");
+            }
+        });
+        let lcore = true;
+        (0..2).for_each(|owner| {
+            rigged.tell(
+                owner,
+                Told {
+                    lcore,
+                    ..Told::default()
+                },
+            )
+        });
+        let serial = Serial::default();
+        let left = thread::scope(|scope| {
+            let struck = scope.spawn(|| {
+                let arena = new_arena_of_config();
+                let mut registration = registered(rigged.shared.registrations, &arena);
+                let ran = crate::storage::contain(|| {
+                    drop(tenure(
+                        &rigged,
+                        &serial,
+                        0,
+                        &arena,
+                        &mut registration,
+                        |_| {},
+                    ));
+                });
+                assert!(ran.is_err(), "premise: the attach unwinds");
+                assert_eq!(registration.devices(), 0, "premise: no port was leased");
+                lcore_id()
+            });
+            struck.join().unwrap()
+        });
+        assert_eq!(left, u32::MAX, "the thread ends with no lcore of its own");
+    });
+}

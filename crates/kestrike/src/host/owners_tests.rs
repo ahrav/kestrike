@@ -760,3 +760,37 @@ fn a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_t
         }
     }
 }
+
+/// Both owners end for good and nobody asks the process to stop: owner 0 loses its port, and no owner starts
+/// behind that.
+#[test]
+fn the_loop_returns_once_its_last_owner_ended_for_good_with_no_stop_asked() {
+    const IDLE: u32 = 2_000;
+    let stage = Stage::default();
+    let (mut lines, mut idle) = (0, 0);
+    let mut script = || {
+        let logged = stage.count(|_| true);
+        let ends = stage.count(|line| matches!(line, Line::Cleaned(_)));
+        let begins = stage.count(|line| matches!(line, Line::Began { .. }));
+        let quiet = logged == lines && begins == ends && ends >= 2;
+        (lines, idle) = (logged, if quiet { idle + 1 } else { 0 });
+        assert!(
+            idle < IDLE,
+            "no owner runs, none starts again, and the loop still turns 200 s later"
+        );
+    };
+    let (_, held) = ran_held(&stage, 2, &mut script, &|start| {
+        let first = start.owner == 0;
+        let part = Part {
+            way: Way::Lost,
+            beside: first,
+            ..PLANNED
+        };
+        Ending {
+            held: first,
+            lost: first,
+            ..frame(&stage, start, part)
+        }
+    });
+    assert_eq!(held, [0]);
+}
