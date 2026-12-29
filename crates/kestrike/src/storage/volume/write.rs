@@ -503,7 +503,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
         let reserved = self.storage.metadata_commands;
         let unclaimed = reserved.saturating_sub(claimed);
-        // UNIT-BESIDE-JOURNAL: beside cells that claim every reserved slot, the unit cell claims one write-share slot.
+        // UNIT-BESIDE-JOURNAL: beside cells that claim every reserved slot, each unit command claims one write-share slot.
         let unit = (self.metadata.unit_claim()).min(claimed.saturating_sub(reserved));
         let lent = if self.read_share == ReadShare::Lent && claimed == 0 && self.reads.live() == 0 {
             self.read_free.saturating_sub(1)

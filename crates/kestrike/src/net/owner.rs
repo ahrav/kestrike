@@ -6176,8 +6176,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.unit_share_holds(units)
     }
 
-    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
-        self.volume.price_units(price);
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
+        self.volume.price_units(price, paired);
     }
 
     pub(crate) fn unit_share_span(&self, units: u64, journal: (u64, u64)) -> u64 {
@@ -6224,7 +6224,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.stage_unit_read_run(possible, (slot, unit), 1)
     }
 
-    /// The last unit command's result once it ended, with a read-back of `staged`'s slot recorded in `staged`.
+    /// The result of the unit command that starts at unit `first`, once it ended, with a read-back of `staged`'s
+    /// slot recorded in `staged`.
+    pub(crate) fn take_unit_at(
+        &mut self,
+        staged: &mut StagedCheckpoint,
+        first: u32,
+    ) -> Option<UnitDone> {
+        self.volume.take_unit_at(staged, first)
+    }
+
+    #[cfg(test)]
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         self.volume.take_unit_for(staged)
     }
