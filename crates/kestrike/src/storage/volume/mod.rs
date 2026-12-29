@@ -117,7 +117,7 @@ mod following;
 #[cfg(test)]
 mod following_tests;
 #[cfg(test)]
-test_module! { mod format_clear_tests; }
+mod format_clear_tests;
 #[cfg(test)]
 test_module! { mod gate_command_wait_tests; }
 #[cfg(any(test, feature = "measure"))]
