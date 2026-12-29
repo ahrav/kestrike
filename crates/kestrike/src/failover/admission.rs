@@ -10,11 +10,98 @@ use super::assignment::AuthenticatedAssignment;
 use super::identity::Key;
 use super::record::{Binding, LocalRecord, RecordError};
 use super::records::Reach;
+use std::{fmt, io};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IoCause {
+    Os(i32),
+    Kind(io::ErrorKind),
+}
+
+impl From<&io::Error> for IoCause {
+    fn from(error: &io::Error) -> Self {
+        (error.raw_os_error()).map_or(Self::Kind(error.kind()), Self::Os)
+    }
+}
+
+impl fmt::Display for IoCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Os(errno) => write!(f, "{}", io::Error::from_raw_os_error(errno)),
+            Self::Kind(kind) => write!(f, "{kind}"),
+        }
+    }
+}
+
+impl fmt::Debug for IoCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalEntry {
+    Authority,
+    Refusal,
+    Unconfirmed,
+}
+
+impl fmt::Display for LocalEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Authority => "authority",
+            Self::Refusal => "authority-refused",
+            Self::Unconfirmed => "authority-unconfirmed",
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalStep {
+    Write,
+    Removal,
+}
+
+impl fmt::Display for LocalStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Write => "write",
+            Self::Removal => "removal",
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Unwritten {
+    pub entry: LocalEntry,
+    pub step: LocalStep,
+    pub cause: IoCause,
+}
+
+impl fmt::Display for Unwritten {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}: {}", self.entry, self.step, self.cause)
+    }
+}
+
+impl fmt::Debug for Unwritten {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataFault {
+    NoAnswer(IoCause),
+    Status(u16),
+    NotUnderstood(IoCause),
+}
 
 /// A typed first failure of production attachment admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionError {
     Instance,
+    Metadata(MetadataFault),
     /// A connect found no local record.
     Record,
     Volume,
@@ -35,8 +122,17 @@ pub enum AdmissionError {
     HostKey,
     Assignment(super::assignment::AssignmentError),
     RecordCodec(RecordError),
-    DurableWrite,
+    DurableWrite(Unwritten),
     Unattached,
+}
+
+#[cfg(test)]
+impl AdmissionError {
+    pub(crate) const UNWRITTEN: Self = Self::DurableWrite(Unwritten {
+        entry: LocalEntry::Authority,
+        step: LocalStep::Write,
+        cause: IoCause::Os(5),
+    });
 }
 
 /// A fresh-path failure: `Admission` for a refusal or a failed record write before the compare-and-swap ran, `Cas` for the compare-and-swap's own error after the record was written.

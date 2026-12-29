@@ -220,7 +220,7 @@ impl Locals {
     fn release(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.judged(record)?;
         if self.fail_release {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         *self.standing.borrow_mut() = None;
         Ok(())
@@ -264,7 +264,7 @@ impl LocalRecords for Locals {
         self.persists += 1;
         self.record.get_or_insert_with(fresh_fixture::local_record);
         if self.fail_persist {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         Ok(self.record.clone().unwrap())
     }
@@ -279,7 +279,7 @@ impl HoldRecords for Locals {
     fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
         self.stored(record)?;
         if self.fail_hold {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         *self.standing.get_mut() = Some(record.clone());
         Ok(())
@@ -729,7 +729,7 @@ fn restart_crash_table(reach: Reach, held: bool) {
                 refused.check == SingleReachCheck::Coverage(FenceRefused::Unresolved { page: 1 })
             }
             RestartCrash::Release => {
-                refused.check == SingleReachCheck::Release(AdmissionError::DurableWrite)
+                refused.check == SingleReachCheck::Release(AdmissionError::UNWRITTEN)
             }
         };
         if matches!(row, RestartCrash::Release) {
@@ -1060,7 +1060,7 @@ fn single_reach_check_hold_on_a_failed_hold_write() {
     let refused = fresh_refuses(&store, &mut local, &mut script);
     assert_eq!(
         refused.check,
-        SingleReachCheck::Hold(AdmissionError::DurableWrite)
+        SingleReachCheck::Hold(AdmissionError::UNWRITTEN)
     );
     assert!(script.calls().is_empty(), "no device call");
     assert_eq!(shard_now(&store), shard, "E stays 0");
@@ -1085,7 +1085,7 @@ fn single_reach_check_hold_on_a_failed_hold_write() {
 fn single_reach_check_release_on_a_failed_release() {
     use crate::failover::report::{RecoveryNext, RecoveryRefusal};
     use crate::host::{Exit, Rerun, Role};
-    let failed = SingleReachCheck::Release(AdmissionError::DurableWrite);
+    let failed = SingleReachCheck::Release(AdmissionError::UNWRITTEN);
     let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
     let fenced = fences(&store);
     let (initial, version) = (shard_now(&store), shard_version(&store));
@@ -1412,7 +1412,7 @@ fn fresh_stop<L: HoldRecords>(
     };
     let matches = match row {
         FreshCrash::Persist => {
-            refused.check == SingleReachCheck::Persist(AdmissionError::DurableWrite)
+            refused.check == SingleReachCheck::Persist(AdmissionError::UNWRITTEN)
         }
         FreshCrash::Enroll(_) | FreshCrash::Bump(_) => unknown(&refused.check),
         FreshCrash::Connect => refused.check == SingleReachCheck::Driver(Driver::LiveQueues),
@@ -1420,10 +1420,14 @@ fn fresh_stop<L: HoldRecords>(
         FreshCrash::PartialFence => {
             refused.check == SingleReachCheck::Coverage(FenceRefused::Unresolved { page: 1 })
         }
-        FreshCrash::Hold => refused.check == SingleReachCheck::Hold(AdmissionError::DurableWrite),
-        FreshCrash::Release => {
-            refused.check == SingleReachCheck::Release(AdmissionError::DurableWrite)
-        }
+        FreshCrash::Hold => matches!(
+            refused.check,
+            SingleReachCheck::Hold(AdmissionError::DurableWrite(_))
+        ),
+        FreshCrash::Release => matches!(
+            refused.check,
+            SingleReachCheck::Release(AdmissionError::DurableWrite(_))
+        ),
         FreshCrash::Named => refused.check == SingleReachCheck::Named,
     };
     if matches!(row, FreshCrash::PartialFence) {
@@ -2477,7 +2481,7 @@ fn single_reach_check_persist_on_a_failed_local_write() {
     let refused = fresh_refuses(&store, &mut local, &mut fresh_script());
     assert_eq!(
         refused.check,
-        SingleReachCheck::Persist(AdmissionError::DurableWrite)
+        SingleReachCheck::Persist(AdmissionError::UNWRITTEN)
     );
     assert_eq!(shard_now(&store), record);
 }
@@ -3614,7 +3618,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Local(Local::Unreadable), "records"),
         (SingleReachCheck::Persist(AdmissionError::Retained), "parks"),
         (
-            SingleReachCheck::Persist(AdmissionError::DurableWrite),
+            SingleReachCheck::Persist(AdmissionError::UNWRITTEN),
             "reruns",
         ),
         (
@@ -3651,12 +3655,9 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
             "reruns",
         ),
         (SingleReachCheck::Unconfirmed, "parks"),
+        (SingleReachCheck::Hold(AdmissionError::UNWRITTEN), "reruns"),
         (
-            SingleReachCheck::Hold(AdmissionError::DurableWrite),
-            "reruns",
-        ),
-        (
-            SingleReachCheck::Release(AdmissionError::DurableWrite),
+            SingleReachCheck::Release(AdmissionError::UNWRITTEN),
             "reruns",
         ),
     ]
@@ -4249,7 +4250,7 @@ fn each_record_check_of_the_fresh_sequence_refuses_before_the_local_record_and_a
         fresh_refused_with_no_write(record, fresh_fixture::volume_record(), failing);
     assert_eq!(
         check,
-        SingleReachCheck::Persist(AdmissionError::DurableWrite),
+        SingleReachCheck::Persist(AdmissionError::UNWRITTEN),
         "the unchanged fixture passes every record check and reaches the local record"
     );
     assert_eq!(local.persists, 1);
@@ -4295,7 +4296,7 @@ fn a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_
     );
     assert_eq!(
         check,
-        SingleReachCheck::Persist(AdmissionError::DurableWrite),
+        SingleReachCheck::Persist(AdmissionError::UNWRITTEN),
         "fresh, at the empty page: the record step passes and the local record is next"
     );
     assert_eq!(local.persists, 1);

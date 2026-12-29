@@ -14,6 +14,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::failover::admission::MetadataFault;
+
 /// The instance metadata service's IPv4 address and port.
 pub const ENDPOINT: ([u8; 4], u16) = ([169, 254, 169, 254], 80);
 
@@ -334,6 +336,15 @@ fn status_code(line: &str) -> Option<u16> {
         return None;
     }
     digits.parse().ok()
+}
+
+pub(super) fn fault(error: &io::Error) -> MetadataFault {
+    use io::ErrorKind::{FileTooLarge, InvalidData, NotFound};
+    match (Answered::of(error), error.kind()) {
+        (Some(status), _) => MetadataFault::Status(status),
+        (None, NotFound | InvalidData | FileTooLarge) => MetadataFault::NotUnderstood(error.into()),
+        (None, _) => MetadataFault::NoAnswer(error.into()),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

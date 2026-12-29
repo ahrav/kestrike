@@ -1668,7 +1668,7 @@ fn an_attached_unnamed_host_persists_then_enrolls_once_and_then_only_waits() {
         },
         &|key| {
             if fails.get() {
-                Err(AdmissionError::DurableWrite)
+                Err(AdmissionError::UNWRITTEN)
             } else {
                 persist_d(key)
             }

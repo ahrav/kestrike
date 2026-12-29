@@ -1,7 +1,9 @@
 //! Persistent authority preparation under the attachment's owner lock.
 
 use super::{HeldDirectory, Host, Imds, Mappings, Metadata, NvmeBinding, OwnerLock};
-use crate::failover::admission::{self, AdmissionError, FreshError};
+use crate::failover::admission::{
+    self, AdmissionError, FreshError, LocalEntry, LocalStep, MetadataFault, Unwritten,
+};
 use crate::failover::assignment::{self, AuthenticatedAssignment};
 use crate::failover::identity::{Incarnation, Key, is_az};
 use crate::failover::record::{Binding, LocalRecord, RECORD_BYTES, RecordError};
@@ -60,8 +62,22 @@ pub(crate) fn state_file_cause(error: AdmissionError) -> String {
         AdmissionError::AttemptConsumed => {
             "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority"
         }
-        AdmissionError::DurableWrite => {
-            "authority could not be written and synced in the state directory"
+        AdmissionError::DurableWrite(Unwritten { entry, step, cause }) => {
+            return format!("{entry} in the state directory: its {step} failed: {cause}");
+        }
+        AdmissionError::Metadata(fault) => {
+            let service = "the instance metadata service";
+            return match fault {
+                MetadataFault::NoAnswer(cause) => {
+                    format!("{service} gave no answer for instance-id: {cause}")
+                }
+                MetadataFault::Status(status) => {
+                    format!("{service} answered the read of instance-id with status {status}")
+                }
+                MetadataFault::NotUnderstood(cause) => {
+                    format!("{service}'s answer for instance-id does not parse: {cause}")
+                }
+            };
         }
         AdmissionError::StateDirectory => {
             return format!(
@@ -189,6 +205,19 @@ pub(super) fn unconfirmed_name(binding: &Binding, incarnation: Incarnation) -> S
     }
     digest.update(incarnation.get().to_le_bytes());
     format!("{UNCONFIRMED_PREFIX}{}", super::wc::hex(digest.finalize()))
+}
+
+fn unwritten(name: &str, step: LocalStep, cause: &std::io::Error) -> AdmissionError {
+    let entry = match name {
+        name if name.starts_with(REFUSAL_PREFIX) => LocalEntry::Refusal,
+        name if name.starts_with(UNCONFIRMED_PREFIX) => LocalEntry::Unconfirmed,
+        _ => LocalEntry::Authority,
+    };
+    AdmissionError::DurableWrite(Unwritten {
+        entry,
+        step,
+        cause: cause.into(),
+    })
 }
 
 fn hold_name(record: &LocalRecord) -> String {
@@ -454,7 +483,7 @@ impl OwnerLock {
     fn write_record_file(&self, name: &str, record: &LocalRecord) -> Result<(), AdmissionError> {
         let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
         Mappings::write_private_in(self.directory(), OsStr::new(name), &bytes)
-            .map_err(|_| AdmissionError::DurableWrite)
+            .map_err(|error| unwritten(name, LocalStep::Write, &error))
     }
     /// The local record: `None` for an absent file, otherwise the decoded sector of a private regular file of `owner` of at most one sector.
     ///
@@ -551,7 +580,7 @@ impl OwnerLock {
                 };
             }),
         };
-        removed.map_err(|_| AdmissionError::DurableWrite)
+        removed.map_err(|error| unwritten(&name, LocalStep::Removal, &error))
     }
 
     /// If `name` names an entry when `create_hold` attempts exclusive creation, `create_hold` preserves the entry
@@ -569,7 +598,7 @@ impl OwnerLock {
             step(RecordStep::FileSync, || file.sync_all())
         })
         .and_then(|()| Mappings::sync_in(self.directory()));
-        written.map_err(|_| AdmissionError::DurableWrite)
+        written.map_err(|error| unwritten(UNCONFIRMED_PREFIX, LocalStep::Write, &error))
     }
 
     fn unlink_hold(&self, name: &OsStr) -> std::io::Result<()> {
@@ -1036,7 +1065,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         if self
             .metadata
             .get("instance-id")
-            .map_err(|_| AdmissionError::Instance)?
+            .map_err(|error| AdmissionError::Metadata(super::metadata::fault(&error)))?
             .trim()
             != instance
         {
@@ -1093,10 +1122,9 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         }
         // The cleanup acts in the directory the lock holds, also where the directory check refused the path, and
         // an absent record counts as removed only behind that directory's sync.
-        if retained.is_err()
-            && Mappings::remove_in(self.lock.directory(), OsStr::new(AUTHORITY_NAME)).is_err()
-        {
-            return Err(AdmissionError::DurableWrite);
+        if retained.is_err() {
+            Mappings::remove_in(self.lock.directory(), OsStr::new(AUTHORITY_NAME))
+                .map_err(|error| unwritten(AUTHORITY_NAME, LocalStep::Removal, &error))?;
         }
         retained
     }

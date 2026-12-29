@@ -190,7 +190,7 @@ impl LocalRecords for Records {
         self.log.borrow_mut().push("record");
         self.record.get_or_insert_with(local_record);
         if self.crash {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         Ok(self.record.clone().unwrap())
     }
@@ -203,7 +203,7 @@ impl LocalRecords for Records {
         );
         if self.retain_fails {
             self.record = None;
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         self.refused = true;
         Ok(())
@@ -843,7 +843,7 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
             let Check::Retention { original, error } = &refused.check else {
                 panic!("{:?}", refused.check);
             };
-            assert_eq!(*error, AdmissionError::DurableWrite);
+            assert_eq!(*error, AdmissionError::UNWRITTEN);
             let refusing = match after_fb {
                 true => Check::Write(Failed(None)),
                 false => Check::Bump(StoreError::Unknown),
