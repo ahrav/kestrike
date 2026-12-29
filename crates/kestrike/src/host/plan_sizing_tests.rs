@@ -2377,11 +2377,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "| 1.0 million | 5,000, the most that the simulated device writes | 1.4 s | | 1.5 million | 4,200 | 1.9 s | \
          | 2.0 million | 3,340 | 2.4 s | | 3.0 million | 2,350 | 3.4 s | | 4.4 million | 1,650 | 4.9 s |",
     );
-    assert_eq!(16_384 * 1_000 / (2 * 2_420) / 10 * 10, 3_380);
     page.states(
-        "On one volume that took 2,755 MB of fills a second beside it, a pass over 1.53 million objects took 2.42 s. \
-         Two such passes fit the region up to 3,380 blocks a second, and at 3,080 the least room read was 471 to \
-         1,650 blocks.",
+        "On one volume at nine tenths of its rate, which took 2,809 MB of fills a second beside the pass, a pass \
+         over 1.53 million objects took 2.57 s, and the edge there is about 3,000 blocks a second: in ten minutes \
+         at 3,036 in the mean the journal had no room for 1,613 tries beside 24.7 million PUTs that it took. At a \
+         lighter load, 18.7 million PUTs in ten minutes, none was refused.",
     );
     page.states(
         "8,000 large PUTs a second over a full table asked for 3,500 blocks a second on a device",
