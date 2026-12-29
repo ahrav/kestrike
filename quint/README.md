@@ -286,8 +286,8 @@ The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
 `grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
 `pool_fixtures`, `prefix_fixtures`, `preserve_fixtures`, `put_fixtures`,
 `read_fixtures`, `reclaim_fixtures`, `register_fixtures`, `settle_fixtures`,
-`starting_fixtures`, `suffix_fixtures`, `visit_fixtures` and
-`watchdog_fixtures` share the sequential writer of
+`siblings_fixtures`, `starting_fixtures`, `suffix_fixtures`, `visit_fixtures`
+and `watchdog_fixtures` share the sequential writer of
 `crates/kestrike-tools/src/fixtures/write.rs`. For each
 trace it makes the work directory `DIR/<name>/`, which must be new, writes
 the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
@@ -13767,7 +13767,8 @@ process. The model states the rules by which one owner stops, ends or loses
 the drive beside the other, and by which the process ends. The drive that
 lends its ranges
 ([drive.rs](../crates/kestrike/src/storage/device/spdk/drive.rs)) runs these
-rules, and no case replays the model against it.
+rules, and [a replay](#replay-against-the-drive-that-lends-its-ranges) drives
+it through the model's five directed runs.
 
 The finite instance has two ranges, at most three tenures a range, at most
 two writes a range that can still land, and one restart of the process. An
@@ -13776,6 +13777,13 @@ call the driver) or `quiet` (it has given up its native calls). The
 controller is `up`, `lost` or `disabled`, and the process is `running`,
 `kept` or `ended`. An owner that takes no further step stands for a stuck
 thread.
+
+Beside the owner's own state each range has a `word`, the phase that the
+holder reads for it. An owner stores its start, its stop and the end of its
+native calls there. The holder stores `overdue` once its bound for the range
+passed. The two differ behind that bound, while the owner still serves or
+stops, and behind a loss, which stops an owner at a turn that stores no
+phase. The holder's start, disable and keep read the words alone.
 
 A write stays in its range's table while it can still land, and it can land
 at any step while it stands there, behind a kill as well. A completion that
@@ -13789,7 +13797,8 @@ completion leave `owed` as it is, so the range of such a write stays
 undrained for the rest of the process.
 
 - `start` opens a range's next tenure in a running process, on a controller
-  that is up, for an owner that is down or quiet, once the range is drained.
+  that is up, for a range whose word reads `down` or `quiet`, once the range
+  is drained.
 - `submit` is one accepted write of a serving owner, `land` its landing,
   `complete` its one completion and `hit` one hit a serving owner admits.
 - `stop` moves a serving owner to `stopping`. It stands for a planned stop
@@ -13799,13 +13808,18 @@ undrained for the rest of the process.
   on a controller that is lost or disabled: its poll reads the flag, and
   behind a loss it stops a serving owner.
 - `giveUp` moves a stopping owner to `quiet`, drained or not.
-- `disable` comes once no owner serves and every owner has given up its
-  native calls. It clears the failure flag, ends each write that can still
-  land and every tenure, and lowers no `owed`.
+- `overdue` is the end of the holder's bound for one range whose word reads
+  `serving` or `stopping`. The owner's own state stays.
+- `outlived` is a store by the driver of the tenure before the range's latest
+  one, which the process still holds. The word names the latest tenure, so
+  the store moves nothing.
+- `disable` comes once no word reads `serving`, `stopping` or `overdue`. It
+  clears the failure flag, ends each write that can still land and every
+  tenure, and lowers no `owed`.
 - `end` is the process's own end, on a disabled controller alone. `keep` is
-  the holder's finding that a stopping owner does not give up, once no owner
-  serves: the process is kept, its owner never gives up, and a kill alone
-  ends it.
+  the holder's finding that an owner has not given up at its bound: the
+  process is kept, beside a sibling that still serves as well, its owner
+  never gives up, and a kill alone ends it.
 - `kill` ends the process at any step, with its writes still able to land.
   `connect` starts the next process: its disable ends each write and every
   tenure, both ranges are down, and the process has accepted nothing.
@@ -13830,7 +13844,18 @@ Abstractions:
   the one call to the driver that the model holds behind a disable.
 - A completion is read only while the owner serves or stops. A quiet owner's
   range drains no further.
-- A disable is one whose stop the driver proved.
+- A disable is one whose stop the driver proved. Where no register read
+  proves the stop within the holder's bound, the drive answers
+  `Turn::Kept` with every owner quiet. The model has no such state.
+- A kept process ends by a kill alone. The drive's `Turn::Kept` is no last
+  state: an owner that gives up later lets the holder's next turn start the
+  disable.
+- The model holds no time, so the holder's bound for a range passes at any
+  step. The drive's bound of each range runs from its own first sight of the
+  range's stop, and of a range that still serves only once the drive closes.
+- A range that drained starts again beside one that did not. The drive is
+  the stricter one: behind a range that gave up undrained it closes and
+  lends nothing.
 - The model holds writes alone. The code's drain waits for every accepted
   command, a read among them, and no property speaks of a read that still
   fills an owner's arena.
@@ -13857,7 +13882,7 @@ Abstractions:
 The siblings cases, which
 [the siblings family](../crates/kestrike-tools/src/quint_check/siblings.rs)
 declares, check `safety`, the conjunction of the six, with the free
-scheduler at `BOUND = 16` steps: 1,287,869 distinct states. Six witnesses,
+scheduler at `BOUND = 16` steps: 2,947,301 distinct states. Six witnesses,
 each checked as the inverted invariant `not(witness)`, show that the search
 reaches the states the properties speak of: a range that serves its second
 tenure beside a sibling that serves its first, the process's own end beside
@@ -13865,32 +13890,94 @@ a range that had not drained, both ranges serving behind the connect that
 followed a kill with a write able to land, a loss that finds both owners
 serving, a kept process beside an owner that has not given up, and both
 ranges serving behind the connect that followed the process's own end.
-Five directed runs are checked with `BOUND` set to the recipe's length,
-each with its reachability case. In `siblings-run-restart-beside-sibling`
-one range stops with a write open, drains and starts again while the other
-serves through all of it. In `siblings-run-undrained-ends-process` a range
-that does not drain ends the process behind the disable, with one write
-owed and none able to land. `siblings-run-kill-then-two-tenures` is a kill
-with writes open, a landing behind it, a connect and two new tenures.
-`siblings-run-loss-stops-both` is a loss that each owner serves through
-until its own turn stops it, and `siblings-run-stuck-owner-kept` an owner
-that never gives up, which leaves the process kept.
+Five directed runs are checked with `BOUND` set to the recipe's length, each
+with its reachability case. In `siblings-run-restart-beside-sibling` one range
+stops with a write open, drains and starts again while the other serves
+through all of it, and the first tenure's driver then stores a phase that
+moves nothing. In `siblings-run-undrained-ends-process` a range that is
+undrained at the holder's bound ends the process behind the disable, with one
+write owed and none able to land. `siblings-run-kill-then-two-tenures` is a
+kill with writes open, a landing behind it, a connect and two new tenures.
+`siblings-run-loss-stops-both` is a loss that each owner serves through until
+its own turn stops it, and `siblings-run-stuck-owner-kept` an owner that has
+not given up at the holder's bound, which leaves the process kept.
 
-Eight mutations each break one property at the last action of a recipe.
-Three break `tenuresLandInOrder`: a start that waits for no drain
+Ten mutations each break one property at the last action of a recipe. Three
+break `tenuresLandInOrder`: a start that waits for no drain
 (`siblings-mutant-start-ahead-of-the-drain`), and an `owed` that a made-up
 completion or a posted error lowers
 (`siblings-mutant-made-up-completion-counts`,
 `siblings-mutant-posted-error-counts`). A submit on the other range's unit
 breaks `writesStayInRange`. A disable beside a serving sibling breaks
-`resetEndsEveryTenure` (`siblings-mutant-disable-spares-the-sibling`), and
-one beside a stopping owner, which then polls, breaks
-`disableWaitsForEvery` (`siblings-mutant-disable-ahead-of-a-give-up`): each
-drops one of the disable's two guards. A loss that stops one owner alone
-breaks `lossReachesEvery`, and an end with no owner serving and no disable
-breaks `noEndWithOpenCommand`. The family declares the depth of the safety
-search, 17, and holds each witness's trace to at most 17 states. These are
-finite checks of the model at the stated bounds, and of no code.
+`resetEndsEveryTenure` (`siblings-mutant-disable-spares-the-sibling`), and one
+beside a stopping owner, which then polls, breaks `disableWaitsForEvery`
+(`siblings-mutant-disable-ahead-of-a-give-up`): each drops one of the
+disable's two guards. A holder that takes an overdue range for one whose owner
+gave up breaks `disableWaitsForEvery` as well
+(`siblings-mutant-disable-ahead-of-an-overdue-owner`). A store of an earlier
+tenure's driver that is taken leaves the word of a serving range at `quiet`,
+so the disable comes beside it and breaks `resetEndsEveryTenure`
+(`siblings-mutant-older-tenure-moves-the-word`). A loss that stops one owner
+alone breaks `lossReachesEvery`, and an end with no owner serving and no
+disable breaks `noEndWithOpenCommand`. The family declares the depth of the
+safety search, 17, and holds each witness's trace to at most 17 states. These
+are finite checks of the model at the stated bounds, and of no code. [The
+model links registry](../verification/models/links.json) names the function of
+each of the sixteen actions, or states that it has none.
+
+### Replay against the drive that lends its ranges
+
+`bash scripts/tool.sh siblings_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes one
+trace for each of the five directed runs, with the recipe that the family
+declares. They are committed under
+`crates/kestrike/src/storage/device/spdk/drive_tests/siblings_replay_fixtures`,
+each naming the model's sha256, its recipe and its step count.
+`drive::tests::siblings_replay` drives each of them on one thread against a
+`Drive` of two ranges and the drivers it lends, over the scripted native
+layer:
+
+| Step | Calls |
+|---|---|
+| `start` | `Drive::lend` and the driver of the seat |
+| `submit` | one write of the range's first unit |
+| `land` | none; the case reads the block that the write's command names |
+| `complete` | one native completion, read by the driver's pick or by its stop's poll |
+| `hit` | the driver's loss query |
+| `stop` | the driver's quiesce with a read open |
+| `giveUp` | the driver's quiesce, behind the read's completion in a drained range |
+| `poll` | picks until the driver reads the loss |
+| `overdue`, `keep` | the holder's turn one bound later |
+| `outlived` | each store, the quiesce, a pick and the drop of the first tenure's driver, behind the lend of the second |
+| `lose` | none; the script requests the controller's removal |
+| `disable` | the holder's turns up to the proven stop |
+| `end` | each owner's stop proof and the drive's detach |
+| `kill` | none; the drive and its drivers are left as they stand |
+| `connect` | `Drive::over` a new controller |
+
+A range with no command open stops and gives up in one call, so each stop
+holds one read open, which the model does not hold.
+
+Behind each step the replay compares the drive with the trace's state: each
+range's phase and tenure number, the commands that no healthy poll certified,
+the refusal of each lend that the model does not enable, the refusal of a
+write by each driver that does not serve, and whether the disable was sent.
+While a word reads `serving`, `stopping` or `overdue` it gives the holder one
+more turn at the same time, which must call the native layer for nothing but
+an ended range's polls and move nothing but a drained range to free. The word
+stands for a phase as follows: `down` for `Free`, `serving` for `Lent`,
+`stopping` for `Stopping`, `overdue` for `Overdue`, and `quiet` for `Quiet`
+where a write is owed and otherwise for `Drained`, then `Free` from the
+holder's next turn on. The tenure counts from the last connect. Behind the
+kill nothing is compared until the connect.
+
+A second case drives the restart's trace with the stop as the driver's drop.
+The range then reads `Ended`, and the holder's turns poll its pairs in the
+driver's place and free it. Three controls plant a fault and fail at the step
+it changes: a holder that lends a stopping range again, a holder that disables
+the controller beside a lent range, and a store of `Drained` by the first
+tenure's driver that is taken behind the second lend. Five schedules are no
+search, no case shows two threads in the native layer at once, and no trace
+holds an error or a made-up completion.
 
 ## Payload-ahead model
 

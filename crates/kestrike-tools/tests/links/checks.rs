@@ -2,7 +2,8 @@ use kestrike_tools::json::Value;
 use kestrike_tools::links::Outcome;
 
 use super::support::{
-    MODEL, MODEL_PROBES, OUTSIDE, Tree, ended, lines, models_of, object, rows, string,
+    MODEL, MODEL_PROBES, OUTSIDE, Tree, abstraction_row, ended, lines, models_of, object, rows,
+    string,
 };
 
 #[test]
@@ -261,6 +262,9 @@ fn model_outside_tla() {
         "./tla/Lifecycle.tla",
         "tla//Lifecycle.tla",
         "tla/../tla/Lifecycle.tla",
+        "quint/siblings.tla",
+        "quint/.qnt",
+        "quint/part/siblings.qnt",
     ] {
         let tree = Tree::new("outside");
         tree.enroll(string(model), false);
@@ -270,6 +274,62 @@ fn model_outside_tla() {
             "{model}"
         );
     }
+}
+
+const SIBLINGS: &str = "quint/siblings.qnt";
+
+fn quint_tree(label: &str, picks: &str) -> Tree {
+    let tree = Tree::new(label);
+    std::fs::create_dir(tree.path("quint")).expect("the directory is made");
+    let model = format!(
+        "module siblings {{\n  action step = any {{\n    nondet r = RANGES.oneOf()\n    any {{{picks}}}\n  }}\n}}\n"
+    );
+    std::fs::write(tree.path(SIBLINGS), model).expect("the model is written");
+    tree.enroll(string(SIBLINGS), false);
+    let mut data = tree.registry();
+    for action in PICKS.split(", ").filter_map(|pick| pick.split('(').next()) {
+        rows(&mut data).push(abstraction_row(SIBLINGS, action));
+    }
+    tree.write_registry(&data);
+    tree
+}
+
+const PICKS: &str = "start(r), submit(r), land(r), complete(r), hit(r), stop(r), poll(r), giveUp(r), \
+                     overdue(r), outlived(r), lose, disable, keep, end, kill, connect";
+
+#[test]
+fn a_quint_model_s_step_its_family_s_reached_recipes_and_its_rows_name_the_same_actions() {
+    assert_eq!(quint_tree("quint", PICKS).check(), lines(&[]));
+    let added = quint_tree("quint-added", &format!("{PICKS}, fresh(r)"));
+    assert_eq!(
+        added.check(),
+        lines(&[
+            "quint/siblings.qnt: action fresh of step is in no reached recipe of the Quint runner",
+            "quint/siblings.qnt action fresh: the action has no row",
+        ])
+    );
+    let removed = quint_tree("quint-removed", &PICKS.replace(", keep", ""));
+    assert_eq!(
+        removed.check(),
+        lines(&[
+            "quint/siblings.qnt: recipe name keep in the Quint runner is no action of step",
+            "quint/siblings.qnt action keep: the row names no action of quint/siblings.qnt",
+        ])
+    );
+}
+
+#[test]
+fn a_quint_model_with_no_step_and_one_of_no_family_each_end_the_check() {
+    let tree = quint_tree("quint-no-step", PICKS);
+    tree.edit(SIBLINGS, "action step", "action walk");
+    let refused =
+        "'quint/siblings.qnt': the Quint runner refuses the model: the model has no `step` action";
+    assert_eq!(tree.check(), ended(refused));
+    let tree = quint_tree("quint-no-family", PICKS);
+    std::fs::rename(tree.path(SIBLINGS), tree.path("quint/cousins.qnt")).expect("the model moves");
+    tree.enroll(string("quint/cousins.qnt"), true);
+    let refused = "'quint/cousins.qnt': the Quint runner refuses the model: cousins-typecheck: unknown family cousins";
+    assert_eq!(tree.check(), ended(refused));
 }
 
 fn runner_case(label: &str, runner: &str, expected: &[&str]) {

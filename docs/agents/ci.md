@@ -2258,11 +2258,12 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,647 cases comes to 38,214 case-seconds in shard 0, with
-  1,816 cases, and to 34,138 in shard 1, with 1,831, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,660 of the cases ran there. The
-  other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
-  seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
+  The registry of 3,649 cases comes to 38,223 case-seconds in shard 0, with
+  1,818 cases, and to 34,181 in shard 1, with 1,831, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,660 of the cases ran there, and
+  two cases and the longer `siblings-safety` in a run of their own. The other
+  987 are reckoned, at 12,858 seconds in all, by the medians of 6.8 seconds a
+  case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
   shards come to about 531 and 475 minutes on it. The longer one ends at 89
@@ -6112,8 +6113,8 @@ require:
   The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
   tip's worktree as the checkout. The registry, the models and the cited code
-  come from the tip; the TLC case catalog and parser and the readers of a cited
-  Rust file, `code_text` and `masked_literals` of
+  come from the tip; the TLC case catalog and parser, the Quint families with the
+  reader of a model's `step`, and the readers of a cited Rust file, `code_text` and `masked_literals` of
   `crates/kestrike-tools/src/rust_text.rs`, come from the pushing
   checkout's binary, which starts no other program for the check. At a tip cut
   before the tool, the row's command names a tool that tree lacks, and a person

@@ -29,18 +29,18 @@ const WITNESSES: [&str; 6] = [
 
 /// A row is a run's name, its recipe and the outcome that holds at the recipe's last turn.
 #[rustfmt::skip]
-const RUNS: [forms::Run; 5] = [
+pub(crate) const RUNS: [forms::Run; 5] = [
     (
         ("restart_beside_sibling", &[
             "start(0)", "start(1)", "submit(0)", "stop(0)", "hit(1)", "land(0, 0)",
-            "complete(0, 0, \"success\")", "giveUp(0)", "start(0)", "hit(1)",
+            "complete(0, 0, \"success\")", "giveUp(0)", "start(0)", "outlived(0)", "hit(1)",
         ]),
-        "witnessRestartBesideSibling and not(anyOpen)",
+        "witnessRestartBesideSibling and rng(0).word == \"serving\" and not(anyOpen)",
     ),
     (
         ("undrained_ends_process", &[
-            "start(0)", "start(1)", "submit(0)", "stop(0)", "giveUp(0)", "stop(1)", "giveUp(1)", "disable",
-            "end",
+            "start(0)", "start(1)", "submit(0)", "stop(0)", "overdue(0)", "giveUp(0)", "stop(1)", "giveUp(1)",
+            "disable", "end",
         ]),
         "witnessEndBehindUndrained and rng(0).owed == 1 and rng(1).owed == 0 and not(anyOpen)",
     ),
@@ -56,8 +56,10 @@ const RUNS: [forms::Run; 5] = [
         "st.ctrl == \"lost\" and RANGES.forall(r => rng(r).owner == \"stopping\" and rng(r).heard)",
     ),
     (
-        ("stuck_owner_kept", &["start(0)", "start(1)", "stop(0)", "stop(1)", "giveUp(1)", "keep"]),
-        "witnessKept and rng(0).owner == \"stopping\"",
+        ("stuck_owner_kept", &[
+            "start(0)", "start(1)", "stop(0)", "stop(1)", "giveUp(1)", "overdue(0)", "keep",
+        ]),
+        "witnessKept and rng(0).owner == \"stopping\" and rng(0).word == \"overdue\"",
     ),
 ];
 
@@ -74,7 +76,7 @@ const LATE: [&str; 2] = ["start(0)", "land(0, 0)"];
 /// A row is a mutant's case name, the invariant that rejects it, the parts of the recipe that reaches the
 /// violation, the model text it replaces and the replacement.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, &[&[&str]], forms::Mutation); 8] = [
+const MUTANTS: [(&str, &str, &[&[&str]], forms::Mutation); 10] = [
     (
         "siblings-mutant-start-ahead-of-the-drain",
         "tenuresLandInOrder",
@@ -128,6 +130,18 @@ const MUTANTS: [(&str, &str, &[&[&str]], forms::Mutation); 8] = [
             "action end = all {counted, st.proc == \"running\", st.ctrl == \"disabled\",",
             "action end = all {counted, st.proc == \"running\", noneServes,",
         ),
+    ),
+    (
+        "siblings-mutant-disable-ahead-of-an-overdue-owner",
+        "disableWaitsForEvery",
+        &[&["start(0)", "stop(0)", "overdue(0)", "disable", "poll(0)"]],
+        (" and rng(r).word != \"overdue\")", ")"),
+    ),
+    (
+        "siblings-mutant-older-tenure-moves-the-word",
+        "resetEndsEveryTenure",
+        &[&["start(0)", "stop(0)", "giveUp(0)", "start(0)", "outlived(0)", "disable"]],
+        ("if (own == old.tenure) \"quiet\"", "if (own < old.tenure) \"quiet\""),
     ),
 ];
 

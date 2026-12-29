@@ -1,4 +1,4 @@
-Check that each action of an enrolled TLA+ model names its code site or a declared abstraction.
+Check that each action of an enrolled TLA+ or Quint model names its code site or a declared abstraction.
 
 Usage:
   model-links check [--root DIR]
@@ -14,14 +14,19 @@ site, and a `note` with the reviewer's reasoning.
 
 `check` refuses, with exit 2 and one line per breach naming the row or the action:
 - an enrolled model whose path is other than `tla/<file>`, the directory the TLC runner reads its
-  models from, or that resolves outside the tree root, and a model that defines no `Next`;
-- an action set that differs from the union of `Case.coverage` over the unmodified TLC runner cases
+  models from, or `quint/<family>.qnt`, the model of a family of the Quint runner, or that resolves
+  outside the tree root, and a TLA+ model that defines no `Next`;
+- a TLA+ model's action set that differs from the union of `Case.coverage` over the unmodified TLC runner cases
   whose `target` is the model and that are expected to complete. The action set is every name the
   model defines at column 0 with `==`, read by the runner's `definitions`, that the body of `Next`
   names once comments, string literals and the bound part of each `\E` or `\A` quantifier are
   removed, `Next` itself excluded. A bound runs from the quantifier through the first `:` outside
   `()`, `[]`, `{}` and `<<>>`, and a bound that reaches the end of `Next` first is refused;
-- a disjunct of that body, a piece between two disjunction operators (`\/`, `\lor` or `∨`), that
+- a Quint model's action set that differs from the actions of the family's reached recipes. The action
+  set is what the runner's `model_actions` reads in the block of `action step = any {`, `init`
+  excluded. A reached recipe is the recipe of an unmodified case that declares the length of its
+  trace: such a case passes only where TLC took each action of the recipe;
+- a disjunct of that body of `Next`, a piece between two disjunction operators (`\/`, `\lor` or `∨`), that
   holds more than brackets and either names no definition or takes a step of its own with a prime
   or `UNCHANGED`. A `\/` inside a guard also splits, so such a guard belongs in a named definition.
   A disjunct that names a definition and takes no step of its own passes whatever its branches, so
@@ -70,6 +75,7 @@ a looping link; a registry that cannot
 be read or does not match this shape; a registry that does not enroll `tla/Lifecycle.tla` for action
 rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
 comment that never closes; and a model the runner refuses to parse or a case with an unknown outcome.
+The Quint runner refuses a model with no such `step` block and one whose name is no family of its own.
 A parse refusal names the model. An unknown outcome names the model and case.
 A detected link cycle counts as outside the tree. A model lookup that exhausts its link budget
 reports an unreadable model unless the check identifies a cycle. Model opens require `openat2`
@@ -108,7 +114,7 @@ exits 128 plus the signal's number.
 
 A pass shows that at the checked tree every action of every enrolled model has one row, every quote
 names one place, every digest equals the one recorded in its row and each action set equals the
-runner's coverage. That is a reviewed mapping only when the person who recorded each digest read
+runner's coverage, or for a Quint model the actions of its reached recipes. That is a reviewed mapping only when the person who recorded each digest read
 the item and the row. A digest can be pasted without reading the item, and no check enforces the
 reading. Whether a pairing is right and whether a model matches or refines the code stay outside the
 check, which validates no trace. No performance threshold applies beyond the time limit of the job
