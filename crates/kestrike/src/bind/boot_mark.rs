@@ -373,6 +373,20 @@ impl OwnerLock {
     /// process's name or is gone. Behind a return that failed, the entry at the process's name can be another
     /// writer's mark, which the mark's name no longer links and which the next admission judges there.
     pub fn admit_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
+        match self.judged_marks(boot)? {
+            Some((file, boot)) => removed(self.directory(), &file, Some(boot)),
+            None => Ok(()),
+        }
+    }
+
+    pub fn unmarked_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
+        self.judged_marks(boot).map(drop)
+    }
+
+    fn judged_marks<'b>(
+        &self,
+        boot: Option<&'b str>,
+    ) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
         let directory = self.directory();
         // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
         // mark's name behind the listing is read there. One that a removal sets aside behind the listing is
@@ -384,10 +398,7 @@ impl OwnerLock {
                 return Err(BootMarkRefusal::Aside(aside, Box::new(refusal)));
             }
         }
-        match judged(directory, name(), boot)? {
-            Some((file, boot)) => removed(directory, &file, Some(boot)),
-            None => Ok(()),
-        }
+        judged(directory, name(), boot)
     }
 
     /// Lays a mark that holds `boot`, the running boot's id, and syncs the directory behind it (CREATE-ONLY).
