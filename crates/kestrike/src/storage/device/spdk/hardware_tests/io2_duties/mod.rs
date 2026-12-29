@@ -36,6 +36,8 @@ mod hit;
 mod hit_tests;
 mod host_form;
 mod host_form_tests;
+mod log;
+mod log_tests;
 mod measure;
 mod measure_tests;
 mod passes;

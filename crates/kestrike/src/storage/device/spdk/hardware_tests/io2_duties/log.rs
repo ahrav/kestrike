@@ -1,0 +1,126 @@
+//! The suffix log under a timed span of fills: two samples of it, and the gate that they hold the span's line to.
+//!
+//! A tenure's log can stand open for a whole span with every block of it certified by the steps of the setup. The gate
+//! tells such a log from one that was at work while the span's fills were recorded.
+//!
+//! Invariants:
+//!
+//! - ONE-READ: a sample is one closure under one try of the capture mutex. It returns the log's recorded suffix, its head
+//!   and its durable end, and changes nothing of the log. The recorded suffix holds the reserved end.
+//! - TRIED-AGAIN: a try that finds the mutex held is made again at a later turn, at most [`TURNS`] times. Each holder of
+//!   the mutex keeps it for a read or a change of the log and for no store call, so a sample that is unread behind that
+//!   many turns shows a mutex that is stuck, and no load.
+//! - CERTIFIED-INSIDE: the gate passes only where the closing certified end stands [`ABOVE`] or more above the opening
+//!   head. The block at that head can hold a record from ahead of the span. The one behind it cannot, so its certificate
+//!   shows that one or more certifying steps ran inside the span, each behind a committed store write. The figures count
+//!   blocks, and no figure counts steps.
+
+use crate::failover::records::Suffix;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{CaptureError, Storage};
+
+/// The later turns at which a sample is tried again.
+pub(super) const TURNS: u32 = 1_024;
+/// The blocks by which the closing certified end stands above the opening head, at the least.
+pub(super) const ABOVE: u64 = 2;
+
+/// The log at one instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Sample {
+    /// The log's session, its first block, its certified end and its reserved end. A log that never opened has the
+    /// session 0.
+    pub(super) recorded: Suffix,
+    /// The block that the next sealed one takes.
+    pub(super) head: u64,
+    /// The end of the blocks that are durable.
+    pub(super) durable: u64,
+}
+
+/// The blocks by which each end of a log moved between two samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Moved {
+    pub(super) certified: i64,
+    pub(super) reserved: i64,
+    pub(super) head: i64,
+    pub(super) durable: i64,
+}
+
+impl Sample {
+    /// # Errors
+    ///
+    /// [`CaptureError::Unavailable`] where the one try found the capture mutex held. Any other answer is the last that
+    /// the storage gives.
+    pub(super) fn read(storage: &Storage<TestPlatform>) -> Result<Self, CaptureError> {
+        storage.with_suffix(|log| Self {
+            recorded: log.recorded(),
+            head: log.head(),
+            durable: log.durable(),
+        })
+    }
+
+    pub(super) fn since(&self, opening: &Self) -> Moved {
+        // A block's number is under 2^48.
+        let moved = |end: u64, from: u64| end.cast_signed() - from.cast_signed();
+        Moved {
+            certified: moved(self.recorded.certified, opening.recorded.certified),
+            reserved: moved(self.recorded.end, opening.recorded.end),
+            head: moved(self.head, opening.head),
+            durable: moved(self.durable, opening.durable),
+        }
+    }
+}
+
+/// One sample of a span, over the turns that its tries take.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Sampling {
+    /// The turns whose try found the capture mutex held.
+    pub(super) held: u32,
+    /// The last try's answer, once no further turn is asked.
+    pub(super) ended: Option<Result<Sample, CaptureError>>,
+}
+
+impl Sampling {
+    /// Takes the answer of one turn's try. Returns whether the sample asks no further turn.
+    pub(super) fn turn(&mut self, answer: Result<Sample, CaptureError>) -> bool {
+        self.held += u32::from(answer == Err(CaptureError::Unavailable));
+        if answer != Err(CaptureError::Unavailable) || self.held > TURNS {
+            self.ended = Some(answer);
+        }
+        self.ended.is_some()
+    }
+
+    pub(super) fn sample(&self) -> Option<Sample> {
+        self.ended?.ok()
+    }
+}
+
+/// Holds a span to a log of the tenure of `session` that was at work between its two samples.
+///
+/// # Errors
+///
+/// The word of why the span's line is held back: `unread`, a sample that no turn read; `another`, samples of two logs, of a
+/// log that never opened or of another tenure's; `back`, an end that reads lower at the close; and `idle`, a closing
+/// certified end under [`ABOVE`] blocks above the opening head, which is a measured figure.
+pub(super) fn gate(
+    session: u64,
+    (opening, closing): (Option<Sample>, Option<Sample>),
+) -> Result<Moved, &'static str> {
+    let (Some(opening), Some(closing)) = (opening, closing) else {
+        return Err("unread");
+    };
+    let log = |sample: &Sample| (sample.recorded.session, sample.recorded.start);
+    if session == 0 || opening.recorded.session != session || log(&opening) != log(&closing) {
+        return Err("another");
+    }
+    let moved = closing.since(&opening);
+    if [moved.certified, moved.reserved, moved.head, moved.durable]
+        .iter()
+        .any(|&blocks| blocks < 0)
+    {
+        return Err("back");
+    }
+    match closing.recorded.certified >= opening.head + ABOVE {
+        true => Ok(moved),
+        false => Err("idle"),
+    }
+}
