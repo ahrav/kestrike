@@ -375,21 +375,26 @@ each of them.
 What one late landing costs, where the premise of a road fails, by what lands. The list is a reading of the
 code, and no model has run it.
 
-- **A payload write** on a place that the new owner filled costs that entry. The header's identity and the chunk
-  checksums refuse its bytes, so its read ends in an error and hands out none. The obligation record
-  `stale-attempt-on-a-reused-extent-serves-no-byte` holds this refusal, without END, on the simulated device.
+- **A payload write** on a place that the new owner filled costs that entry. The read checks the header's identity
+  and the checksum of each chunk, and it then depends on the check of each chunk. The obligation record
+  `stale-attempt-on-a-reused-extent-serves-no-byte` holds the refusal, without END, on the simulated device.
 - **A checkpoint unit** on a slot that the new owner wrote and published fails its identity check and costs the
-  entries with a row on it. Where no entry of the slot stays whole, the next start opens cold.
+  entries with a row on it. Where no entry of the slot stays whole, the load refuses and the start drops the
+  record's checkpoint, so the next start opens cold.
 - **A journal block, or an earlier clear of one,** on the block where the new owner's log starts costs that
   block's records, up to about 41 publications of one extent. A journal that turns paces its seals
   (`SuffixLog::paces` of `crates/kestrike/src/storage/recovery/suffix.rs`), so a block of it holds more records than
-  one sealed at the interval of the device's kind. Where the replay classes the hole as damage, the load refuses, the record's checkpoint is
-  dropped and the next start opens cold, so the shard's whole warm cache is lost. Where the replay classes it as
-  the unflushed tail, an entry that one of those records replaced can come back in its earlier version. That
+  one sealed at the interval of the device's kind. Where the replay classes the hole as damage, the load refuses
+  and the start drops the record's checkpoint, so the next start opens cold and the shard's whole warm cache is
+  lost. That drop is one write of the store behind a look at the root: where either fails, the checkpoint stays
+  named and the next start meets the same refusal. A block at or above the certified end, with no later command
+  that shows damage, is the unflushed tail and refuses nothing. There an entry that one of those records replaced
+  can come back in its earlier version. That
   version was superseded and not invalidated, a loss that `docs/durability-guarantees.md` names.
 - **No acknowledged INVALIDATE is lost.** It stands in the store's coverage page, and every load omits what the
   coverage covers.
-- **No wrong object is served.** Each read checks the identity and the checksums of what it hands out.
+- **Each read checks the identity and the checksums of what it hands out.** The read then depends on the check of
+  each chunk.
 
 A planned transfer leaves no such write open: its record is certified at the settled end ahead of the
 withdrawal, and the outgoing owner waits for the posted success of each payload and checkpoint write. An error
@@ -406,8 +411,8 @@ under four checks: fewer than 64 held entries, the held units, a floor of free u
 units. Past any of them it goes back at once, so a full volume can give one back early (`ExtentAllocator::hold` of
 `crates/kestrike/src/storage/extent/allocator.rs`). The first write can still be open there: an error status ends
 no attempt of a write (COMPLETED-LANDS-NO-LATER), and no stop of the device stands between the give-back and the
-next write of the place. A first write that lands behind the next one costs the entry at the place, whose read
-refuses the bytes as above.
+next write of the place. A first write that lands behind the next one costs the entry at the place, and
+the read then depends on the check of each chunk.
 
 The repository records four open items on these rows. Of the
 three premises, `quint/README.md` says that "The model states these premises and establishes none of them". Of
