@@ -801,3 +801,38 @@ fn an_older_start_s_pass_instant_withholds_the_result_ahead_of_the_road_of_the_l
         "the point's road spoke behind the refusal, and the pass's road judged no latest start: {report}"
     );
 }
+
+#[test]
+fn a_check_behind_a_reuse_passes_a_cycle_that_was_killed_at_the_hold_of_a_pass_or_of_its_publish() {
+    // The cycle's recovery runs `reuse` ahead of `check`: behind a pass instant's hold, which names no range,
+    // the reuse tries each key once, and the check keeps its verdict and its figures behind that record.
+    for instant in [Instant::WalkDone, Instant::PublishCommitted] {
+        let cycle = Cycle::new();
+        let (exercise, word) = (&cycle.exercise, instant.word());
+        let (_, named, (reused, (exit, out))) = behind_a_cut(&cycle, (instant, true), || {
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+            (reused, check(exercise))
+        });
+        let result = tagged(&out, "RESULT").unwrap_or_else(|| panic!("{word}: {exit}, {out}"));
+        assert_eq!(
+            (reused, exit, result["ok"].as_bool()),
+            (0, 0, Some(true)),
+            "{word}: {out}"
+        );
+        let report = cycle.report(2);
+        assert_eq!(
+            (
+                &report["pass"]["named"],
+                &report["pass"]["loaded"],
+                named.is_some()
+            ),
+            (&json!(named), &json!(named), true),
+            "{word}: {report}"
+        );
+        assert_eq!(
+            (report["missed_failing"].as_u64(), &report["no_result"]),
+            (Some(0), &Value::Null),
+            "{word}: no fill that the recovery owed missed: {report}"
+        );
+    }
+}
