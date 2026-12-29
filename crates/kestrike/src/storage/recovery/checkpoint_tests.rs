@@ -3341,7 +3341,7 @@ fn cut_of(entries: &[CaptureEntry], walked: usize) -> Cut {
     }
     capture.advance(1).unwrap();
     let saved = capture.take_saved().unwrap();
-    assert_eq!(&saved[..], &entries[walked..]);
+    assert_eq!(saved, entries[walked..].to_vec().into());
     cut.save(saved);
     cut
 }
@@ -3469,10 +3469,6 @@ fn a_walk_turn_of_one_extent_members_reserves_at_most_the_turn_s_reserve() {
     assert!(chunks > 8, "premise: the chunk list grew twice");
 }
 
-/// A recycled cut is empty, hands back its side list, and refills the chunks it reserved: a second walk of no more
-/// words than the first reserves nothing, so it fits a budget of the bytes the cut already holds, and it encodes to
-/// the units of its own entries. A member larger than the kept chunk behind the one in use takes a chunk of its
-/// own, and a trim frees the chunks behind those the walk filled.
 #[test]
 fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     use crate::storage::EngineBudget;
@@ -3480,7 +3476,8 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     let first = varied(7, 3_000, 4);
     let mut cut = cut_of(&first, first.len() - 2);
     let held = cut.bytes();
-    assert_eq!(cut.recycle(), first[first.len() - 2..]);
+    cut.recycle();
+    assert!(cut.side_list().is_empty());
     assert_eq!((cut.len(), cut.bytes()), (0, held));
     assert_eq!(cut.counted(), Counted::default());
     let empty: &[CaptureEntry] = &[];
@@ -3509,28 +3506,16 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
             &mut Vec::new()
         ) == encode(crc, checkpoint(6), &second, u32::MAX)
     );
-    cut.trim();
-    let trimmed = cut.bytes();
-    assert!(trimmed < held, "the second walk filled fewer chunks");
-    assert!(
-        encode_counted(
-            (crc, crate::storage::device::BlockWrite::Atomic),
-            checkpoint(6),
-            (&cut, cut.counted()),
-            u32::MAX,
-            &mut Vec::new()
-        ) == encode(crc, checkpoint(6), &second, u32::MAX)
-    );
 
     // The third walk's second member is larger than the kept chunk that follows the first chunk.
-    let _ = cut.recycle();
+    cut.recycle();
     let mut third = varied(9, 1, 20_000);
     third.extend(varied(10, 2_500, 3));
     for entry in &third {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
     cut.save(Vec::new().into());
-    assert!(cut.bytes() >= trimmed + 20_000 * size_of::<u64>());
+    assert!(cut.bytes() >= held + 20_000 * size_of::<u64>());
     assert!(
         encode_counted(
             (crc, crate::storage::device::BlockWrite::Atomic),

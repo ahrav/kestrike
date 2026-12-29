@@ -193,6 +193,13 @@
 //!   does not close that case.
 //!   The state directory and every entry on the way to it must reside on a
 //!   local file system type.
+//! - A bind and a release act on a mappings record that root or the owner of
+//!   the record's state directory owns. The record's permission bits must
+//!   reserve write access to the file owner. `Trusted::ruled` in `binder.rs`
+//!   checks record ownership and write permissions on the descriptor opened
+//!   for reading. The consult reads a record only if the directory's
+//!   permission bits reserve write access to its owner and the owner's user
+//!   ID differs from the overflow user ID (`Trusted::of_directory`).
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -503,6 +510,8 @@ mod route_listing_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]
+mod ruled_record_tests;
+#[cfg(test)]
 mod shown_ids_tests;
 #[cfg(test)]
 mod staging_sweep_tests;
@@ -566,8 +575,8 @@ pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, Left,
     OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
-    VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path, prepare_state_dir,
-    private_state_dir, shell_word,
+    Unruled, VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path,
+    prepare_state_dir, private_state_dir, shell_word,
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
@@ -588,7 +597,7 @@ pub(crate) use held_directory::{
 pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use held_memory::ScratchStart;
-pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing};
+pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing, apart};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -619,16 +628,16 @@ pub use mappings::{
     CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, Marks, NOT_THE_WRITER,
     NvmeBinding, left_in_place,
 };
+pub(crate) use mappings::{DisplacedTaken, Unconfirmed, Unlooked, Unsynced};
 pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
-pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use owner_budgets::node_of;
-pub use owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seat, Seating};
+pub use owner_budgets::{BudgetsRefusal, Counted, NodePages, OwnerBudgets, Seat, Seating};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

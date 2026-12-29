@@ -143,6 +143,11 @@ struct Observed {
 
 /// Runs the tenure through one sealed block; with `fault`, the block's first write completes with a device error.
 fn observe(fault: bool) -> Observed {
+    observe_under(fault.then_some(Fault::Status(DeviceStatus::Kernel(-5))))
+}
+
+fn observe_under(planted: Option<Fault>) -> Observed {
+    let fault = planted.is_some();
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -161,8 +166,8 @@ fn observe(fault: bool) -> Observed {
         "the block's write names its prefix unit"
     );
     let first_bytes = (dev.control.submitted(first)).expect("the first write is pending");
-    if fault {
-        (dev.control).fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
+    if let Some(planted) = planted {
+        (dev.control).fault(first, planted);
     }
 
     // The first write's terminal, then the delta stage that takes its result. The words are read before each
@@ -362,5 +367,228 @@ fn a_suffix_block_whose_write_succeeded_advances_the_prefix_after_one_write() {
     assert!(
         holds_the_insert(&media_end),
         "the unit on the media decodes to the block's records"
+    );
+}
+
+#[test]
+fn a_suffix_block_whose_write_ended_short_is_written_again_with_the_same_bytes() {
+    let seen = observe_under(Some(Fault::Status(DeviceStatus::Kernel(0))));
+    let (unit, bytes, _) = seen.second.expect("the volume submits the block again");
+    assert_eq!(
+        (unit, bytes.as_ref()),
+        (DELTA + LSN, Some(&seen.first)),
+        "the second write names the same unit and carries the bytes of the first"
+    );
+    let (units, words_end, media_end) = seen.end;
+    assert_eq!(units, [DELTA + LSN, DELTA + LSN]);
+    assert_eq!(words_end, (1, 1, false));
+    assert_eq!(media_end, seen.first);
+}
+
+#[test]
+fn a_suffix_block_whose_write_ended_deposed_is_written_no_more() {
+    const RESERVATION_CONFLICT: u16 = 0x83 << 1;
+    let seen = observe_under(Some(Fault::Status(DeviceStatus::Nvme(
+        RESERVATION_CONFLICT,
+    ))));
+    assert_eq!(
+        seen.second.map(|(unit, ..)| unit),
+        None,
+        "the volume submits the block no second time"
+    );
+    let (units, (durable, prefix, _), media_end) = seen.end;
+    assert_eq!(units, [DELTA + LSN], "the block took one write");
+    assert_eq!((durable, prefix), (0, 0), "nothing is durable");
+    assert_eq!(media_end, vec![0; IO_UNIT], "the unit holds no byte of it");
+}
+
+/// The tenure with its first block's write submitted and pending.
+fn pending_block<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::BufferArena<TestPlatform>,
+) -> (Device<'s, 'a>, CommandToken) {
+    let mut dev = tenure(storage, buffers, 16);
+    drop(publish(storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+    let first = first_write(&mut dev, LSN).expect("the block of LSN 0 was submitted");
+    (dev, first)
+}
+
+#[test]
+fn a_deposed_end_of_a_suffix_block_s_write_shuts_the_delta_writer() {
+    const RESERVATION_CONFLICT: u16 = 0x83 << 1;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, first) = pending_block(&storage, &buffers);
+    let deposed = Fault::Status(DeviceStatus::Nvme(RESERVATION_CONFLICT));
+    dev.control.fault(first, deposed);
+    for _ in 0..8 {
+        if delivered(&dev.control, first) {
+            break;
+        }
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert!(
+        delivered(&dev.control, first),
+        "premise: the write's terminal"
+    );
+    assert!(
+        dev.volume.metadata.delta_shut,
+        "the deposed end of the block's write shuts the delta writer"
+    );
+    assert_eq!(dev.volume.metadata.delta, Some((LSN, false)));
+}
+
+#[test]
+fn a_suffix_block_whose_write_a_proven_stop_ended_is_written_no_more() {
+    use super::super::device::sim::QuiesceMode;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, first) = pending_block(&storage, &buffers);
+    dev.control.hold(first);
+    dev.control.set_quiesce(QuiesceMode::Reset);
+    let mut out = Vec::with_capacity(4);
+    for _ in 0..8 {
+        let _ = dev.volume.close();
+        dev.volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+    assert!(
+        dev.volume.metadata.delta_shut,
+        "the stop's terminal of the block's write shuts the delta writer"
+    );
+    assert_eq!(
+        delta_writes(&dev.control).len(),
+        1,
+        "the block took one write"
+    );
+}
+
+#[test]
+fn a_suffix_block_whose_write_ended_abandoned_loses_the_volume_and_is_written_no_more() {
+    use super::super::device::Terminal;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, first) = pending_block(&storage, &buffers);
+    let abandoned = Terminal::Abandoned {
+        token: first,
+        op: Operation::Write,
+        status: None,
+    };
+    dev.volume
+        .apply_metadata(super::metadata::JOURNAL as u32, abandoned);
+    assert!(
+        dev.volume.is_lost() && dev.volume.metadata.delta_shut,
+        "the volume is lost and its delta writer shut"
+    );
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        delta_writes(&dev.control).len(),
+        1,
+        "the block took one write"
+    );
+}
+
+#[test]
+fn a_reservation_terminal_on_a_suffix_block_s_write_loses_the_volume_and_the_block_is_written_no_more()
+ {
+    use super::super::device::Terminal;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, first) = pending_block(&storage, &buffers);
+    let reservation = Terminal::Reservation {
+        token: first,
+        status: Some(DeviceStatus::Kernel(0)),
+        report_error: None,
+    };
+    dev.volume
+        .apply_metadata(super::metadata::JOURNAL as u32, reservation);
+    assert!(
+        dev.volume.is_lost() && dev.volume.metadata.delta_shut,
+        "the volume is lost and its delta writer shut"
+    );
+    assert_eq!(dev.volume.metadata.delta, Some((LSN, false)));
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        delta_writes(&dev.control).len(),
+        1,
+        "the block took one write"
+    );
+}
+
+#[test]
+fn a_read_terminal_on_a_suffix_block_s_write_loses_the_volume_and_the_block_is_written_no_more() {
+    use super::super::device::Terminal;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, first) = pending_block(&storage, &buffers);
+    dev.control.hold(first);
+    let buffer = (dev.volume.arena)
+        .acquire(crate::storage::PoolKind::ReadResponse)
+        .expect("a read buffer");
+    let block = crate::storage::DeviceRange::new(0, IO_UNIT as u32).unwrap();
+    let token = (dev.volume.table.submit_read(buffer, block))
+        .map_err(|rejected| rejected.refusal)
+        .expect("premise: the device takes a read beside the block's write");
+    let mut out = Vec::with_capacity(4);
+    for _ in 0..8 {
+        dev.control.tick(64);
+        dev.volume.table.poll(&mut out);
+        if !out.is_empty() {
+            break;
+        }
+    }
+    let [read @ Terminal::Read { .. }] = <[Terminal<'_>; 1]>::try_from(out)
+        .expect("premise: the read's terminal alone is delivered")
+    else {
+        panic!("premise: the read ends as a read");
+    };
+    assert_eq!(read.token(), token);
+    dev.volume
+        .apply_metadata(super::metadata::JOURNAL as u32, read);
+    assert!(
+        dev.volume.is_lost() && dev.volume.metadata.delta_shut,
+        "the volume is lost and its delta writer shut"
+    );
+    assert_eq!(dev.volume.metadata.delta, Some((LSN, false)));
+}
+
+#[test]
+fn the_resend_of_a_block_s_bytes_at_its_place_stands_metadata_retries_times_behind_a_posted_error()
+{
+    use super::super::recovery::MetadataOutcome;
+    let posted = Fault::Status(DeviceStatus::Kernel(-5));
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, first) = pending_block(&storage, &buffers);
+    let bytes = (dev.control.submitted(first)).expect("the first write is pending");
+    let retries = dev.volume.metadata.retries as usize;
+    dev.control.fault(first, posted);
+    let mut seen = 1;
+    for _ in 0..256 {
+        tick(&mut dev.volume, &dev.control);
+        let writes = delta_writes(&dev.control);
+        for &(token, unit) in &writes[seen..] {
+            assert_eq!(unit, DELTA + LSN, "write {seen} names the block's unit");
+            assert_eq!(
+                dev.control.submitted(token).as_ref(),
+                Some(&bytes),
+                "write {seen} carries the bytes of the first"
+            );
+            dev.control.fault(token, posted);
+        }
+        seen = writes.len();
+    }
+    assert_eq!(
+        seen,
+        retries + 1,
+        "the block's first write and one resend for each of its retries"
+    );
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::MetadataFailed
     );
 }

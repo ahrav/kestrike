@@ -83,7 +83,7 @@
 //!   preempt of the arm follows it: a takeover that commits after it supersedes this tenure as it supersedes any
 //!   serving tenure, through its own preempt of this host's registration.
 //! - NoPredecessorEffectAfterFB: the ready wait returns only after every request of the earlier incarnation ended at
-//!   the card, the self Preempt-and-Abort aborts what remains under the own registration, and Report #2 confirms
+//!   the card, and Report #2 confirms
 //!   the own pair still holds. A write of an earlier incarnation that lands, before FB or after it as a stale
 //!   attempt, carries that incarnation's session in the payload record, root or suffix block it writes. A cold
 //!   rerun's index starts empty and names only its own writes, so
@@ -154,9 +154,7 @@
 //!   - the fresh-host attach to the retained volume, while a recorded registration of another host holds, or a
 //!     replacement on control-plane evidence of actual volume loss.
 //!
-//!   A [`Check::Unheld`] refusal recurs on every rerun while its Report does, and a takeover's Report #1 with nobody
-//!   holding refuses `Holder(Unresolved)`, a designated fresh host's included, so no automatic step ends it: the
-//!   volume and its evidence stay retained and the shard unavailable until an operator acts or the volume is lost. A
+//!   A
 //!   [`Check::Coverage`] refusal of a page cap below the encoded empty page recurs the same way: every rerun that
 //!   passes step 1 and the local record's step refuses it again ahead of its device, and every takeover of the
 //!   record refuses it at its step 1 with no write, until an operator rewrites the record. A
@@ -194,7 +192,7 @@
 use crate::failover::attachments::Peer;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
-use crate::failover::fresh::{close, resume::resumes};
+use crate::failover::fresh::close;
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
@@ -863,9 +861,9 @@ impl Restart<'_> {
             self.intervals,
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))?;
-        let read = match resumes() && shard.value().checkpoint.is_none() {
-            true => close(client, &committed).map_err(|error| refuse(Check::Confirm(error)))?,
-            false => read,
+        let read = match shard.value().checkpoint {
+            None => close(client, &committed).map_err(|error| refuse(Check::Confirm(error)))?,
+            Some(_) => read,
         };
         Ok(Restarted {
             lineage: arm,

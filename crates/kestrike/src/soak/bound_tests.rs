@@ -46,7 +46,7 @@ use crate::storage::{
     RegisterError, RetainedMapping, ServingAuthority, SpdkDisk, Storage,
 };
 
-const EBS: AttachShape = AttachShape::EBS;
+const EBS: AttachShape = AttachShape::expected(crate::bind::DeviceKind::Ebs, 8192);
 
 const QUICK_BOUND: BoundConfig = BoundConfig {
     clock_wait: Duration::ZERO,
@@ -3363,6 +3363,8 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     drop(claim);
 }
 
+const ANOTHER_MARK: &str = "attach: SpdkAttachError::Identity part=instance\nkestrike-soak: attach: the function at the recorded address shows another mark than the record states, or none; keep the record as it is, release nothing by address, and compare the attachment with the record by kestrike-inspect bind-record";
+
 /// The run's claim stands ahead of its environment for every reach. The store's open takes no claim for a shared
 /// reach, so the run takes it then. Another device took the recorded address: the claim refuses under the device
 /// lock with the pair the host read, in the words of the run's attach, and the lock is free behind it, so the run
@@ -3416,7 +3418,6 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     );
     let shows = |mark: &str| fs::write(function.join(crate::bind::INSTANCE_MARK), mark).unwrap();
     let recorded = Some(crate::bind::InstanceMark::of(41));
-    let instance = SpdkAttachError::Identity(IdentityPart::Instance);
     for (shown, what) in [
         ("7\n", "another volume of the recorded pair"),
         ("none\n", "no mark"),
@@ -3424,7 +3425,7 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         shows(shown);
         assert_eq!(
             claimed(&host, &nvme, recorded, None).err(),
-            Some(format!("attach: {instance}")),
+            Some(ANOTHER_MARK.to_owned()),
             "{what}"
         );
         assert!(
@@ -3446,10 +3447,8 @@ fn a_run_takes_the_mark_of_its_claim_from_the_record_it_read_for_a_single_and_a_
     use crate::bind::InstanceMark;
     use crate::bind::authority_tests::Setup;
     use crate::failover::records::Reach;
-    use crate::storage::IdentityPart;
     use crate::storage::device::DeviceClaim;
-    let instance = SpdkAttachError::Identity(IdentityPart::Instance);
-    let refusal = format!("attach: {instance}");
+    let refusal = ANOTHER_MARK.to_owned();
     let recorded = Some(InstanceMark::of(41));
     let rows = [
         (recorded, "7\n", true, "another volume of the recorded pair"),
@@ -4749,7 +4748,7 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
 fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_start_and_ahead_of_its_attach()
  {
     let source = include_str!("bound.rs");
-    let text = &source[source.find("\nfn bound_run<").unwrap()..];
+    let text = &source[source.find("\npub(super) fn bound_run<").unwrap()..];
     let body = crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
     let parts: Vec<&str> = body.split("*guard=Some(announced(bound.run));").collect();
     let [ahead, behind] = parts[..] else {
@@ -4768,30 +4767,74 @@ fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_st
 
 #[test]
 fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given() {
+    let tokens = crate::oracle::guard_tests::tokens;
+    // The body of the function at `head`, split at the one place that holds `asked`.
+    let asked_once = |source: &str, head: &str, asked: &str| {
+        let text = &source[source.find(head).unwrap()..];
+        let body = tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+        let parts: Vec<&str> = body.split(asked).collect();
+        let [ahead, behind] = parts[..] else {
+            panic!("{head}: the body holds {asked} once: {body}");
+        };
+        (ahead.to_owned(), behind.to_owned())
+    };
+    // Each start asks through the soak's one check, of the reading its caller hands it.
     let rows = [
         (
             include_str!("bound.rs"),
-            "\nfn bound_run<",
-            "frames_held(DmaObserved::read(&NativeDma),bound.allow_no_iommu)?;",
+            "\npub(super) fn bound_run<",
+            "posture_admitted(observed,policy)?;",
             "Environment::initialize_reserved(",
         ),
         (
             include_str!("acceptance.rs"),
             "\npub(super) fn opened(",
-            "frames_held(DmaObserved::read(&NativeDma),allow_no_iommu)?;",
+            "posture_admitted(observed,policy)?;",
             "inspection_arena(",
         ),
     ];
     for (source, head, asked, taken) in rows {
-        let text = &source[source.find(head).unwrap()..];
-        let body =
-            crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
-        let parts: Vec<&str> = body.split(asked).collect();
-        let [ahead, behind] = parts[..] else {
-            panic!("{head}: the body asks once: {body}");
-        };
+        let (ahead, behind) = asked_once(source, head, asked);
         assert!(!ahead.contains(taken), "{head}: {taken} ahead: {ahead}");
         assert!(behind.contains(taken), "{head}: {taken} behind: {behind}");
+    }
+    // The check asks FRAME-HELD of its one reading, ahead of the rule of the address modes.
+    let (ahead, behind) = asked_once(
+        include_str!("bound.rs"),
+        "\npub(super) fn posture_admitted(",
+        "frames_held(observed,policy.allow_no_iommu)?;",
+    );
+    assert!(
+        !ahead.contains(".admitted("),
+        "the rule of the address modes ahead of FRAME-HELD: {ahead}"
+    );
+    assert!(
+        behind.contains("observed.admitted(policy)"),
+        "the rule of the address modes behind FRAME-HELD, of the same reading: {behind}"
+    );
+    // A start's file calls it once, in the entry the program calls, which hands it the native reading.
+    let callers = [
+        (
+            include_str!("bound.rs"),
+            "\npub fn soak_bound(",
+            "bound_run",
+            "bound_run(&lock,config,(&bound,||DmaObserved::read(&NativeDma)),",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub fn device_acceptance(",
+            "opened",
+            "letobserved=||DmaObserved::read(&NativeDma);\
+             opened(&host,lock,provenance,device,allow_no_iommu.value,observed,out,)",
+        ),
+    ];
+    for (source, head, start, handed) in callers {
+        let words = tokens(source);
+        let calls = words
+            .windows(3)
+            .filter(|call| call[0] != "fn" && call[1] == start && call[2] == "(");
+        assert_eq!(calls.count(), 1, "{start}: the calls in the start's file");
+        asked_once(source, head, handed);
     }
 }
 
@@ -5843,6 +5886,298 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
     assert!(free(), "the steps' end released the device lock");
 }
 
+/// The run holds its DMA policy to the host's posture beside its configuration's admission and ahead of its
+/// storage. In the first row the host shows no guest IOMMU and VFIO in no-IOMMU mode under the policy that allows
+/// no host without an IOMMU; in the second the IOMMU class cannot be read under the policy that allows one. The
+/// registration's rule admits neither address mode for either row, so the run ends with the line of that posture,
+/// which names the row's policy and both readings as the row set them, behind one read. The receipt holds no
+/// byte, the store's persisted record counts no further attempt, no attachment of the run's address stands behind
+/// the end, and the device lock is free.
+///
+/// The case holds the process's one environment start across the run, so no initialization can be entered: a
+/// run that went on to its environment would end with that stage's refusal. The run's storage has no stand-in,
+/// so every row's volume has no bytes: the run's admission passes such a volume, and the storage's configuration
+/// refuses it ahead of every mapping. A run that reached its storage ahead of the check would therefore end on
+/// `metadata units: past the volume`, on a host with hugepages and on one with none.
+///
+/// In the third row the run's admission refuses a zero run, over a posture that no policy admits. The run ends on
+/// the admission's line with no read of the posture: a run that held its policy to the posture ahead of its
+/// admission would end on the posture's line, behind one read.
+///
+/// In the fourth row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
+/// that allows such a host. The run goes on past its check, behind one read, and ends at its storage's
+/// configuration, which refuses the row's volume. The row shows that the run went on past the check and no more:
+/// the stages behind the check have no stand-in.
+///
+/// In the fifth row the policy allows the posture, and the reading shows a road on which the kernel moves a huge
+/// page. The run ends at its check on the registration's own line for such a host, behind the same one read: the
+/// check holds FRAME-HELD to the seam's reading. A run that read the host itself for that rule would pass it on a
+/// host that shows no such road, and end at its storage's configuration. In the sixth row the policy forbids the
+/// posture over the same reading: the run ends on the posture's line, which names the road in the reading.
+#[test]
+fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture",
+        Duration::from_secs(120),
+        || {
+            use super::bound::{bound_run, store_prepared};
+            use super::run_lines::RecordedHost;
+            use super::store::tests::shard_record;
+            use crate::native::{DmaObserved, OpenRoad, OpenRoads};
+            use crate::storage::device::{DeviceClaim, Live, recorded_attach};
+            const BDF: &str = "0000:5d:12.1";
+            let mut setup = recorded_attach(1, Live::Recorded, BDF);
+            let host = setup.host().clone();
+            let super::bound::Recorded {
+                instance,
+                boot,
+                nvme,
+                mark,
+            } = super::bound::recorded(&host, &setup.lock).unwrap();
+            let recorded = RecordedHost {
+                instance,
+                boot,
+                mark,
+            };
+            let unreadable = DmaObserved {
+                guest_iommu: None,
+                vfio_no_iommu: Some(false),
+                movable: None,
+            };
+            let physical = DmaObserved {
+                guest_iommu: Some(false),
+                vfio_no_iommu: Some(true),
+                movable: None,
+            };
+            let open = DmaObserved {
+                movable: Some(OpenRoads(
+                    OpenRoad::ContiguousMemory { bytes: 128 << 20 },
+                    None,
+                )),
+                ..physical
+            };
+            let quick = BoundConfig {
+                raw_bytes: 0,
+                ..QUICK_BOUND
+            };
+            assert_eq!(
+                admit(&PATIENT, &quick),
+                Ok(()),
+                "premise: the run's admission passes a volume of no bytes"
+            );
+            let rows = [
+                (
+                    BoundConfig {
+                        allow_no_iommu: false,
+                        ..quick
+                    },
+                    physical,
+                    "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
+                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }",
+                    1,
+                ),
+                (
+                    BoundConfig {
+                        allow_no_iommu: true,
+                        ..quick
+                    },
+                    unreadable,
+                    "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
+                     DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false), movable: None }",
+                    1,
+                ),
+                (
+                    BoundConfig {
+                        run: Duration::ZERO,
+                        ..quick
+                    },
+                    unreadable,
+                    "run: zero seconds",
+                    0,
+                ),
+                (
+                    BoundConfig {
+                        allow_no_iommu: true,
+                        ..quick
+                    },
+                    physical,
+                    "metadata units: past the volume",
+                    1,
+                ),
+                (
+                    BoundConfig {
+                        allow_no_iommu: true,
+                        ..quick
+                    },
+                    open,
+                    "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a \
+                     device addresses: CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add \
+                     cma=0 there and boot the host",
+                    1,
+                ),
+                (
+                    BoundConfig {
+                        allow_no_iommu: false,
+                        ..quick
+                    },
+                    open,
+                    "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
+                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: Some(no IOMMU \
+                     pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: \
+                     131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the \
+                     host) }",
+                    1,
+                ),
+            ];
+            for (bound, shown, line, read) in rows {
+                let prepared = store_prepared(&host, &mut setup.lock, nvme.clone()).unwrap();
+                assert!(
+                    prepared.3.is_some(),
+                    "premise: the open of a single-reach store took the run's claim"
+                );
+                let attempts = shard_record(&setup.state).attempts;
+                let reads = Cell::new(0);
+                let observed = || {
+                    reads.set(reads.get() + 1);
+                    shown
+                };
+                let (mut receipt, mut guard) = (Vec::new(), None);
+                let _start = Environment::reserve()
+                    .expect("the process's environment start is unspent ahead of the run");
+                let ended = bound_run(
+                    &setup.lock,
+                    PATIENT,
+                    (&bound, observed),
+                    (prepared, &recorded),
+                    (None, serving()),
+                    &mut receipt,
+                    &mut guard,
+                );
+                assert_eq!(
+                    ended,
+                    Err(refusal_of(line, bound.allow_no_iommu)),
+                    "the run ends with the row's line"
+                );
+                assert_eq!(reads.get(), read, "{line}: the run's reads of the posture");
+                assert_eq!(
+                    String::from_utf8_lossy(&receipt),
+                    "",
+                    "{line}: the receipt's bytes"
+                );
+                assert_eq!(
+                    shard_record(&setup.state).attempts,
+                    attempts,
+                    "{line}: the persisted attempt counter"
+                );
+                assert!(
+                    !scripted_attached(BDF),
+                    "{line}: no attachment of the address stands behind the end"
+                );
+                assert!(
+                    DeviceClaim::acquire(&host, &nvme).is_ok(),
+                    "{line}: the end released the device lock"
+                );
+            }
+        },
+    );
+}
+
+/// The text a start ends on for a row's `line`. A posture's line carries behind it the cause and the remedy
+/// lines of the registration's mode refusal under the same policy, without that refusal's tail on a mode that
+/// DPDK chose; every other line stands alone.
+pub(super) fn refusal_of(line: &str, allow_no_iommu: bool) -> String {
+    if !line.starts_with("DMA policy: ") {
+        return line.to_owned();
+    }
+    let mode = crate::native::RegistrationError {
+        step: RegistrationStep::Mode,
+        code: None,
+        page: None,
+        retained: false,
+    };
+    let registration = super::bound::registration_refusal(&mode, allow_no_iommu);
+    let (worded, _) = registration
+        .split_once("; where none of those causes holds")
+        .expect("the registration's mode refusal ends on its tail");
+    let worded = worded
+        .strip_prefix("registration: Mode")
+        .expect("the registration's mode refusal starts with its step");
+    format!("{line}{worded}")
+}
+
+/// A posture for which the registration's rule admits no address mode ends the check of the two starts on its
+/// own line, the policy and the reading, with the cause and the remedy that the registration's mode refusal
+/// gives under the same policy behind it, under each of the two policies.
+#[test]
+fn the_starts_check_refuses_with_the_cause_and_the_remedy_of_the_registration_s_mode_refusal() {
+    use super::bound::posture_admitted;
+    use crate::native::{DmaObserved, DmaPolicy};
+    let unreadable = DmaObserved {
+        guest_iommu: None,
+        vfio_no_iommu: Some(false),
+        movable: None,
+    };
+    for (allow_no_iommu, carried) in [(false, "carries no"), (true, "carries")] {
+        let refused = posture_admitted(|| unreadable, DmaPolicy { allow_no_iommu }).unwrap_err();
+        let line = format!(
+            "DMA policy: DmaPolicy {{ allow_no_iommu: {allow_no_iommu} }} admits no address mode for \
+             DmaObserved {{ guest_iommu: None, vfio_no_iommu: Some(false), movable: None }}"
+        );
+        assert_eq!(
+            refused,
+            refusal_of(&line, allow_no_iommu),
+            "the posture's line, then the registration's cause and remedy"
+        );
+        let lines: Vec<&str> = refused.lines().collect();
+        let [_, cause, remedy] = lines[..] else {
+            panic!("the refusal is the posture's line, a cause and a remedy: {refused}");
+        };
+        assert!(
+            cause.starts_with("kestrike-soak: cause: ")
+                && cause.ends_with(&format!("The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1")),
+            "the cause says what the command carries: {cause}"
+        );
+        assert!(
+            remedy.starts_with("kestrike-soak: remedy: ")
+                && remedy.ends_with("any other such host"),
+            "the remedy ends ahead of the registration's tail: {remedy}"
+        );
+    }
+}
+
+/// A posture for which the registration's rule admits an address mode under the policy passes the check of the
+/// two starts: a guest IOMMU with VFIO in IOMMU mode under either policy, and no guest IOMMU with VFIO in
+/// no-IOMMU mode under the policy that allows such a host. The check reads the posture once.
+#[test]
+fn the_starts_check_passes_a_posture_for_which_the_policy_admits_an_address_mode() {
+    use super::bound::posture_admitted;
+    use crate::native::{DmaObserved, DmaPolicy};
+    let iommu = DmaObserved {
+        guest_iommu: Some(true),
+        vfio_no_iommu: Some(false),
+        movable: None,
+    };
+    let physical = DmaObserved {
+        guest_iommu: Some(false),
+        vfio_no_iommu: Some(true),
+        movable: None,
+    };
+    for (shown, allow_no_iommu) in [(iommu, false), (iommu, true), (physical, true)] {
+        let reads = Cell::new(0);
+        let observed = || {
+            reads.set(reads.get() + 1);
+            shown
+        };
+        assert_eq!(
+            posture_admitted(observed, DmaPolicy { allow_no_iommu }),
+            Ok(()),
+            "{shown:?} under allow_no_iommu={allow_no_iommu}"
+        );
+        assert_eq!(reads.get(), 1, "{shown:?}: one read of the posture");
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Second {
     Parked {
@@ -5950,7 +6285,7 @@ fn the_shipped_steps_name_the_first_shape_that_the_recorded_kind_expects() {
     let setup = recorded_serving_attach("0000:5c:1c.0");
     let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
     let expected = [
-        (DeviceKind::Ebs, (16, 262_144), 0),
+        (DeviceKind::Ebs, (16, 262_144), 262_144),
         (DeviceKind::Hdd, (16, 262_144), 262_144),
         (DeviceKind::Nvme, (24, 131_072), 0),
     ];

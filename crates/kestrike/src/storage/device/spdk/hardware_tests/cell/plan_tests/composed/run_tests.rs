@@ -288,9 +288,9 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
     let restart = phased(&ran, "restart");
     let open = count(&restart["open"]) as usize;
     assert_eq!(ran.cell.opens[open].open, Opened::Warm);
-    let in_progress: u64 = (refused(&restart).iter())
+    let ahead: u64 = (refused(&restart).iter())
         .map(|(cause, times)| {
-            assert_eq!(cause, "begin InProgress", "{restart}");
+            assert_eq!(cause, "reserve Bootstrapping", "{restart}");
             times
         })
         .sum();
@@ -298,7 +298,7 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
         .map(|word| count(&restart["ended"][word]["refused"]))
         .sum();
     let history = count(&restart["history"]);
-    assert!(history > 0 && history + in_progress == unacked, "{restart}");
+    assert!(history > 0 && history + ahead == unacked, "{restart}");
     let acked = MUTATIONS.map(|word| count(&restart["ended"][word]["acked"]));
     let absent = count(&restart["absent"]);
     assert_eq!(acked, [0, 0, absent], "{restart}");
@@ -971,7 +971,7 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
  {
     use super::file::seal;
     let mut text = GOLDEN_COMPOSED.to_owned();
-    let samples = "dd15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd";
+    let samples = "f47b2ad7bab593a49f0a9b6826f9f8a9233b091610f05d0215fb79b02fd84b33";
     assert_eq!(sha256_of(GOLDEN_SAMPLES.as_bytes()), samples);
     assert_eq!(seal(&mut text, samples), Ok(()));
     assert_eq!(text, include_str!("fixtures/composed-sealed.jsonl"));
@@ -997,7 +997,7 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
     );
     assert_eq!(of_a_whole_run, text);
     let line = text.strip_prefix(GOLDEN_COMPOSED).unwrap();
-    let composed = "57be633baa9c062e6960938f1c41eda0493dc49d6d098cf01d1729bfc1ec4dbd";
+    let composed = "738ac727d50fb2a0acbb62f431158d9cc1b81768cbbfcf7490731be716cd97c7";
     let stated =
         format!("{{\"composed_sha256\":\"{composed}\",\"samples_sha256\":\"{samples}\"}}\n");
     assert_eq!(line, stated);
