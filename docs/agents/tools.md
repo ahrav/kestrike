@@ -840,7 +840,8 @@ head's `blobs` where `again` holds none, and each path of `again.changed` writte
 document that holds its text. In `quint_check/join_recorded.json`, `quint_check/join_cli_recorded.json`,
 `quint_check/traces_recorded.json`,
 `quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
-`quint_check/standbys/writer_recorded.json` and `tests/quint_check_command_recorded.json` the header's
+`quint_check/standbys/writer_recorded.json`, `tests/quint_tenure_replay_recorded.json` and
+`tests/quint_check_command_recorded.json` the header's
 `again` is a list of such objects, one for each set of rows the recording took over a later tree, and each
 member named here reads for each object of the list. The tenure model, whose restart takes the resume of a
 first acquisition and whose takeover fences every host other than the successor, and its 21 replay traces
@@ -848,6 +849,12 @@ were laid this way under the tenure rows of
 `traces_recorded.json` and every row of `tests/quint_tenure_replay_recorded.json`. The rows
 `the-workers-option` and `the-tenure-family-runs-a-case` of
 `tests/quint_check_command_recorded.json` took the model alone.
+The seven handoff traces of that model, the tenure declaration's 24th to 30th, were laid this way over a tree
+whose model text is the same: seven rows of `quint_check/tenure/writer_recorded.json`, whose head holds this
+`again` beside its `over`; the seven blobs, the declaration's entries and the step counts of
+`traces_recorded.json`; and in `tests/quint_tenure_replay_recorded.json` the log and the row of `tenure-replay`
+and the row `replay-wrong-action-total`, which state the count of traces and steps, with the digest of that
+recording's refusal stimuli in `tests/quint_family_refusals.json`. Every other row of the three stands.
 The coverage model whose tenure answers a repeat of an acknowledged INVALIDATE with no request was
 laid this way under five recordings: the 44 input rows of `coverage_recorded.json`, the 61 rows of
 `coverage_cli_recorded.json`, the model's pin and eleven rows of `join_recorded.json`, ten rows of
