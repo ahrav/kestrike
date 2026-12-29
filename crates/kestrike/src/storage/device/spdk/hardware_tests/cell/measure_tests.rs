@@ -732,6 +732,19 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         "6",
     ];
     assert_eq!(calls, [handed.map(str::to_owned).to_vec()]);
+    inputs.composed = true;
+    let composed = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        ROWS,
+        (&mut clock(), u64::MAX),
+    );
+    assert_eq!(composed, Ok(tape));
+    let calls = invocations(&scratch.path().join("words"));
+    let mut handed = handed.map(str::to_owned).to_vec();
+    handed[0] = "measure-composed".to_owned();
+    assert_eq!(calls.last(), Some(&handed));
+    inputs.composed = false;
 
     let other = "0".repeat(64);
     assert!(
