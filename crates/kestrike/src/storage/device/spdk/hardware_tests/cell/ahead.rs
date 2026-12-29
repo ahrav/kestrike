@@ -198,10 +198,9 @@ pub(super) struct Ahead<'e> {
     ended: Vec<(usize, Answer)>,
 }
 
-fn status_end(status: u16) -> End {
+pub(super) fn status_end(status: u16) -> End {
     match Status::from_wire(status) {
         Some(Status::Missing | Status::Expired) => End::Miss,
-        Some(Status::TimedOut) => End::Unanswered,
         _ => End::Refused(u8::try_from(status).unwrap_or(u8::MAX)),
     }
 }
