@@ -4207,11 +4207,30 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) of root's / \
          for a caller whose own user is the overflow user ID"
     );
+    let refusal = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
+        let walked = super::binder::Trusted::read(rooted)
+            .unwrap()
+            .canonical(slash);
+        walked.map(drop).map_err(|refused| {
+            let cause = refused.cause.and_then(|cause| cause.raw_os_error());
+            (refused.path, refused.fault, cause)
+        })
+    };
+    let of_the_caller = super::binder::PathFault::Overflow(rooted);
+    assert_eq!(
+        [refusal(UNBORNE), refusal(rooted)],
+        [Ok(()), Err((slash.to_owned(), of_the_caller, None))],
+        "the rule's walk of root's / for a caller of user {rooted}, with an overflow user ID no file carries, \
+         then as (the path refused, the check it failed, the error of a failed call) where the caller's own \
+         user is that ID"
+    );
 }
 
 /// A rule whose owner reads as the overflow user ID keeps each refusal its walk gives: the walk opens its
 /// entries, and a path that names no entry and a path through `/proc` are refused for what they are, as they
-/// are with an ID no file carries. The refusal of such an owner over entries that root owns stands behind the
+/// are with an ID no file carries, each with its path, the check it failed and the error of the call that
+/// failed. The refusal of such an owner over entries that root owns stands behind the
 /// walk's own judgment, so a walk that is given a directory's owner names the entry it refuses. A rule that
 /// refused such an owner where its walk starts would answer both paths as `Overflow` of that ID over the path
 /// given, with no entry opened.
@@ -4232,7 +4251,10 @@ fn a_rule_whose_owner_reads_as_the_overflow_user_id_keeps_each_refusal_its_walk_
         OPENED.set(Some(Box::new(move |_: &Path| {
             counted.set(counted.get() + 1);
         })));
-        let fault = |refused: Untrusted| (refused.path, refused.fault);
+        let fault = |refused: Untrusted| {
+            let cause = refused.cause.and_then(|cause| cause.raw_os_error());
+            (refused.path, refused.fault, cause)
+        };
         let walked = (
             trusted.canonical(&absent).map_err(fault),
             (trusted.canonical_outside_proc(through)).map_err(fault),
@@ -4242,17 +4264,17 @@ fn a_rule_whose_owner_reads_as_the_overflow_user_id_keeps_each_refusal_its_walk_
     };
     let as_they_are = (
         (
-            Err((absent.clone(), PathFault::Unread)),
-            Err((through.to_owned(), PathFault::Proc)),
+            Err((absent.clone(), PathFault::Unread, Some(libc::ENOENT))),
+            Err((through.to_owned(), PathFault::Proc, None)),
         ),
         true,
     );
     assert_eq!(
         [judged(UNBORNE), judged(owner)],
         [as_they_are.clone(), as_they_are],
-        "((the walk of a path that names no entry, the walk outside proc of a path through /proc), the \
-         walks opened an entry) with an overflow user ID no file carries, then for an owner that is the \
-         overflow user ID"
+        "((the walk of a path that names no entry, the walk outside proc of a path through /proc, each as \
+         the path refused, the check it failed and the error of a failed call), the walks opened an entry) \
+         with an overflow user ID no file carries, then for an owner that is the overflow user ID"
     );
 }
 
