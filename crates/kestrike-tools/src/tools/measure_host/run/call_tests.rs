@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 
 use super::arguments;
 
@@ -34,4 +35,8 @@ fn a_call_reads_and_a_faulty_one_is_refused_by_its_reason() {
         let refused = read(&line).err().expect(to);
         assert!(refused.contains(reason), "{to}: {refused}");
     }
+    let mut args: Vec<OsString> = CALL.split_whitespace().map(OsString::from).collect();
+    args.extend(["--burst-s".into(), OsString::from_vec(b"3\xff".to_vec())]);
+    let refused = arguments(&args).err().expect("a value that is no text");
+    assert!(refused.contains("--burst-s"), "{refused}");
 }
