@@ -5657,7 +5657,8 @@ fn a_move_that_matches_no_live_member_is_skipped_alone_and_the_removal_behind_it
 }
 
 #[test]
-fn moves_apply_in_order_to_their_whole_identity_from_the_unit_each_of_them_names() {
+fn the_last_move_of_a_whole_identity_gives_its_unit_and_an_insert_s_member_leaves_only_the_unit_it_has()
+ {
     let member = placed(3, 24);
     let of = |edit: fn(&mut CaptureEntry)| {
         let mut other = member.clone();
@@ -5670,7 +5671,8 @@ fn moves_apply_in_order_to_their_whole_identity_from_the_unit_each_of_them_names
         (vec![shift(900, 901)], 901),
         (vec![shift(900, 901), shift(901, 902)], 902),
         (vec![shift(901, 902), shift(900, 901)], 901),
-        (vec![shift(900, 901), shift(900, 902)], 901),
+        (vec![shift(900, 901), shift(900, 902)], 902),
+        (vec![shift(899, 900), shift(900, 901)], 901),
         (vec![shift(900, 901), shift(900, 901)], 901),
         (vec![shift(900, 901), shift(901, 900)], 900),
         (vec![shift(900, 900)], 900),
@@ -5681,6 +5683,8 @@ fn moves_apply_in_order_to_their_whole_identity_from_the_unit_each_of_them_names
         (vec![insert(), shift(900, 901)], 901),
         (vec![shift(900, 901), insert()], 900),
         (vec![shift(900, 901), insert(), shift(900, 902)], 902),
+        (vec![insert(), shift(901, 902)], 900),
+        (vec![insert(), shift(900, 901), shift(900, 902)], 901),
     ];
     for (at, (parts, expected)) in rows.iter().enumerate() {
         let mut medium = Medium::default();
@@ -5830,7 +5834,7 @@ fn drawn_histories_leave_each_member_at_the_unit_that_a_list_of_its_changes_give
                 _ => {
                     let (entry, unit, row) = &mut members[at];
                     records.push((6, move_body(entry, from, to)));
-                    if *unit == Some(from) {
+                    if unit.is_some() && (*row || *unit == Some(from)) {
                         *unit = Some(to);
                         moved += 1;
                         kept += usize::from(*row);
@@ -5854,44 +5858,8 @@ fn drawn_histories_leave_each_member_at_the_unit_that_a_list_of_its_changes_give
 }
 
 #[test]
-fn moves_of_each_member_a_checkpoint_can_name_stay_below_the_replay_s_bound_that_charges_them() {
-    let (slots, each) = (600, 240);
-    let members: Vec<_> = (0..slots)
-        .map(|slot| placed(slot, 8 * slot as u64))
-        .collect();
-    let mut records = Vec::new();
-    for turn in 0..each {
-        for member in &members {
-            let from = if turn + 1 == each {
-                TAIL_UNIT
-            } else {
-                1_000 + 2 * turn
-            };
-            records.push((6, move_body(member, from, from + 1)));
-        }
-    }
-    let units = sealed(&records);
-    let limits = LoadLimits {
-        slot_count: slots,
-        n_max: slots,
-        extents: 1,
-        tails: true,
-        ..limits()
-    };
-    let places = ReadPlaces::new(slots);
-    let row = TailPlace::new(TAIL_UNIT).unwrap();
-    for member in &members {
-        places.row(member.allocation, row);
-    }
-    let (_, report) = folded_in(&limits, &units, &vec![1; units.len()], &places);
-    assert!(report.installable(), "{report:?}");
-    let ends: Vec<_> = members.iter().map(|m| unit_of(&places, m)).collect();
-    assert_eq!(ends, vec![Some(TAIL_UNIT + 1); slots]);
-}
-
-#[test]
-fn a_log_whose_kept_moves_fill_the_bound_loads_and_one_more_of_them_is_refused_with_no_entry() {
-    const BLOCKS: usize = 1_500;
+fn one_node_a_moved_member_fills_the_bound_and_one_member_more_is_refused_with_no_entry() {
+    const BLOCKS: usize = 2_010;
     const SLOTS: usize = 2_048;
     let limits = LoadLimits {
         slot_count: SLOTS,
@@ -5900,35 +5868,40 @@ fn a_log_whose_kept_moves_fill_the_bound_loads_and_one_more_of_them_is_refused_w
         tails: true,
         ..limits()
     };
-    // The charges in bytes, worked by hand: 48 an extent up to 2^18 of them, 348 a slot's INSERT over 104 bytes of
-    // log, 288 the first MOVE of a member over 88 bytes, 136 an exclusion over 57, and 96 each further MOVE.
-    let log = BLOCKS * 3_980;
-    let rest = log - 8 * (1 << 18) - SLOTS * (104 + 88 + 57);
-    let pool = 48 * (1 << 18) + SLOTS * (348 + 288 + 136) + 96 * rest.div_ceil(88);
-    let fill = (pool - 300) / 288;
-    let member = placed(3, 24);
-    let insert = Record::Insert(wide(5, 4_096, 1)).body().unwrap();
-    let read = |kept: usize| {
-        let mut records = vec![insert.clone()];
-        for version in (0..kept as u64).chain(std::iter::repeat(0)) {
-            let version = 100 + version;
-            let moved = CaptureEntry {
-                version,
-                ..member.clone()
-            };
-            records.push((6, move_body(&moved, 900, 901)));
-            if records.len() == BLOCKS * 45 {
-                break;
-            }
-        }
+    // The bound in bytes, worked by hand: 48 an extent up to 2^18 of them, 348 a slot's INSERT, and 152 an identity
+    // that a REMOVE or a MOVE names. The INSERT of the log takes 300.
+    let pool = 48 * (1 << 18) + SLOTS * (348 + 152);
+    let fill = (pool - 300) / 152;
+    let of = |at: usize| CaptureEntry {
+        version: 100 + at as u64,
+        ..placed(3, 24)
+    };
+    let shift = |at, to| (6, move_body(&of(at), 900, to));
+    let gone = |at| (2, remove(&of(at), Cause::Evict).body().unwrap().1);
+    let read = |ends: &[(u8, Vec<u8>)]| {
+        let mut records = vec![Record::Insert(wide(5, 4_096, 1)).body().unwrap()];
+        records.extend((0..fill).map(|at| shift(at, 901)));
+        records.extend(ends.iter().cloned());
+        let further = (0..).map(|at| shift(at % 3, 902 + at as u64 % 50));
+        records.extend(further.take(BLOCKS * 45 - 60 - records.len()));
         let units = sealed(&records);
-        assert_eq!(units.len(), BLOCKS, "premise: one count of blocks");
+        assert_eq!(units.len(), BLOCKS - 1, "premise: one count of blocks");
         let places = ReadPlaces::new(SLOTS);
         folded_in(&limits, &units, &vec![1; units.len()], &places)
     };
-    let (live, report) = read(fill);
-    assert!(report.installable() && live == 1, "{fill}: {report:?}");
-    let (live, report) = read(fill + 1);
-    assert!(report.crowded.is_some(), "{fill} and one more: {report:?}");
-    assert!(!report.installable() && live == 0);
+    for (what, ends) in [
+        ("further moves of the same members", vec![]),
+        ("removals of moved members", vec![gone(7), gone(8), gone(9)]),
+    ] {
+        let (live, report) = read(&ends);
+        assert!(report.installable() && live == 1, "{what}: {report:?}");
+    }
+    for (what, ends) in [
+        ("a move of one member more", vec![shift(fill, 901)]),
+        ("a removal of one more", vec![gone(fill)]),
+    ] {
+        let (live, report) = read(&ends);
+        assert!(report.crowded.is_some(), "{what}: {report:?}");
+        assert!(!report.installable() && live == 0, "{what}");
+    }
 }

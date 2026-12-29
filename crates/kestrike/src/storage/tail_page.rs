@@ -262,7 +262,6 @@ pub(crate) struct Member {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shift {
     pub(crate) identity: Identity,
-    pub(crate) from: u64,
     pub(crate) to: u64,
 }
 
@@ -334,7 +333,7 @@ impl ReadPlaces {
             unit,
         };
         self.others().extend(live.left());
-        self.took(live.members().map(member).collect(), live.kept().collect());
+        self.took(live.members().map(member).collect(), live.moved().to_vec());
     }
 
     pub(super) fn took(&self, mut members: Vec<Member>, mut shifts: Vec<Shift>) {
@@ -362,11 +361,10 @@ impl ReadPlaces {
         }
         let named = (identity.allocation, identity.session);
         let from = shifts.partition_point(|shift| shift.named() < named);
-        let run = shifts[from..]
+        let mut run = shifts[from..]
             .iter()
             .take_while(|shift| shift.named() == named);
-        let mut own = run.filter(|shift| shift.identity == *identity);
-        let shift = own.find(|shift| shift.from == read.0);
+        let shift = run.find(|shift| shift.identity == *identity);
         Some(shift.map_or(read, |shift| TailPlace(shift.to)))
     }
 

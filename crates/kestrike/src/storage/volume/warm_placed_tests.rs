@@ -473,21 +473,14 @@ fn a_load_counts_a_moved_member_at_the_unit_it_ends_with_and_skips_a_move_that_f
             live(storage, volume);
             let warm = volume.recovery_report().warm;
             assert_eq!((warm.installed, warm.omitted_places), (7, 0));
-            let ends = [
-                (1, 700),
-                (2, 701),
-                (3, first),
-                (4, first),
-                (7, 703),
-                (8, 703),
-            ];
+            let ends = [(1, 700), (2, 701), (3, 701), (4, first), (7, 703), (8, 703)];
             for (n, unit) in ends {
                 let place = TailPlace::new(unit);
                 assert_eq!(hit(storage, n), Some((TAIL, place)), "key {n}");
             }
             let counts = [first, 700, 701, 702, 703, 704];
             let counts = counts.map(|unit| counted(storage, TailPlace::new(unit).unwrap()).0);
-            assert_eq!(counts, [2, 1, 1, 0, 2, 0]);
+            assert_eq!(counts, [1, 1, 2, 0, 2, 0]);
             assert_eq!(hit(storage, 6), None, "the removal behind skipped moves");
             let mut reader = storage.register().unwrap();
             let read = read_or_miss(&mut reader, volume, control, &wide_key(5));

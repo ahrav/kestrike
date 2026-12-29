@@ -8,8 +8,8 @@ use super::super::prefetch::hint_read;
 use super::super::tail_page::{Member, Shift};
 use super::checkpoint::LANDED_READS;
 use super::delta::{
-    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, MOVE_LEN, Move, PART_HEADER, Part,
-    REMOVE_LEN, UNIT_LEN, removes_a_block, room, span,
+    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, Move, PART_HEADER, Part, REMOVE_LEN,
+    UNIT_LEN, removes_a_block, room, span,
 };
 use super::delta_replay::{Bucketed, Fields, Patch, SuffixReport, fields, replayed};
 use super::load_guard::{LoadLimits, apart_in_bounds, fingerprint, key_high, sort_high};
@@ -17,7 +17,6 @@ use super::load_guard::{LoadLimits, apart_in_bounds, fingerprint, key_high, sort
 const CHUNK: usize = 1 << 10;
 const GONE: u32 = 1 << 31;
 const FREE: u32 = u32::MAX;
-const KEPT: u32 = FREE - 1;
 const LEFT: u32 = 1;
 
 const LOCATOR: usize = size_of::<u64>();
@@ -31,14 +30,14 @@ const HELD: usize = size_of::<Held>()
 const EXTENT: usize = LOCATOR + size_of::<(u64, u64)>() + 2 * size_of::<u64>() + LOCATOR;
 const LIVE: usize = size_of::<super::checkpoint::Loaded>() + size_of::<u64>();
 const EXCLUDED: usize = size_of::<Gone>() + size_of::<Fields>() + 2 * size_of::<usize>();
+const KEPT: usize =
+    size_of::<Gone>() + size_of::<u64>() + size_of::<Shift>() + 2 * size_of::<usize>();
 const WAITING: usize = 3 * size_of::<Identity>();
 const WIDE: usize = 1 << 18;
 const A_BLOCK: usize = 192;
-const KEPT_SPANS: usize = HELD.div_ceil(EXTENT);
-const PAIR: usize = 2;
 const _: () = assert!(
-    EXTENT >= LOCATOR + size_of::<Member>() && PAIR * EXTENT >= PAIR * LOCATOR + size_of::<Shift>(),
-    "a place and a pair of a kept MOVE are charged as extents, with what the load's places hold of them"
+    EXTENT >= LOCATOR + size_of::<Member>(),
+    "a place is charged as an extent, with what the load's places hold of it"
 );
 const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
 
@@ -81,23 +80,24 @@ impl Bound {
         Some(named.min(self.payload()?.div_ceil(REMOVE_LEN)))
     }
 
+    fn node(&self) -> usize {
+        match self.tails {
+            true => EXCLUDED.max(KEPT),
+            false => EXCLUDED,
+        }
+    }
+
     /// `pool` bounds the bytes that suffix replay can retain.
     fn pool(&self) -> Option<usize> {
         let words = self.extents.checked_add(usize::from(self.tails))?;
         let held = words.checked_mul(EXTENT)?.checked_add(HELD)?;
         let insert = (words.checked_mul(LOCATOR)?).checked_add(PART_HEADER + INSERT_FIXED)?;
         let later = self.slots.checked_mul(self.levels.saturating_sub(1))?;
-        let (kept, pairs) = match self.tails {
-            true => (self.entries, usize::MAX),
-            false => (0, 0),
-        };
         let mut kinds = [
             (EXTENT, LOCATOR, WIDE),
             (held.checked_add(LIVE)?, insert, self.slots),
-            (EXCLUDED, REMOVE_LEN, self.entries),
+            (self.node(), REMOVE_LEN, self.entries),
             (held, insert, later),
-            ((KEPT_SPANS + PAIR) * EXTENT, PART_HEADER + MOVE_LEN, kept),
-            (PAIR * EXTENT, PART_HEADER + MOVE_LEN, pairs),
         ];
         kinds.sort_by(|a, b| (b.0 as u128 * a.1 as u128).cmp(&(a.0 as u128 * b.1 as u128)));
         let (mut left, mut sum) = (self.payload()?, 0usize);
@@ -173,7 +173,7 @@ impl Held {
     }
 
     fn stands(&self) -> bool {
-        self.order < KEPT
+        self.order != FREE
     }
 }
 
@@ -181,6 +181,7 @@ impl Held {
 struct Gone {
     identity: Identity,
     next: u32,
+    moved: u32,
 }
 
 #[derive(Debug)]
@@ -240,6 +241,8 @@ pub enum Placed {
 pub struct Table {
     held: Slab<Held>,
     gone: Slab<Gone>,
+    moves: Slab<u64>,
+    node: usize,
     buckets: Vec<u32>,
     free: u32,
     count: usize,
@@ -270,6 +273,8 @@ impl Table {
         Some(Self {
             held: Slab::new(nodes),
             gone: Slab::new(nodes),
+            moves: Slab::new(nodes),
+            node: bound.node(),
             buckets: vec![0; nodes.next_power_of_two()],
             free: 0,
             count: 0,
@@ -286,7 +291,8 @@ impl Table {
 
     fn past(&self) -> bool {
         let live = self.count.min(self.slots);
-        let used = self.count * HELD + self.spans * EXTENT + self.gone.len * EXCLUDED + live * LIVE;
+        let used =
+            self.count * HELD + self.spans * EXTENT + self.gone.len * self.node + live * LIVE;
         used > self.pool || self.held.len.max(self.gone.len) >= (GONE - 1) as usize
     }
 
@@ -312,7 +318,7 @@ impl Table {
         let (mut behind, mut node) = (0, self.buckets[bucket]);
         while node & GONE != 0 {
             let gone = self.gone.at((node & !GONE) - 1);
-            if gone.identity == new.identity {
+            if gone.identity == new.identity && gone.moved == 0 {
                 return Placed::Excluded;
             }
             (behind, node) = (node, gone.next);
@@ -320,7 +326,7 @@ impl Table {
         let extents = new.extents();
         self.count += 1;
         self.spans += extents.len() + usize::from(place.is_some());
-        if self.past() || self.order == KEPT {
+        if self.past() || self.order == FREE - 1 {
             return Placed::Past;
         }
         let run = match (extents.len(), place) {
@@ -356,63 +362,46 @@ impl Table {
 
     pub fn shift(&mut self, moved: &Move) -> bool {
         let bucket = bucket_of(&moved.identity, self.buckets.len());
-        let (mut behind, mut node) = (0, self.buckets[bucket]);
+        let (mut node, mut known) = (self.buckets[bucket], false);
         while node & GONE != 0 {
             let gone = self.gone.at((node & !GONE) - 1);
             if gone.identity == moved.identity {
-                return true;
+                if gone.moved == 0 {
+                    return true;
+                }
+                *self.moves.at_mut(gone.moved - 1) = moved.to;
+                known = true;
             }
-            (behind, node) = (node, gone.next);
+            node = gone.next;
         }
-        let first = node;
         while node != 0 {
             let entry = self.held.at_mut(node - 1);
-            if entry.identity != moved.identity {
-                node = entry.next;
-                continue;
-            }
-            let words = match &mut entry.run {
-                Run::Many(words) => &mut words[..],
-                Run::One(_) => return true,
-            };
-            if entry.order != KEPT {
-                if let [_, place] = words
-                    && apart_in_bounds(1, entry.tail)
-                    && *place == moved.from
+            if entry.identity == moved.identity {
+                if entry.place() == Some(moved.from)
+                    && let Run::Many(words) = &mut entry.run
                 {
-                    *place = moved.to;
+                    words[1] = moved.to;
                 }
                 return true;
             }
-            let mut known = false;
-            for pair in words.as_chunks_mut::<PAIR>().0 {
-                known |= pair[0] == moved.from;
-                if pair[1] == moved.from {
-                    pair[1] = moved.to;
-                }
-            }
-            if !known {
-                let ends = [moved.from, moved.to];
-                entry.run = Run::Many(words.iter().copied().chain(ends).collect());
-                self.spans += PAIR;
-            }
-            return !self.past();
+            node = entry.next;
         }
-        self.spans += KEPT_SPANS + PAIR;
-        if self.past() {
-            return false;
+        if known {
+            return true;
         }
-        let entry = Held {
-            identity: moved.identity,
-            deadline_ns: 0,
-            run: Run::Many(Box::new([moved.from, moved.to])),
-            lifetime_ms: 0,
-            order: KEPT,
-            next: first,
-            tail: 0,
-        };
-        self.hang(bucket, behind, entry);
-        true
+        let moves = self.moves.push(moved.to) + 1;
+        self.name(bucket, moved.identity, moves)
+    }
+
+    fn name(&mut self, bucket: usize, identity: Identity, moved: u32) -> bool {
+        let next = self.buckets[bucket];
+        let at = self.gone.push(Gone {
+            identity,
+            next,
+            moved,
+        });
+        self.buckets[bucket] = (at + 1) | GONE;
+        !self.past()
     }
 
     fn link(&mut self, bucket: usize, behind: u32, node: u32) {
@@ -429,9 +418,12 @@ impl Table {
         let (mut behind, mut node, mut found) = (0, self.buckets[bucket], false);
         while node != 0 {
             if node & GONE != 0 {
-                let gone = self.gone.at((node & !GONE) - 1);
+                let gone = self.gone.at_mut((node & !GONE) - 1);
                 if gone.identity == *identity {
-                    return true;
+                    if gone.moved == 0 {
+                        return true;
+                    }
+                    (gone.moved, found) = (0, true);
                 }
                 (behind, node) = (node, gone.next);
                 continue;
@@ -442,37 +434,38 @@ impl Table {
                 (behind, node) = (node, next);
                 continue;
             }
-            let stood = entry.stands();
-            *paired += u64::from(stood && entry.paired());
-            self.spans -= entry.run.as_slice().len() + if stood { 0 } else { KEPT_SPANS };
-            self.count -= usize::from(stood);
+            *paired += u64::from(entry.paired());
+            self.spans -= entry.run.as_slice().len();
+            self.count -= 1;
             (entry.run, entry.order, entry.next) = (Run::One(0), FREE, self.free);
             self.free = node;
             self.link(bucket, behind, next);
-            (node, found) = (next, found | stood);
+            (node, found) = (next, true);
         }
         if found {
             return true;
         }
-        let head = self.buckets[bucket];
-        let at = self.gone.push(Gone {
-            identity: *identity,
-            next: head,
-        });
-        self.buckets[bucket] = (at + 1) | GONE;
-        !self.past()
+        self.name(bucket, *identity, 0)
     }
 
     pub fn settle(self, ends: &[u32], extents: usize, report: &mut SuffixReport) -> (Live, Patch) {
         let Self {
             mut held,
             gone,
+            moves,
             count,
             ..
         } = self;
-        let named = gone.iter().map(|(_, gone)| fields(gone.identity));
-        let excluded = Bucketed::new(gone.len, named, |fields| &fields.0);
-        drop(gone);
+        let nodes = || gone.iter().map(|(_, gone)| gone);
+        let removed = || nodes().filter(|gone| gone.moved == 0);
+        let named = removed().map(|gone| fields(gone.identity));
+        let excluded = Bucketed::new(removed().count(), named, |fields| &fields.0);
+        let mut moved = Vec::with_capacity(gone.len - removed().count());
+        moved.extend(nodes().filter(|gone| gone.moved != 0).map(|gone| Shift {
+            identity: gone.identity,
+            to: *moves.at(gone.moved - 1),
+        }));
+        drop((gone, moves));
         let (fate, slots, spans) = fates(&held, ends);
         let entries = || held.iter().filter(|(_, entry)| entry.stands());
         let mut levels = vec![false; ends.len()];
@@ -514,7 +507,7 @@ impl Table {
             |key| key,
         );
         let patch = Patch::new(excluded, keys, slots, spans);
-        (Live { held, order }, patch)
+        (Live { held, order, moved }, patch)
     }
 }
 
@@ -622,6 +615,7 @@ pub struct LiveEntry<'a> {
 pub struct Live {
     held: Slab<Held>,
     order: Vec<u32>,
+    moved: Vec<Shift>,
 }
 
 impl Live {
@@ -644,16 +638,8 @@ impl Live {
         left.filter_map(Held::place)
     }
 
-    pub fn kept(&self) -> impl Iterator<Item = Shift> + '_ {
-        let kept = self.held.iter().filter(|(_, entry)| entry.order == KEPT);
-        kept.flat_map(|(_, entry)| {
-            let (pairs, _) = entry.run.as_slice().as_chunks::<PAIR>();
-            pairs.iter().map(|&[from, to]| Shift {
-                identity: entry.identity,
-                from,
-                to,
-            })
-        })
+    pub fn moved(&self) -> &[Shift] {
+        &self.moved
     }
 
     pub fn iter(&self) -> impl Iterator<Item = LiveEntry<'_>> {
