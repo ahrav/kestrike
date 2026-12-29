@@ -4880,38 +4880,69 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
 
 const CLASSED_KEYS: u64 = 524_224;
 
-fn classed_hdd() -> (Config, Plan, Volume, AttachFacts) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Classed {
+    Hdd,
+    Ebs,
+    EbsRated,
+}
+
+fn classed(of: Classed, keys_max: u64) -> (Classed, Config, Plan, Volume) {
     let config = Config {
-        keys_max: CLASSED_KEYS,
+        keys_max,
         endpoint: OWNER.endpoint,
+        volume_iops: (of == Classed::EbsRated).then_some(16_000),
         ..configured()
     };
-    let plan = planned_on(&config, DeviceKind::Hdd).expect("the configuration plans");
-    let entry = mapped(DeviceKind::Hdd);
-    let record = VolumeRecord {
-        layout: plan.layout(),
-        ..volume_record()
+    let planned = match of {
+        Classed::Hdd => planned_on(&config, DeviceKind::Hdd),
+        Classed::Ebs | Classed::EbsRated => planned(&config),
     };
-    let reach = crate::bind::identity_reach(entry.kind, entry.pci);
-    let shard = first_generation(single(fresh_tests::shard_record(0), reach));
-    let volume = Volume {
-        store: created(shard, |shared| fresh_tests::store(shared, record)),
-        media: media(config.volume_bytes),
-        registry: shared_table(Vec::new()),
+    let plan = planned.expect("the configuration plans");
+    let volume = match of {
+        Classed::Hdd => {
+            let entry = mapped(DeviceKind::Hdd);
+            let record = VolumeRecord {
+                layout: plan.layout(),
+                ..volume_record()
+            };
+            let reach = crate::bind::identity_reach(entry.kind, entry.pci);
+            let shard = first_generation(single(fresh_tests::shard_record(0), reach));
+            Volume {
+                store: created(shard, |shared| fresh_tests::store(shared, record)),
+                media: media(config.volume_bytes),
+                registry: shared_table(Vec::new()),
+            }
+        }
+        Classed::Ebs | Classed::EbsRated => Volume::fresh(&plan, config.volume_bytes),
     };
-    let facts = hdd_facts(config.volume_bytes);
-    (config, plan, volume, facts)
+    (of, config, plan, volume)
+}
+
+fn classed_hdd() -> (Classed, Config, Plan, Volume) {
+    classed(Classed::Hdd, CLASSED_KEYS)
 }
 
 fn classed_tenure(
-    (config, plan, volume, facts): &(Config, Plan, Volume, AttachFacts),
+    (of, config, plan, volume): &(Classed, Config, Plan, Volume),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> crate::net::PutReport {
-    let each = plan.owner.put.peer_puts;
+    let (each, bytes) = (plan.owner.put.peer_puts, config.volume_bytes);
     SLOTS.set(Some(each));
     SOURCES.set(Some(each));
-    let device = (DeviceKind::Hdd, facts.clone());
-    let exit = single_reach_tenure_on(device, plan, config.volume_bytes, volume, script);
+    let exit = match of {
+        Classed::Hdd => {
+            let device = (DeviceKind::Hdd, hdd_facts(bytes));
+            single_reach_tenure_on(device, plan, bytes, volume, script)
+        }
+        Classed::Ebs | Classed::EbsRated => {
+            LIMITS.set(Some(config.limits));
+            let fresh = (Role::Fresh, volume);
+            let (exit, _) = tenure_under(plan, bytes, fresh, (2, None), script);
+            LIMITS.set(None);
+            exit
+        }
+    };
     SLOTS.set(None);
     SOURCES.set(None);
     assert_eq!(exit, Exit::Stopped);
@@ -4921,7 +4952,7 @@ fn classed_tenure(
 #[test]
 fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1_024_keys_no_small_one()
  {
-    let (_, plan, ..) = classed_hdd();
+    let (_, _, plan, _) = classed_hdd();
     let shaped = plan.shaped();
     assert_eq!((shaped.puts, shaped.small_puts), (32, 224));
     let put = plan.owner.put;
@@ -4976,62 +5007,190 @@ fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1
 }
 
 #[test]
-fn two_clients_hold_224_puts_of_1_000_bytes_at_once_on_hdd_and_none_is_published_ahead_of_its_write()
- {
-    let classed = classed_hdd();
-    let each = classed.1.owner.put.peer_small_puts as usize;
-    assert_eq!(each, 112);
-    let object = vec![0x5A_u8; 1_000];
-    let mut uploads = vec![vec![None; each]; 2];
-    let (mut published, mut failed) = (0_u64, Vec::new());
-    let (mut held, mut early) = (0_u64, None::<(u64, usize)>);
-    let mut bootstrap = None::<usize>;
-    let script = &mut |round: &mut Round<'_, '_>| {
-        let writes = round.control.delivered(Operation::Write);
-        let bootstrap = *bootstrap.get_or_insert(writes);
-        let supplied = uploads.iter().flatten();
-        let supplied = supplied.filter(|upload| matches!(upload, Some((_, true, 1))));
-        let supplied = supplied.count();
-        if early.is_none() {
-            round.pace.set(u64::MAX);
-            held += u64::from(supplied == 2 * each);
-            if held == 200 {
-                early = Some((published, writes - bootstrap));
-                round.pace.set(1);
-            }
-        }
-        for (peer, client) in round.clients.iter_mut().enumerate() {
-            for (place, upload) in uploads[peer].iter_mut().enumerate() {
-                if upload.is_none() && early.is_some() {
-                    continue;
-                }
-                let named = (turning_key((peer as u32) << 20 | place as u32), 0);
-                match put(client, upload, named, &object, round.now).0 {
-                    None => {}
-                    Some(UploadOutcome::Published) => published += 1,
-                    Some(other) => failed.push((peer, place, other)),
-                }
-            }
-        }
-        if published as usize + failed.len() == 2 * each {
-            round.stop.store(true, Ordering::Relaxed);
-        }
-    };
-    let report = classed_tenure(&classed, script);
-    assert_eq!(failed, [], "{report:?}");
+fn an_ebs_plan_holds_its_small_puts_beside_4_large_ones_with_no_stated_rate_and_beside_32_with_one()
+{
+    let (_, _, plan, _) = classed(Classed::Ebs, 581_568);
+    let shaped = plan.shaped();
+    assert_eq!((shaped.puts, shaped.small_puts), (4, 252));
+    assert_eq!((shaped.write_buffers, shaped.open_writes), (8, 13));
+    let put = plan.owner.put;
     assert_eq!(
-        early,
-        Some((0, 0)),
-        "200 rounds behind the last body no PUT is published while the device has answered no write"
+        (put.puts, put.peer_puts, put.small_puts, put.peer_small_puts),
+        (256, 128, 252, 126)
     );
-    assert_eq!((published, report.live_peak), (224, 224), "{report:?}");
-    assert_eq!((report.refused_class, report.refused_live), (0, 0));
+    assert_eq!(plan.owner.request_slots, 8 + 256);
+    assert_eq!(plan.index.fills(), [256]);
+    let dataplane = plan.dataplane();
+    let arena = dataplane.arena.validate().expect("the arena validates");
+    let pool = |kind| (arena.pool(kind).count, arena.pool(kind).buffer_len);
+    assert_eq!(pool(PoolKind::ReceiveWrite), (8, 262_144));
+    assert_eq!(pool(PoolKind::ReceiveSmall), (252, 16_384));
+    assert_eq!(
+        pool(PoolKind::PacketReceive),
+        (600 + 4 * 16 + 252 * 2, 16_384)
+    );
+    let marks = plan.storage.volume().maintenance;
+    let marks = marks.expect("the plan's watermarks");
+    let promised = 4 * 63 + 252 * 4;
+    assert_eq!(
+        (marks.retired_units, marks.low_units),
+        (2 * promised + 1, 1 + promised + 2 * promised + 1)
+    );
+    let (_, _, rated, _) = classed(Classed::EbsRated, CLASSED_KEYS);
+    let shaped = rated.shaped();
+    assert_eq!((shaped.puts, shaped.small_puts), (32, 224));
+    assert_eq!((shaped.write_buffers, shaped.open_writes), (96, 32));
+    let put = rated.owner.put;
+    assert_eq!(
+        (put.puts, put.peer_puts, put.small_puts, put.peer_small_puts),
+        (256, 128, 224, 112)
+    );
+    assert_eq!(rated.owner.request_slots, 128 + 256);
+    let dataplane = rated.dataplane();
+    let arena = dataplane.arena.validate().expect("the arena validates");
+    let pool = |kind| (arena.pool(kind).count, arena.pool(kind).buffer_len);
+    assert_eq!(pool(PoolKind::ReceiveWrite), (96, 262_144));
+    assert_eq!(pool(PoolKind::ReceiveSmall), (224, 16_384));
+    assert_eq!(
+        pool(PoolKind::PacketReceive),
+        (600 + 32 * 16 + 224 * 2, 16_384)
+    );
+    let rows = [
+        (Classed::Ebs, 1_024, (4, 0)),
+        (Classed::Ebs, 67_520, (4, 1)),
+        (Classed::Ebs, CLASSED_KEYS, (4, 224)),
+        (Classed::Ebs, 581_567, (4, 251)),
+        (Classed::Ebs, 1_000_000, (4, 252)),
+        (Classed::EbsRated, 1_024, (32, 0)),
+        (Classed::EbsRated, 67_520, (32, 1)),
+        (Classed::EbsRated, 1_000_000, (32, 224)),
+    ];
+    for (of, keys_max, puts) in rows {
+        let shaped = classed(of, keys_max).2.shaped();
+        assert_eq!((shaped.puts, shaped.small_puts), puts, "{of:?} {keys_max}");
+    }
+}
+
+#[test]
+fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_engine_budget_leaves()
+ {
+    let rows = [
+        (None, 1 << 30, 1_834_944, (4, 252)),
+        (None, 16 << 30, 1_831_821, (4, 26)),
+        (None, 128 << 30, 1_798_700, (4, 26)),
+        (None, TIB, 1_533_878, (4, 26)),
+        (Some(DeviceKind::Hdd), 1 << 30, 1_834_944, (32, 224)),
+        (Some(DeviceKind::Hdd), 16 << 30, 1_831_786, (32, 40)),
+        (Some(DeviceKind::Hdd), 128 << 30, 1_798_664, (32, 40)),
+        (Some(DeviceKind::Hdd), TIB, 1_533_846, (32, 40)),
+    ];
+    for (kind, volume_bytes, most, puts) in rows {
+        let entry = kind.map(mapped);
+        let config = |keys_max| Config {
+            volume_bytes,
+            keys_max,
+            object_bytes: 4 * KIB,
+            ..configured()
+        };
+        let with = |keys, free| Plan::with_free(&config(keys), cpus(), entry.as_ref(), free);
+        assert!(
+            with(most, None).is_ok() && with(most + 1, None).is_err(),
+            "{kind:?} {volume_bytes}: the most keys of the plan with no small PUT"
+        );
+        let plan = Plan::of(&config(most), cpus(), entry.as_ref());
+        let shaped = plan.expect("the most keys plan").shaped();
+        assert_eq!(
+            (shaped.puts, shaped.small_puts),
+            puts,
+            "{kind:?} {volume_bytes}"
+        );
+        if puts.0 + puts.1 < crate::storage::PUTS_ALL {
+            let more = with(most, Some(super::SPARE + 2 * (puts.1 + 1)));
+            let refusal = more.expect_err("one small PUT more").refusal;
+            assert!(
+                refusal.starts_with(ENGINE),
+                "{kind:?} {volume_bytes}: {refusal}"
+            );
+        }
+        let past = Plan::of(&config(most + 1), cpus(), entry.as_ref());
+        let refusal = past.expect_err("one key more").refusal;
+        assert!(
+            refusal.starts_with(ENGINE),
+            "{kind:?} {volume_bytes}: {refusal}"
+        );
+    }
+}
+
+#[test]
+fn two_clients_hold_every_small_place_of_an_hdd_and_of_an_ebs_plan_at_once_and_none_is_published_ahead_of_its_write()
+ {
+    let plans = [
+        (Classed::Hdd, CLASSED_KEYS, 112),
+        (Classed::Ebs, 581_568, 126),
+        (Classed::EbsRated, CLASSED_KEYS, 112),
+    ];
+    for (of, keys_max, places) in plans {
+        let classed = classed(of, keys_max);
+        let each = classed.2.owner.put.peer_small_puts as usize;
+        assert_eq!(each, places, "{of:?}");
+        let object = vec![0x5A_u8; 1_000];
+        let mut uploads = vec![vec![None; each]; 2];
+        let (mut published, mut failed) = (0_u64, Vec::new());
+        let (mut held, mut early) = (0_u64, None::<(u64, usize)>);
+        let mut bootstrap = None::<usize>;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            let writes = round.control.delivered(Operation::Write);
+            let bootstrap = *bootstrap.get_or_insert(writes);
+            let supplied = uploads.iter().flatten();
+            let supplied = supplied.filter(|upload| matches!(upload, Some((_, true, 1))));
+            let supplied = supplied.count();
+            if early.is_none() {
+                round.pace.set(u64::MAX);
+                held += u64::from(supplied == 2 * each);
+                if held == 200 {
+                    early = Some((published, writes - bootstrap));
+                    round.pace.set(1);
+                }
+            }
+            for (peer, client) in round.clients.iter_mut().enumerate() {
+                for (place, upload) in uploads[peer].iter_mut().enumerate() {
+                    if upload.is_none() && early.is_some() {
+                        continue;
+                    }
+                    let named = (turning_key((peer as u32) << 20 | place as u32), 0);
+                    match put(client, upload, named, &object, round.now).0 {
+                        None => {}
+                        Some(UploadOutcome::Published) => published += 1,
+                        Some(other) => failed.push((peer, place, other)),
+                    }
+                }
+            }
+            if published as usize + failed.len() == 2 * each {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let report = classed_tenure(&classed, script);
+        assert_eq!(failed, [], "{of:?}: {report:?}");
+        assert_eq!(
+            early,
+            Some((0, 0)),
+            "{of:?}: 200 rounds behind the last body no PUT is published while the device has answered no \
+             write"
+        );
+        let all = 2 * each as u64;
+        assert_eq!(
+            (published, u64::from(report.live_peak)),
+            (all, all),
+            "{of:?}: {report:?}"
+        );
+        assert_eq!((report.refused_class, report.refused_live), (0, 0));
+    }
 }
 
 #[test]
 fn a_client_that_holds_112_small_puts_open_leaves_the_other_its_112_and_a_large_put_its_buffer() {
     let classed = classed_hdd();
-    let each = classed.1.owner.put.peer_small_puts as usize;
+    let each = classed.2.owner.put.peer_small_puts as usize;
     let (small, large) = (vec![0x5A_u8; 1_000], vec![0xA5_u8; 100_000]);
     let mut stalled: Vec<Upload> = vec![None; each + 1];
     let mut uploads: Vec<Upload> = vec![None; each + 1];
@@ -8237,7 +8396,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 3_055_374_388);
+    assert_eq!(most.budgets(), 3_061_870_620);
     let plan = keyed(1_835_008, 303_971_656).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_656);
     let start = plan.allowance() as u64;
@@ -8279,7 +8438,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // share beside the entries' terms.
     assert_eq!(
         found,
-        [1_713_091_508, 1_713_542_665, 1_709_053_985, 1_709_053_985]
+        [1_719_587_740, 1_713_543_201, 1_709_054_521, 1_709_054_521]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());
