@@ -483,9 +483,11 @@ fn unread_input(pid: u32) -> usize {
 /// the first the fed run is left to its drop, which may come ahead of
 /// the tool's note of its run, so a file of no note counts as no run in
 /// that row alone. That row's tool stays alive behind its read of the
-/// input for longer than a run's 30 s: the read returns the closure's
-/// error inside 10 s with no child left, where a runner that waited for
-/// its tool would return at the tool's deadline. Behind a later reading
+/// input for longer than a run's 30 s: the feed and the finish return
+/// inside 10 s together, counted from behind the tool's start, with the
+/// closure's error and no child left, where a runner that waited for
+/// its tool in either of the two would return at the tool's deadline.
+/// Behind a later reading
 /// that fails no further run
 /// starts. Where one count alone differs from the second run's reading
 /// on, each of the seven in turn, that run does not count and the read
@@ -510,7 +512,8 @@ fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
     let gate = scratch.join("gate");
     let before = children();
     let failed = || io::Error::from(io::ErrorKind::ConnectionReset);
-    // How long the finish of the last read took.
+    // How long the feed and the finish of the last read took together, from behind the tool's
+    // start.
     let finished = Cell::new(Duration::ZERO);
     let read =
         |tool: &str, name: &str, input: &str, reading: &dyn Fn(usize) -> io::Result<[u32; 7]>| {
@@ -524,11 +527,11 @@ fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
             });
             let kernel = SysfsKernel;
             let args = ["-c", tool, "ip", path, gate];
-            let fed = (kernel.start_settled_listing("sh", &args, Some(census)))
-                .expect("premise: the tool starts")
-                .feed(input);
-            let by_the_feed = taken.get();
+            let started = (kernel.start_settled_listing("sh", &args, Some(census)))
+                .expect("premise: the tool starts");
             let from = Instant::now();
+            let fed = started.feed(input);
+            let by_the_feed = taken.get();
             let answer = fed.finish().map_err(|error| error.kind());
             finished.set(from.elapsed());
             (by_the_feed, answer, taken.get(), noted_runs(&noted))
@@ -552,7 +555,8 @@ fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
     );
     assert!(
         finished.get() < Duration::from_secs(10),
-        "a reading that fails in the feed: the finish took {:?} beside a tool that stays alive",
+        "a reading that fails in the feed: the feed and the finish took {:?} beside a tool that \
+         stays alive",
         finished.get()
     );
     assert_eq!(
