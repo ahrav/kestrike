@@ -753,6 +753,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     put: PutCore<'m>,
     checks: BodyCheckers<'a, Place>,
     hits_apart: bool,
+    hits_told: Vec<std::sync::Arc<super::hit_walk::Hashed>>,
     ring: KeyRing,
     /// The peers the configuration granted PUT, fixed for the owner's life.
     permits: PutPermits,
@@ -2005,6 +2006,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             put,
             checks,
             hits_apart: false,
+            hits_told: Vec::new(),
             ring,
             permits,
             sessions,
@@ -6752,6 +6754,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.hits_apart
     }
 
+    /// `hits_hashed` returns the keyed data hash and CRC32C byte counts, in that order. Each count is a saturating sum across the owner's thread and the checking threads.
+    pub fn hits_hashed(&self) -> (u64, u64) {
+        let told = self.hits_told.iter().map(|told| told.read());
+        told.fold(self.walks.hashed(), |(tag, crc), (more_tag, more_crc)| {
+            (tag.saturating_add(more_tag), crc.saturating_add(more_crc))
+        })
+    }
+
     #[cfg(test)]
     pub(super) fn body_verdicts(&self) -> u32 {
         self.checks.taken()
@@ -6778,6 +6788,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             },
         };
         self.hits_apart = hits.is_some();
+        self.hits_told.extend(hits.as_ref().map(Hits::hashed));
         let started = match hits {
             Some(hits) => BodyCheckers::start_with(capacity, cpus, &self.ring, hits)?,
             None => BodyCheckers::start(capacity, cpus, &self.ring)?,
