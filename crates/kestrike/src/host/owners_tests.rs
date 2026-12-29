@@ -60,6 +60,12 @@ impl Stage {
         found.map(|(at, _)| *at)
     }
 
+    fn times(&self, counted: impl Fn(&Line) -> bool) -> Vec<u64> {
+        let lines = self.lines.lock().unwrap();
+        let counted = lines.iter().filter(|(_, line)| counted(line));
+        counted.map(|(at, _)| *at).collect()
+    }
+
     pub(crate) fn count(&self, counted: impl Fn(&Line) -> bool) -> usize {
         let lines = self.lines.lock().unwrap();
         lines.iter().filter(|(_, line)| counted(line)).count()
@@ -378,7 +384,9 @@ fn ended_once(way: Way, wrong: Wrong) {
             asked = true;
             stage.words[0].store(true, Ordering::Release);
         }
-        if stage.count(began(0)) == 2 && !stage.stop.swap(true, Ordering::AcqRel) {
+        let again = stage.times(began(0)).get(1).copied();
+        let served = again.is_some_and(|began| stage.now() >= began + 3 * S);
+        if served && !stage.stop.swap(true, Ordering::AcqRel) {
             stage.log(Line::AskedAll);
         }
     };
@@ -408,6 +416,11 @@ fn ended_once(way: Way, wrong: Wrong) {
         "{way:?}: the sibling's word stands clear until the process's stop: {lines:?}"
     );
     assert_eq!(stage.count(began(1)), 1, "{way:?}: {lines:?}");
+    assert_eq!(
+        stage.count(began(0)),
+        2,
+        "{way:?}: the range's second incarnation serves until the process's stop: {lines:?}"
+    );
     let sibling = Line::Began {
         owner: 1,
         entry: None,
