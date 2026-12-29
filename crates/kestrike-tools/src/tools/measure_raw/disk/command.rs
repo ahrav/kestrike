@@ -1252,7 +1252,7 @@ impl Command<'_> {
 
     fn settled(&self, rungs: &[Rung]) -> Option<String> {
         let length = self.asked.point?.length?;
-        let counted = |rung: &Rung| rung.ran_ms + ROUNDING_MS >= COUNTED_LEAST_MS;
+        let counted = |rung: &Rung| rung.ran_ms.saturating_add(ROUNDING_MS) >= COUNTED_LEAST_MS;
         let counted = rungs.iter().all(counted);
         let summed = |rate: fn(&Rung) -> u64| rungs.iter().map(rate).fold(0, u64::saturating_add);
         let payload = rungs.iter().map(|rung| rung.payload_bytes_per_s);

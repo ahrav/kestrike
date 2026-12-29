@@ -315,6 +315,17 @@ fn a_pass_moves_each_whole_block_of_its_region() {
     );
     let refusal = six_hours(&short).expect_err("a pass of six hours short of a block");
     assert!(refusal.contains("and not its whole region"), "{refusal}");
+    let within = |elapsed_ms| {
+        let elapsed = Duration::from_millis(elapsed_ms);
+        groups(text.as_bytes(), std::slice::from_ref(&pass), elapsed).map(drop)
+    };
+    assert_eq!(within(985), Ok(()), "1,000 ms are 985 and a 64th of them");
+    let refusal = within(984).expect_err("a pass longer than its command saw");
+    assert_eq!(
+        refusal,
+        "fio states a run of 1000 ms, and the command saw 984, which the two clocks' drift of a \
+         64th does not span"
+    );
 }
 
 #[test]
