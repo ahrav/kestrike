@@ -1,5 +1,7 @@
 //! One run from a refused start to the start that serves, under the supervisor's shipped rules.
 
+use std::path::Path;
+
 use super::{Drive, Fetched, Handed, SessionState, World, incarnation};
 use crate::bind::supervise::POLICY;
 use crate::failover::report::Ended as Label;
@@ -25,18 +27,26 @@ enum Refused {
 
 const KEY: [u8; crate::net::KEY_LEN] = [0x53; crate::net::KEY_LEN];
 
+/// The text of `name`, a file of the crate that ships the owner program.
+fn shipped(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike-aws")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"))
+}
+
 /// The settings of `key` in the unit that ships with the owner program, read from its file.
-fn unit(key: &str) -> Vec<&'static str> {
-    let text = include_str!("../../../kestrike-aws/kestrike-owner@.service");
+fn unit(key: &str) -> Vec<String> {
+    let text = shipped("kestrike-owner@.service");
     let prefix = format!("{key}=");
     let lines = text.lines().filter_map(|line| line.strip_prefix(&prefix));
-    lines.collect()
+    lines.map(str::to_owned).collect()
 }
 
 /// The status with which the owner program's `run` ends an exit that holds, read from the program's table of
 /// its ends: this crate cannot call the program's own function.
 fn held_status() -> i32 {
-    let table = include_str!("../../../kestrike-aws/src/bin/kestrike-owner/run/exits.rs");
+    let table = shipped("src/bin/kestrike-owner/run/exits.rs");
     assert!(
         table.contains("(Exit::Held { .. }, _) => Self::Held,"),
         "a hold ends the run as `End::Held`"
@@ -67,7 +77,7 @@ fn a_start_refused_at_its_host_id_step_or_at_its_preempt_is_started_again_until_
     assert_eq!(unit("Restart"), ["always"]);
     assert_eq!(unit("StartLimitIntervalSec"), ["0"], "no limit of starts");
     let prevented = unit("RestartPreventExitStatus");
-    let [prevented] = prevented[..] else {
+    let [prevented] = &prevented[..] else {
         panic!("one list of the statuses that prevent a restart: {prevented:?}");
     };
     let prevented: Vec<i32> = (prevented.split(' '))
