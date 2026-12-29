@@ -48,8 +48,10 @@ saturation, as many requests in flight as the ceiling took or the shape's read o
 fewer, and a population that the volume and the owner's keys hold, since the measure evicts nothing. The bound
 on the keys is an estimate from the largest count that ran: an owner that refuses the plan voids its pair. The
 cache runs with checksums and fencing in force.
-DIR is a new directory: an absolute path with no .. in it, below directories that no other user can write. It
-keeps the series, written as each side ends, its records and the owners' files.
+DIR is a new directory: an absolute path with no .. in it, below directories that no other user can write,
+outside /run and /var/run and on a file system on which an owner keeps its state, so not on tmpfs. It keeps the
+series, written as each side ends, its records and the owners' files. --shape is held to the owner's rules on its
+members ahead of the first write; the owner alone holds it to the bounds of its memory.
 The first condition writes the drives at the paths that the call names. Each later one finds a drive by its
 serial, within 60 seconds of the owners' end, and only behind an owner whose own record shows that it gave the
 drive back: else the command ends, names the drive and asks for a reboot. SIGINT, SIGTERM and SIGHUP end the
