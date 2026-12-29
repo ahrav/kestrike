@@ -151,6 +151,7 @@ pub(crate) fn unobserved(build: BuildIdentity, headroom: Headroom) -> HostState 
         entries_refused: None,
         other_version_frames: None,
         other_version_statuses: None,
+        unstarted_owners: None,
     }
 }
 
@@ -182,6 +183,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         entries_refused: Some(1),
         other_version_frames: Some(7),
         other_version_statuses: Some(4),
+        unstarted_owners: None,
     };
     let entry = VolumeEntry {
         tenure: Some((
@@ -2424,6 +2426,7 @@ mod field_by_field {
                 entries_refused,
                 other_version_frames,
                 other_version_statuses,
+                unstarted_owners: None,
             },
             entries,
         })
@@ -4445,6 +4448,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         entries_refused: Some(u64::MAX),
         other_version_frames: Some(u64::MAX),
         other_version_statuses: Some(u64::MAX),
+        unstarted_owners: Some(u64::MAX),
     };
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES).map(largest).collect();
     let flipped = largest(0);
@@ -4487,7 +4491,10 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         writer: writer(1).envelope.id,
         sequence: u64::MAX - 1,
         sealed_at_us: u64::MAX,
-        host,
+        host: HostState {
+            unstarted_owners: host.unstarted_owners.filter(|_| SCHEMA >= 15),
+            ..host
+        },
         entries: entries.clone(),
     };
     assert_eq!(report, expected);
@@ -4532,6 +4539,10 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         let report = Reader::default().accept(&sealed, key_of).unwrap();
         let expected = HostReport {
             schema,
+            host: HostState {
+                unstarted_owners: host.unstarted_owners.filter(|_| schema >= 15),
+                ..host
+            },
             entries: widest,
             ..expected.clone()
         };

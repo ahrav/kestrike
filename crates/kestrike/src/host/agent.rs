@@ -1294,6 +1294,7 @@ impl Agent {
             entries_refused: Some(refused),
             other_version_frames: Some(self.other_version_frames),
             other_version_statuses: Some(self.other_version_statuses),
+            unstarted_owners: None,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => {
