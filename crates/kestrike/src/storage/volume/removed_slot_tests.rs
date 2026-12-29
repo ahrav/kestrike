@@ -845,3 +845,107 @@ fn a_storage_takes_the_rest_its_watermarks_hold_and_refuses_one_they_do_not_with
         "each rest with whether its answer and the rest the storage then held are the row's: {shown:?}"
     );
 }
+
+/// What one invalidation showed on a storage whose pool has room for its rest.
+#[derive(Debug)]
+struct Ordered {
+    opened: bool,
+    rested: Result<(), crate::storage::RestRefused>,
+    published: bool,
+    removal: Removal,
+    /// The free units behind a slot service that followed a certified end raised to the durable prefix.
+    free_certified: u64,
+}
+
+/// Publishes one key on a storage of 65 slots under [`rested_marks`], invalidates it and services slots as
+/// [`removal`] does. `rests` gives the storage the rest its watermarks hold. `above` puts the certified end
+/// above every block of the log ahead of the invalidation; otherwise it stands at zero, below the durable
+/// prefix, until the last slot service.
+fn ordered(rests: bool, above: bool) -> Ordered {
+    let mut rest = crate::storage::Rest::NONE;
+    let storage = super::warm_sim::storage_sized(65, |config| {
+        rest = crate::storage::Rest {
+            units: 6 * super::super::owner_fixture::largest_charge(config),
+            slots: 6,
+        };
+        config.volume.maintenance = Some(rested_marks(config, rest));
+    });
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    let opened = open(&storage);
+    let rested = storage.rest_until_certified(match rests {
+        true => rest,
+        false => crate::storage::Rest::NONE,
+    });
+    let published = publish(&storage, &mut dev, 1, &[1; 40]) && settle(&storage, &mut dev);
+    serve(&storage);
+    if above {
+        dev.volume.certify_to(1 << 40);
+    }
+    let removal = removal(&storage, &mut dev, Change::Invalidate(1));
+    let end = prefix(&dev);
+    dev.volume.certify_to(end);
+    serve(&storage);
+    let free_certified = free(&storage);
+    drop(dev);
+    drop(buffers);
+    drop(storage);
+    Ordered {
+        opened,
+        rested,
+        published,
+        removal,
+        free_certified,
+    }
+}
+
+/// The two orders of the certified end and the durable prefix, each on a storage that rests and on one that
+/// rests nothing. With the end at or above the prefix the two storages return the removed slot at the same
+/// slot service: the first behind the block's durability, and none ahead of it. With the end below the prefix
+/// the storage that rests nothing returns the slot there as well, and the one that rests holds it until the
+/// end has passed the block.
+///
+/// A service that took the certified end for its bound wherever the pool rests returns the slot ahead of its
+/// block's durability in the first row. One that read the rest in neither order, or in the order of the first
+/// row alone, returns the last row's slot at the durable prefix.
+#[test]
+fn a_certified_end_at_or_above_the_durable_prefix_returns_a_removed_slot_where_no_rest_does_and_one_below_holds_it()
+ {
+    let rows = [(true, true), (false, true), (false, false), (true, false)];
+    let seen = rows.map(|(rests, above)| ordered(rests, above));
+
+    for (row, seen) in rows.iter().zip(&seen) {
+        assert!(
+            seen.opened && seen.rested == Ok(()) && seen.published,
+            "premise of {row:?}: the suffix opened, the storage took its rest and the key published: {seen:?}"
+        );
+        let removal = &seen.removal;
+        assert!(
+            removal.made && removal.prefix_before <= removal.lsn && removal.held_services >= 1,
+            "premise of {row:?}: a slot service ran ahead of the durability of the invalidation's block: \
+             {seen:?}"
+        );
+        assert!(
+            removal.settled && removal.prefix_after > removal.lsn,
+            "premise of {row:?}: the durable prefix passed the invalidation's block: {seen:?}"
+        );
+        assert_eq!(
+            &removal.early[..],
+            &[][..],
+            "{row:?}: no slot service returned the slot ahead of its block's durability: {seen:?}"
+        );
+    }
+    let returned = seen.each_ref().map(|seen| {
+        let removal = &seen.removal;
+        (
+            removal.free_after > removal.free_before,
+            seen.free_certified > removal.free_before,
+        )
+    });
+    assert_eq!(
+        returned,
+        [(true, true), (true, true), (true, true), (false, true)],
+        "by row, whether the slot returned behind its block's durability, and behind a certified end raised \
+         to the durable prefix: {seen:?}"
+    );
+}

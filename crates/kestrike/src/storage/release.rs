@@ -672,8 +672,13 @@ impl<P: Platform> Storage<P> {
         // call makes on it.
         let prefix = live.journal_words().prefix.load(Ordering::Acquire);
         let closed = self.is_closed();
-        let under = if !closed && self.rests(live, &mut tables) {
-            prefix.min(live.journal_words().certain.load(Ordering::Acquire))
+        // The certified end lowers `under` only where it stands below the
+        // durable prefix, so the rest is read in that order of the two alone.
+        // The end only grows, so this load is at most the one a later read
+        // would take.
+        let certain = live.journal_words().certain.load(Ordering::Acquire);
+        let under = if certain < prefix && !closed && self.rests(live, &mut tables) {
+            certain
         } else {
             prefix
         };
