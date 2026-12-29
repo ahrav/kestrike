@@ -340,7 +340,7 @@ fn a_tenure_whose_admitted_directory_was_not_read_is_refused_ahead_of_every_step
     );
 }
 
-/// The tenure is held to one admitted directory. The cell's values of a tenure can state the admitted directory beside the descriptor the tenure is lent, and the two could differ: values built for one directory, and a tenure asked for at another directory's path with a descriptor of that directory, which the lock taken by the path would match. Where the cell's values hold the numbers, such a tenure is refused ahead of its bind, by its own words: the kind's steps are asked for no lock, `run` is not called, no lock goes into custody, and both directories keep every entry and byte. The form for a cell whose values hold no numbers agrees with every numbers, and there the tenure is held to the numbers it reads from the descriptor alone. That form is told by its bytes, which are the start form's where the module is laid over the start commit's tree, and by nothing the compiled form lacks: a form for this tree's cell that lost the comparison of the numbers fails the case here, at the values that are not told apart, and does not pass as the other form.
+/// The tenure is held to one admitted directory. The cell's values of a tenure can state the admitted directory beside the descriptor the tenure is lent, and the two could differ: values built for one directory, and a tenure asked for at another directory's path with a descriptor of that directory, which the lock taken by the path would match. Where the cell's values hold the numbers, such a tenure is refused ahead of its bind, by its own words: the kind's steps are asked for no lock, `run` is not called, no lock goes into custody, and both directories keep every entry and byte. The form for a cell whose values hold no numbers agrees with every numbers, and there the tenure is held to the numbers it reads from the descriptor alone. That form is told by its bytes, which are the start form's where the module is laid over the start commit's tree, and by nothing the compiled form lacks: a form for this tree's cell that lost the comparison of the numbers fails the case here, at the values that are not told apart, and does not pass as the other form. Over either cell the values state the run, the cycle, the limit and the boot id that they are asked with, each a value of the case's own: the comparison of the two forms' text passes a change that both make.
 #[test]
 fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_its_bind() {
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
@@ -353,9 +353,12 @@ fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_it
     let (stated, asked) = (numbers_of(&open(&dir)), numbers_of(&lent));
     let before = (entries(dir.path()), entries(other.path()));
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
-    let scope = (plan.run.as_str(), 1);
+    let scope = (plan.run.as_str(), 7);
     let held = (other.path(), stated);
-    let of = tenures(held, &binding, &plan.shape, scope, u64::MAX, BOOT, &Locking);
+    let limit_us = 1 << 62;
+    let of = tenures(held, &binding, &plan.shape, scope, limit_us, BOOT, &Locking);
+    let copied = (of.scope, of.limit_us, of.boot);
+    assert_eq!(copied, (scope, limit_us, BOOT), "as asked with");
     let told_apart = asked.is_some_and(|asked| !agreed(&of, asked));
     let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
     assert!(stated.is_some() && asked.is_some() && stated != asked);
@@ -521,9 +524,13 @@ fn the_start_form_names_the_type_that_its_cell_s_rig_answers_for_its_device_dire
 #[test]
 fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit_s_cell_lacks() {
     let hidden = "/*\npub(super) fn plan() {\n    0\n}\n*/\npub(super) fn planned() {\n    1\n}\npub(super) fn plan() {\n    2\n}\n";
+    let signed = |source: &'static str, name: &str| -> &'static str {
+        let text = function_text(source, name).split_once("pub(super) fn ");
+        text.expect(name).1
+    };
     assert_eq!(
-        function_text(hidden, "plan"),
-        "pub(super) fn plan() {\n    2\n}",
+        signed(hidden, "plan"),
+        "plan() {\n    2\n}",
         "the live function of the whole name"
     );
     let (compiled, start) = (
@@ -546,10 +553,7 @@ fn both_forms_build_the_cell_s_values_alike_but_for_the_members_the_start_commit
         ("plan", "        fills: None,\n"),
         ("refused_open", "        clock: Clock::Scripted,\n"),
     ] {
-        let [built, stated] = [compiled, start].map(|form| {
-            let text = function_text(form, name).split_once("\npub(super) fn ");
-            text.expect(name).1
-        });
+        let [built, stated] = [compiled, start].map(|form| signed(form, name));
         let found = [built, stated].map(|text| text.matches(lacked).count());
         assert_eq!(found, [lacking, 0], "{name}");
         let dropped = "    let _ = admitted;\n";
