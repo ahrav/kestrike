@@ -1386,7 +1386,7 @@ pub use volume::{
     VolumeReport, VolumeWatermarks, WriteProgress,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
+pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY, WAIT_RECOVERY};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ChunkFold, contain};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

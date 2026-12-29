@@ -103,6 +103,9 @@ pub(super) struct Plan {
     /// The least time between two unit writes of a pass. A caller that asks passes of another length sets another
     /// pace: over a simulated device a pass of a small pool ends in about a millisecond at the plan's own.
     pub(super) paced_unit_ns: u64,
+    /// Whether the tenure times a span. Its helpers' pools are then polled as a shipped build polls them, where a test
+    /// build's poll waits for a running job, so that a case can count its turns.
+    pub(super) timed: bool,
 }
 
 impl Plan {
@@ -188,6 +191,7 @@ impl Plan {
             layout,
             retired_units,
             paced_unit_ns: PACED_UNIT_NS,
+            timed: false,
         })
     }
 

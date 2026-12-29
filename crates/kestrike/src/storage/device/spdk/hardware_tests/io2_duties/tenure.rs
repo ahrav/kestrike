@@ -8,11 +8,13 @@
 //! - LANE-APART: the lane takes the client that the tenure opened before the first serving turn, on a thread of its
 //!   own, and the recovery helpers that encode a cut run on theirs. The tenure refuses a thread that sets
 //!   `INLINE_RECOVERY` or `PARK_RECOVERY`, which would run either on the owner's thread. It reads both flags ahead of its
-//!   first write, ahead of the lane's start and ahead of each duties' turn. In a test build the owner can still wait for a
-//!   running job of the capture pool, an encode or the discard of a pass's leftovers: a poll of a pool started under
-//!   the default `helpers::WAIT` waits for that job's end, for up to 60 seconds a poll. While it waits, the owner
-//!   serves no request, adopts no view and reads no stop. A span timed on this tenure therefore holds a wait that the
-//!   shipped poll lacks, and this module holds no timed span.
+//!   first write, ahead of the lane's start and ahead of each duties' turn.
+//! - SHIPPED-POLL: the tenure of a plan that times a span turns `WAIT_RECOVERY` off on the owner's thread ahead of each
+//!   helpers' pool, puts back what it read at its return, and refuses the thread where it reads on at one of those three
+//!   places. A pool started under the switch waits at a poll for a running job's end, an encode or the discard of a
+//!   pass's leftovers, for up to 60 seconds, and the owner serves no request, adopts no view and reads no stop meanwhile.
+//!   A shipped build has no such wait. The tenure of any other plan leaves the switch on, so that its turns count alike
+//!   on every host, and no span is timed over it.
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
 //!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table
@@ -99,7 +101,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 use crate::storage::{
     BootClock, Disk, EngineBudget, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, ReservationLimits,
-    ServingClock, SpdkAttachError, Storage, contain,
+    ServingClock, SpdkAttachError, Storage, WAIT_RECOVERY, contain,
 };
 
 const REPORT_PERIOD_US: u64 = 100_000;
@@ -292,13 +294,33 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
         .map_err(|refused| format!("capturing: {:?}", refused.cause))
 }
 
-/// Refuses a thread whose flags would run the lane or a helper's job on it. Each is read where a lane or a helpers' pool
-/// starts, so a flag that changes behind one check is caught by the next.
-fn threaded() -> Result<(), String> {
-    match INLINE_RECOVERY.get() || PARK_RECOVERY.get() {
-        true => Err("the thread runs a lane or a helper's job itself".to_owned()),
-        false => Ok(()),
+/// Holds the helpers' pools that this thread starts to a shipped build's poll while it lives, and puts back at its drop what
+/// the switch read ahead of it.
+struct ShippedPoll(bool);
+
+impl ShippedPoll {
+    fn held() -> Self {
+        Self(WAIT_RECOVERY.replace(false))
     }
+}
+
+impl Drop for ShippedPoll {
+    fn drop(&mut self) {
+        WAIT_RECOVERY.set(self.0);
+    }
+}
+
+/// Refuses a thread whose flags would run the lane or a helper's job on it, or, where the plan times a span, would have
+/// its helpers' pools wait at a poll. Each is read where a lane or a helpers' pool starts, so a flag that changes behind
+/// one check is caught by the next.
+fn threaded(timed: bool) -> Result<(), String> {
+    if INLINE_RECOVERY.get() || PARK_RECOVERY.get() {
+        return Err("the thread runs a lane or a helper's job itself".to_owned());
+    }
+    if timed && WAIT_RECOVERY.get() {
+        return Err("the thread's helpers' pools wait for a running job at a poll".to_owned());
+    }
+    Ok(())
 }
 
 /// Checks of the calling thread, of `rig` and of `local`, ahead of the tenure's first write and of its driver. The
@@ -319,7 +341,7 @@ where
     if adapter.unproven(rig) {
         return Err(Cut::unproven("the rig holds an earlier driver"));
     }
-    threaded().map_err(Cut::new)?;
+    threaded(plan.timed).map_err(Cut::new)?;
     adapter.binds(rig, local).map_err(Cut::new)?;
     let pair = adapter.pair();
     let held = LocalSource::local(local).map(|record| record.pair());
@@ -460,6 +482,7 @@ where
     W: Adapter<'a, R>,
 {
     let gate = HostGate::qualified();
+    let _poll = plan.timed.then(ShippedPoll::held);
     checked(rig, adapter, (plan, &local))?;
     let limits = adapter.limits();
     let (bounds, periods) = timed(limits)?;
@@ -654,7 +677,7 @@ where
             if turns.late(now) {
                 return Err("the owner came live past the open's bound".to_owned());
             }
-            threaded()?;
+            threaded(plan.timed)?;
             let lane = host_form::lane(&gate, threads, client, &storage, storage.recovery.cpus)
                 .map_err(|error| format!("lane: {error:?}"))?;
             capturing(&gate, lane, (holder, periods), (plan, now))
@@ -668,7 +691,7 @@ where
                 stop,
                 || turns.now(),
                 |owner, now| {
-                    let duties = match (&mut duties, threaded()) {
+                    let duties = match (&mut duties, threaded(plan.timed)) {
                         (Ok(duties), Ok(())) => duties,
                         (Err(why), _) => return Some(Exit::Fault(why.clone())),
                         (_, Err(why)) => return Some(Exit::Fault(why)),

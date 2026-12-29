@@ -323,7 +323,7 @@ pub(crate) use helpers::ENCODE_PANIC;
 pub use helpers::RecoveryLimits;
 pub(crate) use helpers::contain;
 #[cfg(test)]
-pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};
+pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY, WAIT as WAIT_RECOVERY};
 #[cfg(all(test, not(loom)))]
 pub(crate) use helpers_tests::helpers_run_on_one_thread;
 #[cfg(test)]
