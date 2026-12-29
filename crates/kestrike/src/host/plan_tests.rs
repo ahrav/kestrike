@@ -63,8 +63,8 @@ use crate::storage::device::identify_fixture::{
     Fields, HDD_8061, HDD_CD02, NVME_CD01, facts_sized,
 };
 use crate::storage::device::sim::{
-    Captured, Fault, Media, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, Stage,
-    StatusForm, media, sim_attached,
+    Captured, Event, Fault, Media, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk,
+    Stage, StatusForm, media, sim_attached,
 };
 use crate::storage::device::{
     DeviceAcceptance, DeviceStatus, Operation, assume_label, assume_supplies,
@@ -3710,6 +3710,131 @@ fn a_fill_of_241_011_bytes_on_an_nvme_plan_copies_no_byte_of_a_body_whose_check_
 fn on_an_nvme_plan_a_fill_of_two_fragments_lends_both_and_a_fill_of_one_fragment_is_copied() {
     assert_eq!(lent_on_an_nvme_plan(15_743), (0, 2));
     assert_eq!(lent_on_an_nvme_plan(8_076), (8_076, 0));
+}
+
+/// In one receive batch, the 4,096-byte upload follows the first sixteen fragments of the 253,888-byte upload. The helper returns that turn's offers, its write lengths in submission order, and the rounds from that turn to the longer upload's outcome.
+fn short_fill_behind_sixteen_fragments() -> (Vec<(u16, u64)>, u32, u64) {
+    let config = Config {
+        volume_bytes: 1 << 25,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let object = |len: u32| -> Vec<u8> { (0..len).map(|at| (at % 251) as u8).collect() };
+    let objects = [object(253_888), object(4_096)];
+    let (mut ids, mut firsts) = ([None; 2], [None; 2]);
+    let (mut supplied, mut outcomes) = ([0_u32; 2], [None; 2]);
+    let (mut fetches, mut fetched) = ([None, None], [false; 2]);
+    let (mut mark, mut sent, mut held, mut rounds) = (0, 0, None, 0);
+    let mut open = false;
+    SLOTS.set(Some(4));
+    WINDOW.set(Some(16));
+    SOURCES.set(Some(33));
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            assert!(rounds < CEILING_ROUNDS, "the journal opens");
+            return;
+        }
+        if firsts.iter().any(Option::is_none) {
+            for (peer, client) in round.clients.iter_mut().enumerate() {
+                let Some(id) = ids[peer] else {
+                    let named = (object_key(peer as u8 + 1), CacheVersion(0));
+                    ids[peer] = client.put(named.0, named.1, round.now, 2_000_000).ok();
+                    continue;
+                };
+                let _ = client.prepare(id, 0, objects[peer].len() as u32, 60_000);
+                firsts[peer] = client.put_first(id);
+            }
+            return;
+        }
+        if sent == rounds - 1 && held.is_none() {
+            let events = round.control.events();
+            let evicted = round.control.logged() - events.len() as u64;
+            let lens = (events.iter().skip((mark - evicted) as usize))
+                .filter_map(|event| match *event {
+                    Event::Submitted(token, Operation::Write) => {
+                        round.control.submitted_write_len(token)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<u32>>();
+            held = crate::net::OFFERS
+                .take()
+                .map(|offers| (offers.offered, lens));
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            let (id, first) = (ids[peer].expect("granted"), firsts[peer].expect("granted"));
+            let total = objects[peer].len() as u64;
+            if outcomes[peer].is_none() {
+                while supplied[peer] < FragmentGeometry::cut_fragments(first, total) as u32 {
+                    let range = FragmentGeometry::cut_fragment(first, supplied[peer], total);
+                    let piece = &objects[peer][range.start as usize..range.end as usize];
+                    if client.supply(id, supplied[peer], piece).is_err() {
+                        break;
+                    }
+                    supplied[peer] += 1;
+                }
+                while client.poll(round.now).sent > 0 {}
+                outcomes[peer] = client.put_outcome(id).map(|outcome| (outcome, rounds));
+                if let Some((outcome, _)) = outcomes[peer] {
+                    assert_eq!(outcome, UploadOutcome::Published, "upload {peer}");
+                    assert!(client.retire(id), "an ended upload retires");
+                }
+            } else if !fetched[peer] {
+                let key = object_key(peer as u8 + 1);
+                if let Some((outcome, bytes)) = get(client, &mut fetches[peer], key, round.now) {
+                    assert_eq!((outcome, bytes == objects[peer]), (Fetched::Complete, true));
+                    fetched[peer] = true;
+                }
+            }
+        }
+        if sent == 0 {
+            (sent, mark) = (rounds, round.control.logged());
+            crate::net::OFFERS.set(Some(crate::net::Offers::default()));
+        }
+        if fetched == [true; 2] {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let held_volume = (config.volume_bytes, &volume);
+    let exit = single_reach_serving(device, &plan, held_volume, (2, Some(LAB)), script);
+    SLOTS.set(None);
+    WINDOW.set(None);
+    SOURCES.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    let ended = outcomes.map(|ended| ended.expect("the upload ended"));
+    assert_eq!(
+        ended.map(|(outcome, _)| outcome),
+        [UploadOutcome::Published; 2]
+    );
+    let (mut offers, lens) = held.expect("the turn's record");
+    let mut seen = [false; 2];
+    offers.retain(|(peer, _)| !std::mem::replace(&mut seen[usize::from(*peer)], true));
+    (offers, lens[0], ended[0].1 - sent)
+}
+
+#[test]
+fn on_an_nvme_plan_a_fill_of_4_096_bytes_behind_a_batch_of_sixteen_fragments_is_offered_behind_four_claims()
+ {
+    assert_eq!(
+        short_fill_behind_sixteen_fragments(),
+        (vec![(1, 4), (0, 17)], 8_192, 3),
+        "each upload's first offer with the fragments claimed ahead of it, the turn's first write, and \
+         the rounds from the batch to the longer upload's outcome"
+    );
 }
 
 #[test]

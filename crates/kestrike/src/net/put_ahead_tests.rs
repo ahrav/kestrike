@@ -14,9 +14,10 @@ use super::owner::{DropReason, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
-    Scene, error, fragmentable_storage, pin_holes, prepare, request, scene_over, scene_with,
-    three_extents,
+    Scene, error, fragmentable_storage, lending_storage, pin_holes, prepare, request, scene_over,
+    scene_roomy_over, scene_with, three_extents,
 };
+use super::put_turn_tests::{THREE, piece, ready};
 use super::upload::UploadOutcome;
 
 const PEER: usize = 1;
@@ -35,13 +36,22 @@ fn acting(run_wait_us: u64) -> OwnerConfig {
 }
 
 fn set(scene: &mut Scene<'_, '_>, at: u64, object: &[u8]) -> (Header, Header, Header, Vec<u8>) {
-    let begin = scene.frame(PEER, Kind::PutBegin, at, NAME, |_| {});
-    let lengths = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
+    set_of(scene, (PEER, NAME), at, object)
+}
+
+fn set_of(
+    scene: &mut Scene<'_, '_>,
+    (peer, name): (usize, u8),
+    at: u64,
+    object: &[u8],
+) -> (Header, Header, Header, Vec<u8>) {
+    let begin = scene.frame(peer, Kind::PutBegin, at, name, |_| {});
+    let lengths = scene.frame(peer, Kind::PutPrepare, at, name, |header| {
         prepare(0, object.len() as u32, 60_000)(header);
         header.flags = PUT_AHEAD;
         header.grant = 1;
     });
-    let (data, body) = scene.fragment(at, 0, object, 0);
+    let (data, body) = scene.fragment_from(peer, at, 0, name, object, 0);
     let data = Header {
         flags: PUT_AHEAD,
         ..data
@@ -92,6 +102,53 @@ fn the_three_frames_of_one_batch_publish_the_object() {
         assert_eq!((ack.index, ack.allocation), (1, authority.allocation));
         assert_eq!(ahead(&scene.owner.put_report()), (0, 0, 0, 0));
         assert_eq!(scene.fetch(NAME), object);
+    });
+}
+
+#[test]
+fn three_uploads_whose_three_frames_stand_behind_a_long_fragment_in_one_batch_drop_no_frame() {
+    let config = OwnerConfig {
+        batch: 16,
+        put: PutConfig {
+            ahead: 1,
+            copy_bytes: 17 * FRAGMENT_LEN as usize,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    let storage = lending_storage(6, 4, 6);
+    scene_roomy_over(storage, config, &PRINCIPALS, |mut scene| {
+        let long = payload(45_000, 4320);
+        let (upload, count) = ready(&mut scene, 0, request(0, 1), 5, &long);
+        let dropped = scene.owner.report().dropped;
+        let mut long_fragment = |scene: &mut Scene<'_, '_>, index| {
+            let (header, body) = piece(scene, upload, &long, index);
+            scene.inject_edited(0, &header, &body, |_| {});
+        };
+        long_fragment(&mut scene, 0);
+        let uploads = [(0, 1, 6), (1, 0, 7), (1, 1, 8)];
+        let object = |name: u8| payload(1000, u64::from(name));
+        for (peer, slot, name) in uploads {
+            let at = request(slot, 1);
+            let (begin, lengths, data, body) = set_of(&mut scene, (peer, name), at, &object(name));
+            scene.inject(peer, &begin);
+            scene.inject(peer, &lengths);
+            scene.inject_edited(peer, &data, &body, |_| {});
+        }
+        scene.turns(4);
+        for index in 1..count {
+            long_fragment(&mut scene, index);
+            scene.turns(2);
+        }
+        scene.turns(12);
+        assert_eq!(scene.owner.report().dropped, dropped);
+        assert_eq!(ahead(&scene.owner.put_report()), (0, 0, 0, 0));
+        assert_eq!(scene.owner.put_report().published, 4);
+        scene.reopen(0);
+        assert_eq!(scene.fetch(5), long);
+        for (_, _, name) in uploads {
+            assert_eq!(scene.fetch(name), object(name));
+        }
     });
 }
 
