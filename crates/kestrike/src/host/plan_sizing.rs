@@ -38,7 +38,7 @@ impl Sizing {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let config =
             configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?;
-        let plan = Plan::of(&config, CpuSet::empty(), None)?;
+        let plan = Plan::starting(&config, CpuSet::empty(), None)?;
         let charges = StorageCharges::of(&plan.storage, Some(&plan.index));
         let engine_charge = charges.ok().and_then(|charges| charges.total());
         let Some((engine_charge, rest)) = engine_charge.zip(rest(&plan.storage)) else {
@@ -102,8 +102,40 @@ fn configured(
         keys_max,
         object_bytes,
         engine_bytes,
+        volume_iops: None,
+        volume_bytes_per_sec: None,
         attachment,
     })
+}
+
+/// A constructor of the plan: [`Plan::starting`], which an owner's start plans by, or [`Plan::of`], which plans
+/// the table of a stated rate as well.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) type Planner =
+    fn(&Config, CpuSet, Option<&crate::bind::NvmeBinding>) -> Result<Plan, Refused>;
+
+/// The plan that `plan` gives a start over `mapped` whose volume states the two rates `operations` and `bytes`
+/// of a second, `None` for none. Its attach shape, storage poll and storage buffers follow the device's entry,
+/// the host's grant, the rates and the reservation limits alone, so one volume of 1 GiB stands for every size.
+/// `limits` stand in the place of the configuration's reservation limits, whose commands and Report deadline
+/// a shard of shared reach is planned under.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn rated(
+    mapped: &crate::bind::NvmeBinding,
+    (operations, bytes): (Option<u64>, Option<u64>),
+    limits: Option<ReservationLimits>,
+    plan: Planner,
+) -> Result<Plan, Refused> {
+    let unkeyed = |refusal: String| Refused { keys: &[], refusal };
+    let engine_bytes = crate::host::config::ENGINE_BYTES;
+    let config = configured(1 << 30, 1024, 253_888, engine_bytes).map_err(unkeyed)?;
+    let config = Config {
+        volume_iops: operations,
+        volume_bytes_per_sec: bytes,
+        limits: limits.unwrap_or(config.limits),
+        ..config
+    };
+    plan(&config, CpuSet::empty(), Some(mapped))
 }
 
 #[cfg(test)]

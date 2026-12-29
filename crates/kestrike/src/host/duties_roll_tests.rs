@@ -452,7 +452,7 @@ fn successor_tenure(
     use crate::host::serve::tests::content;
     use crate::net::{Outcome as Fetched, SessionState};
     use crate::storage::WorkBudget;
-    use crate::storage::warm_sim::{object_key, region};
+    use crate::storage::warm_sim::{layout, object_key, region};
     use std::cell::RefCell;
 
     let c = Identity::standby();
@@ -464,6 +464,7 @@ fn successor_tenure(
         .chain(missing.iter().map(|n| (*n, None)))
         .collect();
     staged_restart_as(c, world.clone(), |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = stage.store.clone();
         left.attempts.0 = shard_record(&store).attempts;
         let mut duties = step_duties_for(&stage, Some(policy_every(NEVER)), c.host)
@@ -666,6 +667,7 @@ fn rolled_after_a_cut_at_the_bound(dropped: Dropped) -> Vec<String> {
     RESUMED.with(|cell| cell.set(None));
     let stalled = Cell::new(false);
     staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&crate::storage::warm_sim::layout());
         let store = stage.store.clone();
         let policy = policy_every(20_000_000);
         let mut duties = step_duties(&stage, Some(policy)).rolling(deadline(), 0);
@@ -1188,6 +1190,7 @@ fn late_tenure(
     reset();
     let (exit, (kinds, resumed, stages, window, suffixed, above), volume) =
         staged_over(volume, |mut stage| {
+            stage.rounds.write_once(&crate::storage::warm_sim::layout());
             let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
             let armed = std::rc::Rc::clone(&store.armed);
             let short = Deadline::new(LATE_CAP_US).unwrap();
@@ -1381,11 +1384,12 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
         assert_eq!(rolled.exit, Exit::Rerun(crate::host::Rerun::Planned));
         assert_eq!(next, Ok(()), "{late:?}: the next tenure");
         let above = rolled.above.as_slice();
-        let stands = |start: usize| above.get(start).is_some_and(|&above| above <= 2 * margin);
+        let reach = crate::storage::warm_sim::region() / 2;
+        let stands = |start: usize| above.get(start).is_some_and(|&above| above <= reach);
         match late {
             LatePass::PublishedAtTheBound => assert!(
                 !stands(0) && above.get(1) == Some(&0),
-                "the publication the suffix asked lies beyond twice the margin of {margin}, and the roll's own \
+                "the publication the suffix asked lies beyond half the region, {reach} blocks, and the roll's own \
                  cuts at the bound: {above:?}"
             ),
             LatePass::StandingAtTheBound => assert!(
@@ -2626,7 +2630,7 @@ fn restart_request_at_the_bound(next: Option<Box<dyn super::Composes>>) -> (Exit
     use super::step_tests::Churn;
     use crate::failover::planned::Kind;
     use crate::failover::takeover::tests::designate;
-    use crate::storage::warm_sim::region;
+    use crate::storage::warm_sim::{layout, region};
 
     let volume = warm_volume_certified(0);
     designate(&volume.0, None);
@@ -2639,6 +2643,7 @@ fn restart_request_at_the_bound(next: Option<Box<dyn super::Composes>>) -> (Exit
     reset();
     crate::net::owner_drain_tests::reset_drains();
     let (exit, after, refused) = staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = stage.store.clone();
         let storage = stage.storage;
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
@@ -2877,13 +2882,14 @@ fn a_roll_whose_publish_the_store_refused_publishes_at_its_next_start() {
 }
 
 #[test]
-fn a_roll_takes_a_publication_up_to_twice_the_margin_below_the_head_and_none_beyond() {
+fn a_roll_takes_a_publication_up_to_half_the_region_below_the_head_and_none_beyond() {
     let margin = super::step_tests::wide().margin;
+    const REGION: u64 = 40 - 18;
     let taken = [
         ExitKind::Roll { publish: true },
         ExitKind::Roll { publish: false },
     ];
-    for above in [margin + 1, 2 * margin] {
+    for above in [margin + 1, 2 * margin + 1, REGION / 2] {
         let late = exit_whose_publish_lands_behind_its_deadline(None, false, (above, 0));
         assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
         assert_eq!(late.head_above_cut, above, "the head at the second start");
@@ -2894,7 +2900,8 @@ fn a_roll_takes_a_publication_up_to_twice_the_margin_below_the_head_and_none_bey
         let named = late.record.checkpoint.expect("a checkpoint is named");
         assert_eq!((named.session, named.capture), (late.session, 1));
     }
-    let beyond = 2 * margin + 1;
+    let _region = crate::storage::warm_sim::regioned(16);
+    let beyond = 16 / 2 + 1;
     let late = exit_whose_publish_lands_behind_its_deadline(None, false, (beyond, 0));
     assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
     assert_eq!(late.head_above_cut, beyond, "the head at the second start");
@@ -2932,7 +2939,7 @@ fn a_roll_over_a_standing_publication_waits_for_a_busy_capture_mutex_and_starts_
 }
 
 #[test]
-fn a_repeated_restart_request_behind_a_deadline_resume_runs_a_pass_of_its_own() {
+fn a_repeated_restart_request_behind_a_deadline_resume_takes_the_pass_of_the_resumed_try() {
     let kind = crate::failover::planned::Kind::Restart;
     let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false, (0, 0));
     assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
@@ -2942,11 +2949,15 @@ fn a_repeated_restart_request_behind_a_deadline_resume_runs_a_pass_of_its_own() 
         .record
         .checkpoint
         .expect("the record names a checkpoint");
-    assert_eq!((named.session, named.capture), (late.session, 2));
+    assert_eq!(
+        (named.session, named.capture),
+        (late.session, 1),
+        "the pass of the resumed try"
+    );
 }
 
 #[test]
-fn a_repeated_transfer_request_behind_a_deadline_resume_runs_a_pass_of_its_own() {
+fn a_repeated_transfer_request_behind_a_deadline_resume_takes_the_pass_of_the_resumed_try() {
     let target = shard_record(&warm_volume_certified(0).0).standby;
     let target = target.expect("the fixture names a standby");
     let kind = crate::failover::planned::Kind::Transfer { target };
@@ -2958,6 +2969,29 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_runs_a_pass_of_its_own()
         .record
         .checkpoint
         .expect("the record names a checkpoint");
-    assert_eq!((named.session, named.capture), (late.session, 2));
+    assert_eq!(
+        (named.session, named.capture),
+        (late.session, 1),
+        "the pass of the resumed try"
+    );
     assert_eq!(late.record.owner, target, "the transfer committed");
+}
+
+#[test]
+fn the_line_of_a_roll_behind_a_failed_metadata_write_names_its_cause_and_its_start() {
+    use crate::host::duties::StrayedRoll;
+
+    let at_once = StrayedRoll::AtOnce.to_string();
+    let aged = StrayedRoll::Aged {
+        least_us: 50_000_000,
+    }
+    .to_string();
+    for line in [&at_once, &aged] {
+        assert!(line.contains("(journal-write-failed)"), "{line}");
+    }
+    assert!(
+        at_once.ends_with("it starts with no wait for the tenure's age"),
+        "{at_once}"
+    );
+    assert!(aged.contains("once the tenure is 50 s old"), "{aged}");
 }

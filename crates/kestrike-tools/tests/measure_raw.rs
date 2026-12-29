@@ -2065,7 +2065,7 @@ fn a_word_refuses_a_regular_file_as_its_drive_and_starts_no_fio() {
     let before = cell.device_length_blocks_and_last_write();
     let status = fs::read_to_string("/proc/self/status").expect("the case's own status");
     let allowed = status.split("Cpus_allowed_list:\t").nth(1);
-    let allowed = allowed.and_then(|list| list.lines().next());
+    let allowed = allowed.and_then(|list| list.split([',', '-', '\n']).next());
     let run = cell.run(&[
         "condition",
         "--drive",

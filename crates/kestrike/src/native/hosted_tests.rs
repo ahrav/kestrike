@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 
 use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{
-    self, Hooks, Plant, Process, Seen, Steps, hosted_guarded, hosted_started, run_in_scratch,
+    self, Hooks, Plant, Process, Seen, Steps, also_under_a_refused_temporary_directory,
+    hosted_guarded, hosted_started, run_in_scratch,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, SHARED_ID, mappings, written_with};
 use super::ena::PortError;
@@ -44,10 +45,13 @@ use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
 mod boot_mark;
 mod host_counts;
+mod identity;
 mod interrupted_notify;
 mod judged_directory;
 mod kept_log;
 mod level;
+mod lock_fixture;
+mod proc_rule;
 mod record_bound;
 mod two_mounts;
 mod unlocked_check;
@@ -127,17 +131,22 @@ fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
 }
 
+const BASED: &str =
+    "native::hosted_tests::a_case_s_state_directory_is_an_entry_of_the_checked_scratch_base";
+
 /// A case's state directory grants group and others nothing and is an
 /// entry of the checked scratch base, so no other user can rename it, or a
 /// directory on the path to it, under a case that reads its records.
 #[test]
 fn a_case_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
-    let state = scratch("base");
-    let base = crate::bind::fixture::temp_base();
-    assert_eq!(state.parent(), Some(base.as_path()), "the cases' base");
-    let mode = std::fs::metadata(&state).unwrap().mode();
-    assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
-    let _ = std::fs::remove_dir_all(&state);
+    also_under_a_refused_temporary_directory(BASED, || {
+        let state = scratch("base");
+        let base = crate::bind::fixture::temp_base();
+        assert_eq!(state.parent(), Some(base.as_path()), "the cases' base");
+        let mode = std::fs::metadata(&state).unwrap().mode();
+        assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+        let _ = std::fs::remove_dir_all(&state);
+    });
 }
 
 /// The pools of the bring-up cases' configuration, which back the arena
@@ -380,6 +389,8 @@ struct Scene {
     readied: std::sync::atomic::AtomicBool,
     unwritable: bool,
     physical: bool,
+    /// Both roads on which the kernel moves a huge page stand open on the scripted host.
+    movable: bool,
     /// The mount table the scripted host shows the start: `Some(Some(text))` writes `text` as its table, and `Some(None)` removes the table.
     table: Option<Option<String>>,
 }
@@ -538,6 +549,7 @@ fn run_scene(
             process.script.seen.set(scene.seen);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
+            process.script.movable.set(scene.movable);
             process.script.table.replace(scene.table.clone());
             scene.keep(process);
             Hooks::default()
@@ -2246,9 +2258,9 @@ fn a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_atte
     });
 }
 
-/// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
+/// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read or for a host posture that its words do not admit, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
 ///
-/// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed.
+/// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed. Its row of the host posture rejects a start that classes the posture's refusal with the starts that entered native initialization: that start asks for the function's stop, finds bus mastering on and does not return.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2270,24 +2282,33 @@ fn a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_
         let rows = [
             // A refusal that belongs to no stage: the core cannot be read.
             (
+                false,
                 (None, Some(Plant::Coreless)),
                 vec![free(10), free(10)],
                 "unstarted",
             ),
+            // Another refusal that belongs to no stage: the host stands in the physical-address posture, and the start's words do not admit it.
+            (true, (None, None), vec![free(10), free(10)], "unstarted"),
             (
+                false,
                 (Some(Stage::Arena), None),
                 vec![free(10), free(10)],
                 "Arena",
             ),
             (
+                false,
                 unconfigured,
                 vec![free(10), free(9), free(9), free(10)],
                 "Environment",
             ),
         ];
-        for (script, counts, failed) in rows {
+        for (physical, script, counts, failed) in rows {
             let state = scratch("unprobed");
-            let shown = run_start("start-fail", &state, UNROUTED, script, &counts, true);
+            let scene = Scene {
+                physical,
+                ..Scene::default()
+            };
+            let shown = run_given(scene, "start-fail", &state, UNROUTED, script, &counts, true);
             assert!(!shown.ok && !shown.reported, "{failed}");
             assert_eq!(failed_and_held(&state), [failed, "none", "false"]);
             assert_eq!(shown.clears, 0, "{failed}: nothing was probed");
@@ -2589,18 +2610,21 @@ fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
     }
 }
 
-/// The words' engine budget is the start's: a stage whose charge passes
-/// it refuses with its typed error, the one release runs to its end, and
-/// the start ends otherwise than at 0. The same words with the fixture's
-/// budget come up.
+/// The words' engine budget is the start's, and the whole of what the start
+/// charges is held against it at load: a budget that holds the completion
+/// table's entries and no byte more, so that the arena's stage would make
+/// the first charge past it, refuses the start as the configuration's,
+/// naming the arena's backing as the first part past the limit. No stage is
+/// called, the end record reads `unstarted`, and the start ends otherwise
+/// than at 0. The same words with the fixture's budget pass the checks.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
+fn a_words_budget_that_holds_the_entries_alone_is_refused_at_load_with_no_stage_called() {
     let state = scratch("budget");
-    // The least budget that passes the configuration's checks holds the completion table's entries and no byte more, so the arena's stage makes the first charge past it.
+    // The budget holds the completion table's entries and no byte more, so the arena's stage would make the first charge past it.
     let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
     let checked = roomy.hosted(&credential()).validate();
     let (_, charged) = checked.expect("the fixture's words pass").table();
@@ -2619,13 +2643,23 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let two = [free(10), free(10)];
     let shown = run_in(kind, &start, &held(&state), (None, None), &two, true);
     assert!(!shown.ok && !shown.reported);
+    assert_eq!(shown.reads, [(0, 0), (0, 0)], "no stage called");
     let end = record(&state, "end");
     let facts =
         ["ready", "failed", "held", "arena", "share", "second", "ok"].map(|key| value(&end, key));
     let expected = [
-        "false", "Arena", "none", "unasked", "unasked", "unasked", "false",
+        "false",
+        "unstarted",
+        "none",
+        "unasked",
+        "unasked",
+        "unasked",
+        "false",
     ];
     assert_eq!(facts, expected);
+    let refusal = format!("EngineBudgetExceeded {{ limit: {entries}, used: {entries}, ");
+    let named = |line: &String| line.contains(&refusal) && line.contains("part: \"arena backing\"");
+    assert!(shown.said.iter().any(named), "{:?}", shown.said);
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -2841,6 +2875,42 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         "its gets may hold 16 receive buffers for each of the `--slots` at once: 32",
         "here, 524,288 bytes of the nine pages",
         "that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at",
+    ] {
+        assert!(page.contains(stated), "the page states: {stated}");
+    }
+    // A session of an owner planned under a stated rate: 80 slots, as the sizing page's own case builds them
+    // from the plan. The client's boxes follow its slots, 16 for each, so the 80 take 1,280 data buffers, which
+    // a receive pool of 1,880 holds beside the reserve of 600, and not those of an 81st slot. A client whose
+    // boxes stayed at the page's 32 would hold 2 of the 80 in flight.
+    let session = 80_u32;
+    let wide = Start {
+        slots: session,
+        ..start.clone()
+    };
+    let boxes = wide.hosted(&credential()).clients[0].fetch.boxes;
+    assert_eq!(boxes, session * 16, "a session's slots times the window");
+    let held = |slots: u32, receive: u32| {
+        let words = Start {
+            slots,
+            ..start.clone()
+        };
+        let hosted = words.hosted(&credential());
+        crate::net::driver::boxes_fit(&hosted.clients, receive - start.reserve)
+    };
+    assert!(
+        held(80, 1_880) && !held(81, 1_880) && !held(80, 1_879),
+        "a pool of 1,880 receive buffers holds the boxes of 80 slots and no more"
+    );
+    assert_eq!(
+        (1_880_u64 * 16_384, 1_024_u64 * 16_384),
+        (30_801_920, 16_777_216)
+    );
+    for stated in [
+        "on a driver that keeps 192 commands, 64 of them a client's gets. A client",
+        "buffers, whatever the owner offers. So `--slots 80` takes 1,280, which",
+        "`--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and",
+        "not an 81st slot: 30,801,920 bytes of receive buffers where the pools above",
+        "hold 16,777,216. A client that keeps `--slots 2` under such an owner holds",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
@@ -3895,25 +3965,43 @@ pub(super) fn private_scratch(name: &str) -> PathBuf {
         .join(".tmp/kestrike-hosted-tests");
     let user = std::fs::metadata("/proc/self").unwrap().uid();
     crate::bind::prepare_state_dir(&base, user).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
     crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
 }
 
-/// The regular files of `dir`, each by its name with its bytes, in the names' order.
+/// `files` sorts entries by their returned keys. Regular files map `<name>` to file bytes; symlinks map `<name>/link` to target path bytes. Directories, sockets, and remaining entries use the suffixes `/directory`, `/socket`, and `/other`, respectively, and carry empty byte vectors.
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
     let entries = std::fs::read_dir(dir).unwrap();
     let mut files: Vec<_> = entries
         .map(|entry| entry.unwrap())
-        .filter(|entry| entry.file_type().unwrap().is_file())
         .map(|entry| {
             let name = entry.file_name().into_string().unwrap();
-            (name, std::fs::read(entry.path()).unwrap())
+            let kind = entry.file_type().unwrap();
+            if kind.is_file() {
+                return (name, std::fs::read(entry.path()).unwrap());
+            }
+            if kind.is_symlink() {
+                let target = std::fs::read_link(entry.path()).unwrap();
+                return (
+                    format!("{name}/link"),
+                    target.as_os_str().as_bytes().to_vec(),
+                );
+            }
+            let kind = match (kind.is_dir(), kind.is_socket()) {
+                (true, _) => "directory",
+                (_, true) => "socket",
+                _ => "other",
+            };
+            (format!("{name}/{kind}"), Vec::new())
         })
         .collect();
     files.sort();
     files
 }
 
-/// The regular files of `dir` but the lock file, which a start that took its lock leaves there: each by its name with its bytes.
+/// A start that acquires the lock leaves its lock file in `dir`. The snapshot filters that file from the [`files`] result.
 fn kept_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut files = files(dir);
     files.retain(|(name, _)| name != "bind.lock");
@@ -3943,10 +4031,13 @@ struct Client {
     bound: PathBuf,
     kind: Kind,
     start: Start,
+    /// A child that another case forks while a lock's file is open here would hold the lock until it executes.
+    _live: Live,
 }
 
 impl Client {
     fn new(step: &str, one: bool) -> Self {
+        let live = Live::enter();
         let root = private_scratch("lock");
         let state = root.join("state");
         let bound = if one {
@@ -3959,22 +4050,28 @@ impl Client {
         for directory in [&state, &bound] {
             private.create(directory).unwrap();
         }
-        let mappings = bound.join("mappings");
-        let key_file = key_file(&root, &format!("3089={}\n", "6b".repeat(32)));
-        let changed = [
-            ("--mappings", mappings.to_str().unwrap()),
-            ("--key-file", key_file.to_str().unwrap()),
-        ];
-        let (kind, start) = start_with(step, &state, ROUTED, &changed);
+        key_file(&root, &format!("3089={}\n", "6b".repeat(32)));
+        let (kind, start) = Self::start_in(&root, step, &state, &bound.join("mappings"));
         let client = Self {
             root,
             state,
             bound,
             kind,
             start,
+            _live: live,
         };
         client.plant();
         client
+    }
+
+    /// [`key_file`] writes `root/principal.key`.
+    fn start_in(root: &Path, step: &str, state: &Path, mappings: &Path) -> (Kind, Start) {
+        let key_file = root.join("principal.key");
+        let changed = [
+            ("--mappings", mappings.to_str().unwrap()),
+            ("--key-file", key_file.to_str().unwrap()),
+        ];
+        start_with(step, state, ROUTED, &changed)
     }
 
     /// Writes the two records an earlier start left.
@@ -4026,7 +4123,10 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let removed = std::fs::remove_dir_all(&self.root);
+        if !std::thread::panicking() {
+            removed.unwrap_or_else(|error| panic!("remove {}: {error}", self.root.display()));
+        }
     }
 }
 
@@ -4322,77 +4422,6 @@ fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_b
     }
 }
 
-/// A start refuses a state directory, and a mappings' directory, whose path
-/// reads an entry of a proc file system of the host's mount table, ahead
-/// of every lock: it takes no lock and the records stand. The stand-in
-/// mount tables name the client's own directories as proc mounts, so the
-/// rule of owner admits every directory of each path and the refusal is
-/// the mount's alone; under a table that names neither, the same start is
-/// admitted and goes on to its mappings.
-#[test]
-fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
-    let client = Client::new("serve", false);
-    let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
-    let host = |name: &str, mount: Option<&Path>| {
-        let proc = client.root.join(name);
-        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
-        let mount = mount.map(|at| {
-            let at = at.to_str().expect("a scratch path of plain text");
-            assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
-            format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
-        });
-        let table = format!("{own}{}", mount.unwrap_or_default());
-        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
-        Host {
-            proc,
-            ..Host::system()
-        }
-    };
-    let admit = |host: &Host| {
-        super::hosted::admitted_on(host, &client.start, Duration::ZERO, &mut Vec::new())
-    };
-    let proc =
-        "is an entry of a proc file system, which names another directory to another process";
-    let stood = files(&client.state);
-    for (name, mount, said) in [
-        ("proc-state", &client.state, "--state"),
-        ("proc-bound", &client.bound, "the mappings' directory"),
-    ] {
-        let refused = admit(&host(name, Some(mount.as_path()))).map(drop);
-        assert_eq!(refused, Err(format!("{said}: {mount:?} {proc}")));
-        assert_eq!(files(&client.state), stood, "{said}: the records stand");
-        assert_eq!(names(&client.bound), [""; 0], "{said}: no lock");
-    }
-    let admitted = admit(&host("proc-plain", None)).map(drop);
-    let went_on = admitted
-        .as_ref()
-        .is_err_and(|said| said.starts_with("the mappings: "));
-    assert!(went_on, "{admitted:?}");
-    assert_eq!(
-        names(&client.state),
-        ["bind.lock"],
-        "the start took its locks"
-    );
-}
-
-#[test]
-fn a_start_names_the_mount_table_s_file_and_the_error_of_its_failed_read() {
-    let client = Client::new("serve", false);
-    let host = Host {
-        proc: client.root.join("no-table"),
-        ..Host::system()
-    };
-    let refused =
-        super::hosted::admitted_on(&host, &client.start, Duration::ZERO, &mut Vec::new()).map(drop);
-    let line = format!(
-        "--state: the mount table: the mount table is unreadable: {}: {}",
-        host.proc.join("thread-self/mountinfo").display(),
-        std::io::Error::from_raw_os_error(libc::ENOENT)
-    );
-    assert_eq!(refused, Err(line));
-    assert_eq!(names(&client.bound), [""; 0], "no lock");
-}
-
 /// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
 #[test]
 fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
@@ -4471,64 +4500,6 @@ fn a_start_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user() {
     assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
     assert_eq!(files(&client.state), stood, "the records stand");
     assert_eq!(names(&client.bound), [""; 0], "no lock");
-}
-
-/// A start refuses a mappings file whose own entry is a proc mount of the host's mount table, ahead of both
-/// locks. The file is a whole inventory that the rule of owner admits, and the stand-in table names its
-/// entry, `mappings` in the admitted mappings' directory, and nothing else of the client as a proc mount:
-/// the start ends with the proc refusal, takes neither lock, and the records an earlier start left stand
-/// byte for byte. The control, the same client under a table that does not name the entry, starts: it takes
-/// both locks, removes the earlier records under them and is given the inventory.
-#[test]
-fn a_start_refuses_a_mappings_entry_that_is_a_proc_mount_ahead_of_both_locks() {
-    let client = Client::new("serve", false);
-    let entry = client.bound.join("mappings");
-    let inventory = mappings(false);
-    inventory.write(&entry).unwrap();
-    let host = |name: &str, mount: Option<&Path>| {
-        let proc = client.root.join(name);
-        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
-        let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
-        let mount = mount.map(|at| {
-            let at = at.to_str().expect("a scratch path of plain text");
-            assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
-            format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
-        });
-        let table = format!("{own}{}", mount.unwrap_or_default());
-        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
-        Host {
-            proc,
-            ..Host::system()
-        }
-    };
-    let admit = |host: &Host| {
-        super::hosted::admitted_on(host, &client.start, Duration::ZERO, &mut Vec::new())
-    };
-    let stood = files(&client.state);
-    let refused = admit(&host("proc-entry", Some(&entry))).map(drop);
-    let left = (files(&client.state), names(&client.bound));
-    let started = admit(&host("proc-plain", None));
-    let proc = "is an entry of a proc file system, which reads as another file to another process";
-    assert_eq!(refused, Err(format!("--mappings: {entry:?} {proc}")));
-    assert_eq!(left.0, stood, "the earlier records stand byte for byte");
-    assert_eq!(left.1, ["mappings"], "no lock of the mappings' directory");
-    assert!(!stood.is_empty(), "the premise: an earlier start's records");
-    let (_locks, given, run) = started.expect("the control: the entry unmarked");
-    assert_eq!(given, inventory, "the control is given the inventory");
-    let hyphens = [8, 13, 18, 23];
-    let spelled = run
-        .trim()
-        .bytes()
-        .enumerate()
-        .all(|(at, byte)| match hyphens.contains(&at) {
-            true => byte == b'-',
-            false => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
-        });
-    let identity = run.trim().len() == 36 && spelled;
-    assert!(identity, "the control has the kernel's identity: {run:?}");
-    assert_eq!(names(&client.state), ["bind.lock"], "the control's records");
-    let locked = names(&client.bound);
-    assert_eq!(locked, ["bind.lock", "mappings"], "the control's locks");
 }
 
 /// The mappings file's rule of owner and mode judges the file whose bytes
@@ -6548,11 +6519,11 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
 }
 
 /// The value of `failed` in the end record of a `serve` over the cases'
-/// words with `budget` as its engine budget, whatever its counts read.
-fn failed_under(budget: usize) -> String {
+/// words with `changed` among them, whatever its counts read, and the
+/// start's lines for the error stream.
+fn failed_with(changed: &[(&str, &str)]) -> (String, Vec<String>) {
     let state = scratch("funded");
-    let budget = budget.to_string();
-    let (kind, start) = start_with("serve", &state, ROUTED, &[("--engine-bytes", &budget)]);
+    let (kind, start) = start_with("serve", &state, ROUTED, changed);
     let given = Given {
         kind,
         words: &start,
@@ -6564,45 +6535,88 @@ fn failed_under(budget: usize) -> String {
     let read = reader(|| free(10));
     let (_bound, lock) = Bound::locked();
     let prepare = |_: &Process| Hooks::default();
-    let _ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
+    let ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
     let failed = value(&record(&state, "end"), "failed");
     let _ = std::fs::remove_dir_all(&state);
-    failed
+    (failed, ran.unsaid)
 }
 
-/// The words' budget holds the program's own client behind the stages:
-/// the release board, the source slots, the routes and the driver with its
-/// engine client charge it too. The least budget that takes a start
-/// behind the bring-up's stages fails it at the runtime's `Memory` stage,
-/// the budget one byte below the least that comes up fails it at
-/// `Driver`, and the bytes between the two, the client's whole charge,
-/// stay below 64 KiB for the cases' eight source buffers.
+/// [`failed_with`] for `budget` as the words' engine budget.
+fn failed_under(budget: usize) -> (String, Vec<String>) {
+    failed_with(&[("--engine-bytes", &budget.to_string())])
+}
+
+/// A start that a stage of the runtime's own refuses reads that stage in
+/// its end record. With the whole held at load a short budget does not
+/// reach those stages, so the case takes a refusal the checks do not
+/// hold: two request slots ask for more fetch boxes than the receive
+/// pool's data capacity, which the request driver's build refuses as
+/// `Boxes` behind the checks. The end record's `failed` reads `Driver`,
+/// by its written name.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_fails_at_the_runtime_s_own_stages() {
-    // The least budget whose start's `failed` meets `met`, which holds for every larger budget too.
-    let least = |met: &dyn Fn(&str) -> bool| {
-        let (mut low, mut high) = (1_usize, 1 << 24);
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if met(&failed_under(mid)) {
-                high = mid;
-            } else {
-                low = mid + 1;
-            }
-        }
-        low
-    };
-    let stages = least(&|failed| ["Memory", "Driver", "none"].contains(&failed));
-    let whole = least(&|failed| failed == "none");
-    assert_eq!(failed_under(stages), "Memory", "a budget of {stages}");
-    assert_eq!(
-        failed_under(whole - 1),
-        "Driver",
-        "a budget of {}",
+fn a_start_the_driver_s_build_refuses_for_its_fetch_boxes_reads_driver_in_its_end_record() {
+    let (failed, said) = failed_with(&[("--slots", "2")]);
+    assert_eq!(failed, "Driver", "{said:?}");
+    let boxes = |line: &String| line.contains("Boxes");
+    assert!(said.iter().any(boxes), "{said:?}");
+}
+
+/// The words' budget holds the program's own client behind the stages:
+/// the release board, the polling side's storage, the source slots, the
+/// routes and the driver with its engine client charge it too, and the
+/// whole is held at load. The whole is measured: the budget's own count
+/// where a start of the words' configuration returns under the words' own
+/// roomy budget, which each constructor debits. The public sum of that
+/// configuration equals it, the program started with it as its engine
+/// budget comes up, and the budget one byte below it is refused as the
+/// configuration's, naming the upload core, the last charge of the
+/// runtime's `Driver` stage. A budget of exactly what the entries and the
+/// bring-up's stages charge is refused the same way, with no stage called:
+/// the limit holds those bytes, and the release board, the first charge of
+/// the runtime's `Memory` stage, is the first part past it. The bytes
+/// between the two budgets, the client's whole charge, stay below 64 KiB
+/// for the cases' eight source buffers.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_budget_that_holds_the_stages_and_not_the_client_s_memory_is_refused_at_load() {
+    // What the entries and the bring-up's stages charge: the entries by the configuration's own debit, and the stages by the bring-up cases' own figures for the same dataplane and its one peer.
+    let state = scratch("staged");
+    let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
+    let hosted = roomy.hosted(&credential());
+    let sum = hosted.engine_bytes_needed();
+    // The whole, measured apart from the sum: what the words' configuration has charged its budget where its start returns, under the words' own budget and over the scripted stages the program's starts run over.
+    let quiet = |_: &bringup_tests::Script| -> Box<dyn FnMut(u64)> { Box::new(|_| {}) };
+    let latch = bringup_tests::process_latch();
+    let measured = bringup_tests::hosted_start(hosted.clone(), latch, quiet);
+    let measured = measured.expect("the words' configuration starts under its own budget");
+    let whole = measured.charged();
+    measured.stop();
+    assert_eq!(sum, Ok(whole), "the public sum is what the start charges");
+    let (_, charged) = (hosted.validate())
+        .expect("the fixture's words pass")
+        .table();
+    let stages = charged.budget.used() + bringup_tests::charges(1).iter().sum::<usize>();
+    let _ = std::fs::remove_dir_all(&state);
+    let (failed, said) = failed_under(whole);
+    assert_eq!(failed, "none", "a budget of {whole}: {said:?}");
+    let (failed, said) = failed_under(stages);
+    assert_eq!(failed, "unstarted", "a budget of {stages}");
+    let refusal = format!("EngineBudgetExceeded {{ limit: {stages}, used: {stages}, ");
+    let named = |line: &String| line.contains(&refusal) && line.contains("part: \"release board\"");
+    assert!(said.iter().any(named), "a budget of {stages}: {said:?}");
+    let (failed, said) = failed_under(whole - 1);
+    assert_eq!(failed, "unstarted", "a budget of {}", whole - 1);
+    let named = |line: &String| line.contains("part: \"upload core\"");
+    assert!(
+        said.iter().any(named),
+        "a budget of {}: {said:?}",
         whole - 1
     );
     let client = whole - stages;
@@ -7024,4 +7038,34 @@ fn a_start_refuses_a_staged_record_cut_at_a_pair_boundary_by_name() {
             assert_eq!(left, stood, "{name} cut at {cut}");
         }
     }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_client_with_no_iommu_on_a_host_that_moves_its_pages_prints_what_stood_and_its_acts() {
+    let state = scratch("movable");
+    let (kind, start) = start_with("serve", &state, ROUTED, &[("--no-iommu", "allowed")]);
+    let scene = Arc::new(Scene {
+        physical: true,
+        movable: true,
+        ..Scene::default()
+    });
+    let shown = run_scene(
+        &scene,
+        (kind, &start),
+        &held(&state),
+        &mappings(false),
+        (None, None),
+        &[free(10), free(10)],
+        true,
+    );
+    assert!(!shown.ok && !shown.reported);
+    let line = "the start failed: Dma(DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: Some(no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0) })";
+    assert_eq!(shown.said.first().map(String::as_str), Some(line));
+    assert_eq!(shown.reads, [(0, 0), (0, 0)], "no stage called");
+    assert_eq!(value(&record(&state, "end"), "failed"), "unstarted");
+    let _ = std::fs::remove_dir_all(&state);
 }
