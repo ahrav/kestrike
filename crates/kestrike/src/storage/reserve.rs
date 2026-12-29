@@ -554,6 +554,8 @@ pub(super) fn install_filling(
     record.set_locator(locator);
     if let Some(Held::Direct(extent)) = Held::decode(locator) {
         live.place.link(slot, extent.start_unit());
+        // The slot's record is out until the slot leaves Filling.
+        tables.extents().record_out(extent.start_unit());
     }
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
@@ -582,6 +584,8 @@ pub(crate) struct Restored {
     pub(crate) locator: ExtentLocator,
     /// `tail` is the record length modulo `IO_UNIT` in bytes, as `Tables::tails` keeps it; zero means the last unit is full.
     pub(crate) tail: u16,
+    /// `visited` is the read mark the loaded entry carries.
+    pub(crate) visited: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -729,6 +733,9 @@ pub(crate) fn return_extent(
     }
     if let Held::Direct(locator) = tables.held(slot) {
         pool.place.unlink(slot, locator.start_unit());
+        if phase == HeldPhase::Reserved {
+            tables.extents().record_in(locator.start_unit());
+        }
     }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
@@ -787,7 +794,7 @@ fn return_held(
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
             let extents = &mut tables.extents();
-            let marked = failed & WRITE_FAILED != 0;
+            let marked = failed & WRITE_FAILED != 0 || pool.failed_writes.take_read(locator);
             let (freed, visits) = give_back(extents, pool, locator, (phase, payload), marked);
             Returned {
                 units: locator.len_units(),
@@ -972,7 +979,7 @@ pub(crate) fn return_last(
 #[inline(always)]
 fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> bool {
     if failed & WRITE_FAILED == 0 {
-        return false;
+        return pool.failed_writes.take_read(locator);
     }
     let recorded = pool.failed_writes.take(locator);
     recorded || failed & RANGE_DROPPED != 0
@@ -1004,11 +1011,15 @@ fn try_hold(
     (phase, payload): (HeldPhase, usize),
     offered: bool,
 ) -> Option<usize> {
-    if offered {
-        hold_extent(extents, locator, phase, payload, pool.hold_floor())
-    } else {
-        None
+    if !offered {
+        return None;
     }
+    let held = hold_extent(extents, locator, phase, payload, pool.hold_floor());
+    if held.is_none() {
+        let refused = pool.holds_refused.load(Ordering::Relaxed);
+        (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+    }
+    held
 }
 
 /// Returns the run `(low, high, payload)` of adjoining extents from phase

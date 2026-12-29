@@ -73,6 +73,8 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     put: PutConfig {
         puts: 2,
         peer_puts: 1,
+        small_puts: 0,
+        peer_small_puts: 0,
         run_waiters: 2,
         run_wait_us: 30_000_000,
         get_backlog: u32::MAX,
@@ -273,6 +275,8 @@ pub(crate) struct Mux<'a> {
     pub(super) due_behind: Option<usize>,
     /// `Some(n)` limits the multiplexer to `n` more datagrams across all links. A `send` that starts with `Some(0)` returns `Ok(0)`, modeling a full device ring.
     pub(super) room: Option<usize>,
+    /// The count `egress_exceeded` answers with.
+    pub(super) exceeded: Option<u64>,
     reclaimed: bool,
     /// Whether the latest reclaim took [`RECLAIM_RECOVERS`].
     recovered: bool,
@@ -294,6 +298,7 @@ impl<'a> Mux<'a> {
             calls: None,
             due_behind: None,
             room: None,
+            exceeded: None,
             reclaimed: false,
             recovered: false,
             swallow: Swallow::Unset,
@@ -414,7 +419,7 @@ impl<'a> Datagrams<'a> for Mux<'a> {
 
     fn egress_exceeded(&mut self) -> Option<u64> {
         self.egress_reads += 1;
-        None
+        self.exceeded
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -1389,12 +1394,12 @@ fn premature_returns_fail_the_byte_oracle() {
         duplicate: 30,
         ..Faults::default()
     };
-    let premature = afresh(|| transfer_twice(42, None, faults, &objects));
+    let premature = afresh(|| transfer_twice(44, None, faults, &objects));
     assert!(
         premature.altered > 0,
         "a reused buffer changed a datagram in flight"
     );
-    let counted = afresh(|| transfer_twice(42, Some(TxRelease::AtDelivery), faults, &objects));
+    let counted = afresh(|| transfer_twice(44, Some(TxRelease::AtDelivery), faults, &objects));
     assert_eq!(
         (counted.altered, counted.done),
         (0, [true, true]),
@@ -4796,6 +4801,8 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
         put: PutConfig {
             puts: 2,
             peer_puts: 1,
+            small_puts: 0,
+            peer_small_puts: 0,
             run_waiters: 2,
             run_wait_us: 30_000_000,
             get_backlog: u32::MAX,

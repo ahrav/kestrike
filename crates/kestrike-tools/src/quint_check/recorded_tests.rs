@@ -104,7 +104,8 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
-    let found = blob_id::<sha1::Sha1>(&super::sweep_tests::path_bytes(file).unwrap());
+    let bytes = super::sweep_tests::path_bytes(file).unwrap();
+    let found = blob_id::<sha1::Sha1>(&bytes[..super::forms::opening_end(&bytes)]);
     (found != id).then_some(found)
 }
 
@@ -1531,7 +1532,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("saturation", include_str!("saturation_recorded.json"), 26),
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
-        ("watermark", include_str!("watermark_recorded.json"), 133),
+        ("watermark", include_str!("watermark_recorded.json"), 146),
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let named = documents.iter().map(|(name, ..)| *name);

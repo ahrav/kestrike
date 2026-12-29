@@ -53,7 +53,7 @@ use crate::failover::report::tests::bare;
 use crate::failover::report::{Ended, Phase, RecordedRole, VolumeEntry, Withdrawal};
 use crate::failover::serving;
 use crate::host::agent::RESTART_GRACE_US;
-use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, encode_status};
+use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, VERSION, encode_status};
 use crate::host::supervise::{Policy, Terms};
 use crate::host::time_namespace::Source;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -94,6 +94,7 @@ case $act in
     echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
     serve 'exit 0' ;;
   parked) echo "retirement volume=vol-0a request=flip target=3.7.2"; serve 'exit 0' ;;
+  held) echo "open volume=vol-0a incarnation=$n refused LoadRefusal::Unreadable unread_units=1"; began; exit 4 ;;
   exit-*) began; exit "${act#exit-}" ;;
   *,*)
     IFS=,
@@ -405,6 +406,8 @@ fn ran(
             assert_eq!(encode_status(&laid, &mut frame), Ok(STATUS_LEN));
             fs::write(file(name), frame).unwrap();
             fs::write(file("short"), &frame[..STATUS_LEN - 1]).unwrap();
+            frame[..2].copy_from_slice(&(crate::host::link::READS.1 + 1).to_be_bytes());
+            fs::write(file("later"), frame).unwrap();
         }
         let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
         let dir = stage.dir.as_os_str().to_owned();
@@ -842,7 +845,12 @@ fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), 
         let starter = scope.spawn(|| {
             PLANT.set(plant);
             let first = Incarnation::new(1).unwrap();
-            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
+            let launched = launch(
+                Path::new("/bin/sh"),
+                &|_| words.clone(),
+                (first, false),
+                None,
+            );
             let Launch::Started(child) = launched else {
                 panic!("the stub's launch: {launched:?}");
             };
@@ -1176,7 +1184,12 @@ fn a_proc_that_refuses_the_descriptor_s_checks_makes_no_child() {
                 .collect();
             let first = Incarnation::new(1).unwrap();
             refuse(libc::SYS_openat2, libc::EACCES);
-            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
+            let launched = launch(
+                Path::new("/bin/sh"),
+                &|_| words.clone(),
+                (first, false),
+                None,
+            );
             let Launch::None(refused) = launched else {
                 panic!("a launch under a `/proc` that refuses the checks: {launched:?}");
             };
@@ -1237,6 +1250,66 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 .collect();
             names.sort();
             assert_eq!(names, [OPEN_NAME, RECORD_NAME]);
+        },
+    );
+}
+
+/// A held incarnation's refused open line stands in the open file alone, and there until the next open line.
+/// The first child prints the line and ends held. With the second child started and silent, the open file
+/// still holds the line, and the reading that `status` prints holds the second start and the first end with
+/// no line of it. The third child's open line then replaces it. A shell that wrote an open line into the
+/// record would leave a `line` of the first start, and one that emptied the open file at a start would lose
+/// the held incarnation's line while its successor runs.
+#[test]
+fn a_held_incarnation_s_refused_open_line_stands_in_the_open_file_until_the_next_open_line_and_in_no_reading()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_held_incarnation_s_refused_open_line_stands_in_the_open_file_until_the_next_open_line_and_in_no_reading",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-held-open");
+            let open = stage.state.join(OPEN_NAME);
+            let acts = ["held", "t,b,w=go,x=4", "serve"];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                let second = until("the second start", || stage.starts().get(1).cloned());
+                let first = stage.starts()[0].clone();
+                let refused = format!(
+                    "open volume=vol-0a incarnation={} refused LoadRefusal::Unreadable unread_units=1\n",
+                    first.incarnation
+                );
+                assert_eq!(fs::read_to_string(&open).unwrap(), refused);
+                let of = |kind: &str, began: &Began| {
+                    let head = format!("{kind} volume=vol-0a incarnation={} ", began.incarnation);
+                    stage.recorded(&head, "")
+                };
+                let (end, start) = (of("end", &first), of("start", &second));
+                let printed = format!(
+                    "start volume=vol-0a incarnation={} at_us={} pid={} phase=none\n\
+                     end volume=vol-0a incarnation={} at_us={} exit=4 label=held withdrawal=none\n",
+                    second.incarnation,
+                    field(&start, "at_us="),
+                    second.pid,
+                    first.incarnation,
+                    field(&end, "at_us="),
+                );
+                assert_eq!(newest(&stage.state).unwrap().to_string(), printed);
+                assert!(
+                    !stage.record().iter().any(|line| line.starts_with("line ")),
+                    "the record keeps no line of a child that printed its open line alone"
+                );
+                assert_eq!(fs::read_to_string(&open).unwrap(), refused);
+                stage.make("go");
+                let third = until("the third start", || stage.starts().get(2).cloned());
+                let cold = format!(
+                    "open volume=vol-0a incarnation={} opened-cold tenure=1.1\n",
+                    third.incarnation
+                );
+                until("the third child's open line", || {
+                    (fs::read_to_string(&open).ok()? == cold).then_some(())
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
         },
     );
 }
@@ -1572,7 +1645,12 @@ fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took
 fn fed(stage: &Stage, name: &str, bytes: &[u8]) -> Child {
     let words = ["-c", "exit 0"].map(OsString::from);
     let first = Incarnation::new(1).unwrap();
-    let mut child = match launch(Path::new("/bin/sh"), &|_| words.to_vec(), first, None) {
+    let mut child = match launch(
+        Path::new("/bin/sh"),
+        &|_| words.to_vec(),
+        (first, false),
+        None,
+    ) {
         Launch::Started(child) => child,
         other => panic!("the stub's launch: {other:?}"),
     };
@@ -2070,6 +2148,55 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                 "status 1 phase=Serving",
                 "end 1 exit=3 label=rerun",
                 "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+#[test]
+fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one_takes_the_line() {
+    exact_child::run(
+        "bind::supervise::tests::each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one_takes_the_line",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-later");
+            let cell = StatusCell::default();
+            let acts = [
+                "f=starting,f=later,f=short,f=later,f=serving,b,x=3",
+                "t,f=later,f=serving,b,i",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &tenure, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let starts = stage.starts();
+            let line = |began: &Began, refusal: &str| {
+                format!(
+                    "kestrike-owner: supervise: a frame of incarnation {}'s status pipe is refused and \
+                     dropped: {refusal}\n",
+                    began.incarnation
+                )
+            };
+            let version = "Version; the child's later frames of another link version are counted and not said";
+            let lines = [
+                line(&starts[0], version),
+                line(&starts[0], "Length"),
+                line(&starts[1], version),
+            ];
+            assert_eq!(said, lines.concat());
+            assert_eq!(cell.take_other_version(), 3);
+            assert_eq!(cell.take_other_version(), 0);
+            let serving = status(run_of(&starts[1]), Phase::Serving, Some(Ended::Rerun));
+            assert_eq!(cell.take(), Some(serving));
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "status 2 phase=Serving",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2866,5 +2993,67 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
     assert_eq!(
         named_outside_tests(&["Withdraw", "(", "Cause", "::", "Planned", ")"]),
         rows(&[("crates/kestrike/src/host/duties_roll.rs", 1)])
+    );
+}
+
+#[test]
+fn the_start_s_bit_reads_true_for_its_one_word_and_false_for_a_missing_or_another_word() {
+    use std::ffi::OsStr;
+
+    assert!(crate::host::supervise::spaced_of(Some(OsStr::new("1"))));
+    for word in [
+        None,
+        Some("0"),
+        Some(""),
+        Some("2"),
+        Some("true"),
+        Some("1 "),
+    ] {
+        assert!(
+            !crate::host::supervise::spaced_of(word.map(OsStr::new)),
+            "{word:?}"
+        );
+    }
+}
+
+/// A launch gives its child the start's bit under [`SPACED_NAME`](crate::host::supervise::SPACED_NAME), `1` for a spaced start and `0` for
+/// every other, and the same words either way: the stub prints its count of words and the name's value. A
+/// launch that carried the bit as a word would start a program that reads no such word with a command line
+/// it refuses.
+#[test]
+fn a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_words_either_way() {
+    exact_child::run(
+        "bind::supervise::tests::a_launch_gives_its_child_the_start_s_bit_in_the_environment_and_the_same_words_either_way",
+        CHILD_DEADLINE,
+        || {
+            use std::io::Read;
+
+            let script = format!(
+                "echo \"$# ${{{}-unset}}\"",
+                crate::host::supervise::SPACED_NAME
+            );
+            let words = ["-c", script.as_str(), "stub", "a", "b"].map(OsString::from);
+            let said = |spaced: bool| {
+                let first = Incarnation::new(1).unwrap();
+                let launched = launch(
+                    Path::new("/bin/sh"),
+                    &|_| words.to_vec(),
+                    (first, spaced),
+                    None,
+                );
+                let Launch::Started(mut child) = launched else {
+                    panic!("the stub's launch: {launched:?}");
+                };
+                let ended = descriptor::wait(&child.descriptor, true).unwrap();
+                assert_eq!(ended.and_then(|status| status.code()), Some(0));
+                let mut out = String::new();
+                let mut pipe = child.out.take().expect("the stub's standard output");
+                pipe.read_to_string(&mut out).unwrap();
+                (out, child.words.clone())
+            };
+            let (spaced, close) = (said(true), said(false));
+            assert_eq!((spaced.0.as_str(), close.0.as_str()), ("2 1\n", "2 0\n"));
+            assert_eq!(spaced.1, close.1);
+        },
     );
 }

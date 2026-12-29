@@ -38,7 +38,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -49,7 +49,7 @@ use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put, told};
-use super::super::cell::device::{Spdk, no_iommu_allowed, noted, requested};
+use super::super::cell::device::{Spdk, asked_of, granted, no_iommu_allowed, noted, queued};
 use super::super::cell::exercise::{
     CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals, record_name,
 };
@@ -76,7 +76,8 @@ use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
-    Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Layout, Lineage, NamedCheckpoint, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::{Ended, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
@@ -187,6 +188,7 @@ pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     },
     step: 64,
     margin: 32,
@@ -378,7 +380,8 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         held: Restarting<'_>,
         storage: &Stored,
     ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
-        let (limits, config) = (self.limits, requested(rig.depth));
+        let pairs = AttachShape::queue_pairs(held.2.kind);
+        let (limits, config) = (self.limits, asked_of(rig.depth, Some(pairs)));
         let started = connected(rig, RESTART_REFUSED, |host, lock, registration| {
             connect_single_restart(host, lock, registration, config, held, limits)
         });
@@ -392,7 +395,7 @@ pub(crate) fn admitting<'s>(
     depth: u16,
 ) -> Single<'s> {
     let (host, lock, metadata) = (local.host, local.lock, local.metadata);
-    let config = requested(depth);
+    let config = asked_of(depth, Some(AttachShape::queue_pairs(mapped.kind)));
     let admit = Box::new(move |reach| {
         admit_fresh(host, lock, metadata, config, reach)
             .inspect_err(|refusal| noted("admission", refusal))
@@ -754,6 +757,8 @@ struct Scope<'d> {
     offered: OnceLock<(String, String)>,
     read: OnceLock<(u64, u64)>,
     restart_played: AtomicBool,
+    /// Each successful connect replaces `queue`, so subsequent start records report the latest driver's queue grant.
+    queue: Mutex<Value>,
 }
 
 impl Scope<'_> {
@@ -809,6 +814,7 @@ impl Scope<'_> {
     ) -> Result<(), String> {
         let restart = (self.restart_played.load(Ordering::Acquire)).then_some(RESTART_PLAYED);
         let played: Vec<&str> = PLAYED.into_iter().chain(restart).collect();
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let value = json!({
             "form": START_FORM,
             "run": self.run,
@@ -822,7 +828,9 @@ impl Scope<'_> {
             "first_publish": first.map(|turn_us| first_publish(named, turn_us)),
             "seed": self.pattern.0,
             "keys": self.pattern.1,
+            "queue": *queue,
         });
+        drop(queue);
         let name = self.start_name();
         (self.written(&name, format!("{value}\n").as_bytes(), Put::Replacing))
             .map_err(|error| self.failure(&name, &error))
@@ -1171,6 +1179,7 @@ where
         offered: OnceLock::new(),
         read: OnceLock::new(),
         restart_played: AtomicBool::new(false),
+        queue: Mutex::new(Value::Null),
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
@@ -1271,6 +1280,31 @@ fn first_publish(named: bool, turn_us: Option<u64>) -> Value {
         false => "cold-open",
     };
     json!({"cause": cause, "turn_us": turn_us})
+}
+
+/// Whether `named`, the checkpoint a read of the shard record names, is the committed first Publish of the tenure
+/// that serves at `session`. The serving turn that hands the open to its writer and the read at the tenure's end
+/// both ask here, so a start's record states a first Publish by one rule.
+///
+/// The session says whose the checkpoint is: a tenure's session is its own acknowledged bump of the attempt
+/// counter, and the record takes a new checkpoint only from a Publish, whose stage states its tenure's session.
+/// The unit count says that a Publish stands behind it: a Publish names the units of its stage, and a stage holds
+/// its unit 0 whatever its rows, so a checkpoint of the session that names no unit is one that no Publish of the
+/// tenure submitted.
+///
+/// A checkpoint of the session that names a unit reads as the tenure's own, whoever wrote the record: the rule
+/// refuses no such checkpoint that the tenure did not submit. One takes a write to the store's files, which lie
+/// in the state directory beside the records this answer goes to. The serving turn asks only while the duties'
+/// open stands `Opened`. While the duties hold their read of the record, a view of a newer record stops that
+/// open where it names a checkpoint that is neither the one their read names nor one that an unsettled Publish
+/// of theirs submitted. A tenure that holds no read, which a store error at a write or a reservation that the
+/// chain refused leaves, is judged by less: with no Publish unsettled, a tenure over a warm layout takes the
+/// next record it views as its base, whatever checkpoint that record names, and stays `Opened`, and only a
+/// tenure whose attach loaded no checkpoint stops there, unless the record names none or one that its own
+/// Publish wrote. Over a warm layout the duties therefore refuse nothing ahead of this rule for a checkpoint
+/// that was written while they held no read.
+fn first_publish_committed(named: Option<NamedCheckpoint>, session: u64) -> bool {
+    named.is_some_and(|named| named.session == session && named.units != 0)
 }
 
 /// The reason code of an accepted open: warm, or cold behind a restart, or fresh behind a first acquisition.
@@ -1922,6 +1956,9 @@ where
         };
         match started {
             Ok((capped, attacher)) => {
+                let (stated, _) = queued(json!({}), granted(capped.attach_facts()));
+                *scope.queue.lock().unwrap_or_else(PoisonError::into_inner) =
+                    stated["queue"].clone();
                 let capped = inside.borrow_mut().wrap(capped, pair);
                 Ok((Relayed::tapped(capped, tap), pair, attacher))
             }
@@ -2074,6 +2111,7 @@ where
                 (1, crate::failover::records::UNIT_ENTRIES as u32, 0),
             )),
             roll: None,
+            spaced: false,
             requests: None,
             status_us: Some(STATUS_US),
             next_start: None,
@@ -2384,7 +2422,7 @@ where
                                 .then(|| owner.report_entry(now, &duties.observed()))
                                 .flatten()
                                 .and_then(|entry| entry.checkpoint);
-                            let named = checkpoint.is_some_and(|named| named.session == session.1);
+                            let named = first_publish_committed(checkpoint, session.1);
                             if named && !turns.failed() && serving.wire.ready() {
                                 observed.set(Some(now));
                                 let line = gated.successor.map(|taking| {
@@ -2521,23 +2559,25 @@ where
         (Write::Done(Ok(())), _) => Ok(false),
         (_, Some(mut client)) => (client.read::<ShardRecord>(Key::Shard(shard)))
             .map_err(|error| format!("first publish read {}", store_code(&error)))
-            .map(|read| {
-                let checkpoint = read.value().checkpoint;
-                checkpoint.is_some_and(|checkpoint| checkpoint.session == session.1)
-            }),
+            .map(|read| first_publish_committed(read.value().checkpoint, session.1)),
     };
     let written = match write {
         Write::Done(done) => Some(done),
         Write::Idle | Write::Running => None,
     };
     if !matches!(written, Some(Ok(()))) {
-        let record = match named_at_end {
-            Ok(true) => {
-                let turn_us = observed.or_else(|| turns.read());
-                scope.start(named, &seeded, Some(turn_us)).err()
+        // A turn that saw the tenure's first Publish is its witness: the start's record states the Publish from
+        // that turn whatever the end's read answers, since the read can fail, the client can be lost and the
+        // record can name a later pointer by then. The read's error stands beside the record's. The read alone
+        // answers for a Publish that no turn saw.
+        let record = match (observed, named_at_end) {
+            (Some(turn_us), read) => {
+                let restated = scope.start(named, &seeded, Some(Some(turn_us))).err();
+                joined(restated, read.err())
             }
-            Ok(false) => None,
-            Err(why) => Some(why),
+            (None, Ok(true)) => scope.start(named, &seeded, Some(turns.read())).err(),
+            (None, Ok(false)) => None,
+            (None, Err(why)) => Some(why),
         };
         let (code, reason) = refusal(written, &exit);
         return Err(clocked(Ending {

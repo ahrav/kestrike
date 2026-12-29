@@ -1316,6 +1316,11 @@ fn a_slot_read_refused_for_good_at_submit_counts_as_unread_and_installs_nothing(
                 assert_eq!(volume.readiness(), State::Withheld);
                 let report = volume.recovery_report();
                 assert_eq!(report.warm.unread_units, 1);
+                let line = volume.open_reason().to_string();
+                assert!(
+                    line.ends_with(" first_unit_read=Refused(InvalidRange) first_lsn_read=-"),
+                    "the line names the refusal of the one read that reached no device: {line}"
+                );
                 let beside = (maintenance as usize).min(named.units as usize - 1);
                 assert_eq!(
                     report.warm_reads_peak as usize, beside,
@@ -4914,6 +4919,7 @@ fn a_stop_or_a_device_loss_with_a_cold_root_read_in_flight_ends_the_refused_load
                 outcome,
                 cause: Some(super::super::super::LoadCause::Saved),
                 unread_units: 0,
+                failed_read: false,
                 unread_blocks: 0,
                 authority: Serving::Serving,
                 identity: true,
@@ -7773,11 +7779,20 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
             };
             let lowest = (0..blocks).find(|&lsn| faults.iter().any(|(start, _)| *start == at(lsn)));
             let second = (0..blocks).filter(|&lsn| again(lsn)).count();
+            // The lowest unread block's one faulted read: the kernel result -5, a transfer of 0 bytes, or a
+            // completed read whose bytes the second read did not return.
+            let ended = |lsn: u64| match faults.iter().find(|(start, _)| *start == at(lsn)) {
+                Some((_, fault)) if *fault == failed => "Kernel(-5)",
+                Some((_, fault)) if *fault == short => "Short(0)",
+                _ => "-",
+            };
             let account = match lowest {
                 Some(lsn) => format!(
                     " unread_units=0 first_unread_unit=- unread_blocks={} first_unread_lsn={lsn} \
-                     disputed_units=0 disputed_blocks={lies} second_reads={second}",
-                    faults.len()
+                     disputed_units=0 disputed_blocks={lies} second_reads={second} first_unit_read=- \
+                     first_lsn_read={}",
+                    faults.len(),
+                    ended(lsn)
                 ),
                 None => String::new(),
             };
@@ -8659,12 +8674,11 @@ const CASES: [Case; 27] = [
             },
         }),
     },
-    // Unit 0 holds a nonzero byte behind its three counts.
     Case {
         row: "unit-0-counts",
         mark: Mark::Planted(Walk {
             touched: Touched::Units(&[0]),
-            apply: |written, _| written.plant(0, |payload, _, _| payload[20] = 2),
+            apply: |written, _| written.plant(0, |payload, _, _| payload[9] = 1),
             shows: (STALE, [0, 0, 52, 52], Form::Drop),
             class: |shown| shown.warm.first_damage == Some(UnitDamage::Content { unit: 0 }),
         }),

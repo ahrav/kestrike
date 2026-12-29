@@ -65,6 +65,7 @@ thread_local! {
     static UNBOUNDED: Cell<bool> = const { Cell::new(false) };
     static UNMARKED: Cell<bool> = const { Cell::new(false) };
     static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
+    static REFUSED_ALONE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -117,6 +118,13 @@ pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
 
+pub(super) fn refused_alone(counts: [u64; 3]) -> [u64; 3] {
+    match REFUSED_ALONE.with(Cell::get) {
+        true => [counts[0], 0, 0],
+        false => counts,
+    }
+}
+
 pub(super) fn unbound() -> bool {
     UNBOUND.with(Cell::get)
 }
@@ -162,6 +170,7 @@ pub(crate) fn armed() -> bool {
         &UNBOUNDED,
         &UNMARKED,
         &FIRST_KEYS,
+        &REFUSED_ALONE,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -192,6 +201,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unbounded" => &UNBOUNDED,
         "unmarked" => &UNMARKED,
         "first-keys" => &FIRST_KEYS,
+        "refused-alone" => &REFUSED_ALONE,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -1187,6 +1197,49 @@ fn the_report_sums_each_process_s_frames_of_another_version_and_the_heartbeat_co
     let (quiet, quiet_beats) = turns([[0, 0]; 3]);
     assert_eq!(quiet, [Some(0); 3]);
     assert_eq!(beats, quiet_beats);
+}
+
+#[test]
+fn the_report_sums_the_statuses_refused_for_their_link_version_beside_no_entry_of_their_process() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let placement = placement();
+    let mut agent = agent();
+    let mut sealed = Vec::new();
+    for (at, refused) in [3, 2, 0].into_iter().enumerate() {
+        let now = at as u64 * REPORT_US;
+        let out = agent.turn(
+            now,
+            Inputs {
+                statuses: &[reporting_status(1)],
+                other_version_statuses: refused,
+                sync: (at == 0).then_some(Synced {
+                    records: &records,
+                    directory: &directory(1, &placement),
+                }),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        let report = out.report.as_ref().expect("a report each period");
+        let report = Reader::default().accept(report, reader_key).unwrap();
+        let shards: Vec<u32> = (report.entries.iter().map(|e| e.shard.get())).collect();
+        let host = report.host;
+        sealed.push((
+            host.other_version_statuses,
+            host.other_version_frames,
+            shards,
+            host.producer_missing,
+        ));
+    }
+    let one_of_two = Members::Known { used: 1, limit: 2 };
+    assert_eq!(
+        sealed,
+        [
+            (Some(3), Some(0), vec![1], one_of_two),
+            (Some(5), Some(0), vec![1], one_of_two),
+            (Some(5), Some(0), vec![1], one_of_two),
+        ]
+    );
 }
 
 /// A sync that stops listing shard 2 keeps its fresh status: the next heartbeat still carries the process's entry,
@@ -7544,6 +7597,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -7581,7 +7635,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         let report = Reader::default()
             .accept(out.report.as_ref().expect(name), reader_key)
             .unwrap();
-        assert_eq!(report.schema, 11, "{name}");
+        assert_eq!(report.schema, 12, "{name}");
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{name}");
         let sealed = VolumeEntry {
@@ -9389,6 +9443,7 @@ fn a_sealed_account_keeps_its_counts_and_grades_its_omitted_entry_as_load_damage
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -9440,6 +9495,7 @@ fn a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown() {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -9565,7 +9621,7 @@ fn an_agent_one_link_version_behind_its_owner_takes_no_status_and_seals_the_role
         other => panic!("{other:?}"),
     };
     let own = taken(&bytes);
-    bytes[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+    bytes[..2].copy_from_slice(&(crate::host::link::READS.1 + 1).to_be_bytes());
     let later = taken(&bytes);
     assert_eq!((own.as_slice(), later.len()), ([serving].as_slice(), 0));
     let now = RESTART_GRACE_US + REPORT_US;

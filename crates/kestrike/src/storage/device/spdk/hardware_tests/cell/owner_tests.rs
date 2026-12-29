@@ -3,7 +3,7 @@
 use super::binding::{OwnerLock, Record, RecordStep, SCRIPT, Script, Scripted};
 use super::binding_tests::renew;
 use super::cap::Capped;
-use super::ops::{Class, Drained, Local, Op, Ops, Outcome, Pattern, Pool, Request, content};
+use super::ops::{Class, Drained, Local, Op, Ops, Outcome, Pattern, Pool, Request, Work, content};
 use super::owner::{
     self, BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, OwnerScope, RETIRING, Refused,
     Shape, Storages, Tenure, Turn, open, remove_store_owned, remove_store_with, stop,
@@ -18,7 +18,7 @@ use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, CommandToken, DeviceStatus, Operation, PoolKind, ReadEvent, ReadOp, ReadStatus,
-    ServingAuthority, Storage,
+    ServingAuthority, Storage, VerifiedReadInfo,
 };
 
 /// A cell case's build directory. In the head's tree `new` makes it under the base that the crate's selection
@@ -332,7 +332,7 @@ pub(crate) struct Tight<'a, const POLLS: usize> {
     pub(crate) seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
     ahead: Option<Ahead>,
-    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, one per buffer-sized chunk of the delta region.
+    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, two per buffer-sized chunk of the delta region.
     survey: usize,
     warmed: bool,
     fallback: bool,
@@ -354,7 +354,7 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
             fail_at: None,
             seen: Default::default(),
             ahead: None,
-            survey: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
+            survey: 2 * region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
             warmed: false,
             fallback: false,
         }
@@ -1730,6 +1730,108 @@ fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in
     stop(&mut rig, tenure).unwrap();
 }
 
+/// Twelve one-command fills start over a write room of at most ten, and the device holds each write it took.
+/// Each later turn stages the fills that hold a command and the oldest fill that waits for one: the room and
+/// one. The wrong form stages all twelve in each turn.
+#[test]
+fn a_turn_stages_the_fills_that_hold_a_command_and_the_oldest_fill_that_waits_for_one() {
+    use crate::storage::device::sim::Stage;
+    let (fills, turns) = (12, 3);
+    let wide = Shape {
+        concurrency: fills as u32,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = u64::from(idle_room(tenure.volume(), wide.values()));
+    assert!(
+        room + 1 < fills,
+        "a write room of {room} under {fills} fills"
+    );
+    let control = rig.control().expect("the simulated device").clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
+    for id in 0..fills {
+        assert_eq!(ops.start(id, request(Op::Fill, 2 * id)), None);
+    }
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    let writes = control.ready(Stage::Execute);
+    assert_eq!((writes.len() as u64, ended.len()), (room, 0), "{ended:?}");
+    for &write in &writes {
+        control.hold(write);
+    }
+    for turn in 0..turns {
+        let before = super::ops::STAGINGS.get();
+        ops.step(&mut ended);
+        let staged = super::ops::STAGINGS.get() - before;
+        assert_eq!((staged, ended.len()), (room + 1, 0), "turn {turn}");
+    }
+    for &write in &writes {
+        control.release(write);
+    }
+    let acked: Vec<(u64, Outcome)> = (0..fills).map(|id| (id, Outcome::Acked)).collect();
+    assert_eq!(drained(&mut ops, || {}), acked);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// Twelve one-command fills start over a write room of at most ten, the device holds each write it took, and the
+/// device is lost. The fills that wait for a command end `Error` in one turn, all of them. The wrong form
+/// stages one waiting fill a turn, also behind one that ended, so they end a turn apart.
+#[test]
+fn a_lost_volume_ends_every_fill_that_waits_for_a_command_in_one_turn() {
+    use crate::storage::device::sim::Stage;
+    let fills = 12;
+    let wide = Shape {
+        concurrency: fills as u32,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = u64::from(idle_room(tenure.volume(), wide.values()));
+    assert!(
+        room + 1 < fills,
+        "a write room of {room} under {fills} fills"
+    );
+    let control = rig.control().expect("the simulated device").clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
+    for id in 0..fills {
+        assert_eq!(ops.start(id, request(Op::Fill, 2 * id)), None);
+    }
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    let writes = control.ready(Stage::Execute);
+    assert_eq!((writes.len() as u64, ended.len()), (room, 0), "{ended:?}");
+    for &write in &writes {
+        control.hold(write);
+    }
+    control.set_gone();
+    let mut waited = Vec::new();
+    for _ in 0..64 {
+        ops.step(&mut ended);
+        let turn: Vec<(u64, Outcome)> = ended.drain(..).filter(|&(id, _)| id >= room).collect();
+        if !turn.is_empty() {
+            waited.push(turn);
+        }
+        if ops.in_flight() == 0 {
+            break;
+        }
+    }
+    let lost: Vec<(u64, Outcome)> = (room..fills).map(|id| (id, Outcome::Error)).collect();
+    assert_eq!(waited, [lost], "the turns in which a waiting fill ended");
+    drop(ops);
+    assert!(tenure.volume().is_lost());
+    let _ = stop(&mut rig, tenure);
+}
+
 /// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Mismatched`.
 #[test]
 fn a_prepared_fill_writes_the_pattern_of_the_request_that_starts() {
@@ -2524,7 +2626,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     assert_eq!((views, changed), (vec![true], true));
 }
 
-const COLD_STEPS: usize = 17;
+const COLD_STEPS: usize = 26;
 const COLD_STEPS_START: usize = 6;
 
 /// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
@@ -2542,7 +2644,11 @@ fn cold_open_read<const EXACT: usize, const SHORT: usize>() {
     let mut rig = Tight::<{ 1 << 20 }>::over(Sim::new(&arena, shape().bytes));
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, ample.path(), &shape(), &storages, &mut || Ok(()));
-    assert_eq!((record.open, rig.steps), (Opened::Cold, EXACT));
+    assert_eq!(
+        (record.open, rig.steps),
+        (Opened::Cold, EXACT),
+        "a cold open takes one poll for each of its commands, the reads of its delta region twice among them"
+    );
     stop(&mut rig, tenure.unwrap()).unwrap();
 
     let exact = Scratch::new();
@@ -6653,6 +6759,7 @@ fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
         queue_blocks: 8,
         oldest_ns: 2,
         uncertified: 1 << 20,
+        rest_ns: 50_000_000,
     };
     let suffix = crate::failover::records::Suffix {
         session,
@@ -9698,6 +9805,97 @@ pub(crate) const TWO_COMMANDS: Class = Class {
     metadata: 64,
     body: 20_000,
 };
+
+/// `Relabeled` keeps the info of the first chunk it sees. With `relabels`, it lays that info on each chunk of a later read behind the read's first.
+struct Relabeled<'r, 'a> {
+    sim: &'r mut Sim<'a>,
+    relabels: bool,
+    kept: Option<(ReadOp, VerifiedReadInfo)>,
+    last: Option<ReadOp>,
+}
+
+impl<'a> Rig<'a> for Relabeled<'_, 'a> {
+    type Disk = Capped<SimDisk>;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        let from = out.len();
+        self.sim.step(volume, out);
+        for event in &mut out[from..] {
+            let ReadEvent::Chunk { op, info, .. } = event else {
+                continue;
+            };
+            let (lender, lent) = *self.kept.get_or_insert((*op, *info));
+            let behind = self.last.replace(*op) == Some(*op);
+            if self.relabels && behind && *op != lender {
+                *info = lent;
+            }
+        }
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_under_another_version_makes_its_get_mismatched() {
+    for (relabels, outcome) in [(false, Outcome::Hit), (true, Outcome::Mismatched)] {
+        let mut tuned = Shape {
+            concurrency: 2,
+            ..wide(1)
+        };
+        tuned.classes.push(TWO_COMMANDS);
+        let of = |op, key, version| Request {
+            op,
+            key,
+            version,
+            class: 2,
+        };
+        let scratch = Scratch::new();
+        let arena = tuned.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &tuned);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let fills = [of(Op::Fill, 2, 1), of(Op::Fill, 3, 2)];
+        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fills));
+        assert_eq!(acked, [Outcome::Acked; 2]);
+        let mut relabeled = Relabeled {
+            sim: &mut rig,
+            relabels,
+            kept: None,
+            last: None,
+        };
+        let mut ops = Local::new(&mut relabeled, &mut tenure, SEED, &tuned.classes).unwrap();
+        for (id, key, version, outcome) in [(0, 3, 2, Outcome::Hit), (1, 2, 1, outcome)] {
+            assert_eq!(ops.start(id, of(Op::Get, key, version)), None);
+            let mut ended = Vec::new();
+            for _ in 0..65536 {
+                if !ended.is_empty() {
+                    break;
+                }
+                ops.step(&mut ended);
+            }
+            assert_eq!(ended, [(id, outcome)], "relabels {relabels}");
+        }
+        drop(ops);
+        let _ = stop(&mut rig, tenure);
+    }
+}
 
 #[test]
 fn a_hit_reported_from_the_draining_state_is_counted_and_a_get_reported_at_its_done_is_not() {
@@ -12880,6 +13078,232 @@ fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
     assert!(!ops.found(), "the settle took the events");
     drop(ops);
     stop(&mut rig, tenure).unwrap();
+}
+
+struct Refusing<'c, O> {
+    ops: O,
+    control: &'c SimControl,
+    refusals: u32,
+}
+
+impl<O: Ops> Ops for Refusing<'_, O> {
+    fn prepare(&mut self, request: Request) {
+        self.ops.prepare(request);
+    }
+
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.ops.start(id, request)
+    }
+
+    fn poll(&mut self) {
+        self.ops.poll();
+        if let Some(left) = self.refusals.checked_sub(1) {
+            self.refusals = left;
+            self.control.refuse_next(crate::storage::SubmitRefusal {
+                reason: crate::storage::RefusalReason::QueueFull,
+                code: None,
+            });
+        }
+    }
+
+    fn found(&self) -> bool {
+        self.ops.found()
+    }
+
+    fn work(&self) -> Work {
+        self.ops.work()
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.ops.settle(ended);
+    }
+}
+
+#[test]
+fn a_turn_of_the_load_that_only_retries_a_refused_submit_is_idle() {
+    use super::timed::{Bounds, Ends, Mode, Row, Turns, counted};
+    let filled = |refusals: u32| -> (Turns, u64) {
+        let scratch = Scratch::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let storages = Storages::default();
+        let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+        let control = rig.control().unwrap().clone();
+        let classes = shape().classes;
+        let mut ops = Refusing {
+            ops: Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap(),
+            control: &control,
+            refusals,
+        };
+        let row = Row {
+            offset_us: None,
+            request: request(Op::Fill, 0),
+        };
+        let bounds = Bounds {
+            concurrency: std::num::NonZeroUsize::MIN,
+            cut_us: 1 << 30,
+            cut: "limit",
+            phase: "load",
+            filling: true,
+            ends: Ends::AtPoll,
+        };
+        let mut now = 0;
+        let ran = counted(
+            &mut ops,
+            &mut || {
+                now += 1;
+                Some(now)
+            },
+            (&[row], &classes),
+            Mode::Closed,
+            bounds,
+            &mut |_| Ok(()),
+        );
+        let refused = ops.ops.report().writes_refused;
+        drop(ops);
+        stop(&mut rig, tenure).unwrap();
+        (ran.expect("the fill ends").1, refused)
+    };
+    let (once, refused) = filled(1);
+    assert_eq!((refused, once.fills), (1, 1));
+    let (often, refused) = filled(5);
+    assert_eq!(refused, 5);
+    let retried = Turns {
+        idle: once.idle + 4,
+        ..once
+    };
+    assert_eq!(often, retried, "the first refusal's turn took the bytes");
+}
+
+fn refused_turn<'a>(ops: &mut Local<'_, '_, 'a, Sim<'a>>, control: &SimControl) -> (Work, Work) {
+    let (ahead, mut ended) = (ops.work(), Vec::new());
+    ops.poll();
+    assert!(!ops.found());
+    control.refuse_next(crate::storage::SubmitRefusal {
+        reason: crate::storage::RefusalReason::QueueFull,
+        code: None,
+    });
+    ops.settle(&mut ended);
+    assert!(ended.is_empty(), "{ended:?}");
+    (ahead, ops.work())
+}
+
+fn read_alike<'a>(ops: &Local<'_, '_, 'a, Sim<'a>>) -> Work {
+    let (work, report) = (ops.work(), ops.report());
+    let read = Work {
+        writes_submitted: report.writes_submitted,
+        writes_done: report.writes_done,
+        writes_failed: report.writes_failed,
+        metadata_submitted: report.metadata_submitted,
+        metadata_done: report.metadata_done,
+        metadata_failed: report.metadata_failed,
+        taken: work.taken,
+    };
+    assert_eq!(work, read);
+    work
+}
+
+#[test]
+fn a_refused_first_submit_leaves_the_bytes_its_fill_took_in_that_turn_and_a_retry_takes_none() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let control = rig.control().unwrap().clone();
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    assert_eq!(ops.start(0, request(Op::Fill, 0)), None);
+    let (ahead, first) = refused_turn(&mut ops, &control);
+    let taken = classes[0].staged() as u64;
+    assert_eq!((ahead.taken, first), (0, Work { taken, ..ahead }));
+    assert_eq!(refused_turn(&mut ops, &control), (first, first));
+    assert_eq!(ops.report().writes_refused, 2);
+    drop(ops);
+    let _ = stop(&mut rig, tenure);
+}
+
+#[test]
+fn a_hit_of_right_bytes_at_another_version_than_its_get_s_is_mismatched_where_the_version_is_held()
+{
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let at = |op: Op, version: u64| Request {
+        version,
+        ..request(op, 0)
+    };
+    assert_eq!(ops.start(0, at(Op::Fill, 2)), None);
+    assert_eq!(drained(&mut ops, || {}), [(0, Outcome::Acked)]);
+    for (id, holds, version, outcome) in [
+        (1, false, 1, Outcome::Hit),
+        (2, true, 1, Outcome::Mismatched),
+        (3, true, 2, Outcome::Hit),
+    ] {
+        ops.holds_version = holds;
+        assert_eq!(ops.start(id, at(Op::Get, version)), None);
+        assert_eq!(drained(&mut ops, || {}), [(id, outcome)]);
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn the_seam_s_work_follows_the_volume_s_counters_through_failed_writes_and_counts_the_bytes_taken()
+{
+    use crate::storage::device::sim::{Fault, Stage};
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let control = rig.control().unwrap().clone();
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let begun = ops.work();
+    assert_eq!((begun.taken, begun.writes_submitted), (0, 0));
+    assert!(
+        begun.metadata_submitted > 0 && begun.metadata_done > 0,
+        "the open's own commands"
+    );
+    for (id, key) in [(0, 0), (1, 1)] {
+        assert_eq!(ops.start(id, request(Op::Fill, key)), None);
+    }
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        ops.step(&mut ended);
+        read_alike(&ops);
+        if ops.in_flight() == 0 {
+            break;
+        }
+    }
+    assert_eq!(ended, [(0, Outcome::Acked), (1, Outcome::Acked)]);
+    let staged: usize = classes.iter().map(Class::staged).sum();
+    let work = ops.work();
+    assert_eq!(work.taken, staged as u64);
+    assert!(work.writes_submitted > 0 && work.writes_done == work.writes_submitted);
+    assert_eq!((work.writes_failed, work.metadata_failed), (0, 0));
+    for (id, key) in [(2, 2), (3, 3)] {
+        assert_eq!(ops.start(id, request(Op::Fill, key)), None);
+    }
+    let failed = (0..65536).any(|_| {
+        for token in control.ready(Stage::Execute) {
+            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+        }
+        ops.step(&mut ended);
+        read_alike(&ops).writes_failed > 0
+    });
+    let work = ops.work();
+    assert!(
+        failed && work.writes_failed > work.metadata_failed,
+        "{work:?}"
+    );
+    drop(ops);
+    let _ = stop(&mut rig, tenure);
 }
 
 #[test]

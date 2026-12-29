@@ -1,0 +1,25 @@
+C R1-record-scan-loads-relaxed
+(* The control: the scan's two loads at relaxed, the stores and the exchange
+   SeqCst. A relaxed load that reads P1's claim of a brings no order between
+   P1's earlier return of b and the scan's load of b, which then may read b
+   as claimed.
+   Refused with a record free: 1:r0=0 (P1's exchange found a free and
+   claimed it), 0:r0=1 (P0's scan read a as claimed) and 0:r1=1 (P0's scan
+   read b as claimed, with P1's return of b stored ahead of P1's claim).
+   Events: P0 is the refused reader, its store that returns a, then its
+   scan's relaxed loads of a and of b; P1 is the other reader, its store
+   that returns b, then its claim's exchange on a. *)
+{ a = 1; b = 1; }
+
+P0 (atomic_int* a, atomic_int* b) {
+  atomic_store_explicit(a, 0, memory_order_seq_cst);
+  int r0 = atomic_load_explicit(a, memory_order_relaxed);
+  int r1 = atomic_load_explicit(b, memory_order_relaxed);
+}
+
+P1 (atomic_int* a, atomic_int* b) {
+  atomic_store_explicit(b, 0, memory_order_seq_cst);
+  int r0 = atomic_exchange_explicit(a, 1, memory_order_seq_cst);
+}
+
+exists (1:r0=0 /\ 0:r0=1 /\ 0:r1=1)

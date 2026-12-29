@@ -38,13 +38,11 @@
 //! target resumes `standby`; a refused or unusable Publish or certify, a transfer whose capture finds no free slot, and a W1 to W4
 //! failure resume `cut`. WITHDRAWN-EXITS-ONLY-TO-CLOSED: from `Withdrawn` the machine leaves only by an exit or one
 //! restart.
-//!
-//! No [`Input`] counts outstanding device commands, so no withdrawal waits on an unrelated device completion.
 
 use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::failover::planned::request::AuthenticatedRequest;
-use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, ShardRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, ShardRecord, StatedLimits};
 use crate::failover::report::{ExitStatus, Restart, Resume};
 use crate::failover::retire::Target;
 use crate::net::ownership::Shard;
@@ -190,6 +188,10 @@ pub struct Position {
 
 impl Position {
     fn settled(&self) -> bool {
+        #[cfg(test)]
+        if tests::planted(tests::Plant::PendingReadsSettled) {
+            return true;
+        }
         !self.pending && self.durable == self.head
     }
 
@@ -200,6 +202,25 @@ impl Position {
             || self.head < earlier.head
             || (same && earlier.pending && !self.pending)
     }
+}
+
+/// A transfer requires `stated` to hold against `own` and `host` to match the transfer target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub own: StatedLimits,
+    pub host: Host,
+    pub stated: StatedLimits,
+}
+
+/// One reading covers every payload write and checkpoint-unit write the tenure submitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writes {
+    /// The device posted a success for each write.
+    Ended,
+    /// A write is staged or at the device.
+    Open,
+    /// A write returned an error status or the driver synthesized its completion. The tenure retains `Strayed`.
+    Strayed,
 }
 
 /// A reading or an effect's outcome the driver feeds to [`Planned::step`].
@@ -226,6 +247,8 @@ pub enum Input {
     Coverage {
         acknowledgeable: bool,
     },
+    /// Only a transfer uses the reading, retaining it until the next `Clock`.
+    Writes(Writes),
     /// The outcome of the transfer write.
     Transfer(Transferred),
     /// A reading of the owner's suspend-aware clock in microseconds. A reading below an earlier one leaves the
@@ -240,6 +263,8 @@ pub enum Input {
     /// for every other drain. The machine takes it only in `Sealed` before the seal or the confirm is issued; an
     /// `Unopened` fed in `Received` or `FillsStopped`, or after the seal or the confirm was issued, changes nothing.
     Unopened,
+    /// [`Planned::refusal`] uses the latest limits reading for a transfer.
+    Limits(Option<Limits>),
 }
 
 /// What the driver does after it withdraws serving authority.
@@ -304,10 +329,12 @@ pub struct Planned {
     certifying: Option<u64>,
     suffix: Option<Position>,
     acknowledgeable: bool,
+    writes: Writes,
     retry: Option<Restart>,
     unopened: bool,
     confirming: bool,
     standing: bool,
+    limits: Option<Limits>,
 }
 
 impl Planned {
@@ -365,10 +392,12 @@ impl Planned {
             certifying: None,
             suffix: None,
             acknowledgeable: true,
+            writes: Writes::Open,
             retry: None,
             unopened: false,
             confirming: false,
             standing: false,
+            limits: None,
         }
     }
 
@@ -433,8 +462,14 @@ impl Planned {
     }
 
     fn draining(&mut self, input: Input) -> Step {
-        if self.now_us >= self.deadline_at_us {
+        let passed = self.now_us >= self.deadline_at_us;
+        #[cfg(test)]
+        let passed = passed && !tests::planted(tests::Plant::DeadlineIgnored);
+        if passed {
             return self.resume(Resume::Deadline);
+        }
+        if let Input::Clock(_) = input {
+            self.writes = Writes::Open;
         }
         match (self.state, input) {
             (state, Input::Record(record)) => match (self.refusal(&record), state) {
@@ -484,6 +519,11 @@ impl Planned {
                 self.acknowledgeable = acknowledgeable;
                 Step::Wait
             }
+            (_, Input::Limits(limits)) => {
+                self.limits = limits;
+                Step::Wait
+            }
+            (_, Input::Writes(writes)) => self.wrote(writes),
             (State::Sealed, Input::Certified(certified)) => {
                 #[cfg(test)]
                 if tests::planted(tests::Plant::WaitOnBlockers)
@@ -617,11 +657,30 @@ impl Planned {
         let covered = own.map_or(cut == end && record.ancestry.as_slice().is_empty(), |own| {
             own.certified == end
         });
-        if floor.is_some() && named && covered && !self.acknowledgeable {
+        if floor.is_some() && named && covered && !self.acknowledgeable && self.wrote_out() {
             self.withdraw()
         } else {
             self.resume(Resume::Cut)
         }
+    }
+
+    fn wrote(&mut self, writes: Writes) -> Step {
+        if !matches!(self.kind, ExitKind::Transfer { .. }) {
+            return Step::Wait;
+        }
+        self.writes = writes;
+        match writes {
+            Writes::Strayed => self.resume(Resume::Cut),
+            Writes::Ended | Writes::Open => Step::Wait,
+        }
+    }
+
+    fn wrote_out(&self) -> bool {
+        #[cfg(test)]
+        if tests::planted(tests::Plant::OpenWriteIgnored) {
+            return true;
+        }
+        !matches!(self.kind, ExitKind::Transfer { .. }) || self.writes == Writes::Ended
     }
 
     /// Whether the drain has no suffix to seal or certify: a restart or roll with no Publish of its own, by a tenure
@@ -723,6 +782,8 @@ impl Planned {
     /// The resume `record` forces before the withdrawal. [`Resume::Store`] comes first: the record names another
     /// shard or tenure, or `self.budgeted()` returns false. [`Resume::Standby`] follows for a transfer's record whose
     /// standby is not the target (W5).
+    /// After the store and standby checks pass, a limits reading that names another host or cannot hold the owner's
+    /// set resumes a transfer for [`Resume::Target`]. With no reading the transfer goes on.
     fn refusal(&self, record: &ShardRecord) -> Option<Resume> {
         let own = record.shard == self.shard && Target::of(record) == self.own;
         if !own || !self.budgeted() {
@@ -734,7 +795,17 @@ impl Planned {
         };
         #[cfg(test)]
         let standby = standby || tests::planted(tests::Plant::TransferStandbyIgnored);
-        (!standby).then_some(Resume::Standby)
+        if !standby {
+            return Some(Resume::Standby);
+        }
+        let holds = match (self.kind, self.limits) {
+            (ExitKind::Transfer { target }, Some(limits)) => {
+                limits.host == target && limits.stated.holds(&limits.own)
+            }
+            (ExitKind::Transfer { .. }, None) => true,
+            (ExitKind::Restart | ExitKind::Roll { .. }, _) => true,
+        };
+        (!holds).then_some(Resume::Target)
     }
 
     fn budgeted(&self) -> bool {

@@ -4731,6 +4731,124 @@ fn one_client_holds_thirty_two_puts_in_flight_while_a_get_completes_and_each_put
     });
 }
 
+#[test]
+fn of_twenty_puts_that_waited_for_runs_a_pass_grants_the_twelve_the_journal_has_room_for() {
+    const WAITERS: usize = 20;
+    const ROOM: u64 = 12;
+    let sizes = Sizes {
+        shape: Some(Shape {
+            units: 512,
+            slots: 256,
+        }),
+        ..WIDE
+    };
+    scene_sized(0x5EED_0E33, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        open_log_to(&scene, 64);
+        let room =
+            (scene.storage).with_suffix(|log| (log.admits_puts(ROOM), log.admits_puts(ROOM + 1)));
+        assert_eq!(
+            room,
+            Ok((true, false)),
+            "premise: the log's reserved end holds twelve records of the widest body"
+        );
+        let objects: Vec<Vec<u8>> = (0..WAITERS as u64)
+            .map(|n| payload(FRAGMENT_LEN as usize + 100, n))
+            .collect();
+        let storage = scene.storage;
+        let mut pins = Vec::new();
+        let full = loop {
+            let mut budget = crate::storage::WorkBudget::new(1 << 20);
+            match storage.reserve(Some(4), Some(FRAGMENT_LEN as usize + 96), &mut budget) {
+                Ok(pin) => pins.push(pin),
+                Err(full) => break full,
+            }
+        };
+        assert!(
+            pins.len() > WAITERS,
+            "premise: {} reservations of an object's size fill the volume, which then refuses {full:?}",
+            pins.len()
+        );
+        let puts: Vec<OperationId> = (objects.iter().zip(1u8..))
+            .map(|(object, name)| {
+                let request = Request::Put {
+                    version: CacheVersion(1),
+                    metadata_len: 4,
+                    body_len: object.len() as u32 - 4,
+                    ttl_ms: 60_000,
+                };
+                scene.submit(key(name), request, object, 30_000_000)
+            })
+            .collect();
+        let report = |scene: &Scene<'_, '_>| {
+            let owner = scene.owner.as_ref().expect("an owner stands");
+            owner.put_report()
+        };
+        for _ in 0..5_000 {
+            if report(&scene).run_waiters as usize == WAITERS {
+                break;
+            }
+            scene.round();
+        }
+        let waiting = report(&scene);
+        assert_eq!(
+            (
+                waiting.run_waiters as usize,
+                live_puts(&scene) as usize,
+                waiting.journal_waits
+            ),
+            (WAITERS, WAITERS, 0),
+            "premise: each PUT waits for a run, and none for the journal: {waiting:?}"
+        );
+        for pin in pins.drain(..WAITERS) {
+            pin.cancel().expect("a reservation returns its units");
+        }
+        let mut seen = Vec::new();
+        for _ in 0..300 {
+            scene.round();
+            hold_writes(&scene);
+            sent_by_the_owner(&scene, &mut seen);
+        }
+        let granted: BTreeSet<u64> = (seen.iter())
+            .filter(|frame| frame.kind == Kind::PutReady)
+            .map(|frame| frame.request)
+            .collect();
+        let held = report(&scene);
+        assert_eq!(
+            (
+                granted.len() as u64,
+                u64::from(held.run_waiters),
+                live_puts(&scene) as usize
+            ),
+            (ROOM, WAITERS as u64 - ROOM, WAITERS),
+            "the runs came back for all twenty, and the pass grants the twelve whose records the journal has \
+             room for while the eight behind them wait on with no byte asked; the wrong form grants all \
+             twenty: {held:?}"
+        );
+        release_writes(&scene);
+        for &put in &puts {
+            let terminal = scene.end(put, 50_000);
+            assert_eq!(
+                (terminal.outcome, terminal.status, terminal.endpoint),
+                (Outcome::Published, None, Some(0)),
+                "each PUT publishes: a waiter is granted once the puts ahead of it have published"
+            );
+        }
+        let ended = report(&scene);
+        assert_eq!(
+            (
+                ended.published - waiting.published,
+                ended.failed_publish,
+                ended.refused_journal
+            ),
+            (WAITERS as u64, 0, 0),
+            "no PUT sent a byte to a publication the log refused: {ended:?}"
+        );
+        drop(pins);
+        scene.drain();
+    });
+}
+
 /// Adds to `seen` the header of each frame that stands on the link toward the driver, and fails where a datagram there has no header that parses, so a note that is missing means that no frame stood there. What the owner sends in a round is in flight toward the driver until the next round's turn, so a call behind each round notes every frame the owner sent, and a frame that stands on the link for several rounds is noted once a round.
 fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<super::frame::Header>) {
     scene.net.borrow_mut().retain(0, |bytes| {
@@ -4774,6 +4892,10 @@ fn hold_log(scene: &Scene<'_, '_>) {
 
 /// Lifts the hold and opens the owner's log by the storage's own call, the one that ends a tenure's open: under the owner's own shard and session, over a suffix of its own, and with limits under which no flush comes due inside a scene, so each record a case writes behind the call stands in the log's open block and no block is sealed or written. Requires behind the call that the log opened and reads required and open.
 fn open_log(scene: &Scene<'_, '_>) {
+    open_log_to(scene, 16);
+}
+
+fn open_log_to(scene: &Scene<'_, '_>, end: u64) {
     use crate::failover::records::Suffix;
     use crate::storage::checkpoint::SuffixLimits;
     let owner = scene.owner.as_ref().expect("the scene's owner stands");
@@ -4783,15 +4905,19 @@ fn open_log(scene: &Scene<'_, '_>) {
         session: tenure.get(),
         start: 0,
         certified: 0,
-        end: 16,
+        end,
     };
     let limits = SuffixLimits {
         flush_ns: 1 << 40,
         queue_blocks: 8,
         oldest_ns: 1 << 41,
-        uncertified: 16,
+        uncertified: end,
+        rest_ns: 50_000_000,
     };
-    let layout = crate::failover::sim::layout();
+    let layout = crate::failover::records::Layout {
+        units: (4 * end).max(64),
+        ..crate::failover::sim::layout()
+    };
     let read = (scene.storage).with_suffix(|log| {
         log.hold(false);
         let opened = log.open(identity, (limits, &layout), own, 0);
@@ -4815,6 +4941,11 @@ fn declined_by_the_owner(scene: &Scene<'_, '_>) -> u64 {
 fn refused_publications(scene: &Scene<'_, '_>) -> u64 {
     let owner = scene.owner.as_ref().expect("the scene's owner stands");
     owner.put_report().failed_publish
+}
+
+fn journal_refusals(scene: &Scene<'_, '_>) -> u64 {
+    let owner = scene.owner.as_ref().expect("the scene's owner stands");
+    owner.put_report().refused_journal
 }
 
 /// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is open from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. A get of the key behind the lift is a hit. An invalidate of the same key and interval that the caller submitted beside the first stands unsent while the first is pending; it leaves in the turn that ends the first, and the owner, its log open, records the removal and acknowledges it.
@@ -4900,65 +5031,54 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
     });
 }
 
-/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one carries a status, so none tells the client of the log. The refusal publishes nothing: behind the lift a get of the refused key is a miss. The control: with the log open, a put of the same bytes publishes, and the log takes its record.
 #[test]
-fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index() {
+fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_grant() {
     let (put, sent) = sessions::put_of(20_000, 4);
-    scene(0x34B, |mut scene| {
+    let waiting = super::PutConfig {
+        run_wait_us: 60_000,
+        ..OWNER.put
+    };
+    let sizes = Sizes {
+        owner: super::OwnerConfig {
+            put: waiting,
+            ..OWNER
+        },
+        ..SIZES
+    };
+    scene_sized(0x34B, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
         hold_log(&scene);
+        let waits = journal_refusals(&scene);
         let refusals = refused_publications(&scene);
         let refused = scene.submit(key(2), put, &sent, 80_000);
         let mut seen = Vec::new();
         let terminal = end_noting(&mut scene, refused, 700, &mut seen);
         assert_eq!(
             (terminal.outcome, terminal.status, terminal.endpoint),
-            (Outcome::Failed, Some(Status::ObjectPressure), Some(0)),
-            "a log that cannot record the publication reads as a full index"
+            (Outcome::Failed, Some(Status::Contended), Some(0)),
+            "a log that its tenure requires and that never opened reads as a volume starting up"
         );
         assert_eq!(
-            refused_publications(&scene) - refusals,
-            1,
-            "the owner refused the put at its publication"
+            (
+                journal_refusals(&scene) - waits,
+                refused_publications(&scene) - refusals
+            ),
+            (1, 0),
+            "the owner ended the put for want of journal room and refused no publication"
         );
-        // The one PUT BEGIN the driver sent so far carries the refused put's request field. The frames read below name that request and the put's key, and the PUT ACK and the PUT ERROR name the session and the fill serial of the PUT READY.
         let request = scene.begins.first().copied();
         assert_eq!(scene.begins.len(), 1, "the driver began one put");
         let of_put =
             |frame: &super::frame::Header| (Some(frame.request), frame.key) == (request, key(2));
         let at = |kind: Kind| (seen.iter()).position(|frame| frame.kind == kind && of_put(frame));
         let (ready, ack, error) = (at(Kind::PutReady), at(Kind::PutAck), at(Kind::PutError));
-        let attempt = |at: usize| (seen[at].epoch, seen[at].allocation);
-        // A failure prints each frame's kind, status, manifest total, index and fragment count; a PUT ACK's index is its receipt base.
         let shown: Vec<_> = (seen.iter())
             .map(|note| (note.kind, note.status, note.total, note.index, note.count))
             .collect();
-        assert!(
-            matches!((ready, ack, error), (Some(ready), Some(ack), Some(error)) if ready < ack && ack < error),
-            "the owner reserved and took the upload ahead of its refusal: {shown:?}"
-        );
-        // A PUT ACK of this upload's manifest, between its PUT READY and its PUT ERROR, whose receipt base is its fragment count: it names the put, the PUT READY's session and fill serial, and the put's own two lengths, as the PUT READY does.
-        let lengths = |frame: &super::frame::Header| {
-            (frame.total, frame.metadata_len, frame.body_len)
-                == (sent.len() as u64, 0, sent.len() as u32)
-        };
-        let whole = |frame: &super::frame::Header| {
-            frame.kind == Kind::PutAck
-                && of_put(frame)
-                && ready.is_some_and(|ready| (frame.epoch, frame.allocation) == attempt(ready))
-                && lengths(frame)
-                && frame.index == frame.count
-        };
-        assert!(
-            (ready.zip(error)).is_some_and(|(ready, error)| {
-                lengths(&seen[ready]) && seen[ready..error].iter().any(whole)
-            }),
-            "a PUT ACK ahead of the refusal acknowledges every fragment: {shown:?}"
-        );
         assert_eq!(
-            error.map(attempt),
-            ready.map(attempt),
-            "the refusal names the session and the fill serial of the PUT READY"
+            (ready, ack),
+            (None, None),
+            "the owner granted the put no byte, so no PUT READY and no PUT ACK names it: {shown:?}"
         );
         assert!(
             error.is_some_and(|error| seen[..error].iter().all(|frame| frame.status == 0)),
@@ -4966,7 +5086,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
         );
         assert_eq!(
             error.map(|at| seen[at].status),
-            Some(Status::ObjectPressure as u16),
+            Some(Status::Contended as u16),
             "the refusal on the wire"
         );
         open_log(&scene);

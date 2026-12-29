@@ -444,6 +444,7 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
                 expires_at_s: 1 << 30,
                 locator,
                 tail,
+                visited: false,
             });
         }
         access.release();
