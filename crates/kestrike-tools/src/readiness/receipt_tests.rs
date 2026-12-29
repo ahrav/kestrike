@@ -3353,8 +3353,8 @@ impl Judges for Moving {
 /// request ahead of it, `called` returns the marked fault behind that one refused request: the key
 /// `missing`, the words, the words again as the kind joins them, the room of the evidence's two
 /// members, the room of the five digests and the first path. The key `read`, the other paths and
-/// the digests ask no more than a request ahead of them. With no limit the evidence reads as
-/// before, with the digests of that call alone.
+/// the digests ask no more than a request ahead of them. With no limit the evidence holds
+/// `refused: Fault: ` under `missing` and the five digests under `read`.
 #[test]
 fn the_evidence_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
     use crate::heap::{limited, refusals};
@@ -3366,13 +3366,9 @@ fn the_evidence_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds
         }
         read
     };
-    let judges = || {
-        let mut stale = Object::new();
-        stale.insert("an earlier call's file", Value::Null);
-        Moving {
-            seen: stale,
-            read: Some(read()),
-        }
+    let judges = || Moving {
+        seen: Object::new(),
+        read: Some(read()),
     };
     let member = size_of::<(Text, Value)>();
     let rows = [

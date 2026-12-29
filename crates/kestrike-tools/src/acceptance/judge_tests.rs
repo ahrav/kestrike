@@ -2229,7 +2229,7 @@ fn a_judges_read_that_finds_no_room_is_written_as_a_fault_and_the_judgment_goes_
 /// byte below each request that is larger than every request ahead of it,
 /// `judged` returns the marked fault behind that one refused request: the key, the words, the words
 /// again as the kind joins them, and the room of the entry's member. With no limit the evidence
-/// reads as before.
+/// is `{"missing": "refused: Fault: "}`.
 #[test]
 fn the_evidence_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
     let rows = [

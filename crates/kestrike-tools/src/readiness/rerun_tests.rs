@@ -3639,7 +3639,7 @@ fn standard_output_is_read_to_its_seventy_third_byte_alone() {
 /// exit 2, at another failing exit, and at exit 0 with no record. Under [`UNFIT_LIMIT`] a stream
 /// one byte longer than the limit is the marked fault of that read behind exactly one refused
 /// request, with an empty `target` behind it, where a rerun that drops the text or swallows its
-/// fault gives an object. A short stream gives each sentence with its last line, as before. No
+/// fault gives an object. A short stream gives each sentence with its last line. No
 /// bound on the bytes of a stream that is used is held here.
 #[test]
 fn an_error_stream_that_is_used_and_finds_no_room_is_the_marked_fault() {
@@ -3699,13 +3699,14 @@ fn failing_fourth<'a>(
 }
 
 /// A fault of the conclusion goes ahead of a failed close, and a failed close replaces the object
-/// of a conclusion that succeeded. The fourth close, of standard error's file, fails in both rows.
-/// Beside a record that exit 0 admits, the rerun returns the close's fault. At exit 2, under
-/// [`UNFIT_LIMIT`] with a stream one byte longer than the limit, it returns the marked fault of
-/// the read behind one refused request, where a rerun that takes the first failed close ahead of
-/// the conclusion's fault returns the close's. In both rows the rerun makes its four closes, and
-/// behind its return no descriptor of this process holds standard error's file: the reader that
-/// the first row holds across the fourth close is closed as well.
+/// of a conclusion that succeeded. The fourth close, of standard error's file, fails in every row.
+/// Beside a record that exit 0 admits, the rerun returns the close's fault. At exit 2, and at
+/// exit 0 with no record, where the result quotes standard error, under [`UNFIT_LIMIT`] with a
+/// stream one byte longer than the limit, it returns the marked fault of the read behind one
+/// refused request, where a rerun that takes the first failed close ahead of the conclusion's
+/// fault returns the close's. In every row the rerun makes its four closes, and behind its return
+/// no descriptor of this process holds standard error's file: the reader that the first row holds
+/// across the fourth close is closed as well.
 #[test]
 fn a_conclusion_s_fault_goes_ahead_of_a_failed_close_and_every_descriptor_is_closed() {
     let flood = format!("{} >&2", flood());
@@ -3713,6 +3714,7 @@ fn a_conclusion_s_fault_goes_ahead_of_a_failed_close_and_every_descriptor_is_clo
     for (body, record, limit) in [
         (streaming(IMAGE_LINE, ":", 0), true, usize::MAX),
         (streaming(":", &flood, 2), false, UNFIT_LIMIT),
+        (streaming(":", &flood, 0), false, UNFIT_LIMIT),
     ] {
         let bench = Bench::new();
         crate::hit_gate::test_support::fitting(&bench.target, FLOOD);

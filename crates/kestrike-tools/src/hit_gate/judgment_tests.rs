@@ -3357,8 +3357,10 @@ fn a_set_of_run_ids_that_finds_no_room_is_the_marked_fault_behind_one_request() 
 /// one byte below each request that is larger than every request ahead of it,
 /// `unjudged_of` returns the marked fault behind that one refused request: a key, the verdict, the
 /// reason, the list of one reason and the room of the entry's members. The second key asks as much
-/// as the first, and the second insert asks nothing. With no limit the entry reads as before, and
-/// so does the entry of a fault that is not marked.
+/// as the first, and the second insert asks nothing. With no limit the entry holds the verdict
+/// `inconclusive` and the one reason `MemoryError: `. A fault that is not marked gives its
+/// sentence as the reason, and an empty sentence gives the empty text: the mark selects the
+/// words, and the sentence does not.
 #[test]
 fn the_entry_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
     let rows = [
@@ -3386,5 +3388,10 @@ fn the_entry_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no
     assert_eq!(
         json::line(&Value::Object(worded.expect("the entry fits"))),
         r#"{"verdict": "inconclusive", "reasons": ["the campaign names no run"]}"#
+    );
+    let unworded = super::unjudged_of(&Refusal::fault(Text::from("")));
+    assert_eq!(
+        json::line(&Value::Object(unworded.expect("the entry fits"))),
+        r#"{"verdict": "inconclusive", "reasons": [""]}"#
     );
 }

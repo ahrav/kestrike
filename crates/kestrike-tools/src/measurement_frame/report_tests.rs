@@ -3529,8 +3529,10 @@ fn an_unreadable_control_evidence_or_samples_file_is_named_ahead_of_the_systems_
 
 /// The result of samples whose reader ended in the marked fault is built by requests that can
 /// fail: under a limit one byte below the reason and below its list of one, `unsummarized` returns
-/// the marked fault behind that one refused request. With no limit the result reads as before,
-/// and so does the result of a fault that is not marked.
+/// the marked fault behind that one refused request. With no limit the result holds no summary
+/// and the one reason `MemoryError: `. A refusal that is not marked gives its own reason, and a
+/// fault with an empty sentence the empty text: the mark selects the words, and the sentence
+/// does not.
 #[test]
 fn the_result_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_no_room() {
     use crate::heap::{limited, refusals};
@@ -3551,6 +3553,10 @@ fn the_result_of_a_marked_fault_passes_the_mark_on_where_a_request_of_it_finds_n
     assert_eq!(
         super::unsummarized(&Refusal::refused(Text::from("no samples"))),
         Ok((None, vec![Text::from("Refusal: no samples")]))
+    );
+    assert_eq!(
+        super::unsummarized(&Refusal::fault(Text::from(""))),
+        Ok((None, vec![Text::from("")]))
     );
 }
 

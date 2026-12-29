@@ -2867,7 +2867,8 @@ fn a_receipt_whose_value_finds_no_room_makes_its_repeat_missing_and_the_next_is_
 /// a limit one byte below the key and below the reason, `unadmitted` returns
 /// the marked fault behind that one refused request and leaves the entry without the member. The
 /// insert asks nothing: the entry holds `repeat` and `run` in its room of four. With no limit the
-/// member reads as before, and so does the member of a fault that is not marked.
+/// member holds `MemoryError: `. A fault that is not marked gives its sentence, and an empty
+/// sentence gives the empty text: the mark selects the words, and the sentence does not.
 #[test]
 fn a_missing_member_of_a_marked_fault_passes_the_mark_on_where_it_finds_no_room() {
     let entry = || {
@@ -2888,6 +2889,7 @@ fn a_missing_member_of_a_marked_fault_passes_the_mark_on_where_it_finds_no_room(
     for (refusal, missing) in [
         (Refusal::unfit(), "MemoryError: "),
         (Refusal::fault(Text::from("no receipt")), "no receipt"),
+        (Refusal::fault(Text::from("")), ""),
     ] {
         let mut held = entry();
         super::unadmitted(&mut held, &refusal).expect("the member fits");

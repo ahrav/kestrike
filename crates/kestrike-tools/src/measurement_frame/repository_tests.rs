@@ -1321,14 +1321,15 @@ fn answering(bin: &Path, answer: &str) -> Environ {
 
 /// A Git that ran and wrote one byte more than the limit to one stream, and nothing to the other,
 /// gives `shown` the marked fault behind exactly one refused request, for each stream. The look
-/// hook saw that Git at the stop, and the Git is reaped: the read runs through the frame's runner,
-/// which stops its child behind output that found no room. A reader that asks the hook nothing
-/// can return the same mark behind the same count.
+/// hook saw that Git at the stop, and the Git is reaped inside 30 seconds, where it sleeps 60
+/// behind its output: the read runs through the frame's runner, which kills its child behind
+/// output that found no room. A reader that asks the hook nothing can return the same mark behind
+/// the same count, and one that waits for its Git returns behind the 60 seconds.
 #[test]
 fn a_git_whose_output_finds_no_room_is_the_marked_fault_with_its_git_stopped_and_reaped() {
     use crate::hit_gate::test_support::UNFIT_LIMIT;
     use crate::measurement_frame::child::tests::{Looking, status_of};
-    let scratch = repository("show-flood", &[("file", b"bytes\n")]);
+    let scratch = Scratch::new("show-flood");
     let flood = format!("/usr/bin/head -c {} /dev/zero", UNFIT_LIMIT + 1);
     for (stream, answer) in [
         (
@@ -1353,6 +1354,7 @@ fn a_git_whose_output_finds_no_room_is_the_marked_fault_with_its_git_stopped_and
             recorded.set(Some(child));
             None
         });
+        let begun = std::time::Instant::now();
         let (outcome, refused) = crate::heap::limited(UNFIT_LIMIT, || {
             crate::heap::refusals(|| shown(&reader, &["rev-parse"], &last))
         });
@@ -1366,22 +1368,26 @@ fn a_git_whose_output_finds_no_room_is_the_marked_fault_with_its_git_stopped_and
         assert_eq!(refused, 1, "{stream}: refused requests");
         let child = seen.get().expect("the runner looked at its Git");
         assert_eq!(status_of(child), None, "{stream}: the Git is reaped");
+        assert!(
+            begun.elapsed() < Duration::from_secs(30),
+            "{stream}: the Git is killed"
+        );
         assert_eq!(starts(&bin.0.join("git.log")).len(), 1, "{stream}");
     }
 }
 
-/// A read of Git has no deadline: under a limit of its sources of 100 milliseconds, a Git that
-/// sleeps half a second in each of its five reads is read to its end. A read that hands the
-/// runner the limit of its sources faults at the first of them.
+/// A read of Git has no deadline: under a limit of its sources of zero, which a runner that takes
+/// it passes at its first clock reading, each of the five reads of a file runs to Git's end. A
+/// read that hands the runner the limit of its sources faults at the first of them.
 #[test]
 fn a_read_of_git_outlives_the_limit_of_its_sources() {
     let scratch = repository("show-slow", &[("file", b"bytes\n")]);
     commit(&scratch.0, "Hold one file");
     let bin = Scratch::new("show-slow-bin");
     let log = bin.0.join("git.log");
-    let slow = git_stand_in(&bin.0, &log, "*) /usr/bin/sleep 0.5;;");
-    let reader = Sources::new(scratch.0.clone(), scratch.0.clone(), slow)
-        .with_limit(Duration::from_millis(100));
+    let logging = git_stand_in(&bin.0, &log, "");
+    let reader =
+        Sources::new(scratch.0.clone(), scratch.0.clone(), logging).with_limit(Duration::ZERO);
     assert_eq!(
         git_show(&reader, &Text::from("HEAD"), &Text::from("file")),
         Ok(Some(b"bytes\n".to_vec()))
@@ -1393,7 +1399,7 @@ fn a_read_of_git_outlives_the_limit_of_its_sources() {
 /// and the code, at exit 1, at exit 128 and at exit 0.
 #[test]
 fn a_git_that_exits_1_128_or_0_reads_with_both_streams_as_written() {
-    let scratch = repository("show-exits", &[("file", b"bytes\n")]);
+    let scratch = Scratch::new("show-exits");
     for code in [1, 128, 0] {
         let bin = Scratch::new("show-exits-bin");
         let answer = format!("printf 'out\\377\\n'; printf 'err\\n\\n' >&2; exit {code}");
