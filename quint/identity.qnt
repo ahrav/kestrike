@@ -86,6 +86,19 @@ module identity {
         ev: event("unbind", "Unbound", p, s, st.table.get(h).gen, st.table.get(h).op, h, st.table.get(h).tg)}
     }
   }
+  /// A frame of a generation above the slot's watermark shows that its client left the GET the slot binds: the GET
+  /// ends with no row of its own and frees the slot while its record drains, marked unbound. A bound PUT keeps the slot.
+  action supersede(p: int, s: int, g: int): bool = {
+    val w = st.wire.get((p, s))
+    val h = w.active
+    all {
+      tick, h != 0, g > w.mark, st.table.get(h).op == "GET",
+      st' = {...st,
+        wire: st.wire.set((p, s), {...w, active: 0}),
+        table: st.table.setBy(h, r => {...r, ended: true, unbound: true}),
+        ev: event("supersede", "Superseded", p, s, st.table.get(h).gen, "GET", h, st.table.get(h).tg)}
+    }
+  }
   /// A release names a handle and a table generation. Naming the handle's current generation frees the record,
   /// clears the binding when the slot still binds the handle and advances the generation; an earlier one frees nothing.
   action release(p: int, s: int, h: int, tg: int): bool = {
@@ -163,6 +176,9 @@ module identity {
   val witnessSame = st.ev.res == "Same"
   val witnessWrongOperation = st.ev.res == "WrongOperation"
   val witnessWrongOperationRow = st.ev.res == "WrongOperation" and st.wire.get((st.ev.peer, st.ev.slot)).active == 0
+  val witnessSuperseded = st.ev.res == "Superseded"
+  val witnessBusyOnPut = st.ev.res == "Busy" and st.ev.gen > st.wire.get((st.ev.peer, st.ev.slot)).mark and
+    st.table.get(st.wire.get((st.ev.peer, st.ev.slot)).active).op == "PUT"
   action step = any {
     {
       nondet p = PEERS.oneOf()
@@ -187,6 +203,12 @@ module identity {
       nondet p = PEERS.oneOf()
       nondet s = SLOTS.oneOf()
       unbind(p, s)
+    },
+    {
+      nondet p = PEERS.oneOf()
+      nondet s = SLOTS.oneOf()
+      nondet g = GENS.oneOf()
+      supersede(p, s, g)
     },
     {
       nondet p = PEERS.oneOf()

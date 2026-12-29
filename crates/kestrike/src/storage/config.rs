@@ -285,6 +285,10 @@ pub enum ConfigError {
         block_roots: usize,
         limit: usize,
     },
+    KeptTails {
+        kept_tails: usize,
+        slot_count: usize,
+    },
     /// `volume.record` failed its own checks.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     Record(super::record::RecordConfigError),
@@ -582,6 +586,12 @@ fn validate_volume(
         return Err(ConfigError::BlockRoots {
             block_roots: volume.block_roots,
             limit: super::blocks::ROOT_LIMIT,
+        });
+    }
+    if volume.kept_tails > slot_count {
+        return Err(ConfigError::KeptTails {
+            kept_tails: volume.kept_tails,
+            slot_count,
         });
     }
     Ok((

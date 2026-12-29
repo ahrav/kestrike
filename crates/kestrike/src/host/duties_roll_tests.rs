@@ -2731,10 +2731,11 @@ fn exit_whose_publish_lands_behind_its_deadline(
     (second_start_above, second_start_busy_turns): (u64, u32),
 ) -> LatePublish {
     use super::capture_tests::Unanswered;
-    use super::step_tests::{Churn, STEP_US, step_duties_on};
+    use super::step_tests::{Churn, STEP_US, plan_reserve_in_small, step_duties_on};
 
     reset();
     let kinds = std::cell::RefCell::new(Vec::new());
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = stage.store.clone();
         let unanswered = Unanswered::over(&store, Arm::Unavailable);

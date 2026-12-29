@@ -61,6 +61,9 @@ fn ring() -> KeyRing {
 fn datagram(sender: &KeyRing, step: &Bootstrap) -> Vec<u8> {
     let body = bootstrap_body(step);
     let header = Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: step.kind,
         principal: CLIENT,
         key_epoch: sender.epoch(),
