@@ -301,7 +301,8 @@ pub enum Discard {
 /// The condition a step's `Wait` or `Alarm` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
-    /// The step's write or attach request returned an unknown outcome.
+    /// The step's write or attach request returned an unknown outcome, or `ZoneLoop::designate` found the shard's
+    /// active volume in `doubts`.
     Unknown,
     /// The records moved off the step's reads: a lost version condition, another target or active volume, or a
     /// census, shard record or volume record that refuses the step. After a step stops its shard, the loop skips
@@ -2632,6 +2633,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Verdict::Wait(Reason::Unreported);
         };
         let volume = records.record.active;
+        if self.doubts.volumes.contains(&volume) {
+            return Verdict::Wait(Reason::Unknown);
+        }
         let slot = match self.slot(shard, host, target) {
             Ok(slot) => slot,
             Err(verdict) => return verdict,

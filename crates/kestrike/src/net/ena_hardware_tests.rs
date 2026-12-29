@@ -1266,18 +1266,30 @@ fn started<C: CallerStage<TestPlatform>>(
     } else {
         &network
     };
-    bring_up(
+    let lock = match mark {
+        MarkKeeper::Start(lock) | MarkKeeper::Caller(lock) => lock,
+    };
+    let held = (config.dma.allow_no_iommu).then(|| {
+        let start = lock.held_start(config.hugepage_dir);
+        Arc::new(start.expect("the state directory reads"))
+    });
+    let ended = bring_up(
         config,
         inventory,
         mark,
-        None,
+        held.clone(),
         Arc::new(Unexpected),
         &lines,
         TestPlatform::linux(),
         &mut EngineBudget::unlimited(),
         caller,
         |dataplane, _| (Returned::Transport(dataplane.transport), ()),
-    )
+    );
+    if let Some(held) = held {
+        let cleared = held.clear_behind(ended.release.is_ok());
+        cleared.expect("a released start removes its files");
+    }
+    ended
 }
 
 /// A start that fails between the port's attach and its start, on the
