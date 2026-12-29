@@ -398,6 +398,21 @@ fn a_drawn_side_moves_no_more_and_no_less_than_its_sizes_allow() {
 const SPDK_RECORDED: &str = include_str!("rung_spdk_recorded.json");
 
 #[test]
+fn counts_of_two_threads_whose_sum_passes_64_bits_are_refused() {
+    let read = job(Load::Read);
+    let each = 1_u64 << 51;
+    let text = made(&read)
+        .replace("\"total_ios\": 1000", &format!("\"total_ios\": {each}"))
+        .replace("\"io_bytes\": 4096000", "\"io_bytes\": 9223372036854775808")
+        .replace("\"N\": 1000", &format!("\"N\": {each}"))
+        .replace("\"90\": 1000", &format!("\"90\": {each}"));
+    let refusal = taken(&text, &read).expect_err("a sum above 64 bits");
+    let expected = "drive-0-4096: fio states the counts 9223372036854775808 and \
+                    9223372036854775808, whose sum passes 64 bits";
+    assert_eq!(refusal, expected);
+}
+
+#[test]
 fn a_recorded_output_of_spdk_s_engine_reads_to_its_queues_and_fio_s_own_percentiles() {
     let bound = Job {
         name: "read".to_owned(),

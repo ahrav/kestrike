@@ -1085,6 +1085,29 @@ fn an_output_above_its_bound_is_refused_and_the_drive_goes_back() {
     assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
 }
 
+const HALF_OF_64_BITS: &str = r##"trap 'half=9223372036854775808
+stated=$(sed -E "s/\"read\": \{\"total_ios\": [0-9]+, \"io_bytes\": [0-9]+,/\"read\": {\"total_ios\": $half, \"io_bytes\": 18446744073709551615,/g
+s/\"lat_ns\": \{\"N\": [1-9][0-9]*, \"bins\": \{[^}]*\}/\"lat_ns\": {\"N\": $half, \"bins\": {\"4096\": $half}/g" /proc/$$/fd/1)
+printf "%s\n" "$stated" > /proc/$$/fd/1' EXIT
+"##;
+
+#[test]
+fn threads_that_state_more_requests_than_64_bits_hold_are_refused_and_the_drive_goes_back() {
+    let cell = seated("measure-raw-wide-counts");
+    cell.write("spdk-behavior", HALF_OF_64_BITS);
+    let shape = "--load random-read --depth 1 --queues 2";
+    let (drive, workload) = (cell.drive(0), workload());
+    let line = format!("{drive} {COMMON} --workload {workload} {shape}");
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("counts of no drive");
+    let stated = "moved 18446744073709551615 bytes in 9223372036854775808 requests of ";
+    assert!(refusal.contains(stated), "{refusal}");
+    let last = lines(&cell, "order").pop();
+    assert_eq!(last.as_deref(), Some("bind release"));
+    let record = cell.record();
+    assert!(items(of(&record, "rungs")).is_empty());
+    assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
+}
+
 fn elf_binder(program: &Path) -> Result<(), String> {
     match program.ends_with("binder") {
         true => elf(program),
