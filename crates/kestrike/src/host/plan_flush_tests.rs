@@ -7,7 +7,8 @@ use super::{
     CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage, Status, Stepping, Volume,
     VolumeRecord, configured, created, first_generation, fresh_tests, get, hosted, journal_at_rest,
     laid, media, nvme_facts, opened, planned, planned_on, put, recorded_on, shared_table, single,
-    single_reach_served, single_reach_serving, tenure_under, topped, uploads, volume_record,
+    single_reach_served, single_reach_serving, tenure, tenure_under, topped, uploads,
+    volume_record,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Layout, delta_blocks};
@@ -1603,5 +1604,98 @@ fn sixteen_blocks_a_command_drain_a_spell_of_1_5_ms_writes_and_under_writes_of_6
     assert!(
         long.took_us.len() >= 400 && longest_us <= 2 * 6_000,
         "a fill begun in the spell waits one command for its record beside its body's write: {long:?}"
+    );
+}
+
+#[test]
+fn a_power_cut_while_a_replacement_gathers_serves_its_older_version_and_keeps_an_acknowledged_invalidate_out()
+ {
+    const KEYS: u64 = 4;
+    let config = Config {
+        keys_max: 4_096,
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let puts = (0..KEYS).map(|n| (n, 1)).chain([(1, 2), (0, 2)]);
+    let mut puts: std::collections::VecDeque<(u64, u64)> = puts.collect();
+    let (mut upload, mut asked, mut acked) = (None, false, false);
+    let mut lost = None::<(Volume, u64)>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if lost.is_some() || !opened(&volume) {
+            return;
+        }
+        let at_rest = journal_at_rest(round);
+        let client = &mut round.clients[0];
+        while let Some(done) = client.take_invalidated() {
+            acked |= (done.key, done.high) == (start_key(1), 2);
+        }
+        if puts.len() == 1 && !acked {
+            asked = asked || client.invalidate(start_key(1), 0, 2).is_ok();
+            return;
+        }
+        if puts.len() == 2 && upload.is_none() && !at_rest {
+            return;
+        }
+        let Some(&(n, version)) = puts.front() else {
+            return;
+        };
+        let named = (start_key(n), version);
+        match put(
+            client,
+            &mut upload,
+            named,
+            &start_object(n, version),
+            round.now,
+        )
+        .0
+        {
+            None => return,
+            Some(UploadOutcome::Published) => puts.pop_front(),
+            Some(other) => panic!("PUT {n} of version {version} ended {other:?}"),
+        };
+        if puts.is_empty() {
+            let backlog = round.storage.suffix_backlog().expect("the log is open");
+            round.control.cut(7);
+            lost = Some((volume.copied(), backlog.blocks));
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    tenure(
+        &plan,
+        config.volume_bytes,
+        (Role::Fresh, &volume),
+        (1, true),
+        script,
+    );
+    let (cut, blocks) = lost.expect("the power was cut behind the last PUT");
+    assert_eq!(
+        blocks, 1,
+        "premise: the last PUT's record waits in the open block"
+    );
+    let (mut fetch, mut served) = (None, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let n = served.len() as u64;
+        if n == KEYS {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        served.extend(get(
+            &mut round.clients[0],
+            &mut fetch,
+            start_key(n),
+            round.now,
+        ));
+    };
+    let restart = (Role::Restart, &cut);
+    let ended = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+    assert_eq!(ended, (Exit::Stopped, true), "the restart loads warm");
+    let older = |n| (Fetched::Complete, start_object(n, 1));
+    assert_eq!(
+        served,
+        [older(0), (Fetched::Missing, Vec::new()), older(2), older(3)],
+        "key 0 answers the version that its lost replacement had replaced, and key 1 none at or below its \
+         INVALIDATE"
     );
 }
