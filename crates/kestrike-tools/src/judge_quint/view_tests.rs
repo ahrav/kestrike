@@ -26,8 +26,7 @@ struct Row {
     model: &'static str,
     module: &'static str,
     constants: &'static [(&'static str, &'static str)],
-    /// The models behind `case.qnt`: each model that a trace the case replays names beside its
-    /// own.
+    /// The models behind `case.qnt`: each model that a trace the case binds names beside its own.
     further: &'static [&'static str],
     replays: bool,
 }

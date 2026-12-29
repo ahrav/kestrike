@@ -8,7 +8,7 @@
       "quint/detect_route_check.py": "8d0d38c2a54a18305209921b30ca67308790f417",
       "quint/route.qnt": "90808322caa94487f384a8d45315abb1e982950e"
     },
-    "note": "The result of the run run-route-replay holds a third input, and the files of each of the seven runs of route-replay hold a third file, entered by hand: detect.qnt with the SHA-256 of that file as the tree holds it. The tool writes that model behind case.qnt, and the runner did not."
+    "note": "The result of the run run-route-replay holds a third input, and the files of each of the seven runs of route-replay hold a third input file, entered by hand: detect.qnt with the SHA-256 of that file as the tree holds it. The tool writes that model behind case.qnt, and the runner did not."
   },
   "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
   "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
