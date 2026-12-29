@@ -282,7 +282,7 @@ impl Drop for Bursting {
     }
 }
 
-type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
+type Reading<'d> = Box<dyn FnMut(u32, &SimControl, &AtomicBool) + 'd>;
 
 /// A case's vetting step: what the caller's closure answers the records of the role read with.
 type Vet = Box<
@@ -379,7 +379,7 @@ struct Drive<'d> {
     drain: Draining,
     /// `reading` runs before each turn-clock reading with the reading's count from one, the device's control and
     /// the stop flag.
-    reading: Box<dyn FnMut(u32, &SimControl, &AtomicBool) + 'd>,
+    reading: Reading<'d>,
     serving: Serving,
     budget: usize,
     log: MemLog,
