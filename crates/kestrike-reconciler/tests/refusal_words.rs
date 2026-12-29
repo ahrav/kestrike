@@ -71,7 +71,7 @@ fn camel_case(member: &str) -> String {
 fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &str); 24] = [
+    let rows: [(&[&str], Value, &str, &str); 27] = [
         (
             &["name"],
             json!("US-EAST-1A"),
@@ -216,6 +216,24 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             json!(60),
             "Silence",
             "`silent_periods` times `report_period_us` must be below `standby_target_us`",
+        ),
+        (
+            &["detach_settle_us"],
+            json!(300_000_000_000_u64),
+            "Dwell(DetachSettleUs)",
+            "`detach_settle_us` must be below `standby_target_us`",
+        ),
+        (
+            &["create_settle_us"],
+            json!(300_000_000_000_u64),
+            "Dwell(CreateSettleUs)",
+            "`create_settle_us` must be below `standby_target_us`",
+        ),
+        (
+            &["enroll_stuck_us"],
+            json!(300_000),
+            "EnrollStuck",
+            "`enroll_stuck_us` must be above 63000000",
         ),
     ];
     let scratch = Scratch::new("refusal-words");

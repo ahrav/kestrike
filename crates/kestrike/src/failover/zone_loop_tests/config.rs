@@ -388,6 +388,21 @@ fn each_invalid_relation_refuses_naming_it() {
         }),
         ConfigRefusal::Silence
     );
+    assert_eq!(
+        refusal(|c| {
+            c.detach_settle_us = c.standby_target_us;
+            c.debt_max_us = c.detach_settle_us + 1;
+        }),
+        ConfigRefusal::Dwell(Field::DetachSettleUs)
+    );
+    assert_eq!(
+        refusal(|c| c.create_settle_us = c.standby_target_us),
+        ConfigRefusal::Dwell(Field::CreateSettleUs)
+    );
+    assert_eq!(
+        refusal(|c| c.enroll_stuck_us = STANDBY_WAIT_US),
+        ConfigRefusal::EnrollStuck
+    );
 }
 
 #[test]
@@ -410,7 +425,7 @@ fn an_absence_span_past_u64_refuses_and_one_below_it_validates() {
 
 #[test]
 fn each_relation_validates_at_its_inside_edge() {
-    let inside: [fn(&mut ZoneConfig); 22] = [
+    let inside: [fn(&mut ZoneConfig); 25] = [
         |c| c.report_period_us = c.standby_target_us / 6 - 1,
         |c| c.fresh_periods = 2,
         |c| c.silent_periods = c.fresh_periods + 1,
@@ -441,6 +456,9 @@ fn each_relation_validates_at_its_inside_edge() {
         |c| c.name = "us-west-2-lax-1a".into(),
         |c| c.name = "0".into(),
         |c| c.silent_periods = 4,
+        |c| c.detach_settle_us = c.standby_target_us - 1,
+        |c| c.create_settle_us = c.standby_target_us - 1,
+        |c| c.enroll_stuck_us = STANDBY_WAIT_US + 1,
     ];
     for (row, change) in inside.into_iter().enumerate() {
         let mut config = config_with(8, 2 * TICK_US);
@@ -457,6 +475,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
     assert_eq!(debt_max_default(DETACH_SETTLE_US), DEBT_MAX_US);
     let validated = |settle_us: u64| {
         let mut config = config_of(8);
+        config.standby_target_us = u64::MAX;
         config.detach_settle_us = settle_us;
         config.debt_max_us = debt_max_default(settle_us);
         config.validate()
@@ -485,7 +504,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
 #[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 30] = [
+    let cases: [(Change, ConfigRefusal); 33] = [
         (
             |c| {
                 c.name.clear();
@@ -700,6 +719,27 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
             },
             ConfigRefusal::Overflow,
         ),
+        (
+            |c| {
+                c.report_period_us = c.standby_target_us / 6;
+                c.create_settle_us = c.standby_target_us;
+            },
+            ConfigRefusal::Silence,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = c.standby_target_us;
+                c.create_settle_us = c.standby_target_us;
+            },
+            ConfigRefusal::Dwell(Field::DetachSettleUs),
+        ),
+        (
+            |c| {
+                c.create_settle_us = c.standby_target_us;
+                c.enroll_stuck_us = STANDBY_WAIT_US;
+            },
+            ConfigRefusal::Dwell(Field::CreateSettleUs),
+        ),
     ];
     for (row, (change, expected)) in cases.into_iter().enumerate() {
         assert_eq!(refusal(change), expected, "row {row}");
@@ -900,6 +940,7 @@ fn the_unserved_bound_follows_the_silent_window_and_the_settle_time_and_saturate
     let of = |report_period_us, detach_settle_us: u64| {
         let mut config = config_with(8, report_period_us);
         (config.detach_settle_us, config.debt_max_us) = (detach_settle_us, u64::MAX);
+        config.standby_target_us = u64::MAX;
         config.validate().unwrap().unserved_us()
     };
     let s = 1_000_000;
