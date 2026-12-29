@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod rekeys;
+
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
 use crate::failover::route::HighWater;
@@ -91,6 +93,9 @@ struct Cell<'m> {
     invalidates: BTreeSet<([u8; 32], u64)>,
     /// Each HELLO toward the owner, by its bootstrap sequence, which no two bootstrap frames of a client share.
     hellos: BTreeSet<u64>,
+    /// The key epoch each frame toward the owner named, and the client nonce each HELLO bore, since a case last cleared them.
+    key_epochs: BTreeSet<u32>,
+    hello_nonces: BTreeSet<[u8; 16]>,
 }
 
 /// One driver beside its endpoints.
@@ -185,6 +190,8 @@ fn owners_with(
             begins: BTreeSet::new(),
             invalidates: BTreeSet::new(),
             hellos: BTreeSet::new(),
+            key_epochs: BTreeSet::new(),
+            hello_nonces: BTreeSet::new(),
         });
     }
     let (stray, _far, stranger) = network(64, 8400, seed.rotate_left(40), Default::default());
@@ -369,7 +376,9 @@ impl Owners<'_> {
                 }
                 if header.kind == Kind::Hello {
                     cell.hellos.insert(header.sequence);
+                    cell.hello_nonces.insert(header.client_nonce);
                 }
+                cell.key_epochs.insert(header.key_epoch);
             }
             let Some(owner) = cell.owner.as_mut() else {
                 cell.net.borrow_mut().clear(1);

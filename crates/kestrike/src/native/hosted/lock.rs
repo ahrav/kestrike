@@ -10,6 +10,7 @@
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts; a turn that reads the word false on both sides of its time's read starts none, and reads that time with no lock: ahead of the release of every close's and every stop's section whose store of the word stands behind the one its second read took, on x86-64 and, by the barrier those two sections hold behind their store, on AArch64; and ahead of the release of every other such section on x86-64, where on AArch64 the rule claims no order against the clock. A terminal's `end_us`, and both instants of a terminal that a wait, a take, the stop or a containment writes, are read under the lock, so each is at or after every instant published before it. A take that answers `Pending` from its entry's mark reads its clock with no lock and writes no instant.
 //! - PENDING NEEDS NO LOCK: beside the table stands one mark for each entry: the generation and the deadline of the request the entry holds queued or driven, as [`Table::pending`] reads them, and a generation of zero, which no ticket of the table names, for an entry that holds none. Each section that moves an entry into or out of such a request writes that entry's mark from the table ahead of its release of the lock, the deadline and then the generation for a request and the zero otherwise: a submit and a put that queue one, a cancel, a take and a wait that read a terminal, a turn that ends a queued request at its deadline, a publication that writes a terminal, the stop and a containment. [`Shared::take`] reads the mark first, generation, deadline, generation. Where both reads of the generation name the ticket's and the clock stands ahead of the deadline read between them, the take answers `Pending` with that deadline and takes no lock. Every other answer of a take, every [`Shared::wait`] and every write stay under the lock: a take reads nothing of the table without it and writes no terminal without it, and a deadline that has passed is answered under it. A TAKE THAT FOLLOWS A REQUEST'S END NEVER ANSWERS PENDING FOR IT: the section that writes or removes the request's terminal, or cancels it, writes the zero ahead of its release, so a take which that section happens before, through the lock, a join, a channel or its own thread, reads the zero or a later generation and asks the table. A take with no such order to the section may still read the ticket's generation, and answers `Pending` as a take ahead of the section would have; the hardware bounds that stretch and no ordering of the marks does. A PENDING NAMES ITS OWN REQUEST'S DEADLINE: an entry's generations only rise, each is stored once, and the marks are written release and read acquire, so a read of a generation reads the deadline stored ahead of it or a later one, and a read of a later request's deadline reads, at the second read of the generation, the zero stored ahead of that deadline or a later generation. That holds for a ticket its caller made up as for one a submit issued, which is why the deadline is stored ahead of the generation. A mark of a new lock reads zero, so a take asks the table until a section has written the entry's mark.
 //! - A CONTAINMENT'S SECTION IS THE STOP'S WITH ANOTHER OUTCOME: [`Shared::contain`] closes admission and ends every request that has no terminal `Contained` in one section, with no close ahead of it. That section writes the word from the table, calls the storage clock's barrier behind the store, writes every entry's mark and signals every parked waiter and the parked polling thread as the stop's section does, so each rule above that names the stop's section holds for a containment's: AN EMPTY TURN TAKES NO LOCK, INSTANTS, PENDING NEEDS NO LOCK and NO LOST WAKE. The supervisor that contains may hold its thread for good behind this call, so nothing a caller waits on stands behind the section's wakes.
+//! - A REKEY IS ANSWERED ONCE: [`Shared::rekey`] asks the table for one rekey and parks its caller on a condition of its own until the table has an answer or the caller's deadline has come, by the timer's clock, whether or not the polling thread runs. The ask gives the polling side work, so its section writes the word and signals the polling condition where the polling thread is parked. NO LOST WAKE holds for the caller: the sections that can change its answer, a decision, a close, a stop and a containment, signal its condition behind their release where the table says that a caller waits, and the caller reads the table under the lock ahead of each wait. A claim changes no answer a caller waits for and signals no one. One rekey stands in the table at a time, so one caller at most is parked there, and no mark counts it.
 //! - THE START'S WORD: [`Tell`] holds a started thread's one word and whether that thread's closure has ended, under a mutex that no section of the table's lock takes and that is held for those two writes, the starter's reads and its take of the word alone. NO LOST WAKE holds for it by the same rule: the thread writes its word, and the drop of the closure's [`Ending`] the end, under that mutex and signals behind the write, and the starter checks both under the mutex ahead of each wait. The closure owns its `Ending`, so the drop runs behind every frame of the closure's body, by a return or by an unwind, and with a closure that is dropped uncalled. So a starter returns where the thread told and where the closure ended with no word. A hosted runtime gives the word a second writer and a second reader, one waiter at a time: a containment writes its notice through [`Tell::send`], from whichever thread contains, and the runtime's stop waits here behind its start, for the closure's end or for that notice. The stop takes any word it finds for a notice, which holds by an order the runtime keeps: the polling thread tells the word of a start that came up ahead of every place that can contain, the serving loop, the release and its own park, and tells no word behind a notice. The wait is a condition's: the standard library's on Linux parks on the condition's own word, asks the Rust runtime for no handle of the waiting thread and allocates nothing, so it keeps nothing for that thread behind its return.
 
 #[cfg(not(all(test, loom)))]
@@ -28,6 +29,7 @@ use loom::sync::atomic::AtomicU64;
 #[cfg(all(test, loom))]
 use loom::sync::{Condvar, Mutex, MutexGuard};
 
+use crate::net::driver::rekey_slot::{Decided, Rekey, Rekeyed};
 use crate::net::driver::table::{Counters, Done, Lent, Started, Table, Taken, Ticket, Work};
 use crate::net::driver::{Refusal, Request, Submit, Terminal};
 use crate::storage::{serialize_after_sample, serialize_before_sample};
@@ -239,6 +241,8 @@ pub(crate) struct Shared<T> {
     polling: Condvar,
     /// One condition for each entry, signalled when its request's terminal is written, taken or discarded.
     waiters: Box<[Condvar]>,
+    /// Signalled when the answer to the table's one rekey can have changed: its decision, or the close of admission.
+    rekeying: Condvar,
     /// Whether the polling thread is parked in [`idle`](Self::idle). Written and read with the table locked.
     polling_parked: AtomicBool,
     /// For each entry, the callers parked on its condition in [`wait`](Self::wait). Written and read with the table locked.
@@ -271,6 +275,7 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn new(table: Table, timer: T) -> Self {
         Self {
             waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
+            rekeying: Condvar::new(),
             polling_parked: AtomicBool::new(false),
             parked: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
             marks: Apart(
@@ -559,6 +564,46 @@ impl<T: Timer> Shared<T> {
         self.lock().counters()
     }
 
+    /// Asks for `rekey`, ordered behind every request queued so far, and blocks until it is answered or `deadline_us` has come, as [`Table::ask_rekey`] and [`Table::rekey_answer`] state. A deadline not ahead of the call reads `Expired`, with no turn given the rekey.
+    pub(crate) fn rekey(&self, rekey: Rekey, deadline_us: u64) -> Rekeyed {
+        let mut table = self.lock();
+        let mut had = table.waiting();
+        if let Err(refused) = table.ask_rekey(rekey, deadline_us) {
+            return refused;
+        }
+        let mut told = false;
+        loop {
+            let answer = table.rekey_answer(self.timer.now_us(), deadline_us);
+            // The ask gave the polling side work, and an answer that withdraws an unclaimed rekey takes it away.
+            self.note_changed(&table, had);
+            if let Some(answer) = answer {
+                return answer;
+            }
+            // The wait below releases the lock, so the polling thread is signalled ahead of it, once.
+            if !std::mem::replace(&mut told, true) && self.polling_parked(&table) {
+                self.polling.notify_one();
+            }
+            table = self.timer.wait(table, &self.rekeying, deadline_us);
+            had = table.waiting();
+        }
+    }
+
+    /// Finishes the decision of the rekey a turn took, as [`Table::decide_rekey`] does, and wakes its caller.
+    pub(crate) fn decide_rekey(&self, decided: Decided) {
+        let mut table = self.lock();
+        table.decide_rekey(decided);
+        self.rekey_told(table);
+    }
+
+    /// NO LOST WAKE for a rekey's caller: releases `table`, whose section could change the caller's answer, and signals the caller where one waits.
+    fn rekey_told(&self, table: MutexGuard<'_, Table>) {
+        let awaited = table.rekey_awaited();
+        drop(table);
+        if awaited {
+            self.rekeying.notify_one();
+        }
+    }
+
     /// Whether the polling thread is marked parked, and how many callers are counted parked on `entry`, read with the table locked, for a case of the sleepers' marks.
     #[cfg(all(test, not(loom)))]
     pub(crate) fn sleepers(&self, entry: u32) -> (bool, u32) {
@@ -701,7 +746,7 @@ impl<T: Timer> Shared<T> {
         self.note_waiting(&table);
         serialize_before_sample();
         let parked = self.polling_parked(&table);
-        drop(table);
+        self.rekey_told(table);
         if parked {
             self.polling.notify_one();
         }
@@ -739,7 +784,7 @@ impl<T: Timer> Shared<T> {
             }
         }
         let polling = self.polling_parked(&table);
-        drop(table);
+        self.rekey_told(table);
         if polling {
             self.polling.notify_one();
         }

@@ -103,6 +103,8 @@ fn counters(entries_in_use: u32, busy: u64, late_results: u64) -> Counters {
         entries_in_use,
         busy,
         late_results,
+        key_epoch: 0,
+        rekeys_decided: 0,
     }
 }
 

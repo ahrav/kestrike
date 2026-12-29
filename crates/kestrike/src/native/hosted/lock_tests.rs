@@ -15,6 +15,8 @@ use super::lock::{Monotonic, Refused, Report, Shared, Timer};
 use crate::net::driver::table::{Done, Started, Table, Taken, Ticket, Work};
 use crate::net::driver::{Limits, Outcome, Refusal, Request, Terminal};
 
+mod rekey;
+
 const LIMITS: Limits = Limits {
     metadata_cap: 4,
     body_cap: 12,

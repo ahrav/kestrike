@@ -319,6 +319,7 @@ mod verification {
                 }
                 Work::Expired { entry } => (entry as usize, None),
                 Work::Cancel { started } => (started.entry as usize, None),
+                Work::Rekey(_) => panic!("no caller asked for a rekey"),
             };
             let entry = &mut self.entries[at];
             let Some(live) = entry.live.as_mut().filter(|live| live.stage.queued()) else {
@@ -477,6 +478,8 @@ mod verification {
                 entries_in_use: in_use,
                 busy: self.busy,
                 late_results: self.late_results,
+                key_epoch: 0,
+                rekeys_decided: 0,
             };
             assert!(
                 self.table.counters() == counters,

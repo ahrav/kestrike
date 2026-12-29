@@ -60,6 +60,7 @@ mod contained;
 mod further_counts;
 mod peer_turns;
 mod port_counts;
+mod rekeys;
 mod slot_of_two;
 
 use port_counts::{SIX, over_watched_mock_port};
@@ -173,6 +174,8 @@ enum Order {
     Relaunch(u32),
     /// A HOLDER of the shard, sealed under the owner's key and carried by no session, is queued toward the driver.
     Holder(u32),
+    /// The owner rekeys in place to [`rekeys::NEW_KEY`] at the key epoch.
+    Rekey(u32),
 }
 
 /// The owner's replies to one get, each by its kind and its index.
@@ -825,7 +828,13 @@ fn link_start(
                     match order.take() {
                         Some(Order::Relaunch(shard)) => owner.relaunch(shard, shell.lock.now_us()),
                         Some(Order::Holder(shard)) => owner.holder(shard),
-                        None => {}
+                        // An owner that still holds a request is asked again behind its next turn.
+                        Some(Order::Rekey(epoch))
+                            if !owner.rekey(&rekeys::NEW_KEY, epoch, shell.lock.now_us()) =>
+                        {
+                            *order = Some(Order::Rekey(epoch));
+                        }
+                        Some(Order::Rekey(_)) | None => {}
                     }
                     drop(order);
                     if !gate.silent.load(Ordering::SeqCst) {

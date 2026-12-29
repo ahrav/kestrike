@@ -357,6 +357,9 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         link: _,
         // The count of the polling thread's turns: the record does not map it and has no member for it.
         poll_turns: _,
+        // The key epoch in force and the count of decided rekeys: the record maps neither and has no member for them, and a C mapping of them comes with the C interface's rekey, as a change of its own.
+        key_epoch: _,
+        rekeys_decided: _,
     } = *counters;
     let FetchReport {
         get_retries,
