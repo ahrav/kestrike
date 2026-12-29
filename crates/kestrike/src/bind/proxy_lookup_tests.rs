@@ -432,8 +432,12 @@ fn a_device_that_changes_between_the_listing_and_the_lookup_s_end_refuses_the_re
 /// the name to its two index readings alone would take the hop's MAC, as
 /// the control does, in which the count stands. The third row moves the
 /// count alone, as a device event elsewhere on the host does, and refuses
-/// as well. A count that reads as no number refuses behind the proxy
-/// listing, with no ordinary listing made and no run of lookups started.
+/// as well, and so do the two rows in which the count is gone, or reads
+/// as no number, at the read's second reading of it: a read that refused
+/// only for a second count that is another number would take the hop's
+/// MAC there. A count that reads as no number at the read's start refuses
+/// behind the proxy listing, with no ordinary listing made and no run of
+/// lookups started.
 #[test]
 fn a_name_that_leaves_the_device_and_returns_inside_a_read_refuses_the_read() {
     let [hop, ..] = HOPS;
@@ -453,10 +457,14 @@ fn a_name_that_leaves_the_device_and_returns_inside_a_read_refuses_the_read() {
         fs::write(counter, "7069\n").unwrap();
     };
     let elsewhere: Change = |_, counter| fs::write(counter, "7066\n").unwrap();
-    let rows: [(&str, Change, &str); 4] = [
+    let gone: Change = |_, counter| fs::remove_file(counter).unwrap();
+    let unread: Change = |_, counter| fs::write(counter, "x\n").unwrap();
+    let rows: [(&str, Change, &str); 6] = [
         ("renamed in the listing", renamed, &runs[0]),
         ("renamed in the lookup", renamed, &runs[1]),
         ("an event of another device", elsewhere, &runs[1]),
+        ("no count at the second reading", gone, &runs[1]),
+        ("no number at the second reading", unread, &runs[1]),
         ("no event", |_, _| (), &runs[1]),
     ];
     for (what, change, during) in rows {
