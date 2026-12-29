@@ -3022,6 +3022,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
         load,
         payload_units,
         (lanes, groups, index.geometry.inventory().geometry_bytes),
+        0,
     )
     .unwrap();
     assert!(
@@ -3119,6 +3120,7 @@ fn split_compact(
         (246, chunks, destinations),
         payload_units,
         (lanes, groups, shared),
+        0,
     );
     assert_eq!(
         Some(planned.envelope),

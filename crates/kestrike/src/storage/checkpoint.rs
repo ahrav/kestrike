@@ -857,6 +857,11 @@ pub fn publish<S: Store, L: WatermarkLog>(
         .copied()
         .skip_while(|suffix| suffix.end <= cut.cut())
         .collect();
+    debug_assert!(
+        kept.iter().all(|suffix| suffix.session == session),
+        "a Publish keeps an earlier tenure's suffix: cut {} of {kept:?}",
+        cut.cut()
+    );
     if raises
         && let Some(last) = kept.last_mut()
         && last.session == session

@@ -1068,6 +1068,15 @@ mod superseded_session_tests;
 mod tables;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tables_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the library writes no tail page, and the tests open and settle them"
+    )
+)]
+mod tail_page;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_era_pin_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

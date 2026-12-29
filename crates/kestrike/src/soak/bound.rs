@@ -635,6 +635,7 @@ pub(super) fn storage_config(
         feed: FEED,
         block_roots: 0,
         kept_tails: 0,
+        shared_tails: false,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },
         nodes,

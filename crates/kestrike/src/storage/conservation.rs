@@ -41,6 +41,7 @@
 //! decoders the return path uses, so a defect the two share passes the
 //! judge.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use super::AllocationId;
@@ -84,6 +85,10 @@ pub(crate) enum Fault {
     /// An extent `slot` holds shares a unit with another held extent.
     Overlap {
         slot: u32,
+    },
+    /// More slots name the tail unit than it counts holds.
+    TailHolds {
+        unit: u64,
     },
     /// The allocator's free runs differ from the maximal runs of unheld
     /// units.
@@ -130,6 +135,8 @@ pub(crate) struct Holdings {
     pub(super) free_runs: Vec<(u64, u64)>,
     pub(super) slots: SlotPartition,
     pub(super) raw: RawPartition,
+    /// Each counted tail unit's holds less the slots that name it.
+    pub(super) tail_holds: BTreeMap<u64, i64>,
     /// The bound slots in ascending order, which the judge fills.
     bound: Vec<u32>,
 }
@@ -145,6 +152,7 @@ impl Default for Holdings {
             free_runs: Vec::new(),
             slots: SlotPartition::default(),
             raw: RawPartition::default(),
+            tail_holds: BTreeMap::new(),
             bound: Vec::new(),
         }
     }
@@ -155,6 +163,8 @@ const UNTAKEN: &str = "no snapshot filled the buffers";
 pub(crate) const HOLD_SET: u32 = u32::MAX;
 
 pub(crate) const LEFT_OUT: u32 = u32::MAX - 1;
+
+pub(crate) const TAIL_UNIT: u32 = u32::MAX - 2;
 
 const fn level0_words(slots: usize) -> usize {
     let words = slots.div_ceil(u64::BITS as usize);
@@ -227,6 +237,7 @@ impl<P: Platform> Storage<P> {
         out.extents.clear();
         out.free_slots.clear();
         out.free_runs.clear();
+        out.tail_holds.clear();
         let Some(pool) = self.live_pool() else {
             out.unreadable = Some(NOT_LIVE);
             return;
@@ -260,6 +271,15 @@ impl<P: Platform> Storage<P> {
                 slot: LEFT_OUT,
             }));
         drop(left);
+        pool.tail_units().for_each(|unit, holds| {
+            let (start, slot) = (unit, TAIL_UNIT);
+            out.extents.push(Extent {
+                start,
+                len: 1,
+                slot,
+            });
+            out.tail_holds.insert(unit, i64::from(holds));
+        });
         let free = tables.free_slots();
         let records = pool.records();
         // Level 0 holds whole words, at least one, so the copy reaches the
@@ -268,6 +288,10 @@ impl<P: Platform> Storage<P> {
         out.free_slots
             .extend((0..bits).map(|slot| free.contains(slot)));
         out.unreadable = copy_slots(records, &mut tables, out).err();
+        let joined = (0..records.len()).filter_map(|slot| pool.tail_places().get(slot));
+        for place in joined {
+            *out.tail_holds.entry(place.unit()).or_default() -= 1;
+        }
         access.release();
     }
 }
@@ -362,6 +386,9 @@ impl Holdings {
             .find(|pair| pair[0].start + pair[0].len > pair[1].start)
         {
             return Err(Fault::Overlap { slot: pair[1].slot });
+        }
+        if let Some((&unit, _)) = self.tail_holds.iter().find(|(_, holds)| **holds < 0) {
+            return Err(Fault::TailHolds { unit });
         }
         // The gaps before each held extent and before the volume's end are
         // the unheld runs, in address order.

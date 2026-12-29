@@ -2511,6 +2511,39 @@ fn a_hold_that_adjoins_a_held_run_extends_it_and_a_full_set_admits_it() {
 }
 
 #[test]
+fn a_unit_below_a_bound_comes_from_below_it_or_refuses() {
+    for ordered in [false, true] {
+        let mut tables = Tables::new(256, 64);
+        let mut allocator = tables.init();
+        if ordered {
+            allocator.place_in_order(1);
+        }
+        let limit = allocator.bound_for(1);
+        let below = |allocator: &mut ExtentAllocator<'_>, bound: u64| {
+            let mut budget = WorkBudget::new(limit);
+            let unit = allocator.reserve_unit_below(bound, limit, &mut budget);
+            unit.map(|unit| (unit.start_unit(), unit.len_units()))
+        };
+        let refused = Err(ExtentRefusal::NoFit { units: 1 });
+        let first = reserve(&mut allocator, 62);
+        let second = reserve(&mut allocator, 62);
+        assert_eq!(
+            (first.start_unit(), second.start_unit()),
+            (0, 62),
+            "premise"
+        );
+        assert_eq!(below(&mut allocator, 124), refused, "{ordered}");
+        assert_eq!(below(&mut allocator, 125), Ok((124, 1)), "{ordered}");
+        assert_eq!(below(&mut allocator, 125), refused, "{ordered}");
+        release(&mut allocator, first);
+        let low = below(&mut allocator, 64);
+        assert_eq!(low, Ok((0, 1)), "{ordered}: unit 125 lies past the bound");
+        assert_eq!(below(&mut allocator, 64), Ok((1, 1)), "{ordered}");
+        allocator.check(METADATA_UNITS);
+    }
+}
+
+#[test]
 fn a_hold_below_its_floor_refuses_with_the_tables_unchanged() {
     let mut tables = Tables::new(128, 8);
     let mut allocator = tables.init_charged(16);
