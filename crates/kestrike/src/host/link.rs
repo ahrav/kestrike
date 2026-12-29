@@ -57,7 +57,7 @@ use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
     ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_LEN, Ended, Phase, ReportError,
-    VolumeEntry, tables,
+    TENURE_ENTRY, TENURE_SCHEMA, VolumeEntry, tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -78,7 +78,8 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (10, 14);
+pub const READS: (u16, u16) = (10, TENURE_VERSION);
+const TENURE_VERSION: u16 = TENURE_SCHEMA + 1;
 pub const STATUS_MOST: usize = status_len(READS.1);
 
 type EntryDecoder = fn(&mut In<'_>, bool) -> Result<Option<VolumeEntry>, LinkError>;
@@ -90,6 +91,7 @@ const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
         12 => Some((ENTRY_11, 11, entry::<ENTRY_11>, true)),
         13 => Some((ENTRY_12, 12, entry::<ENTRY_12>, true)),
         14 => Some((ENTRY_13, 13, entry::<ENTRY_13>, true)),
+        TENURE_VERSION => Some((TENURE_ENTRY, TENURE_SCHEMA, entry::<TENURE_ENTRY>, true)),
         _ => None,
     }
 }
@@ -105,7 +107,8 @@ const fn status_len(version: u16) -> usize {
 const _: () = {
     let mut version = READS.0;
     while version <= READS.1 {
-        assert!(status_form(version).is_some());
+        let read = version <= VERSION || version == TENURE_VERSION;
+        assert!(status_form(version).is_some() == read);
         version += 1;
     }
     assert!(status_form(READS.0 - 1).is_none() && status_form(READS.1 + 1).is_none());

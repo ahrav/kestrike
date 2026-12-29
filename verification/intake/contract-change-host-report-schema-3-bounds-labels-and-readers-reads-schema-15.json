@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-reads-schema-15",
+  "kind": "contract-change",
+  "changed": "The invariant spoke of a reader of report schemas 9 to 13 and link versions 10 to 14. It now states a reader of schema 15 and link version 16 as well: an entry of 620 bytes whose last nine carry connect_us, the time a start waited for its volume's connect, a report of 79,714 bytes at 128 entries inside 81,920, and one test that holds them. The writer stands at schema 13 and link version 14.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "The reader takes schema 15 ahead of any build that writes it, so a wave onto a writer of schema 15 finds readers of it. Schema 14 stays the refused example of the record, and schema 16 joins it."
+  }
+}

@@ -134,6 +134,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         write_failed: None,
         holds_refused: None,
         holdings: crate::failover::report::Holdings::UNAVAILABLE,
+        connect_us: None,
     }
 }
 
@@ -2728,6 +2729,7 @@ mod field_by_field {
                 free_units,
                 slots_floor,
             },
+            connect_us: None,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -4397,6 +4399,7 @@ fn largest(at: usize) -> VolumeEntry {
         write_failed: None,
         holds_refused: None,
         holdings: crate::failover::report::Holdings::UNAVAILABLE,
+        connect_us: None,
     }
 }
 
@@ -4500,16 +4503,22 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 suffix_wide: Some(u64::from(COUNT_MOST)),
                 ..kept
             }),
+            connect_us: Some(u64::MAX),
             ..*entry
         })
         .collect();
     let id = (expected.writer.host, &KEY, expected.writer.boot);
-    let newest =
-        super::form_tests::sealed_as::<ENTRY_13>(13, id, &host, &widest, (u64::MAX - 1, u64::MAX));
-    assert_eq!((newest.len(), MAX_LEN), (78_562, 78_562));
+    let newest = super::form_tests::sealed_as::<TENURE_ENTRY>(
+        TENURE_SCHEMA,
+        id,
+        &host,
+        &widest,
+        (u64::MAX - 1, u64::MAX),
+    );
+    assert_eq!((newest.len(), MAX_LEN), (79_714, 79_714));
     let report = Reader::default().accept(&newest, key_of).unwrap();
     let expected = HostReport {
-        schema: 13,
+        schema: TENURE_SCHEMA,
         entries: widest,
         ..expected
     };
@@ -7041,9 +7050,9 @@ fn answers() -> (String, [usize; 3]) {
 
 const ANSWERS: (u16, u16, u16, &str) = (
     13,
-    13,
+    15,
     14,
-    "7d6b7c352dbdcb665ec4e6d8bdf2865e9c0c6054b7b8e9697ce977c925bd1993",
+    "cf3456448d4790c8f8a1403a4e08a9f7951af02772b4cf4683892c502809919b",
 );
 
 #[test]
@@ -7243,8 +7252,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 13), 13, (10, 14), 14),
-        "HELD states schemas 9 to 13, which statuses of link versions 10 to 14 carry"
+        ((9, TENURE_SCHEMA), 13, (10, TENURE_SCHEMA + 1), 14),
+        "HELD states schemas 9 to 13, which statuses of link versions 10 to 14 carry, and the newest schema read \
+         holds the labels of schema 13"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
     assert_eq!(
@@ -7275,8 +7285,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         ..report.entries[0]
     };
     let entries = [plain];
-    let forms = (READS.0..=READS.1).zip(link::READS.0..=link::READS.1);
-    for (column, (schema, version)) in forms.enumerate() {
+    let forms = (READS.0..=SCHEMA).chain([TENURE_SCHEMA]).enumerate();
+    for (column, schema) in forms {
+        let (column, version) = (column.min(HELD[0].1.len() - 1), schema + 1);
         let held = |table: &str| held_labels(&contract, table, column);
         let form = (
             schema,
@@ -7290,7 +7301,8 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
             10 => sealed_as::<ENTRY_10>(form.0, form.1, form.2, form.3, form.4),
             11 => sealed_as::<ENTRY_11>(form.0, form.1, form.2, form.3, form.4),
             12 => sealed_as::<ENTRY_12>(form.0, form.1, form.2, form.3, form.4),
-            _ => sealed_as::<ENTRY_13>(form.0, form.1, form.2, form.3, form.4),
+            13 => sealed_as::<ENTRY_13>(form.0, form.1, form.2, form.3, form.4),
+            _ => sealed_as::<TENURE_ENTRY>(form.0, form.1, form.2, form.3, form.4),
         };
         let first = HEADER_LEN + host_len(schema).unwrap();
         let pad = vec![0; ENTRY - first];
@@ -7369,8 +7381,10 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let (held, found) = (pins[4].0, pins[4].0 + 1);
         let refusal = format!(
             "`{table}` lists {found} labels where schema 13 holds {held}; a label joins a table under a new number \
-             alone: the report takes schema 14 and the link version 15, and `Tables::at` and `HELD` state each \
-             table at that schema"
+             alone: the report takes schema {} and the link version {}, and `Tables::at` and `HELD` state each \
+             table at that schema",
+            TENURE_SCHEMA + 1,
+            TENURE_SCHEMA + 2
         );
         assert_eq!(pinned(&planted), Err(refusal));
     }
