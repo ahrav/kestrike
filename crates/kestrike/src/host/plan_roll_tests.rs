@@ -399,6 +399,52 @@ fn the_plan_s_owner_rolls_at_its_journals_end_with_no_standby_named_and_takes_ch
 }
 
 #[test]
+fn the_plan_s_owner_on_a_driver_that_keeps_48_of_192_commands_rolls_and_restarts_on_48() {
+    use super::QUEUE;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        volume_iops: Some(4_000_000),
+        ..configured()
+    };
+    let plan = planned(&config).expect("the stated rate plans");
+    let bursts = (plan.tick().submit_burst, plan.tick().terminal_burst);
+    assert_eq!((plan.depth(), bursts), (192, (192, 192)));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let room = Cell::new(None);
+    let tenure = |role: Role, paced: (u64, u64), cut: Cut| {
+        let stepping = Stepping { close: true, ..LAB };
+        let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+            let noting = &mut |round: &mut Round<'_, '_>| {
+                room.set(Some(round.write_room));
+                round.write_journal_once();
+                script(round);
+            };
+            let at = (role, &volume);
+            tenure_under(&plan, config.volume_bytes, at, (1, Some(stepping)), noting).0
+        };
+        let left = stream_of(KEYS, &volume, paced, (cut, 1), OFFER, run);
+        (left, room.take(), REFUSED.get())
+    };
+    QUEUE.set(Some(48));
+    let (first, first_room, refused) = tenure(Role::Fresh, (0, 1), Cut::Never);
+    let (second, second_room, _) = tenure(Role::Restart, (1_000, 1), Cut::Published(900));
+    QUEUE.set(None);
+    assert_eq!(
+        (first_room, second_room),
+        (Some(11), Some(11)),
+        "each tenure holds the write commands of a table of 48: 45 / 4"
+    );
+    assert_eq!((first.exit, refused), (Exit::Rerun(Rerun::Planned), None));
+    let started = first.first_start_us.expect("the roll started");
+    assert!(
+        (LEAST_US..LEAST_US + 2_000_000).contains(&started),
+        "the roll starts a least period behind the open, and within two seconds of it: {started}"
+    );
+    assert_eq!(second.exit, Exit::Stopped);
+    assert_eq!(second.last_published_version.len(), 900);
+}
+
+#[test]
 fn a_next_start_whose_budget_is_short_holds_the_plan_s_roll_and_the_duties_name_the_refusal() {
     let (plan, bytes, volume) = no_standby_named();
     ALLOWANCE.set(Some(1 << 20));
