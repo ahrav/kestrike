@@ -386,7 +386,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         kept: &mut Kept<'s, 'a, P>,
     ) -> FillPublishError {
         if error == CompleteError::Gate(GateError::Contended) {
-            *kept = Kept::Fill(self);
+            let mut fill = self;
+            fill.busy = true;
+            *kept = Kept::Fill(fill);
             return FillPublishError::Contended;
         }
         let storage = self.storage();
@@ -456,6 +458,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             FOLLOWED => *kept = Kept::Followed,
             credits => {
                 this.bound = credits;
+                this.busy = true;
                 *kept = Kept::Fill(ManuallyDrop::into_inner(this));
             }
         }

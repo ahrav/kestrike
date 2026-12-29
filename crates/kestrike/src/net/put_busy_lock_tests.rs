@@ -393,7 +393,8 @@ fn a_follower_joined_between_two_tries_reads_the_publication_or_ends_a_fill_kept
 
 #[test]
 fn two_puts_that_wait_on_a_busy_capture_mutex_leave_a_get_served_and_publish_once_it_is_free() {
-    for lock in [Lock::Capture] {
+    let lock = Lock::Capture;
+    {
         let turns = turns_to_publish();
         scene_with(OWNER, &PRINCIPALS, |mut scene| {
             open_log(&scene, 16);
