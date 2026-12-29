@@ -153,6 +153,33 @@ pub struct VfioPosture {
     pub allow_no_iommu: bool,
 }
 
+impl VfioPosture {
+    /// The first string lists possible refusal causes; the second gives the corresponding remedies.
+    pub fn refusal(self, program: &str, word: &str) -> (String, String) {
+        let carried = match self.allow_no_iommu {
+            true => "carries",
+            false => "carries no",
+        };
+        let cause = format!(
+            "one of these holds: the IOMMU class /sys/class/iommu, the mount table or \
+             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host \
+             has no guest IOMMU, and that parameter is not Y or the command gives no {word}; the \
+             host has a guest IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. \
+             The command {carried} {word}"
+        );
+        let remedy = format!(
+            "where a mount covers one of those entries or the mount table cannot be read, run \
+             {program} in the host's own mount namespace; otherwise load vfio-pci where it is not \
+             loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
+             until every binding of this host is released: on a host with a guest IOMMU whose \
+             parameter reads Y, set it to N; on a host without one, set it to Y and give {word} \
+             only where the host stands on the no-IOMMU allowlist, and bind nothing on any other \
+             such host"
+        );
+        (cause, remedy)
+    }
+}
+
 /// The ENI's first check hands its second the record the bind writes and
 /// what the resolution saw.
 struct EniChecked {
@@ -408,6 +435,10 @@ pub enum BindError {
         error: Option<io::Error>,
         state: DeviceState,
     },
+    EarlierKept {
+        error: io::Error,
+        state: DeviceState,
+    },
 }
 
 impl fmt::Display for BindError {
@@ -423,6 +454,9 @@ impl fmt::Display for BindError {
                 error: None,
                 state,
             } => write!(f, "{step} did not take effect; device now {state:?}"),
+            Self::EarlierKept { error, state } => {
+                write!(f, "mappings failed: {error}; device now {state:?}")
+            }
             Self::Identity(IdentityError::OpenFile(namespace)) => write!(
                 f,
                 "{self:?}: the kernel counts an open file of {namespace} or of one of its \
@@ -1930,14 +1964,18 @@ impl<K: Kernel> Binder<K> {
         if let Err(error) = checkpoint::step("publish", "", || {
             mappings.write_in(lock.directory(), record)
         }) {
-            let error = match earlier
-                .as_ref()
-                .map(|earlier| earlier_again(earlier, &error))
-            {
-                Some(Err(both)) => both,
-                _ => error,
+            let Some(earlier) = &earlier else {
+                return Err(unkept(error));
             };
-            return Err(unkept(error));
+            let error = earlier_again(earlier, &error).err().unwrap_or(error);
+            let kept = (lock.mappings()).is_ok_and(|record| record.boot == earlier.boot);
+            return Err(match kept {
+                true => BindError::EarlierKept {
+                    error,
+                    state: self.state(mappings.first_bdf()),
+                },
+                false => unkept(error),
+            });
         }
         let mut moved = Vec::new();
         let exchanged = || {
