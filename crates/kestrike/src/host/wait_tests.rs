@@ -243,6 +243,10 @@ impl Store for Misreports {
             outcome => outcome,
         }
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 /// Bumps the shard record through `client` after `fault` ran, asserts that the bump returned `error` behind a

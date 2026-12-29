@@ -372,6 +372,10 @@ impl Exchange for FakeTable {
     fn namespace(&self) -> Namespace {
         NAMESPACE
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The first failure each fake zone listing names where the scenario has it fail.
@@ -5873,6 +5877,10 @@ mod long_ticks {
         fn namespace(&self) -> Namespace {
             NAMESPACE
         }
+
+        fn request_us(&self) -> Option<u64> {
+            None
+        }
     }
 
     struct Erring {
@@ -6634,6 +6642,10 @@ mod unread_shards {
 
         fn namespace(&self) -> Namespace {
             NAMESPACE
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            None
         }
     }
 

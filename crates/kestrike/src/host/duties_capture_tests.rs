@@ -2804,6 +2804,10 @@ impl Store for Unanswered {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 pub(super) fn pass_slot(duties: &Duties<'_, impl Store, MemLog, TestPlatform>) -> Option<u32> {

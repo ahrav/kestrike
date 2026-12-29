@@ -570,6 +570,10 @@ impl<S: Store> Store for Counted<S> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 impl<S: Armed> Armed for Counted<S> {
@@ -953,6 +957,10 @@ impl Store for Crashing {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 impl Armed for Crashing {
@@ -1245,6 +1253,10 @@ impl<S: Store + Armed> Store for Parking<S> {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

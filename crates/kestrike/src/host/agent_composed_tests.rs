@@ -1062,6 +1062,10 @@ impl Store for Failing {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 const DISPLACED_READ_US: u64 = 12_000_000;
@@ -1430,6 +1434,10 @@ impl Store for Denying {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 

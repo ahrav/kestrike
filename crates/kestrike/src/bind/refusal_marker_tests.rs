@@ -195,6 +195,10 @@ impl Store for Wire {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 fn raw(store: &Shared, edit: impl FnOnce(ShardRecord) -> Vec<u8>) {

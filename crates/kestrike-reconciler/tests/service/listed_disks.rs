@@ -24,6 +24,10 @@ impl Exchange for Silent {
     fn namespace(&self) -> Namespace {
         NAMESPACE
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// `CHILD` identifies the parent test's scratch directory.

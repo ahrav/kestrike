@@ -545,6 +545,10 @@ mod pass {
         fn namespace(&self) -> Namespace {
             self.inner.namespace()
         }
+
+        fn request_us(&self) -> Option<u64> {
+            self.inner.request_us()
+        }
     }
 
     struct Timed<'a> {

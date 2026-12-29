@@ -62,6 +62,10 @@ impl Store for Outage {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// A pair no record of the shard names: its own host ID and a key no attach derives.

@@ -190,6 +190,10 @@ impl Store for BusyBehindAWrite {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[test]
