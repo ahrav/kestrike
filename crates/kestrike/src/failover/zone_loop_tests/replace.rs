@@ -5256,6 +5256,164 @@ fn a_listing_that_shows_the_instance_between_two_that_omit_it_starts_the_pair_ag
     assert_eq!(replace_hosts(&cell.survey()), free);
 }
 
+/// The reply a volume source gives one tick behind the first of two whole listings that omit a debt's instance.
+#[derive(Debug, Clone, Copy)]
+enum Between {
+    /// A listing the source refuses, behind a row that showed the debt's volume on its debtor's instance.
+    Sighted,
+    /// A listing the loop refuses: two rows of the debt's volume that differ, one of them on the debtor's
+    /// instance.
+    TwoForms,
+    /// A listing the source refuses, behind a row that showed the debt's volume in use with an entry that holds
+    /// no instance and, behind that entry, its debtor's instance.
+    Mixed,
+    /// A listing the source refuses, behind a row that showed the debt's volume on the zone's other instance.
+    OtherInstance,
+    /// A listing the source refuses, behind a row that showed another volume on the debtor's instance.
+    OtherVolume,
+    /// A listing the source refuses, behind two rows: the debt's volume on the zone's other instance, and
+    /// another volume on the debtor's instance.
+    Crossed,
+    /// A listing the source refuses, with no sighting.
+    Unsighted,
+    /// A listing the source refuses, behind a row of the debt's volume that reads in use with no instance.
+    Unreadable,
+    /// A listing the source refuses, behind a row of the debt's volume that holds no attachment entry.
+    NoEntry,
+}
+
+/// Surveys `one_slot_recorded`'s zone, its first replacement requested and its attachment gone from the listing,
+/// through one history: a whole listing that omits the debtor's instance, `between`'s reply one tick behind it,
+/// a refused listing with no sighting on each later tick, and a whole listing that omits the instance a settle
+/// time behind the first. A reply that shows no attachment of the debt's volume to its debtor comes once more,
+/// at that settle time and ahead of the whole listing, where the debt must still stand: a refused listing is no
+/// absence, whatever its sightings hold. Returns the cell at that second whole listing, the debtor and the
+/// `Replace` hosts of the survey there.
+fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        second,
+        ..
+    } = one_slot_recorded();
+    requested(&mut cell);
+    let held = [(1, Some(owner)), (3, None)];
+    let settle_us = cell.bounds.config().detach_settle_us;
+    let instance = super::directory::instance(owner.get());
+    let peer = (1..=cell.fixture.hosts).find(|&host| host != owner.get());
+    let other = super::directory::instance(peer.expect("the zone's other host"));
+    assert_eq!(replace_hosts(&cell.survey()), held, "attached");
+    cell.fixture.world.detach(first, instance);
+    cell.now_us += TICK;
+    let first_us = cell.now_us;
+    assert_eq!(replace_hosts(&cell.survey()), held, "the first listing");
+    let world = &mut cell.fixture.world;
+    let on = |volume: VolumeId, id: &str| vec![(volume, vec![id.to_owned()])];
+    let sightings = match between {
+        Between::Sighted => Some(on(first, instance.as_str())),
+        Between::TwoForms => {
+            let mut rows = world.volumes.clone();
+            let listed = rows.iter().find(|row| row.volume == first);
+            let mut shown = listed.expect("the row of the debt's volume").clone();
+            (shown.condition, shown.attachments) = (in_use(), vec![instance.as_str().to_owned()]);
+            rows.push(shown);
+            world.faults.surveys.push_back(rows);
+            None
+        }
+        Between::Mixed => Some(vec![(
+            first,
+            vec![String::new(), instance.as_str().to_owned()],
+        )]),
+        Between::OtherInstance => Some(on(first, other.as_str())),
+        Between::OtherVolume => Some(on(second, instance.as_str())),
+        Between::Crossed => {
+            Some([on(first, other.as_str()), on(second, instance.as_str())].concat())
+        }
+        Between::Unsighted => Some(Vec::new()),
+        Between::Unreadable => Some(on(first, "")),
+        Between::NoEntry => Some(vec![(first, Vec::new())]),
+    };
+    let again = sightings
+        .clone()
+        .filter(|_| !matches!(between, Between::Sighted | Between::Mixed));
+    if let Some(sightings) = sightings {
+        (world.faults.volumes, world.faults.sightings) = (true, sightings);
+    }
+    cell.now_us += TICK;
+    assert_eq!(replace_hosts(&cell.survey()), held, "{between:?}");
+    cell.fixture.world.faults.volumes = true;
+    while cell.now_us + TICK < first_us + settle_us {
+        cell.now_us += TICK;
+        let refused = replace_hosts(&cell.survey());
+        assert_eq!(refused, held, "{between:?}: a refused listing");
+    }
+    cell.now_us = first_us + settle_us;
+    if let Some(sightings) = again {
+        cell.fixture.world.faults.sightings = sightings;
+        let refused = replace_hosts(&cell.survey());
+        assert_eq!(refused, held, "{between:?}: refused at the settle time");
+    }
+    cell.fixture.world.faults.volumes = false;
+    let second = replace_hosts(&cell.survey());
+    (cell, owner, second)
+}
+
+/// SIGHTING-RESETS for a debt: a refused listing that showed the debt's volume on its debtor, between two whole
+/// listings a settle time apart that omit the instance, starts the pair again, so the debt stands at the second
+/// of them and ends a settle time behind it. The first row fails under a loop that hands a refused listing's
+/// sightings to no debt, where the debt ends at the second whole listing. The second row fails under a loop that
+/// reads the sightings its source kept and not the rows of a listing it refuses itself. The third row fails
+/// under a loop that reads a sighting's first entry alone, and under one that lets an entry with no instance
+/// void its sighting. The first row also fails under a loop that counts the refused listing as the pair's first
+/// absence, where the debt ends one tick behind the second whole listing.
+#[test]
+fn a_refused_listing_that_sights_the_instance_between_two_that_omit_it_starts_the_pair_again() {
+    for between in [Between::Sighted, Between::TwoForms, Between::Mixed] {
+        let (mut cell, owner, second) = refused_between(between);
+        let held = [(1, Some(owner)), (3, None)];
+        let free = [(1, Some(owner)), (3, Some(owner))];
+        let settle_us = cell.bounds.config().detach_settle_us;
+        let second_us = cell.now_us;
+        assert_eq!(second, held, "{between:?}: the second whole listing");
+        while cell.now_us + TICK < second_us + settle_us {
+            cell.now_us += TICK;
+            let inside = replace_hosts(&cell.survey());
+            assert_eq!(inside, held, "{between:?}: {}", cell.now_us - second_us);
+        }
+        cell.now_us = second_us + settle_us;
+        let behind = replace_hosts(&cell.survey());
+        assert_eq!(behind, free, "{between:?}: a settle time behind it");
+    }
+}
+
+/// A refused listing that showed no attachment of the debt's volume to its debtor leaves the pair as it stood,
+/// so the second of two whole listings a settle time apart that omit the instance ends the debt. The first five
+/// rows fail, in their order, under a loop that starts the pair again for a sighting of the volume on another
+/// instance, for a sighting of its debtor's instance on another volume, for the volume in one row of a reply and
+/// the instance in another, for any refused listing, and for an entry that holds no readable instance. The last
+/// row fails under a loop that reads a sighting of the volume with no attachment entry as an absence, where the
+/// debt ends at the reply that comes again at the settle time.
+#[test]
+fn a_refused_listing_without_a_sighting_of_the_instance_leaves_the_pair_of_omitting_listings_as_it_stands()
+ {
+    for between in [
+        Between::OtherInstance,
+        Between::OtherVolume,
+        Between::Crossed,
+        Between::Unsighted,
+        Between::Unreadable,
+        Between::NoEntry,
+    ] {
+        let (_, owner, second) = refused_between(between);
+        let free = [(1, Some(owner)), (3, Some(owner))];
+        assert_eq!(
+            second, free,
+            "the debt ends at the second whole listing: {between:?}"
+        );
+    }
+}
+
 #[test]
 fn a_step_s_read_that_shows_the_instance_starts_the_pair_of_omitting_listings_again() {
     let OneSlot {
@@ -5618,8 +5776,8 @@ fn the_restart_read_costs_one_read_a_due_volume_and_one_omitted_shard_s_records_
         let read: Vec<Key> = match history {
             "recorded" | "unanswered" => [&[Key::Volume(first)], &records[..]].concat(),
             "paired" => {
-                let other = [Key::Volume(paired.unwrap())];
-                [&other, &records[..], &[Key::Volume(first)]].concat()
+                let due = [Key::Volume(paired.unwrap()), Key::Volume(first)];
+                [&due, &records[..]].concat()
             }
             "detached" | "listed" | "undecodable" => vec![Key::Volume(first)],
             other => panic!("{other}: no such row"),
@@ -6029,7 +6187,7 @@ fn a_volume_an_unanswered_survey_leaves_unread_is_read_when_its_row_states_no_la
 }
 
 #[test]
-fn a_receipt_written_behind_a_pass_s_read_of_an_omitted_shard_starts_its_debt_at_the_next_survey() {
+fn a_receipt_written_behind_a_pass_s_read_of_its_due_volumes_starts_its_debt_at_that_survey() {
     let OneSlot {
         mut cell,
         owner,
@@ -6052,14 +6210,14 @@ fn a_receipt_written_behind_a_pass_s_read_of_an_omitted_shard_starts_its_debt_at
         let mut other = Reconciler::new(reconciler_client(&store));
         other.record_attach(first, owner, era).unwrap();
     });
-    cell.faults.borrow_mut().before = Some((Key::Volume(first), raced));
+    cell.faults.borrow_mut().before = Some((Key::Shard(shard(1)), raced));
     cell.fixture.headroom.attachments = gauge(62);
     let (_, reads) = survey_reads(&mut cell);
     let of_shard_1 = reads.iter().filter(|key| **key == Key::Shard(shard(1)));
     assert_eq!(of_shard_1.count(), 1, "{reads:?}");
     let at = |key: Key| reads.iter().position(|read| *read == key).unwrap();
     assert!(
-        at(Key::Shard(shard(1))) < at(Key::Volume(first)),
+        at(Key::Volume(first)) < at(Key::Shard(shard(1))),
         "{reads:?}"
     );
     assert_eq!(attachers(&cell, first), [owner]);
@@ -6068,7 +6226,12 @@ fn a_receipt_written_behind_a_pass_s_read_of_an_omitted_shard_starts_its_debt_at
         let debts = cell.zone.survey.debts.by_host(cell.now_us, max_us);
         debts.into_iter().collect::<Vec<_>>()
     };
-    assert_eq!(charged(&cell), [(owner, 0); 0]);
+    assert_eq!(
+        charged(&cell),
+        [(owner, 1)],
+        "the omitted shard's records, read behind the write, name the volume: a pass that judges the volume by \
+         its own read of the record, made ahead of the write, starts no debt"
+    );
     cell.now_us += TICK;
     let (_, reads) = survey_reads(&mut cell);
     assert!(reads.contains(&Key::Shard(shard(1))), "{reads:?}");
@@ -8704,6 +8867,121 @@ fn a_correlated_loss_at_a_layout_stop_holds_its_receipt_and_creates_nothing_ahea
         assert!(flipped(&cell, &lost), "refusing {refusing}");
         assert_eq!(record_of(&cell, cell.shard(1).active).layout, held);
     }
+}
+
+#[test]
+fn a_correlated_loss_beside_a_refused_directory_layout_holds_its_receipt_and_creates_nothing_ahead_of_the_release()
+ {
+    let mut cell = Cell::new(4, 2);
+    let stated = crate::failover::sim::layout();
+    let (slots, entries) = (u64::from(stated.slots), u64::from(stated.entries));
+    let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    let recorded = Layout { units, ..stated };
+    assert_eq!(recorded.check_floor(), Ok(()));
+    assert!(recorded.check_created().is_err());
+    assert_eq!(stated.check_created(), Ok(()));
+    restate(&mut cell, 1, recorded);
+    cell.run_until(80, Cell::designated);
+    assert!(cell.designated());
+    let lost = cell.shard(1);
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = stated;
+    cell.fixture.world.provider.volume_units = Some(stated.units + 1);
+    cell.fixture.world.volume(volume(2), warning());
+    cell.fixture.world.volume(volume(1), error());
+    for _ in 0..10 {
+        cell.tick();
+    }
+    let latched = receipt(&cell, 1).expect(
+        "the record's layout passes the floor alone, the directory's can be created and the provider refuses \
+         it: the hold latches a receipt",
+    );
+    assert!(latched.held, "{latched:?}");
+    assert_eq!(latched.layout, stated);
+    assert_eq!(calls(&cell), 0);
+    cell.fixture.world.volume(volume(2), in_use());
+    for _ in 0..10 {
+        cell.tick();
+    }
+    cell.fixture.world.provider.volume_units = None;
+    for _ in 0..10 {
+        cell.tick();
+    }
+    assert_eq!(
+        receipt(&cell, 1).as_ref(),
+        Some(&latched),
+        "the peer recovers and then the provider admits the layout: the one held receipt stands"
+    );
+    assert_eq!(calls(&cell), 0, "no create ahead of the release");
+    assert!(!flipped(&cell, &lost));
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), latched.request);
+    assert!(released.unwrap().value().released);
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(flipped(&cell, &lost));
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, stated);
+}
+
+#[test]
+fn a_receipt_released_under_a_layout_that_the_provider_refuses_keeps_it_through_a_restated_directory()
+ {
+    use crate::failover::loss::Provider as _;
+    let mut cell = Cell::new(4, 2);
+    let stated = crate::failover::sim::layout();
+    let (slots, entries) = (u64::from(stated.slots), u64::from(stated.entries));
+    let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    let recorded = Layout { units, ..stated };
+    assert!(recorded.check_created().is_err());
+    restate(&mut cell, 1, recorded);
+    cell.run_until(80, Cell::designated);
+    assert!(cell.designated());
+    let lost = cell.shard(1);
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = stated;
+    cell.fixture.world.provider.volume_units = Some(stated.units + 1);
+    cell.fixture.world.volume(volume(2), warning());
+    cell.fixture.world.volume(volume(1), error());
+    for _ in 0..10 {
+        cell.tick();
+    }
+    let latched = receipt(&cell, 1).expect("the hold latches a receipt");
+    assert_eq!((latched.held, latched.layout), (true, stated));
+    let restated = Layout {
+        units: stated.units - 2,
+        ..stated
+    };
+    assert_eq!(restated.check_created(), Ok(()));
+    let provider = &cell.fixture.world.provider;
+    assert_eq!(provider.admits(&restated), Ok(()));
+    let refusal = provider.admits(&stated).unwrap_err();
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[0].layout = restated;
+    cell.fixture.world.volume(volume(2), in_use());
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), latched.request);
+    assert!(released.unwrap().value().released);
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(refusal)));
+    for tick in 0..10 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm), "tick {tick}");
+    }
+    let kept = receipt(&cell, 1).unwrap();
+    assert_eq!(
+        (kept.layout, kept.phase, kept.released),
+        (stated, Phase::Open, true),
+        "the released receipt keeps the layout it was held under, whatever the directory states then"
+    );
+    assert_eq!(calls(&cell), 0);
+    cell.fixture.world.provider.volume_units = None;
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(
+        flipped(&cell, &lost),
+        "the provider's admission of the receipt's layout ends the stop"
+    );
+    assert_eq!(record_of(&cell, cell.shard(1).active).layout, stated);
 }
 
 fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {

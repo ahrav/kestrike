@@ -310,7 +310,7 @@ fn abandons(store: Shared) -> Peer {
         let (spare, target) = (record.spare.unwrap().0, Target::of(&record));
         let request = Retirement::new(shard(1), spare, Role::Spare, target, Trigger::VolumeState);
         let retired = peer.retire_spare(shard(1), &request.unwrap()).unwrap();
-        let next = peer.abandon(&gate, shard(1), &observed, &retired, 0);
+        let next = peer.abandon(&gate, shard(1), &observed, &retired, 0, false);
         assert_eq!(next.unwrap().value().attempt, observed.attempt + 1);
     })
 }
@@ -435,6 +435,7 @@ fn serves_first(cell: &Cell) {
             host: owner,
             pair,
             attach,
+            limits: None,
         });
     });
 }
@@ -1187,7 +1188,7 @@ impl Transfer {
     fn reads(&mut self) -> Option<Read<ShardRecord>> {
         let read = (self.client).read::<ShardRecord>(Key::Shard(shard(1)));
         let read = read.unwrap();
-        let admitted = admits_transfer(&mut self.client, read.value(), self.to);
+        let admitted = admits_transfer(&mut self.client, read.value(), self.to, None);
         admitted.is_ok().then_some(read)
     }
 

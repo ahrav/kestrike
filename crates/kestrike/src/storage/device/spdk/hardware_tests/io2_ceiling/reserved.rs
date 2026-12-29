@@ -12,7 +12,7 @@ use super::super::cell::measure::collides;
 use super::super::cell::record::{self, SAMPLES};
 use super::super::cell::state;
 use super::super::cell::units::digest_formed;
-use super::cell_form;
+use super::cell_form::refused;
 
 /// The name the kind's measure case publishes its capture samples under. That case's next run removes the entry as an earlier run's output.
 const CAPTURE_SAMPLES: &str = "cell-samples-capture";
@@ -122,7 +122,7 @@ const HANDED: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 /// Device and inode numbers. They are a set since a store can hold thousands of records and each level of each input is compared with them.
 type Reserved = std::collections::HashSet<(u64, u64)>;
 
-/// The numbers of the entries that the check by device and inode reserves: in the state directory `held` the names below with their `.tmp` forms, the [`HANDED`] entries of the handoff directory, each entry whose name is UTF-8 and is the soak store's ahead of its first dot, and the records of the store's directories; and every entry of `device`, the cell's device directory. The aside names of the record and the samples and the bind's discarded record are not read. A name with no entry gives no numbers.
+/// The numbers of the entries that the check by device and inode reserves: in the state directory `held` the names below with their `.tmp` forms, the [`HANDED`] entries of the handoff directory, each entry whose name is UTF-8 and is the soak store's ahead of its first dot, and the records of the store's directories; and every entry of `device`, the cell's device directory. The aside names of the record and the samples are not read. A name with no entry gives no numbers.
 ///
 /// # Errors
 ///
@@ -155,6 +155,7 @@ fn reserved_numbers_by(
         state::OWNER,
         state::SCOPE,
         binding::HANDOFF,
+        "cell-discard",
         store,
         &kept,
         &removed,
@@ -371,9 +372,7 @@ fn compared(
     };
     match taken(&placed) {
         None => Ok(()),
-        Some("KESTRIKE_CELL_WORKLOAD") => {
-            Err(cell_form::refused("FIO", &fio.display().to_string(), rule))
-        }
+        Some("KESTRIKE_CELL_WORKLOAD") => Err(refused("FIO", &fio.display().to_string(), rule)),
         Some(name) => Err(name.to_owned()),
     }
 }

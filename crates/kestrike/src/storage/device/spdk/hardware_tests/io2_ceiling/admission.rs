@@ -3,7 +3,7 @@
 //! - NOTHING-WRITTEN: the admission starts no tool and writes no byte of the volume.
 //! - ONE-HOLDER: an admitted run holds the guard and the owner lock of one directory, and the volume's read and the node's check stand behind both. The state path is compared with that directory once, directly behind the lock's acquisition, and a path moved later is not found here.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::super::cell::binding::{self, Host, OwnerLock};
@@ -14,7 +14,7 @@ use super::super::cell::tools::{Pinned, Tools, children_awaited, limits_as_error
 use super::super::io2::admission::admitted;
 use super::super::io2::measure::{AdmittedDir, reread, stepped};
 use super::alone::held_alone;
-use super::cell_form;
+use super::cell_form::serial_named;
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted};
 use super::node::{UNNAMED, node_of, node_opened};
@@ -127,6 +127,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     if let Some(refusal) = stepped(var) {
         return Err(refusal.to_owned());
     }
+    let serial = serial_named(var)?;
     // The input check seals a copy of the tools, which a run starts as root, so their path is held ahead of it: behind this read no other account can change what the seal takes.
     if let Some(tools) = var("KESTRIKE_CELL_TOOLS") {
         held_alone("TOOLS", Path::new(&tools))?;
@@ -145,7 +146,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         return Err(name.to_owned());
     }
     fio_named(var)?;
-    let named = cell_form::serial_named(var, &inputs).ok_or(UNNAMED)?;
+    let named = serial.ok_or(UNNAMED)?;
     let spans = (plan.steady_s, plan.saturation_s);
     limit_admitted(inputs.limit_s, spans)?;
     let sums = Sums::of_workload(&workload).ok_or(
@@ -189,7 +190,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     // The checks above compare paths. A hard link of a reserved entry is found by its numbers alone.
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     // The probed volume is held to the serial that the caller names, ahead of all that a run does to it.
-    let device = probed(&inputs.base(), &named, &binder, &lock)?;
+    let device = probed(&inputs.base(), OsStr::new(&named), &binder, &lock)?;
     let host = binder.host().clone();
     let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;
     Ok(Admission {

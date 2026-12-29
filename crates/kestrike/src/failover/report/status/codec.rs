@@ -9,7 +9,7 @@ use super::part::{
     ALARMS, ATTACHES, BLOCKERS, CLASSES, CLOSED, CREATES, Class, DECISIONS, ENROLLMENTS,
     ExceptionRow, Flags, GENERATION_MAX, HEALTHS, HOLD_ALARMS, HoldAlarm, LSN_END_LIMITS,
     LSN_END_MAX, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS,
-    STORE_ALARMS, Standby, VERDICTS, ZonePart,
+    STORE_ALARMS, Standby, VERDICTS, ZonePart, verdict_at,
 };
 use super::{MAX_ROWS, MAX_ZONES, ROW_LEN, ReconcilerStatus, SCHEMA};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
@@ -23,6 +23,7 @@ use crate::failover::report::{
 use crate::failover::rollout::{Reason, State, published};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::net::ownership::Shard;
 
 const MAGIC: &[u8; 4] = b"RSTS";
@@ -32,8 +33,6 @@ const KEY_DOMAIN: &[u8] = b"ebs-recon-status-key";
 /// blockers, four attach counts, five closed causes, four receipt and four volume counts, four verdicts, the
 /// self-suspect count, four store outcomes, the event counts, the omitted count, the count of owners whose
 /// attach ended, the count of shards enrolling past the stuck bound and two alarm counts by reason.
-/// The final counts cover shards whose owner reads lost at an unfenced generation, the subset the tick reads
-/// as replaced, and the moved, unserved shards.
 const COUNTS: usize = CLASSES.len()
     + 1
     + (STANDBYS.len() - 1)
@@ -56,13 +55,13 @@ const COUNTS: usize = CLASSES.len()
     + RECLAIMS.len()
     + 3
     + 2 * ALARMS.len()
-    + 3;
+    + 4;
 /// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age and the flagged count of unnamed
 /// volumes (9 each), six pairs of 17 bytes (the census, the pairs, the silent hosts and the three budgets), the store
 /// alarm (1), the deploy gate's state, reason and hold alarm (1 each) and the row count (1).
 pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 3 + 1;
 
-const _: () = assert!(PART_LEN == 640 && ROW_LEN == 14 && super::MAX_LEN == 17_488);
+const _: () = assert!(PART_LEN == 648 && ROW_LEN == 14 && super::MAX_LEN == 17_616);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret
@@ -236,6 +235,8 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
         *bit = byte[0] & (1 << at) != 0;
     }
     f.counts(&mut part.classes)?;
+    let shards: u64 = part.classes.iter().map(|&count| u64::from(count)).sum();
+    field(shards <= MAX_SLOTS as u64)?;
     f.count(&mut part.stale_serving)?;
     f.flagged(&mut part.stale_oldest_us)?;
     f.counts(&mut part.standby)?;
@@ -302,10 +303,14 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     let fresh = u64::from(part.classes[at(CLASSES, Class::Fresh)]);
     let blocked = u64::from(part.classes[at(CLASSES, Class::Blocked)]);
     field(u64::from(part.owners_lost_unfenced) <= fresh + blocked)?;
+    let lost = part.hosts.verdicts[verdict_at(HostEvidence::Lost)];
+    field(part.owners_lost_unfenced == 0 || lost > 0)?;
     f.count(&mut part.owners_lost_unfenced_replaced)?;
     field(part.owners_lost_unfenced_replaced <= part.owners_lost_unfenced)?;
     f.count(&mut part.moved_unserved)?;
-    field(u64::from(part.moved_unserved) <= MAX_SLOTS as u64)
+    field(u64::from(part.moved_unserved) <= MAX_SLOTS as u64)?;
+    f.count(&mut part.surveys_late)?;
+    field(u64::from(part.surveys_late) <= part.tick)
 }
 
 fn paired(state: Option<State>, reason: Option<Reason>) -> bool {

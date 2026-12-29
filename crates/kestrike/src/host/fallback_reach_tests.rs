@@ -1,6 +1,6 @@
 use super::tests::{
-    Planted, commits, limit_volume, other_encoding_block, other_encoding_volume, overlong_volume,
-    owner,
+    Planted, capped_volume, commits, limit_volume, other_encoding_block, other_encoding_volume,
+    overlong_volume, owner,
 };
 use super::{Decided, Fallback, Held, Plant, Verdict, fall_back, verdict};
 use crate::failover::fresh::tests::registrant;
@@ -689,7 +689,8 @@ fn a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause
             owner.open_reason().to_string(),
             format!(
                 "LoadRefusal::Unreadable unread_units=0 first_unread_unit=- unread_blocks=1 \
-                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0"
+                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0 first_unit_read=- \
+                 first_lsn_read=Nvme(4)"
             ),
             "the one block of the suffix fails its read, which the load issues once"
         );
@@ -841,7 +842,7 @@ fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_a
     let limit = Some(LoadCause::Limit);
     let rows: [(Volume, &str, Option<LoadCause>, &str); 3] = [
         (
-            || limit_volume(false),
+            limit_volume,
             "LoadRefusal::StaleWrite cause=Limit",
             limit,
             "LoadRefusal::StaleWrite cause=Limit",
@@ -853,7 +854,7 @@ fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_a
             "LoadRefusal::OtherEncoding cause=Limit",
         ),
         (
-            || limit_volume(true),
+            capped_volume,
             "LoadRefusal::Unrestorable cause=Limit",
             Some(LoadCause::Clock),
             "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot",
@@ -973,10 +974,10 @@ fn a_stored_deadline_past_the_local_clocks_last_second_reads_clock_and_holds() {
 #[test]
 fn a_takeover_and_a_limit_drop_on_one_read_version_commit_exactly_one() {
     let gate = HostGate::qualified();
-    for several_extents in [false, true] {
+    {
         for takeover_first in [true, false] {
-            let row = format!("several extents {several_extents}, takeover first {takeover_first}");
-            let (store, media) = limit_volume(several_extents);
+            let row = format!("takeover first {takeover_first}");
+            let (store, media) = limit_volume();
             let registry = own_holds();
             let before = shard_now(&store);
             let volume = storage(1);

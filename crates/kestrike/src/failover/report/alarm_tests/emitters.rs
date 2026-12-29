@@ -29,8 +29,8 @@ use crate::failover::report::status::{Builder, Memory, ZonePart};
 use crate::failover::report::tests::authority;
 use crate::failover::report::{
     Backlog, Detector, Enumeration, ExitOperation, ExitStatus, ExitTracker, Pressure, Recovery,
-    RecoveryKind, RecoveryRefusal, RecoveryStatus, RecoveryTimes, Registrants, Retention,
-    StoreOutcomes, Watermark, Withdrawal, producer_missing,
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryRefusal, RecoveryStatus, RecoveryTimes,
+    Registrants, Retention, StoreOutcomes, Watermark, Withdrawal, producer_missing,
 };
 use crate::failover::restart::tests::{self as restart_tests, Card, sample, shard_record};
 use crate::failover::restart::{Check, Refused};
@@ -179,7 +179,10 @@ fn a_force_detach_gives_the_retirement_request() {
 /// preempts it after the own bump, and the standby takes the reservation back before Report #2, which refuses the
 /// arm inside its hold. It refuses `Unheld` when its preempt leaves nobody
 /// registered, the bump with the store's condition refusal when another client bumps the record during Report #1,
-/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint.
+/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint. `record-uncompletable`: it
+/// refuses `Named` over a record whose checkpoint lies at the layout's slot count, which gives the row's recovery
+/// part, and a page cap below the encoded empty page with the check `coverage` and the next step `hold`, the
+/// row's other label.
 #[test]
 fn the_restart_refusals_give_the_hold_rows() {
     let completed = {
@@ -377,6 +380,22 @@ fn the_restart_refusals_give_the_hold_rows() {
     let suffix = refusal(suffix_only, restart_tests::volume_record(), &|_, _| {});
     assert_eq!(suffix.check, Check::SuffixOnly);
     assert_eq!(twin(part(&suffix), completed), controls::suffix_only());
+    let outside = restart_tests::named_at_the_slot_count();
+    let named = refusal(outside, restart_tests::volume_record(), &|_, _| {});
+    assert_eq!(named.check, Check::Named);
+    // The park publishes the refusal's part with no age, where every other refusal's entry is dated.
+    let parked = Recovery {
+        age_us: None,
+        ..part(&named)
+    };
+    assert_eq!(twin(parked, completed), controls::record_uncompletable());
+    let narrow = ShardRecord {
+        page_cap: restart_tests::below_the_empty_page(),
+        ..shard_record(4)
+    };
+    let capped = part(&refusal(narrow, restart_tests::volume_record(), &|_, _| {}));
+    let (coverage, hold) = (RecoveryCheck::Coverage, RecoveryNext::Hold);
+    assert_eq!((capped.check, capped.next), (Some(coverage), Some(hold)));
 }
 
 /// `hold-recorded-holder` through the lineage arm's own hold: a handoff target whose Report #1 shows the predecessor's
@@ -494,6 +513,7 @@ fn the_load_guard_gives_the_load_refusal() {
         slot_count: 8,
         n_max: 8,
         record_chunk_len: 8192,
+        extents: 1,
     };
     let empty = LoadLimits {
         payload_end: 0,
@@ -889,6 +909,7 @@ mod survey {
             entry: crate::failover::zone_loop::tests::directory::entry(number, 0),
             verdict,
             answered: true,
+            read: true,
             report: report.map(std::sync::Arc::new),
             advanced_us: None,
             preceded_us: None,
@@ -1859,5 +1880,74 @@ fn the_owner_s_drops_under_version_give_the_frames_row() {
             [counted(2, 1), counted(2, 1)]
         ),
         controls::frames_other_version()
+    );
+}
+
+#[test]
+fn the_volume_s_command_errors_give_the_two_failed_rows_and_stand_at_254() {
+    use crate::failover::report::command_errors;
+    let counted = |errors: [u64; 2]| errors.map(command_errors);
+    let rows = twin(counted([0, 1]), counted([0, 0]));
+    assert_eq!(rows, controls::read_failed_byte());
+    assert_eq!(rows, controls::write_failed_byte());
+    let most = [253, 254, 255, 256, u64::MAX].map(command_errors);
+    assert_eq!(most, [253, 254, 254, 254, 254]);
+}
+
+#[test]
+fn the_wide_count_of_a_volume_s_counter_gives_the_three_wide_rows_and_stands_at_4_294_967_294() {
+    use crate::failover::report::wide_count;
+    let counted = |counts: [u64; 2]| counts.map(wide_count);
+    let rows = twin(counted([0, 1]), counted([0, 0]));
+    assert_eq!(rows, controls::read_failed());
+    assert_eq!(rows, controls::write_failed());
+    assert_eq!(rows, controls::holds_refused());
+    let most = [255, 4_294_967_293, 4_294_967_294, 4_294_967_295, u64::MAX].map(wide_count);
+    assert_eq!(
+        most,
+        [
+            255,
+            4_294_967_293,
+            4_294_967_294,
+            4_294_967_294,
+            4_294_967_294
+        ]
+    );
+}
+
+#[test]
+fn a_domain_whose_free_slots_stand_at_their_floor_gives_the_slot_bound_row() {
+    use crate::failover::report::Holdings;
+    use crate::storage::DomainReport;
+    let read = crate::storage::owner_fixture::storage(8).domain_report();
+    let held = |free_slots: usize, free_units: u64| {
+        Holdings::of(&DomainReport {
+            members: 131_008,
+            free_slots,
+            min_free_slots: 64,
+            free_units,
+            used_units: 1_000_000 - free_units,
+            ..read.expect("a storage with watermarks")
+        })
+    };
+    assert_eq!(
+        twin(held(64, 100_000), held(64, 99_999)),
+        controls::volume_slot_bound()
+    );
+    let floors = [0, 63, 64, 65].map(|free_slots| held(free_slots, 100_000).slots_floor);
+    assert_eq!(floors, [Some(true), Some(true), Some(true), Some(false)]);
+}
+
+#[test]
+fn the_cell_s_count_of_frames_of_another_link_version_gives_the_statuses_row() {
+    let cell = crate::host::link::StatusCell::default();
+    let counted = |frames: u64| {
+        (0..frames).for_each(|_| cell.count_other_version());
+        cell.take_other_version()
+    };
+    let first = counted(3);
+    assert_eq!(
+        twin([first, first + counted(1)], [first, first + counted(0)]),
+        controls::statuses_other_version()
     );
 }

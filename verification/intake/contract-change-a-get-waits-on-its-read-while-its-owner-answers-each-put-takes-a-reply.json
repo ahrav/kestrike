@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-get-waits-on-its-read-while-its-owner-answers-each-put-takes-a-reply",
+  "kind": "contract-change",
+  "changed": "The invariant of the record a-get-waits-on-its-read-while-its-owner-answers said that start refuses a reply ring under one entry for each GET a peer can hold parked and one for each four further GETs it can have waiting on reads, counted over the least of its request share, the slot cap and the read-backed count. The clause now counts one entry more for each PUT the peer can hold, and counts the GETs over the places that those PUTs leave. The record's transition names the rings that the starts take, and the case start_counts_a_peers_puts_into_the_ring_beside_the_reads_they_leave joins its tests.",
+  "property_action": {
+    "action": "none",
+    "reason": "Owner::start adds a peer's PUTs to the floor of its reply ring and takes them out of the places its GETs are counted over, and the refusal's text states the same rule. The clause kept the older floor, so a reader sized a ring too narrow for a peer that holds PUTs. The code and the cases are unchanged."
+  }
+}

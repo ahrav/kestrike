@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 51 |
 | Status | DRAFT |
-| Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
-| Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
+| Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). The operator retries no write. |
+| Applies to / excludes | A restart's attempt bump or closing write, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
 | Entry conditions | Alarm `unknown-recovery-write`, the blocker `RestartHeld` on a shard's row, a planned exit that reads `restarting-transfer-unknown`, or the referral of [RB-zone-return step 2](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a held restart's entry that the owner's report holds behind another blocker of the shard's row. |
 | Global abort | A step would retry the write, issue a device command, or act on a record read issued before the unknown reply. Stop and escalate. |
 | Required access | Read access to the host reports (`{report_viewer}`) and to the store table `{store_table}` (`{store_read_role}`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
@@ -14,7 +14,7 @@
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes; a second engineer may observe. |
 | Verification | A shard-record read issued after the unknown reply, and a later host report that shows the end the record decides: the restart's outcome; where step 3 or step 4's watch read the writer's former standby as owner at a later `E`, behind a restart's unknown bump, a restart that step 4's first branch watched or a fresh acquisition's unknown confirm, the record naming that host owner and its entry reading `serving`; after a takeover write that did not commit, the writer in its standby wait; for a fresh acquisition's unknown first bump on a shard record of shared reach, the handoff to [RB-retirement](RB-retirement.md), with a record read that still holds the read `E`, beside the entry still parked on its request where a report carries one (the park supplies no owner entry, [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request)), or with a record read that names this host owner at `E + 1`, behind which the park ends and the restart's retained refusal is RB-retirement's to rule; for a `retention` refusal whose bump committed, the restart of step 4's first branch or its `local` refusal, or, where no report shows either by the end of step 4's wait, that step's Deviation for a restart that reports nothing; for a fresh acquisition's unknown first bump on a shard record of single reach, a record read that holds `E = 0` beside the outcome of the fresh acquisition the host runs again, or a record read that names this host owner at `E = 1` or above beside the outcome of its same-host restart, which bumps again, with no retirement request in either case; for a fresh acquisition's unknown enrollment write, the outcome of the fresh acquisition the host runs again; for a later tenure (step 3's deviation), the record read that names a third host or a later generation, and the writer's entry in its standby wait (`entries.phase` `standby`) under a third host, reading `entries.ended` `retired` under a later generation, still parked where a fresh acquisition parked on its request and a report carries its entry, or reading `entries.ended` `deposed` where one of its sequences was already running or its tenure had withdrawn for a transfer of unknown outcome. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the record read stands as evidence, the entry reads as step 1 read it, and the handoff to [RB-blocker](RB-blocker.md) or the escalation is recorded. |
-| Escalation | `{escalation_store}` |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for a first start whose record reads `attempts: 0` and names no spare. |
 | Entry points | `unknown-recovery-write` (page); the blocker `RestartHeld` in `status.json`, a held restart's diagnostic entry; `entries.ended_exit.status` `restarting-transfer-unknown` in an entry of the volume's next process (seen through `exit-restarting`, the deploy route's row), or `entries.exit.status` with that label in the ended process's own entry, which no row reads; RB-zone-return step 2's Deviation, with the owner's report entry it read. |
 | Evidence | What opened the procedure, as it was read (the alarm record, the blocker's row or the report entry that was seen); the shard record's raw item with its `ver` and its read time, for each read of it, or the reply as it came with its read time and any `ver` where it held no usable item; and the host report entry where it was read, all kept with step 1's operator times and order of observations, request issues and replies in `{evidence_store}`. |
 
@@ -52,7 +52,11 @@ with check `bump`, next `hold`, store class `unknown`, and holds. Nothing in the
 restart again: the rerun is the supervisor's, and no supervisor ships on this tree
 ([RB-activation](RB-activation.md)). The host agent latches the held incarnation's final status
 (HELD-RESTART-LATCH in `host/agent.rs`), through the next incarnation's `Starting` status for at most the restart grace: each host report seals one diagnostic entry for it, with `entries.phase`
-held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace, and while the
+held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace
+where the agent takes each rerun's final status. The grace counts from the first `Starting` status labelled held
+that the agent takes behind the latched status, and a rerun whose final status the agent does not take leaves
+that count running through the rerun behind it, so the entry can end and the row page again though each rerun
+ended inside the grace. A sync that supports the latch no longer ends the entry as well (step 4). While the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
 `failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
 `StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. For a standby with no
@@ -265,10 +269,17 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   tenure. Save the reply as it came, decide nothing from it, and take step 2's Deviation for that reply.
   For `unknown-recovery-write`, the entry now reads another class in `entries.recovery.store`, as where a later entry of the writer superseded
   the one that fired the alarm: keep the alarm record as the evidence of the unknown write, and route the later
-  entry by its own labels. An entry of kind `fresh` and check `confirm` goes to
-  [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request), whose `log` branch
-  escalates. Every other entry leaves this runbook for the
-  [store hold](RB-blocker.md#a-restart-held-on-a-store-error). For the blocker: where the deciding item and the
+  entry by its own labels through [step 3 of RB-blocker](RB-blocker.md#step-3-open-the-section-of-the-check),
+  whose table reads the shard record's reach and the entry's `entries.recovery.next` beside its check and its kind
+  and takes the first row that matches. An entry of kind `fresh` and check `confirm` takes one of three rows there.
+  Beside a shard record of single reach, with `next` `stop` or `restart`, it is that sequence's failed reread or
+  Confirm and goes to [a single-reach sequence that refused](RB-blocker.md#a-single-reach-sequence-that-refused).
+  With `next` `flip` it asks for a retirement and goes to [RB-retirement](RB-retirement.md). On a shard of shared
+  reach with `next` `stop` or `restart` it goes to
+  [a fresh acquisition that refused with no retirement request](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request),
+  whose `log` branch escalates. Every other entry takes the row of that table that its labels match: the
+  [store hold](RB-blocker.md#a-restart-held-on-a-store-error) is the row of a store class other than `unknown`
+  with `next` `hold`. For the blocker: where the deciding item and the
   saved evidence of the held attempt establish a third host or a later generation, take step 3's Deviation.
   For the former-standby branch the saved evidence must tie the deciding item to a direct takeover from the
   held writer by its named standby on that shard and active volume, at the same generation and a later `E`.
@@ -281,7 +292,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   or returns a takeover not linked to the held attempt, use the fallback below unless the evidence proves one
   of the preceding routes. Keep an unlinked entry apart and the supplied row as read. The lookup does not
   establish that the published blocker cleared. A later row could differ for several reasons:
-  the agent's latch cleared (an agent restart, or the end of the next incarnation),
+  the agent's latch cleared (an agent restart, a sync that supports the latch no longer, a status of the next
+  incarnation other than a `Starting` status labelled held, or the restart grace behind that incarnation's
+  `Starting` status),
   the record names another owner, the owner no longer reads live,
   or a blocker the plan prints first hides this one. Record the current owner from the shard record.
   Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series.
@@ -344,10 +357,10 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
 - **Deviation:** the commands print `read failed`, and the message on standard error names the store or the read's
-  deadline: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
+  deadline and refuses no right: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
   return here when reads succeed. They print `read failed` with any other message: the fault is of the
-  operator's side, a file the capture could not create or write, a profile that does not resolve or credentials
-  that have expired among them, and the record is unread; correct the fault, and read again. They print `key refused`
+  operator's side, a file the capture could not create or write, a profile that does not resolve, credentials
+  that have expired or a role that may not read the table among them, and the record is unread; correct the fault, and read again. They print `key refused`
   or `no decoder`: the record is unread; correct the key or the decoder's build, and read again. On any
   shard-record read, distinguish an absent item from a malformed one: the commands print `no item` where no shard
   record stands under the key, and they print `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's,
@@ -383,9 +396,16 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) carries; neither has
   a store class. An entry that reads `check` `coverage` or
   `fence` with a store class reads another class than `unknown`, and step 1's Deviation sends it to the store
-  hold. For a fresh acquisition's confirm (`check` `confirm`), compare nothing with the write: the unknown
+  hold. For a fresh acquisition's confirm and for a restart's closing write (`check` `confirm`, of kind `fresh` with
+  `next` `restart` and of kind `restart` with `next` `hold`), compare nothing with the write: the unknown
   request followed the sequence's acknowledged bump and leaves the shard record's `(g, owner, E)` as that bump
-  left it. Read whom step 2's record names owner:
+  left it. The closing write stands behind the last page fence (`close` in `failover/fresh.rs`), a first acquisition
+  makes it as well, and its start took no tenure whether the write committed or not. The next start is the same-host
+  restart, which goes on by itself while this host's pair still holds the reservation. Each such try takes one attempt
+  of the generation, of at most 2,147,483,646 (`ATTEMPTS_MAX`), a throttled write reads `unknown` too, so a try can be
+  lost with no other writer, and where the registration goes between two tries the start parks `unheld` and a person
+  takes [that section of RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Read whom step 2's record names
+  owner:
   - the writer, on the same generation and active volume, at the attempt that bump acknowledged or a later
     one: record it and go to step 4's first branch. A later attempt shows that a later write raised `E` and left
     the writer owner: a restart's bump, or a takeover by the writer or a transfer to it behind another owner. It
@@ -422,17 +442,63 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   owner's one restart in the branch behind a transfer write, and for every other owner to the last branch,
   the watch of the owner the record names.
 
-  For a fresh acquisition on a shard record of shared reach: an unknown first bump (`check` `bump`, `next` `flip`)
-  keeps its refusal and parks with a retirement request that holds whether or not the bump committed; open
-  [RB-retirement](RB-retirement.md). Once the record names this host owner at `E + 1` the bump committed, and
-  the park ends there, also where the marker was written: the parked process reads the restart role at its
-  next role read and ends as a rerun ([RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) names
-  the code). The restart that follows reads the marker and
-  refuses `local` with `next` `flip`, a retained refusal that RB-retirement rules, so wait for no tenure from
+  A first start whose first bump got no reply, on a shard record of shared reach, in short. No client was served
+  from this volume in this generation, so no stored object is at stake. The start asks again by itself first, for
+  at most 10 rounds and about 20 seconds, and pages nobody where that succeeds: it goes on and serves, or it finds
+  attempt 1 of its own tenure in the record and ends, and the host's next start finishes the acquisition. The page
+  `unknown-recovery-write` with kind `fresh`, check `bump` and `next` `flip` says that it did not succeed. The
+  process is parked by then, and its marker makes every later start of that attachment refuse. Read the shard
+  record as step 2 states, and act by its `attempts:` line:
+
+  | The shard record reads | What it means | What you do |
+  | --- | --- | --- |
+  | this host, `attempts: 0` | no bump has landed, and one can still land | keep the volume and the marker; read `spare` in the record. With none, as on a new shard, escalate to `{escalation_owner}`; with one, open [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) |
+  | this host, `attempts: 1` | a bump landed, this start's or that of another process of its host. The parked process ends by itself, and the start behind it refuses `local` with `next` `flip` | the same; ahead of an exit B, RB-retirement asks for its proof that no owner of this tenure serves |
+  | another host, or a later generation | the shard has moved on | this step's Deviation |
+
+  A new shard has no spare, and no command of this tree ends its first two rows
+  ([RB-activation step 5](RB-activation.md#step-5-operator-commands-exist-for-the-gated-steps)): it has no owner
+  until that road exists. Do not remove the marker, which is the host's one record of this refusal, and do not
+  make the shard's records again: a write that is still out could match them. The paragraph that follows states
+  the same case in full, with `check` `retention` beside it.
+
+  For a fresh acquisition on a shard record of shared reach: the start settles a lost reply of its first bump by
+  itself before it reports a refusal (`Fresh::settle` in `failover/fresh.rs`). In each round it reads the volume
+  record, the shard record and the volume's listing, and while they pass the checks of a first acquisition and the
+  shard record holds its own tenure at `E = 0`, it sends the bump again at the version it read. A read that gave no
+  record, a listing that gave no answer or lists no instance, and a bump that did not commit or got no reply end that
+  round alone, and the next round reads again. It makes at most 10 rounds. A store with a clock also has 20 seconds:
+  the start reads the clock ahead of each round behind the first and ahead of each bump, and begins neither once they
+  have passed. They bound no whole start: a call under way ends behind them, and the bump it sent can still be
+  acknowledged and carry the start on. The work ahead of the settlement and the last pass of the coverage fence stand
+  outside them too, so a start that settled its bump can show no serving status for longer than the restart grace of
+  60 seconds. A store with no clock has the count of rounds alone. So an unknown first bump (`check` `bump`, `next`
+  `flip`) shows one of four ends: a read found another tenure than attempt 1 of the start's own; a read found a volume
+  record or a listing that a first acquisition refuses, as behind a second host's attach; the rounds or the 20 seconds
+  ran out with no acknowledged bump; or the host's store client withdrew. Where a round's record reads, ahead of its
+  listing, find attempt 1 of the start's own generation, host and volume with no checkpoint and no suffix, a bump
+  committed, and the start cannot tell its own from the bump of a paused incarnation of its host, so it takes no
+  session. It then leaves no request and no marker:
+  its entry reads `check` `restart` with `next` `restart`, no alarm row reads that entry, and the host's next start is
+  the restart, which finishes the acquisition where nobody holds
+  ([RB-blocker](RB-blocker.md#what-the-start-tries-by-itself)). Take no step for it. An unknown bump with `next` `stop`
+  on a shard record of shared reach is the bump of such a finishing start, at an `E` above 0. It leaves no request and
+  no marker either, and the next start reads the record again and bumps from the `E` that it finds. The entry with
+  `next` `flip` keeps its refusal and parks with a
+  retirement request that holds whether or not a bump committed; open [RB-retirement](RB-retirement.md). Where the
+  store client withdrew, the first role read that the park attempts ends it and the request with it, unless a stop
+  request ends it ahead of that read, and RB-retirement step 3 names that road beside the `confirm` of the same kind.
+  Once the record names this host owner at `E + 1`, a bump committed: this start's, or that of another incarnation of
+  its host. The record does not say whose, and the marker in one state directory is no proof that another incarnation
+  stopped, so RB-retirement asks for its proof on the owner before an exit B on this refusal. The park ends there,
+  also where the marker was written: the parked process reads the restart role at its next role read and ends as a
+  rerun ([RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) names the code). The restart that follows
+  reads the marker and refuses `local` with `next` `flip`, a retained refusal that RB-retirement rules, so wait for no
+  tenure from
   it. Where the write of the local retention marker failed too (`check`
   `retention`, `next` `flip`), the request names the tenure the bump read and no later one
   (`Refused::retirement` in `failover/fresh.rs`), so the record of step 2 decides: while it still holds that `E`,
-  open RB-retirement; once it names this host owner at `E + 1` the bump committed and the request is stale, so go
+  open RB-retirement; once it names this host owner at `E + 1` a bump committed and the request is stale, so go
   to step 4's first branch, whose restart can refuse `local`
   ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). A `retention` refusal always
   reads `next` `flip`: the fresh acquisition writes its marker only for a refusal that requests a retirement
@@ -577,11 +643,21 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   otherwise follow the record as it reads now. A third host or later generation in the former-standby
   branch takes step 3's Deviation. For a changed target still in either watch, check its owner's report at
   the same deadline. If no entry passes for the target then confirmed, including on a withhold or refusal,
-  open [RB-blocker](RB-blocker.md) at step 1 for the shard. The writer of the first branch shows no entry of a
-  restart by the end of `{restart_wait}`, no outcome and no refusal: read the shard record once more by this
-  step's record rule. Where it still names the writer owner of the same active volume, record that no report
-  showed a restart, whatever attempt the record names, and open [RB-blocker](RB-blocker.md) at step 1 for the
-  shard. The fresh
+  open [RB-blocker](RB-blocker.md) at step 1 for the shard. A watch of another branch stands at the end of
+  `{restart_wait}` short of what it waits for: a restart or a fresh acquisition whose entry shows no outcome and
+  no refusal, a writer that does not read its standby wait behind a takeover write, or no entry of the watched
+  host for the shard in any report. Read the shard record once more by this step's record rule, and take the
+  first of these that holds. The record names another active volume or a later generation: take step 3's Deviation. It
+  names another owner on the same volume and generation: follow step 3 on the record as it reads now, which
+  sends a third host to its Deviation. The step opens no second wait, so the role that step 3 gives is judged
+  on the reports read by this deadline: the writer's former standby by the Deviation of its branch above, and
+  any other role that shows no end goes to [RB-blocker](RB-blocker.md) at step 1 for the shard. It still names
+  the owner that the watch was opened on, whatever attempt it names: record the entry as last read, or that no
+  report held one, and open [RB-blocker](RB-blocker.md) at step 1 for the shard. Step 3 of RB-blocker sends an
+  entry whose `entries.recovery.store` reads `unknown` to this runbook: where an exit of this step opened
+  RB-blocker and that entry is the one this procedure was opened on, this procedure is not opened again for
+  it, and the shard goes to `{escalation_store}` with the record reads, the entry and this step's record of
+  the watch. The fresh
   acquisition of the `E = 0` branch refuses or parks: route its entry through
   [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), whose single-reach row carries a
   record of single reach. The restart

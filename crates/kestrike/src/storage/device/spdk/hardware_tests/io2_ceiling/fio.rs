@@ -6,11 +6,10 @@ use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::super::cell::inputs::Reader;
 use super::super::cell::measure::{collides, inside, regular};
 use super::super::cell::tools::{Clock, Hashed, sha256_within};
 use super::alone::held_alone;
-use super::cell_form;
+use super::cell_form::{self, path_of, refused};
 use super::pinned::regular_opened;
 use super::reserved::reserved;
 
@@ -39,7 +38,7 @@ pub(super) fn fio_of(
     let path = fio_named(var)?;
     fio_placed(state, &path)?;
     held_alone("FIO", &path)?;
-    let refused = |rule: &str| cell_form::refused("FIO", &path.display().to_string(), rule);
+    let refused = |rule: &str| refused("FIO", &path.display().to_string(), rule);
     match executable_sha256(&path, &mut || inside(clock(), limit_us)) {
         Some(Hashed::Whole(sha256)) => Ok((path, sha256)),
         Some(Hashed::Late) => {
@@ -54,9 +53,9 @@ pub(super) fn fio_of(
 
 /// Holds `path` clear of each name that the cell's own check reserves in the state directory `state` and of the two of the kind's capture samples there. Another path inside that directory passes. A path that the check cannot walk is refused as one that is not clear, and a state directory that does not resolve is refused by its own variable.
 pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
-    let unresolved = |error: std::io::Error| cell_form::misplaced(state, error.kind());
-    let named = std::fs::canonicalize(state).map_err(unresolved)?;
-    let refused = |rule: &str| Err(cell_form::refused("FIO", &path.display().to_string(), rule));
+    let named =
+        std::fs::canonicalize(state).map_err(|error| cell_form::misplaced(state, error.kind()))?;
+    let refused = |rule: &str| Err(refused("FIO", &path.display().to_string(), rule));
     match collides(&named, path) {
         Ok(true) => {
             refused("a path at or below no name the cell's run writes in the state directory")
@@ -142,8 +141,8 @@ fn fio_listed(
     var: &dyn Fn(&str) -> Option<OsString>,
     list: std::io::Result<Vec<u8>>,
 ) -> Result<PathBuf, String> {
-    let path = Reader(var).path("FIO")?;
-    let refused = |rule: &str| cell_form::refused("FIO", &path.display().to_string(), rule);
+    let path = path_of(var, "FIO")?;
+    let refused = |rule: &str| refused("FIO", &path.display().to_string(), rule);
     let unlisted = |error: std::io::Error| {
         let kind = error.kind();
         refused(&format!(

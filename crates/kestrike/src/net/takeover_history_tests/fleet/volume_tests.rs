@@ -457,6 +457,11 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     // version at the bumped count between the two that names another volume, which the takeover's write then
     // keeps, misses both witnesses.
     let mut switched = taken.clone();
+    hosts::renumber(&mut switched, S3);
+    assert_eq!(
+        switched.evidence.shard_versions, taken.evidence.shard_versions,
+        "a history with a store version for each version keeps its numbers"
+    );
     let other = switched.shards[FAULTED + 1].placement.volume;
     let mut histories = switched.evidence.histories.iter_mut();
     let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
@@ -469,6 +474,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     for version in &mut versions[at + 1..] {
         version.active = other;
     }
+    hosts::renumber(&mut switched, S3);
     let reached = hosts::situations(&switched);
     for witness in [hosts::CURRENT_TAKEOVER, hosts::SUPERSEDED_UNSERVED] {
         assert!(
@@ -1229,17 +1235,22 @@ const LED_HORIZON: u64 = 700;
 
 fn a_led_replacement_is_held_back() {
     let hold = Some(Blocker::DeviceFailureHold);
-    a_led_replacement_walked(false, (1, 2, 2, hold, false));
+    a_led_replacement_walked(false, (1, 2, 2, hold, (false, true)));
 }
 
 /// Every owner of the held-back replacement refuses to format it. The tuple specifies the expected number of refused
 /// starts, number of distinct owners in the shard's record history, attempt count in the last record, final blocker,
-/// and whether the run stalls at the host scenario's settle with a reclaim due and the standby role vacant. A run
-/// that settles ends with a standby named in the last record. When `unmarked` is true, each host agent ignores its
-/// takeover marks.
+/// and a pair: whether the run stalls at the host scenario's settle with a reclaim due, and whether the last record
+/// names a standby. When `unmarked` is true, each host agent ignores its takeover marks.
 fn a_led_replacement_walked(
     unmarked: bool,
-    (held, hosts, attempts, blocker, stalls): (usize, usize, u32, Option<Blocker>, bool),
+    (held, hosts, attempts, blocker, (stalls, named)): (
+        usize,
+        usize,
+        u32,
+        Option<Blocker>,
+        (bool, bool),
+    ),
 ) {
     let config = Config::lost_alone(1);
     let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
@@ -1293,12 +1304,12 @@ fn a_led_replacement_walked(
             held,
             &[][..],
             &[3][..],
-            (hosts, attempts, !stalls),
+            (hosts, attempts, named),
             true,
             blocker,
             stalls.then_some(("the host scenario's settle", true)),
         ),
-        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the zone loop keeps the held-back entry's volume for the shard, so the shard stays with the flip's owner, whose acquisition ended at its look, at E = 2 under DeviceFailureHold; with that memory off the named standby takes the shard over and the takeover's mark keeps the successor's host healthy, so the walk ends at the first successor; agents that ignore the mark take the volume to the bound on moves behind the second takeover, and with the loop's count of moves off as well to each of six hosts, whichever of them it takes last"
+        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the zone loop keeps the held-back entry's volume for the shard, so the shard stays with the flip's owner, whose acquisition ended at its look, at E = 2 under DeviceFailureHold; with that memory off the named standby takes the shard over, the loop reads the successor's held-back final entry as a start short of service and holds the shard under MoveBound with the last record's standby still named, and the takeover's mark keeps the successor's host healthy, so the walk ends at the first successor; agents that ignore the mark take the volume to the bound on moves behind the second takeover, and with the loop's count of moves off as well to each of six hosts, whichever of them it takes last"
     );
 }
 
@@ -1322,10 +1333,10 @@ fn a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serve
     );
     a_led_replacement_is_held_back();
     FORMAT_HOLD_UNKEPT.set(true);
-    a_led_replacement_walked(false, (2, 3, 3, None, false));
-    a_led_replacement_walked(true, (3, 4, 4, Some(Blocker::MoveBound), true));
+    a_led_replacement_walked(false, (2, 3, 3, Some(Blocker::MoveBound), (true, true)));
+    a_led_replacement_walked(true, (3, 4, 4, Some(Blocker::MoveBound), (true, false)));
     MOVES_UNCOUNTED.set(true);
-    a_led_replacement_walked(true, (6, 6, 7, Some(Blocker::AttachClosed), true));
+    a_led_replacement_walked(true, (6, 6, 7, Some(Blocker::AttachClosed), (true, false)));
     MOVES_UNCOUNTED.set(false);
     FORMAT_HOLD_UNKEPT.set(false);
     let failed = crate::storage::unwritten_armed(a_led_replacement_is_held_back);
@@ -1997,6 +2008,13 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     let (_, from, _) = stall;
     let at = from.max(1);
     assert_eq!(hosts::moved_in_stall(&stalled, stall), Some(0));
+    let mut numbered = stalled.clone();
+    hosts::renumber(&mut numbered, S3);
+    hosts::renumber(&mut numbered, S4);
+    assert_eq!(
+        numbered.evidence.shard_versions, stalled.evidence.shard_versions,
+        "a history with a store version for each version keeps its numbers"
+    );
     // One change of hands inside the stall's window, to the standby the record names.
     let take = |r: &mut Report| {
         let versions = &mut r.evidence.histories[FAULTED].1;
@@ -2010,6 +2028,7 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
         for record in &mut versions[at + 1..] {
             (record.owner, record.standby) = (taken.owner, None);
         }
+        hosts::renumber(r, S3);
     };
     let moved = altered(&stalled, take);
     assert_eq!(moved, missing(hosts::NO_TAKEOVER));
@@ -2048,6 +2067,7 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
         for record in &mut versions[2..] {
             (record.owner, record.standby) = (taken.owner, None);
         }
+        hosts::renumber(r, S4);
         r.volumes.stalled.push(S4);
         r.volumes.stall_versions.push((S4, 1, None));
         let moves: Vec<Option<usize>> = (r.volumes.stall_versions.iter())
@@ -2070,6 +2090,7 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
             ..last
         });
         versions.push(last);
+        hosts::renumber(r, S3);
     });
     let rule = "a shard on a stalled volume changed hands more than once";
     let twice = format!("shard {S3} moved 2 times");
@@ -2615,9 +2636,7 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
         heal: None,
     });
     {
-        let arm = Some(hosts::HELD_RERUN_ROUNDS);
-        let played =
-            super::host_tests::played_racing(&Config::stall(1), script, (rerun_first, arm));
+        let played = super::host_tests::played_racing(&Config::stall(1), script, rerun_first);
         let report = played.expect("a run inside the limits");
         let versions = history(&report, S3);
         let last = versions.last().unwrap();
@@ -2916,6 +2935,23 @@ fn flips(report: &Report, shard: u32) -> usize {
         .count()
 }
 
+fn played_to_a_stall(config: &Config) -> (Report, Option<&'static str>) {
+    let _guards = guards(config);
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let mut stalled = None;
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        match fleet.run_hosts(live, slots) {
+            Err(Stopped::Stalled(stall)) => {
+                stalled = Some(stall.waited);
+                Ok(())
+            }
+            other => other,
+        }
+    });
+    (played.expect("a run that ends or stalls"), stalled)
+}
+
 /// The test uses `Plant::DamagedRoot` as a control for the earlier-format scenario.
 #[test]
 fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_witness() {
@@ -2923,7 +2959,10 @@ fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_wit
     let cold_start = "host loss replaced a retained cut with a cold start";
     for warm in [true, false] {
         let config = Config::earlier_format(1, warm).hostile(Plant::DamagedRoot, FAULTED as u32);
-        let report = run_shared(&config).expect("a run that ends");
+        let (report, stalled) = match warm {
+            true => (run_shared(&config).expect("a run that ends"), None),
+            false => played_to_a_stall(&config),
+        };
         let summary = report.summary();
         assert!(report.planted, "warm {warm}: {summary}");
         // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
@@ -2958,8 +2997,13 @@ fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_wit
                     "{blockers:?}"
                 );
                 assert_eq!(owners(&report, S3), [H3, H0], "{summary}");
-                let unsettled = Verdict::Fail(oracles::UNSETTLED, at.clone());
-                assert_eq!(report.verdicts.settles, unsettled, "{summary}");
+                let settle = Some("the host scenario's settle");
+                assert_eq!(stalled, settle, "{summary}");
+                let held = Some(Blocker::MoveBound);
+                assert_eq!(carried(&report, S3), held, "{summary}");
+                let last = history(&report, S3).last().expect("a record");
+                assert_eq!(last.standby, None, "{summary}");
+                assert!(fired(&report).contains("moved-unserved"), "{summary}");
                 assert_eq!(report.credit(), Verdict::Fail(cold_start, at), "{summary}");
             }
         }

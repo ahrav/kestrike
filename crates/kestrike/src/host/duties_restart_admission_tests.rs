@@ -22,6 +22,7 @@ thread_local! {
     static NOW: Cell<u64> = const { Cell::new(0) };
     static CHECKS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
     static CAP_US: Cell<Option<u64>> = const { Cell::new(None) };
+    static ASKS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 struct Next {
@@ -33,6 +34,11 @@ impl crate::host::duties::Composes for Next {
     fn next_start(&mut self) -> NextStart<'_> {
         CHECKS.with(|checks| checks.borrow_mut().push(NOW.get()));
         self.all[self.at.get()].start()
+    }
+
+    fn filed(&mut self, again: bool) -> crate::host::duties::Filed {
+        ASKS.with(|asks| asks.borrow_mut().push(again));
+        crate::host::duties::Filed::Admitted
     }
 }
 
@@ -1393,6 +1399,94 @@ fn a_requested_restart_whose_deadline_passes_under_an_awaited_reading_resumes_de
     assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
 }
 
+/// The returned vectors contain `again` flags for the requested restart and the bound roll, respectively.
+fn asks_behind_a_request_that_ended(ends: Resume) -> (Vec<bool>, Vec<bool>) {
+    let cap = match ends {
+        Resume::Deadline => crate::failover::planned::Deadline::new(10_000),
+        _ => Ok(super::super::roll_tests::deadline()),
+    };
+    ASKS.with(|asks| asks.borrow_mut().clear());
+    let volume = warm();
+    crate::failover::takeover::tests::designate(&volume.0, None);
+    assert_eq!(record_of(&volume.0).standby, None, "premise: no standby");
+    let at = Rc::new(Cell::new(0));
+    let (next, switch) = (Rc::clone(&at), Rc::clone(&at));
+    let ended_behind = Rc::new(Cell::new(None::<usize>));
+    let seen = Rc::clone(&ended_behind);
+    let waited = Rc::new(Cell::new(false));
+    let awaited_seen = Rc::clone(&waited);
+    let mut closed = None::<u64>;
+    let left = requested_with(
+        (volume, restart_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        cap.expect("a request cap above zero"),
+        |slot| {
+            let duties = slot.as_mut().expect("the harness keeps its duties");
+            duties.set_composing(Box::new(Next {
+                all: vec![read_as(UNSYNCHRONIZED, true), hosted()],
+                at: next,
+            }));
+        },
+        move |slot| {
+            let duties = slot.as_mut().expect("the harness keeps its duties");
+            if duties.start_refused() == Some(awaited(UNSYNCHRONIZED)) {
+                awaited_seen.set(true);
+                if ends == Resume::Cut && closed.is_none() {
+                    let capture = duties.capture.as_mut().expect("a capture policy");
+                    closed = Some(std::mem::replace(&mut capture.start_at, u64::MAX));
+                }
+            }
+            let ended = super::super::roll_tests::resumed_reason() == Some(ends);
+            if ended && seen.get().is_none() {
+                seen.set(Some(ASKS.with(|asks| asks.borrow().len())));
+                switch.set(1);
+                if let Some(start_at) = closed {
+                    duties.capture.as_mut().expect("a capture policy").start_at = start_at;
+                }
+                duties.roll_due = true;
+                super::super::roll_tests::reset();
+            }
+        },
+    );
+    assert_eq!(bindings(), [Binding::Accept]);
+    let asks = ASKS.with(|asks| asks.borrow().clone());
+    let ended = ended_behind.get().expect("the request ended");
+    let (request, roll) = asks.split_at(ended);
+    assert!(waited.get(), "premise: the request's admission waited");
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    (request.to_vec(), roll.to_vec())
+}
+
+/// When `standby` is `None`, a requested restart reuses the file's first judgment while its admission waits for
+/// the clock. After that request ends on its deadline, the bound roll's first ask passes `again` set.
+#[test]
+fn a_roll_behind_a_request_that_ended_on_its_deadline_under_an_awaited_reading_has_the_file_read_again()
+ {
+    let (request, roll) = asks_behind_a_request_that_ended(Resume::Deadline);
+    assert!(
+        request.first() == Some(&true) && !request[1..].contains(&true),
+        "premise: one read for the request, whose admission then waited for the clock: {request:?}"
+    );
+    assert_eq!(
+        roll,
+        [true, false],
+        "the roll asks for a new read, whose judgment stands at its withdrawal"
+    );
+}
+
+#[test]
+fn a_roll_behind_a_request_that_resumed_cut_under_an_awaited_reading_has_the_file_read_again() {
+    let (request, roll) = asks_behind_a_request_that_ended(Resume::Cut);
+    assert_eq!(request, [true], "premise: one read for the request");
+    assert_eq!(
+        roll,
+        [true, false],
+        "the roll asks for a new read, whose judgment stands at its withdrawal"
+    );
+}
+
 #[test]
 fn a_requested_restart_is_refused_while_the_next_start_s_reader_reads_what_its_load_refuses() {
     for reading in [WIDE, DISRUPTED] {
@@ -1577,4 +1671,34 @@ fn the_owner_s_admission_charges_a_start_nothing_for_the_tenure_s_coverage_table
         "premise: the held intervals grow the tenure's table: {before:?} to {after:?}"
     );
     assert_eq!(after.least, before.least, "{before:?} to {after:?}");
+}
+
+/// A roll that falls due between the two unit writes of a pass drops that pass over the standing checkpoint, and
+/// the next start's composition refuses the roll's admission at each view from then on. The tenure's next pass
+/// runs beside the due roll and publishes, so the roll dropped one pass for its start. A roll that asked for a
+/// drop at each refused start would end that pass unpublished as well.
+#[test]
+fn a_roll_whose_admission_is_refused_at_each_view_drops_one_pass_and_no_more() {
+    CHECKS.with(|checks| checks.borrow_mut().clear());
+    let next = Next {
+        all: vec![refusing()],
+        at: Rc::new(Cell::new(0)),
+    };
+    let met = super::an_exit_that_meets_under(
+        super::Asks::Roll,
+        super::Meets::Between,
+        Some(Box::new(next)),
+        1,
+    );
+    let asked = CHECKS.with(|checks| checks.borrow().len());
+    assert!(
+        asked >= 2,
+        "the admission was asked at {asked} views: {met:?}"
+    );
+    assert_eq!(met.started, None, "{met:?}");
+    assert_eq!(
+        met.passes,
+        (2, 1),
+        "the dropped pass and the one that published behind it: {met:?}"
+    );
 }

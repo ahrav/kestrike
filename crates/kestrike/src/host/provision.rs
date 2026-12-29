@@ -423,7 +423,7 @@ fn placed(
     if check_record_name(name).is_err() {
         return Err(Unplaced::Staging(place));
     }
-    let above = private_canonical_outside_proc(above, user, procs)
+    let above = private_canonical_outside_proc(above, user)
         .map_err(|refused| Unplaced::Above(place, refused))?;
     // The walk takes a file of the user's as its last component. The record writer opens that component as
     // a directory, so a file there holds no file to write.
@@ -719,7 +719,7 @@ impl Provision {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
         let canonical =
-            private_canonical_outside_proc(&config.state, user, &procs).map_err(Unplaced::State)?;
+            private_canonical_outside_proc(&config.state, user).map_err(Unplaced::State)?;
         // Both directories are read once, here, and held from here on: while a descriptor stands, the device
         // and inode numbers of its directory are given to no other, so the pair the lock is compared with
         // names the admitted state directory alone, and the pair a reset compares the store's name with
@@ -886,7 +886,8 @@ impl Provision {
         for (path, what, optional) in files {
             let named = crate::bind::opened_path(path, libc::O_PATH, 0);
             let held = named.and_then(|file| {
-                let numbers = file.metadata()?;
+                let opened = crate::bind::Opened::Named(path.as_os_str());
+                let numbers = opened.read("fstat", || file.metadata())?;
                 Ok((file, (numbers.dev(), numbers.ino()), what))
             });
             match held {
@@ -980,12 +981,7 @@ impl Provision {
         // rule the host key is read under: the file whose bytes are decoded is one the state directory's
         // owner or root owns and neither group nor others can write. A mappings file another user can write
         // names no volume to sign for.
-        let binders = |entry: &std::fs::Metadata| {
-            (entry.uid() == owner || entry.uid() == 0) && entry.mode() & 0o022 == 0
-        };
-        let mappings = lock
-            .mappings_where(binders)
-            .map_err(|_| Unprovisioned::Mappings)?;
+        let mappings = lock.mappings().map_err(|_| Unprovisioned::Mappings)?;
         let nvme = (mappings.nvme.as_ref()).ok_or(Unprovisioned::Mappings)?;
         let volume = nvme.volume.clone();
         // The reach a start's admission judges the assignment under: the one the mapping's kind and PCI

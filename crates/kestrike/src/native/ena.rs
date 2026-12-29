@@ -527,8 +527,10 @@ pub(crate) fn resolved<const N: usize>(
 /// read by ID allocate nothing. Each of `ids` is a statistic of the
 /// driver's own: with a basic statistic among them the library allocates
 /// a table of every statistic and, where a driver's statistic stands
-/// beside it, fills the table through the driver's other read, which
-/// counts the allowance counters as read behind a failed fetch.
+/// beside it, fills the table through the driver's read of every
+/// statistic, which in a driver without the statistics mark of the native
+/// install's patch set counts the allowance counters as read behind a
+/// failed fetch.
 fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
     counted(|values| {
         // SAFETY: both arrays hold `N` entries.
@@ -536,13 +538,43 @@ fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
     })
 }
 
-/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` leaves each allowance counter unwritten and out of its count, so a read of them gives `None`.
+/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error and writes no allowance counter, and the driver of an install without the eighth of them, which the build links as well, leaves each allowance counter unwritten and out of its count: a read of them gives `None` over both.
 pub(crate) fn counted<const N: usize>(
     read: impl FnOnce(&mut [u64; N]) -> c_int,
 ) -> Option<[u64; N]> {
     let mut values = [0; N];
     let n = read(&mut values);
     (usize::try_from(n) == Ok(N)).then_some(values)
+}
+
+/// The line a start writes, once it has attached a port, over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`). The line is a notice that the install lacks the patch and changes no read: the port reads its allowance counters over every driver the build links. The attach itself writes nothing: the start's stage puts the line where it puts the environment's native log.
+pub(crate) fn unmarked(marked: bool, mark: &str) -> Option<String> {
+    lacking(marked, mark, "its statistics reads")
+}
+
+/// The line a start writes beside that of [`unmarked`] over a linked ENA driver that lacks the probe's mark `mark`, and `None` over one that defines it (`marked`). The driver's probe of the port's device has run by then, inside the environment's initialization, so the line says what the driver is and stops nothing.
+pub(crate) fn unreset(marked: bool, mark: &str) -> Option<String> {
+    lacking(
+        marked,
+        mark,
+        "its probe, which on a failure may free memory the device still holds",
+    )
+}
+
+pub(crate) fn unkept(marked: bool, mark: &str) -> Option<String> {
+    lacking(
+        marked,
+        mark,
+        "its start, which on a failure may free queue memory the device still holds",
+    )
+}
+
+fn lacking(marked: bool, mark: &str, repair: &str) -> Option<String> {
+    (!marked).then(|| {
+        format!(
+            "the linked ENA driver lacks {mark}: it predates the repair of {repair}; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    })
 }
 
 /// The values of the statistics `ids`, each by itself: absent where its ID was not found, and every one absent where `read` fails. `read` is given one whole array, in which an ID not found stands as the first ID found, so one call reads every ID found; it is not called where none was found.
@@ -630,6 +662,10 @@ impl<'e> EnaPort<'e> {
     /// function at the same address as `Function::open` judges it under
     /// `host`, and leases it from `registration`. Descriptors name arena
     /// memory only once the port starts.
+    ///
+    /// The attach writes no line of its own to the process's error stream.
+    /// What a start says of the linked driver once the port is attached is
+    /// its stage's to put where the start puts its native log: [`unmarked`].
     ///
     /// The judged open describes the host at one moment, and the port's
     /// stop proof rests on it. It takes the calling thread's mount table
@@ -903,7 +939,7 @@ impl<'e> EnaPort<'e> {
         })
     }
 
-    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` counts none of them as read, so the read by ID gives none ([`counted`]) and the IDs found read absent together.
+    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the read by ID gives none ([`counted`]) and the IDs found read absent together.
     fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
         each_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
@@ -925,6 +961,21 @@ impl<'e> EnaPort<'e> {
     /// [`Self::stop_proof`], which takes its lease and gives the proof once.
     pub(crate) fn is_stopped(&self) -> bool {
         self.state == State::Stopped
+    }
+
+    /// [`Port::stop`] for a port that may already be stopped. A stopped
+    /// port returns `Ok` with no access to its function: a repeated stop
+    /// writes the command register again, and a failed write or read-back
+    /// would lose the proven stop. The proof stays with the port.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Port::stop`].
+    pub(crate) fn stop_once(&mut self) -> Result<(), Unproven> {
+        if self.state == State::Stopped {
+            return Ok(());
+        }
+        Port::stop(self)
     }
 
     /// Unregisters the reset callback and closes the port after its registration was undone.
@@ -1008,9 +1059,14 @@ fn info(id: u16) -> Result<sys::rte_eth_dev_info, PortError> {
 // only when the preparation error counter rose or cannot be read, which
 // covers the driver recording the packet before its post failed; a proven
 // stop cleared bus mastering before the driver stopped and freed its queues,
-// returning every held packet. A start that fails inside the driver frees
-// the receive buffers it posted itself, with bus mastering on, relying on
-// the driver's queue-destroy command. The port's lease comes from `attach`,
+// returning every held packet. A start that fails inside a driver that
+// defines `spdk_sys::ENA_START_MARK` returns the receive buffers it posted
+// and frees a queue's rings only where the device answered both deletes of
+// that queue with success; every other queue stays allocated. The driver
+// marks the port as started so the port's stop can clear bus mastering
+// before the driver frees the retained queues. A driver without that mark
+// frees them inside the failed start, with bus mastering on, whatever the
+// deletes returned. The port's lease comes from `attach`,
 // which leases this port's own function, and leaves only through
 // `stop_proof`. The port holds the claim of its PCI address for its
 // lifetime, so only its own methods start, stop or reconfigure the driver's
@@ -1117,7 +1173,7 @@ unsafe impl Port for EnaPort<'_> {
             self.lost();
             return Err(Unproven);
         }
-        // A failed start can leave the driver started under the Configured or Reinitialized state, and a failed restart step leaves the port Restarting; the driver's stop returns zero for a port it never started.
+        // After a failed start, the port can be `Configured` or `Reinitialized` while the driver still counts it as started and retains queues until stop. A failed restart step leaves the port `Restarting`. The driver's stop returns zero for an unstarted port.
         // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear, and the function showed no request pending behind that.
         if self.state != State::Stopped && unsafe { self.stop_driver() } != 0 {
             // The driver kept its queues and the packets on them; bus mastering stays off.
@@ -1398,21 +1454,6 @@ impl EnaPort<'_> {
     /// Makes the next stop run `stall` after it clears bus mastering and before it reads the clear back.
     pub(crate) fn stall_before_proof(&self, stall: impl FnOnce() + Send + 'static) {
         self.pci.stall_before_readback(stall);
-    }
-
-    /// [`Port::stop`] for a port that may already be stopped. A stopped
-    /// port returns `Ok` with no access to its function: a repeated stop
-    /// writes the command register again, and a failed write or read-back
-    /// would lose the proven stop. The proof stays with the port.
-    ///
-    /// # Errors
-    ///
-    /// As for [`Port::stop`].
-    pub(crate) fn stop_once(&mut self) -> Result<(), Unproven> {
-        if self.state == State::Stopped {
-            return Ok(());
-        }
-        Port::stop(self)
     }
 }
 

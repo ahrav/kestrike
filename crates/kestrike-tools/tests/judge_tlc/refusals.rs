@@ -187,7 +187,7 @@ fn a_link_loop_ahead_of_a_lone_surrogate_in_the_record_s_jar_is_malformed_eviden
 }
 
 /// The runner's exit 124, 130 or 143 is an interrupted run, incomplete with the completion `timeout`;
-/// another nonzero exit is an outcome mismatch.
+/// another nonzero exit but 120 is an outcome mismatch.
 #[test]
 fn an_interrupted_run_is_incomplete_and_another_failed_run_a_mismatch() {
     let mut fixture = Fixture::new();
@@ -201,6 +201,20 @@ fn an_interrupted_run_is_incomplete_and_another_failed_run_a_mismatch() {
         let judged = fixture.refused(1, &format!("the runner exited {exit}: it refused a case"));
         assert_eq!(member(&judged.receipt, "completion"), &text("completed"));
     }
+}
+
+/// The runner's exit 120 says that a write to one of its streams failed, which is no outcome of a
+/// case: a tool failure with the completion `tool failure`, whatever `results.json` holds. The
+/// runner's last such write is its closing line, behind a whole `results.json`, so the fixture's
+/// results name each case of the profile as passed. A judge that reads the exit as a refused case
+/// ends at code 1, and one that takes whole results in the place of the exit credits the run.
+#[test]
+fn a_failed_stream_write_of_the_runner_is_a_tool_failure_whatever_its_results_hold() {
+    let mut fixture = Fixture::new();
+    fixture.exit = 120;
+    let failed = "the runner exited 120: a write to one of its streams failed, which is no outcome of a case";
+    let judged = fixture.refused(2, failed);
+    assert_eq!(member(&judged.receipt, "completion"), &text("tool failure"));
 }
 
 /// The runner's Java version and jar digest in `results.json` must match the registry, and the results

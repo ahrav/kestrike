@@ -2,10 +2,10 @@ use super::cause::Cause;
 use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
-use super::inputs_tests::inputs_of;
+use super::inputs_tests::{inputs_of, inputs_over};
 use super::recover::{
     Reached, Recovery, Role, Sources, Tenure, fresh_exit, fresh_rerun_status, held_status, recover,
-    restart_exit, role,
+    restart_exit, role, uncompletable, uncompletable_status,
 };
 use super::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
@@ -28,7 +28,8 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::execution_bytes;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::takeover::tests::{
-    b_host, b_pair, c_host, c_pair, holder_of, instance_of, lineage, with_c, with_c_and_b,
+    b_host, b_pair, c_host, c_pair, holder_of, holder_on, instance_of, lineage, with_c,
+    with_c_and_b,
 };
 use crate::net::ownership::session_of;
 use crate::storage::BufferArena;
@@ -344,12 +345,15 @@ where
     L: crate::storage::store::WatermarkLog,
 {
     let log = fresh_tests::Log::default();
-    let mut local = fresh_tests::holding(&log, (identity.local)());
+    let held = (identity.local)();
+    let volume = VolumeId::new(&held.binding().volume).unwrap();
+    let holder = holder_on(volume, identity.host, instance_of(identity.host));
+    let mut local = fresh_tests::holding(&log, held);
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
         (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached),
-        (&inputs_of(identity.host), &[]),
+        (&inputs_over(holder), &[]),
         Sources {
             client,
             local: &mut local,
@@ -1175,18 +1179,15 @@ fn the_roles_without_a_sequence_read_nothing_and_never_connect() {
     }
 }
 
-/// RecordsBeforeDevice: the fresh path connects only after its acknowledged bump. A bump whose reply is lost, whether
-/// it committed or not, parks before any connect or device command; an acknowledged bump has committed `E = 1`
-/// before the connect runs.
+/// RecordsBeforeDevice: the fresh path connects only after its acknowledged bump.
 #[test]
 fn the_fresh_path_connects_only_after_its_acknowledged_bump() {
     let arena = arena_with(16, 9);
     let clock = Ticking::default();
     for commit in [false, true] {
         let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
-            store.schedule(arm);
-        }
+        (0..3).for_each(|_| store.schedule(Arm::Pass));
+        fresh_tests::lose_first_bump(&store, Arm::Timeout { commit });
         let log = fresh_tests::Log::default();
         let unused = || -> Connected<Reserving> { panic!("a lost bump reply connected") };
         let fencer = Fencer::new(&HostGate::qualified(), unused, limits(), &arena, &clock);
@@ -1719,7 +1720,10 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 /// or entries do not decode and a `C_page` below the encoded empty page park, the latter also where the fresh path's
 /// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
 /// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
-/// failed takes the exit of the refusal it wraps.
+/// failed takes the exit of the refusal it wraps. Of the restart's refusals that park, the park of a record
+/// that no host can complete on is that of the named checkpoint and of the page cap alone: no other one, the
+/// other refusals of the coverage fence among them, gives its park the status of such a record, and neither does
+/// the fresh path's refusal of the page cap.
 #[test]
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
@@ -1807,11 +1811,29 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(exhausted)),
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
+        // The two other refusals of the fencing, in a form the sequence does not leave: it gives each a hint, and
+        // they end held.
+        Check::Coverage(FenceRefused::Fencing(FencingRefusal::Shard)),
+        Check::Coverage(FenceRefused::Fencing(FencingRefusal::Generation)),
         Check::Named,
         Check::PastLimit(crate::failover::restart::tests::past_limit(4)),
     ];
+    let on_the_record = [
+        Check::Coverage(FenceRefused::Fencing(page_cap)),
+        Check::Named,
+    ];
+    let holder = *inputs().holder();
+    let key = (&holder, inputs().shard(), crate::host::link::tests::run(2));
     for check in restart_parks {
-        let unbumped = matches!(check, Check::Local(_) | Check::Named | Check::PastLimit(_));
+        let unbumped = matches!(
+            check,
+            Check::Local(_)
+                | Check::Named
+                | Check::PastLimit(_)
+                | Check::Coverage(FenceRefused::Fencing(
+                    FencingRefusal::Shard | FencingRefusal::Generation
+                ))
+        );
         let recovery = (!unbumped).then_some(at);
         let refused = restart_seq::Refused {
             check: check.clone(),
@@ -1821,7 +1843,35 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         let exit = restart_exit(&refused);
         assert_eq!(exit, parked(&check), "{check:?}");
         assert!(exit.parks(), "{check:?}");
+        // The recovery status as the sequence leaves it: one restart, refused with this refusal.
+        let mut attempt = RecoveryStatus::NO_ATTEMPT;
+        attempt.start(RecoveryKind::Restart, 0);
+        attempt.refuse(RecoveryRefusal::from(&refused));
+        let published = uncompletable_status(key, &exit, &attempt).map(|status| {
+            let entry = status.entry.expect("the parked status carries an entry");
+            (status.phase, status.ended, entry.recovery.check)
+        });
+        let on = on_the_record.contains(&check);
+        let label = match check {
+            Check::Named => RecoveryCheck::Named,
+            _ => RecoveryCheck::Coverage,
+        };
+        let parked_on = (
+            crate::failover::report::Phase::Parked,
+            Some(crate::failover::report::Ended::Refused),
+            Some(label),
+        );
+        assert_eq!(
+            (uncompletable(&exit), published),
+            (on, on.then_some(parked_on)),
+            "{check:?}: whether the park publishes the status of such a record and ends on a repaired one"
+        );
     }
+    let fresh_cap = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap));
+    assert!(
+        !uncompletable(&fresh_cap),
+        "the fresh path's refusal parks in the fresh role"
+    );
 
     let volume = inputs().holder().volume;
     let wrapped = |original: fresh::Check| fresh::Check::Retention {
@@ -2925,7 +2975,7 @@ impl Drop for BitterClock {
 }
 
 /// A serving clock for one run of a case that compares a clock whose drop unwinds with one that drops in quiet.
-fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
+pub(super) fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
     match sours {
         true => Box::new(SourClock),
         false => Box::new(ZeroClock),

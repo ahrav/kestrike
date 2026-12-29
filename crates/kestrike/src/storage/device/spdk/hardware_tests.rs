@@ -70,6 +70,8 @@ mod io2;
 #[cfg(test)]
 mod io2_ceiling;
 #[cfg(test)]
+mod io2_duties;
+#[cfg(test)]
 mod io2_journal;
 #[cfg(test)]
 mod pair;
@@ -115,8 +117,8 @@ use super::native::{Native, Spdk};
 use crate::bind::{Host, Mappings, MappingsError, OwnerLock, SerialRule, identity_row};
 #[cfg(test)]
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved, Watchdog,
-    registration_tests,
+    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved,
+    Watchdog, registration_tests,
 };
 use crate::native::{PciAddress, Supervisor};
 use crate::storage::TickConfig;
@@ -148,8 +150,10 @@ impl Supervisor for Unreachable {
 
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 10,
+    queue_pairs: 1,
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
+    slice: None,
 };
 #[cfg(test)]
 const RAW: usize = 512 << 10;
@@ -677,6 +681,22 @@ fn locked_to(expected: Option<&OsStr>) -> (OwnerLock, Mappings) {
 /// the locked mappings file names.
 #[cfg(test)]
 fn started(mappings: &Mappings) -> Environment {
+    started_on(&Host::system(), mappings, Environment::initialize)
+}
+
+/// [`started`] on `host`, with `initialize` as the environment's start. FRAME-HELD stands ahead of that start, by
+/// the read of the host's two settings that a hosted start and a cell's start make ahead of their environment
+/// ([`DmaObserved::read`]): on a host with no IOMMU whose kernel may move a huge page by itself, the fixture
+/// panics with the rule's words and calls no `initialize`, so no function is given a frame.
+#[cfg(test)]
+fn started_on<E, F: std::fmt::Debug>(
+    host: &Host,
+    mappings: &Mappings,
+    initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
+) -> E {
+    if let Some(roads) = DmaObserved::read(host).movable {
+        panic!("registration: Frames: {roads}");
+    }
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -686,12 +706,81 @@ fn started(mappings: &Mappings) -> Environment {
             .expect("the mappings record a volume")
             .bdf,
     )];
-    Environment::initialize(&EnvConfig {
+    initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
     })
     .unwrap()
+}
+
+/// FRAME-HELD ahead of the fixture's environment, over a made host with no IOMMU. Where the kernel has
+/// contiguous memory and offlines pages softly, the fixture panics with the rule's words for both settings and
+/// its environment's start is not called. The same host with a guest IOMMU unit, and the host with both
+/// settings closed, each reach that start once.
+///
+/// The case rejects a fixture that starts its environment with no read of the two settings: its start is then
+/// called on the first host.
+#[test]
+fn the_fixture_refuses_a_host_whose_kernel_may_move_a_huge_page_ahead_of_its_environment() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    const BOTH: &str = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    let root = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-frames", 0o700);
+    let host = Host {
+        root: root.clone(),
+        sys: root.join("sys"),
+        proc: root.join("proc"),
+        dev: root.join("dev"),
+        ..Host::system()
+    };
+    let put = |path: std::path::PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let table = "/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let mounts = crate::bind::fixture::mountinfo(table, "/");
+    put(host.proc.join("thread-self/mountinfo"), &mounts);
+    let mode = "module/vfio/parameters/enable_unsafe_noiommu_mode";
+    put(host.sys.join(mode), "Y\n");
+    put(host.proc.join("sys/vm/memory_failure_recovery"), "1\n");
+    let set = |area: &str, switch: &str| {
+        let meminfo = format!(
+            "MemTotal:       259244576 kB\nCmaTotal: {area} kB\nCmaFree:               0 kB\nHugepagesize:       2048 kB\n"
+        );
+        put(host.proc.join("meminfo"), &meminfo);
+        put(host.proc.join("sys/vm/enable_soft_offline"), switch);
+    };
+    let mappings = crate::bind::mappings_tests::sample(None);
+    // The panic's words where the fixture refused, and the calls of its environment's start.
+    let ran = || {
+        let calls = std::cell::Cell::new(0);
+        let start = |_: &EnvConfig<'_>| {
+            calls.set(calls.get() + 1);
+            Ok::<(), ()>(())
+        };
+        let started = catch_unwind(AssertUnwindSafe(|| started_on(&host, &mappings, start)));
+        let words = |payload: Box<dyn std::any::Any + Send>| payload.downcast::<String>().ok();
+        (
+            started.err().and_then(words).map(|words| *words),
+            calls.get(),
+        )
+    };
+    set("65536", "1\n");
+    let open = ran();
+    let unit = host.sys.join("class/iommu/dmar0");
+    std::fs::create_dir_all(&unit).unwrap();
+    let under_an_iommu = ran();
+    std::fs::remove_dir(&unit).unwrap();
+    set("0", "0\n");
+    let closed = ran();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(open, (Some(BOTH.to_owned()), 0), "both roads open");
+    assert_eq!(
+        under_an_iommu,
+        (None, 1),
+        "both roads open under a guest IOMMU"
+    );
+    assert_eq!(closed, (None, 1), "both roads closed with no IOMMU");
 }
 
 /// The owner lock of the directory that holds `path`, and the mappings read through that lock and held there to
@@ -754,7 +843,8 @@ fn the_fixture_reads_and_checks_the_mappings_of_the_directory_it_locked() {
         ..held.clone()
     };
     let current = (held.instance.as_str(), held.boot.as_str());
-    let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "spdk-fixture", 0o700);
+    let scratch =
+        crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-fixture", 0o700);
     let [state, aside, stand_in, checked] =
         ["state", "aside", "stand-in", "checked"].map(|name| scratch.join(name));
     let seeded = [
@@ -3458,7 +3548,7 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
 /// at attempt 0. The state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records
 /// that stood before the call are kept as they are, another attach entry's among them, and the attach behind the
 /// call then takes the pair they record. A case that attaches as `entry` and as no other holds the directory to
-/// it behind this call ([`held_to_entry`]).
+/// it ahead of this call and behind it ([`recorded_as`]).
 #[cfg(test)]
 fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metadata, entry: u32) {
     use crate::failover::assignment::{Assignment, Content};
@@ -3543,6 +3633,102 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
         "the state directory's records carry key incarnation {held}, and this run attaches as entry {entry}, \
          whose key incarnation is one above its number"
     ))
+}
+
+/// [`recorded`] for a case that attaches as `entry` and as no other: the case's check ahead of its
+/// environment's start ([`fence_premise::start_behind`]). Its holds stand ahead of `connect`, the case's
+/// connection to the metadata service, and of any write, in this order. The state directory passes the owner
+/// lock's rule: a 0700 directory of this user outside `/run`. A local record that stands is the entry's
+/// ([`held_to_entry`]). An `assignment` file that stands verifies under the directory's host key, carries
+/// the entry's key incarnation, names the instance of `host` and then the volume of `lock`'s mappings,
+/// the two [`recorded`] writes an assignment for, and owns the local record that stands beside it, by the
+/// record rule of the attach admission (`failover::admission::validate_record`): the record names the
+/// assignment's instance, volume and attachment. An attach entry's key incarnation is the same on every
+/// volume and instance, so a directory that a run of the entry filled for another volume or instance
+/// carries it, and the case's attach refuses such a directory only behind the environment's start.
+/// A local record that stands with no `assignment` file beside it is refused: no assignment owns it. A
+/// directory with no `assignment` file and no local record, an empty directory or one that holds a host key
+/// alone, passes the assignment's holds and is written as [`recorded`] writes it. Behind the write the local
+/// record is held to the entry again.
+///
+/// # Errors
+///
+/// In words: the directory the rule refuses, the refusal of [`held_to_entry`] ahead of the write or behind
+/// it, an assignment that does not verify, the key incarnation it carries where that is not the entry's, the
+/// instance or the volume it names where that is not the host's or the mappings', a local record it does
+/// not own, and a local record that stands with no assignment.
+///
+/// # Panics
+///
+/// As [`recorded`] does. Where an assignment stands, a host whose instance ID or boot ID does not read, and
+/// mappings that do not read or record no volume, panic here ahead of `connect` as they would in
+/// [`recorded`] behind it.
+#[cfg(test)]
+fn recorded_as<M: crate::bind::Metadata>(
+    lock: &mut OwnerLock,
+    host: &Host,
+    entry: u32,
+    connect: impl FnOnce() -> M,
+) -> Result<(), String> {
+    use crate::failover::admission::validate_record;
+    use crate::failover::identity::Key;
+    use crate::failover::record::Binding;
+    use crate::failover::restart::{Local, LocalSource};
+    lock.check_authority_directory().map_err(|error| {
+        format!("not a 0700 state directory of this user outside /run: {error:?}")
+    })?;
+    let stands = lock.local() != Err(Local::Absent);
+    if stands {
+        held_to_entry(lock, entry)?;
+    }
+    if lock.state_dir().join("assignment").exists() {
+        let signed = lock.verified_assignment().map_err(|error| {
+            format!("the state directory's assignment does not verify: {error:?}")
+        })?;
+        let held = signed.fields().incarnation.get();
+        if entry.checked_add(1) != Some(held) {
+            return Err(format!(
+                "the state directory's assignment carries key incarnation {held}, and this run attaches as \
+                 entry {entry}, whose key incarnation is one above its number"
+            ));
+        }
+        let named = signed.fields();
+        let (instance, _) = host.instance_and_boot().unwrap();
+        if named.instance != instance {
+            return Err(format!(
+                "the state directory's assignment names the instance {}, and this host is the instance \
+                 {instance}",
+                named.instance
+            ));
+        }
+        let volume = lock.mappings().unwrap().nvme.unwrap().volume;
+        if named.volume != volume {
+            return Err(format!(
+                "the state directory's assignment names the volume {}, and the owner lock's mappings record \
+                 the volume {volume}",
+                named.volume
+            ));
+        }
+        if let Ok(record) = lock.local() {
+            let binding = Binding {
+                instance,
+                volume,
+                attachment: named.attachment.clone(),
+            };
+            let key = Key::attachment(named.incarnation);
+            validate_record(&binding, key, Some(Ok(record))).map_err(|refused| {
+                format!(
+                    "the state directory's assignment does not own its local record: {refused:?}"
+                )
+            })?;
+        }
+    } else if stands {
+        return Err(
+            "the state directory holds a local record and no assignment that owns it".to_owned(),
+        );
+    }
+    recorded(lock, host, &connect(), entry);
+    held_to_entry(lock, entry)
 }
 
 /// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host
@@ -3649,12 +3835,15 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
 /// outstanding table ends through the shared proven stop. Under its owner lock ([`locked`]) the case takes the
-/// local record through the owner lock's restart admission of it against the host's mappings
-/// ([`fence_premise::recorded_pair`]), enrolls the record that admission gave ([`enrolled`]), and starts its
+/// local record through the owner lock's restart admission of it against the host's mappings and through the
+/// state directory's signed assignment, which must own it
+/// ([`fence_premise::recorded_pair`]), enrolls the record that check gave ([`enrolled`]), and starts its
 /// environment only behind both ([`fence_premise::start_behind`], then [`started`]), so each refusal ends the
 /// case with the mapped function untouched: a local record or a mappings file that does not read, a record that
 /// the admission does not pair with the host's mappings, as one that names another instance or another volume
-/// than the mappings file names, and an admitted record that the fixture refuses to enroll.
+/// than the mappings file names, a state directory whose signed assignment does not read or verify, a record
+/// that the assignment does not own, as one of another attachment or of another key incarnation, and an
+/// admitted record that the fixture refuses to enroll.
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {

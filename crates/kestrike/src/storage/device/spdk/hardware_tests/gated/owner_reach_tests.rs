@@ -1,5 +1,5 @@
 use super::super::cell::cap::Capped;
-use super::super::cell::device::requested;
+use super::super::cell::device::asked_of;
 use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Opened, Refused, Shape, variant};
 use super::super::cell::sim::Sim;
@@ -38,6 +38,8 @@ pub(super) struct Alone {
     rig_bound: bool,
     refusals: Option<Rc<RefCell<Vec<String>>>>,
     freshes: u32,
+    /// `asked` records the queue-pair count requested at the latest fresh start.
+    asked: Option<u32>,
     shaped: bool,
 }
 
@@ -99,10 +101,11 @@ impl<'a> Inside<'a, Sim<'a>> for Alone {
         &mut self,
         rig: &mut Sim<'a>,
         _: &FreshRecords<'_>,
-        _: Admitting,
+        (admission, _): Admitting,
         storage: &Stored,
     ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
         self.freshes += 1;
+        self.asked = Some(admission.queue_pairs());
         let started = self.gated(rig).map(|disk| (disk, Attacher::Rig))?;
         match self.shaped {
             true => shaped(rig, started, storage),
@@ -154,16 +157,17 @@ fn assumed(lock: &crate::bind::OwnerLock, mapped: NvmeBinding, depth: u16) -> Si
         let record = LocalSource::local(lock)
             .map_err(|_| SpdkAttachError::Authority(AdmissionError::Record))?;
         let authority = crate::bind::AttachAuthority::of(record, entry.clone());
-        Ok(FreshAdmission::of(authority, requested(depth)))
+        let pairs = crate::storage::AttachShape::queue_pairs(entry.kind);
+        Ok(FreshAdmission::of(authority, asked_of(depth, Some(pairs))))
     });
     Single { mapped, admit }
 }
 
-fn reach_of(mapped: &NvmeBinding) -> Reach {
+pub(super) fn reach_of(mapped: &NvmeBinding) -> Reach {
     crate::bind::identity_reach(mapped.kind, mapped.pci)
 }
 
-fn bound(mapped: &NvmeBinding) -> Setup {
+pub(super) fn bound(mapped: &NvmeBinding) -> Setup {
     let setup = owner_setup();
     let mappings = crate::bind::Mappings {
         nvme: Some(mapped.clone()),
@@ -173,7 +177,7 @@ fn bound(mapped: &NvmeBinding) -> Setup {
     setup
 }
 
-fn alone(mapped: &NvmeBinding) -> Alone {
+pub(super) fn alone(mapped: &NvmeBinding) -> Alone {
     Alone {
         mapped: Ok(Some(mapped.clone())),
         stated: Some(reach_of(mapped)),
@@ -182,6 +186,7 @@ fn alone(mapped: &NvmeBinding) -> Alone {
         rig_bound: false,
         refusals: None,
         freshes: 0,
+        asked: None,
         shaped: false,
     }
 }
@@ -247,6 +252,13 @@ fn an_empty_store_over_a_device_one_host_reaches_opens_fresh_under_its_reach_and
         assert_eq!((rig.stops, drivers.get()), (1, 1), "{kind:?}");
         let seeded = shard_record(&setup);
         assert_eq!((seeded.reach, seeded.attempts), (reach, 1), "{kind:?}");
+        let own = crate::failover::fresh::tests::local_record();
+        let instance = crate::failover::attachments::InstanceId::new(&own.binding().instance);
+        let named = super::owner_tests::first_attach(&setup).instance;
+        assert!(
+            instance.is_some() && named == instance,
+            "{kind:?}: {named:?}"
+        );
         assert_eq!(
             seeded.label.map(|label| label.state),
             Some(LabelState::Committed),
@@ -305,7 +317,7 @@ fn a_store_whose_record_has_another_reach_than_the_bound_device_is_refused_with_
     }
 }
 
-fn rebound(setup: &Setup, mapped: &NvmeBinding) {
+pub(super) fn rebound(setup: &Setup, mapped: &NvmeBinding) {
     let mappings = crate::bind::Mappings {
         nvme: Some(mapped.clone()),
         ..crate::bind::mappings_tests::sample(None)
@@ -587,11 +599,21 @@ fn the_cache_s_admission_refuses_another_volume_s_assignment_and_a_missing_one_a
                     assert_eq!(ended, (Opened::Refused, "Exit::Rerun Unactivated"), "{row}");
                     assert_eq!(*refusals.borrow(), [refusal], "{row}");
                     assert_eq!((started, bumps), ((0, 0, 0), 0), "{row}");
+                    assert_eq!(inside.asked, None, "{row}");
                 }
                 None => {
                     assert_eq!(ended, (Opened::Cold, "opened fresh"), "{row}");
                     assert!(refusals.borrow().is_empty(), "{row}");
                     assert_eq!((started, bumps), ((1, 1, 0), 1), "{row}");
+                    let pairs = match kind {
+                        DeviceKind::Nvme => 2,
+                        _ => 1,
+                    };
+                    assert_eq!(
+                        inside.asked,
+                        Some(pairs),
+                        "{row}: the admission asks the pairs of the entry's kind"
+                    );
                 }
             }
         }
@@ -599,8 +621,8 @@ fn the_cache_s_admission_refuses_another_volume_s_assignment_and_a_missing_one_a
 }
 
 const SHAPES: [(DeviceKind, [u32; 7]); 2] = [
-    (DeviceKind::Nvme, [8, 16, 1, 131_072, 24, 1, 0]),
-    (DeviceKind::Hdd, [8, 8, 0, 262_144, 16, 1, 0]),
+    (DeviceKind::Nvme, [168, 168, 1, 131_072, 192, 1, 0]),
+    (DeviceKind::Hdd, [8, 8, 0, 262_144, 48, 1, 262_144]),
 ];
 
 fn members(shape: &Shape) -> [u32; 7] {
@@ -639,6 +661,12 @@ fn a_thread_that_selected_a_single_host_kind_sizes_its_tenure_under_that_kind_s_
     assert_eq!(super::sizing::selected(), None);
 }
 
+/// The facts of a device of `kind` whose largest transfer is `transfer` bytes.
+fn facts_of(kind: DeviceKind, capacity: u64, transfer: u32) -> Option<crate::storage::AttachFacts> {
+    let facts = crate::storage::volume_fixture::facts_for(capacity, transfer);
+    Some(crate::storage::AttachFacts { kind, ..facts })
+}
+
 #[test]
 fn a_tenure_that_kept_its_default_shape_ends_with_the_shape_s_refusal_and_a_proven_stop() {
     for (kind, shape_of_kind) in SHAPES {
@@ -652,14 +680,21 @@ fn a_tenure_that_kept_its_default_shape_ends_with_the_shape_s_refusal_and_a_prov
         let setup = bound(&mapped);
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, drivers) = rig(&arena);
+        rig.facts = Some(match kind {
+            DeviceKind::Nvme => |capacity| facts_of(DeviceKind::Nvme, capacity, 16_384),
+            _ => |capacity| facts_of(DeviceKind::Hdd, capacity, 16_384),
+        });
         let refused = tenured_by(&mut rig, &mut checking(&mapped), &setup, Run::of(1));
         assert_eq!(
             (refused.open, refused.code.as_str(), &refused.stopped),
             (Opened::Refused, SHAPE_REFUSED, &Stopped::Clean),
             "{kind:?}: {refused:?}"
         );
-        let departs = "Departs { member: ReadOps, held: 4, shape: 8 }";
-        assert_eq!(refused.reason.as_deref(), Some(departs), "{kind:?}");
+        let departs = format!(
+            "Departs {{ member: ReadOps, held: 4, shape: {} }}",
+            shape_of_kind[0]
+        );
+        assert_eq!(refused.reason, Some(departs), "{kind:?}");
         assert_eq!((drivers.get(), rig.stops), (1, 1), "{kind:?}");
         assert_eq!(SHAPE_REFUSED, "attach-shape");
 
@@ -668,6 +703,10 @@ fn a_tenure_that_kept_its_default_shape_ends_with_the_shape_s_refusal_and_a_prov
         let setup = bound(&mapped);
         let arena = kinded.arena(TestPlatform::heap(4096));
         let mut rig = Sim::shaped(&arena, &kinded);
+        rig.facts = Some(match kind {
+            DeviceKind::Nvme => |capacity| facts_of(DeviceKind::Nvme, capacity, 131_072),
+            _ => |capacity| facts_of(DeviceKind::Hdd, capacity, 262_144),
+        });
         let mut inside = checking(&mapped);
         for (ordinal, opened) in [
             (1, (Opened::Cold, "opened fresh")),
@@ -686,6 +725,59 @@ fn a_tenure_that_kept_its_default_shape_ends_with_the_shape_s_refusal_and_a_prov
             assert_eq!(served.stopped, Stopped::Clean, "{kind:?}, start {ordinal}");
         }
         assert_eq!((inside.freshes, inside.restarts), (1, 1), "{kind:?}");
+    }
+}
+
+fn granting(capacity: u64, pairs: u32) -> Option<crate::storage::AttachFacts> {
+    let mut facts = facts_of(DeviceKind::Nvme, capacity, 131_072)?;
+    facts.identify.grant(crate::storage::QueueGrant {
+        entries: 128,
+        commands: 96,
+        pairs,
+    });
+    Some(facts)
+}
+
+/// Each start record states 2 pairs requested and the granted `pairs`; a grant of one pair opens and stops clean.
+#[test]
+fn the_record_of_a_start_states_the_pairs_asked_and_the_pairs_granted_and_one_of_two_serves() {
+    let kind = DeviceKind::Nvme;
+    let mapped = entry(kind);
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let kinded = super::sizing::kinded(shape()).unwrap();
+    type Facts = fn(u64) -> Option<crate::storage::AttachFacts>;
+    let rows: [(u32, Facts); 2] = [
+        (2, |capacity| granting(capacity, 2)),
+        (1, |capacity| granting(capacity, 1)),
+    ];
+    for (pairs, facts) in rows {
+        let setup = bound(&mapped);
+        let arena = kinded.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &kinded);
+        rig.facts = Some(facts);
+        let mut inside = Alone {
+            shaped: true,
+            ..alone(&mapped)
+        };
+        for (ordinal, opened) in [
+            (1, (Opened::Cold, "opened fresh")),
+            (2, (Opened::Warm, "opened warm")),
+        ] {
+            let run = Run {
+                shape: kinded.clone(),
+                ..Run::of(ordinal)
+            };
+            let served = tenured_by(&mut rig, &mut inside, &setup, run);
+            let row = format!("{pairs} granted, start {ordinal}: {served:?}");
+            assert_eq!((served.open, served.code.as_str()), opened, "{row}");
+            assert_eq!(served.stopped, Stopped::Clean, "{row}");
+            let start = record(&setup, &format!("cell-gated.{ordinal}"));
+            let stated = json!({
+                "pairs_requested": 2, "pairs": pairs, "entries": 128, "commands": 96,
+            });
+            assert_eq!(start["queue"], stated, "{row}");
+            assert_eq!(start.as_object().unwrap().len(), 13, "{row}");
+        }
     }
 }
 

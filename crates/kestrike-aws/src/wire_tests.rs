@@ -1791,6 +1791,35 @@ fn one_lookup_serves_the_sixteen_requests_of_a_call() {
 }
 
 #[test]
+fn a_call_of_sixty_four_requests_is_out_together_and_a_second_call_opens_no_connection() {
+    const OUT: usize = 64;
+    let together = Arc::new(std::sync::Barrier::new(OUT));
+    let server = serve(move |head| {
+        together.wait();
+        let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
+        Answer::Keep(framed(nth.as_bytes()))
+    });
+    let host = server.host();
+    let headers = numbered(&host, OUT);
+    let requests = requests(&host, &headers);
+    let wire = Https::plain();
+    for round in 1..=2 {
+        let replies = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+        let bodies: Vec<Vec<u8>> = replies
+            .into_iter()
+            .map(|reply| reply.map(|reply| reply.body).unwrap_or_default())
+            .collect();
+        let numbers: Vec<Vec<u8>> = (0..OUT).map(|nth| nth.to_string().into_bytes()).collect();
+        assert_eq!(bodies, numbers, "call {round}");
+        assert_eq!(
+            (server.served.connections(), server.served.requests()),
+            (OUT, OUT * round),
+            "call {round}"
+        );
+    }
+}
+
+#[test]
 fn a_request_whose_thread_cannot_start_reads_as_not_sent() {
     use kept_threads::starts::without_room_for_a_stack;
     let name = "wire::tests::a_request_whose_thread_cannot_start_reads_as_not_sent";

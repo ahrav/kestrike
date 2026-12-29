@@ -220,7 +220,28 @@ fn each_record_the_store_would_refuse_is_refused_before_any_request() {
     };
     let ceiling = 7 * (1 << 19) - 1;
     let over = |entries| StoreError::Codec(CodecError::Coverage { entries, ceiling });
+    let past = |cap| {
+        StoreError::Codec(CodecError::PageCap {
+            cap,
+            limit: 409_600,
+        })
+    };
     let rows = [
+        (
+            "the ceiling's five pages, each above the store's limit",
+            paged(Reach::Shared, 5, 734_003),
+            layout(),
+            past(35_232_163).into(),
+        ),
+        (
+            "a page cap one byte above the store's limit",
+            ShardRecord {
+                page_cap: NonZeroU32::new(409_601).unwrap(),
+                ..clean
+            },
+            layout(),
+            past(409_601).into(),
+        ),
         (
             "one page more than the ceiling's five",
             paged(Reach::Shared, 6, 734_003),
@@ -311,6 +332,7 @@ fn the_act_creates_a_record_whose_pages_hold_the_entries_of_the_ceiling() {
         for record in [full, a_byte_short_of_an_entry_more] {
             let store = Shared::new();
             let cap = record.page_cap;
+            store.0.borrow_mut().limit = usize::try_from(cap.get()).unwrap();
             assert_eq!(act(&store, record), Ok(record), "{reach:?} {cap}");
             assert_eq!(held(&store).len(), 7, "{reach:?} {cap}");
         }

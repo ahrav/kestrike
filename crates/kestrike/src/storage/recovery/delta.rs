@@ -5,9 +5,17 @@
 //!   `9 + K·S + (L mod J)`. A unit may hold the block of an earlier LSN, which the identity check refuses.
 //! - BLOCK-IDENTITY: block `L` of session `s` is a one-extent record header with key [`key`]`(shard)`, allocation
 //!   and version `L`, session `s` and one chunk crc, so a block of another LSN, session or shard fails as `Header`.
-//! - Payload: `0..8` the first part's sequence, `8..10` the part count, the parts, then zeros. A part is `kind u8,
+//! - Payload: `0..8` the first part's sequence, `8` the part count, `9` the block's distance from the first LSN of
+//!   its write command, 0 to 255, the parts, then zeros. A part is `kind u8,
 //!   zero u8, len u16, seq u64, index u16, count u16` and `len` body bytes; a record is its `count` parts in index
 //!   order, and a part ends short of its block only when its record ends, so a record spans consecutive blocks.
+//! - BLOCK-NAMES-COMMAND: a block names its command by the command's first LSN, its own LSN less the distance in
+//!   payload byte 9, which lies under the chunk crc ([`command`]). The writer sends one command at a time and starts
+//!   it at its durable end, so a block that names the first LSN `S` proves a completed write of every block below
+//!   `S`. A block at distance 0 is the first block of its command, so a log whose every block states 0 holds
+//!   commands of one block. A writer states a distance below [`COMMAND_BLOCKS`]. A reader admits a distance below
+//!   [`COMMAND_BLOCKS_READ`] on every device kind. `decode` returns `Content` if the distance exceeds the block's
+//!   LSN.
 //! - A body is an INSERT (key, allocation, session, version, deadline, lifetime, tail, extent count and locators), a
 //!   REMOVE (the identity and a cause byte) or a REPLACE (a REMOVE body then an INSERT body) in one record.
 //!   RECORD-ATOMIC: both halves of a REPLACE reach a reader in one record, and neither applies until that record
@@ -39,6 +47,19 @@ pub const PART_HEADER: usize = 16;
 
 /// The payload bytes before the first part.
 const PARTS_AT: usize = 10;
+
+/// The payload byte that holds the block's part count.
+const COUNT_AT: usize = 8;
+
+/// The payload byte that holds the block's distance from the first LSN of its write command.
+const COMMAND_AT: usize = 9;
+
+/// The most blocks one write command of a suffix log carries. A writer states a distance below it.
+pub const COMMAND_BLOCKS: u64 = 64;
+
+/// The most blocks of one write command that a reader admits on every device kind. The distance byte holds each
+/// distance below it.
+pub const COMMAND_BLOCKS_READ: u64 = 256;
 
 const KEY_PREFIX: [u8; 8] = *b"IMGCKDL1";
 const SECTORED_KEY_PREFIX: [u8; 8] = *b"IMGCKDS1";
@@ -148,7 +169,13 @@ const REMOVE_LEN: usize = 57;
 /// The bytes of an INSERT body before its extents.
 pub(super) const INSERT_FIXED: usize = 72;
 /// The bytes of the widest body, a REPLACE of `EXTENT_LIMIT` extents.
-const BODY_LIMIT: usize = REMOVE_LEN + INSERT_FIXED + 8 * EXTENT_LIMIT as usize;
+const BODY_LIMIT: usize = replace_len(EXTENT_LIMIT as usize);
+
+/// The body bytes of a REPLACE whose entry holds `extents` extent rows: the widest record a FILL of that many
+/// extents appends, since a FILL over an incumbent records the incumbent's identity beside its own entry.
+pub(super) const fn replace_len(extents: usize) -> usize {
+    REMOVE_LEN + INSERT_FIXED + 8 * extents
+}
 
 /// A record's content as its writer holds it: the identity it excludes with the cause, the entry it installs, or
 /// both for a replacement. The appender writes a record from these borrowed halves, so the writer keeps its entry.
@@ -355,11 +382,23 @@ const ROOM: usize = UNIT_LEN - header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as
 // A payload of `ROOM` bytes takes the header `ROOM` was derived from, so the two fill the unit.
 const _: () = assert!(header_bytes(ROOM as u64, UNIT_LEN as u64) as usize + ROOM == UNIT_LEN);
 
+// Each part needs `PART_HEADER` bytes and at least one body byte, so a payload holds at most 255 parts and the
+// count fits in `COUNT_AT`. `COMMAND_AT` stores the distance.
+const _: () = assert!((ROOM - PARTS_AT) / (PART_HEADER + 1) <= u8::MAX as usize);
+const _: () = assert!(COMMAND_AT == COUNT_AT + 1 && PARTS_AT == COMMAND_AT + 1);
+const _: () = assert!(COMMAND_BLOCKS <= COMMAND_BLOCKS_READ);
+const _: () = assert!(COMMAND_BLOCKS_READ <= u8::MAX as u64 + 1);
+
 const SECTORED_ROOM: usize = sector::room(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize);
 
 /// The payload bytes of one block.
 pub const fn room() -> usize {
     ROOM
+}
+
+/// Returns the maximum number of REMOVE records that can end in one block.
+pub const fn removes_a_block() -> u64 {
+    (1 + (ROOM - PARTS_AT - PART_HEADER - 1) / (PART_HEADER + REMOVE_LEN)) as u64
 }
 
 /// The payload bytes of one block under `write`.
@@ -469,7 +508,7 @@ impl Packer {
             self.open = self.spares.pop().unwrap_or_default();
             self.open.reserve_exact(room_under(self.write));
             self.open.extend_from_slice(&seq.to_le_bytes());
-            self.open.extend_from_slice(&[0; PARTS_AT - 8]);
+            self.open.extend_from_slice(&[0; PARTS_AT - COUNT_AT]);
         }
         let at = self.open.len();
         // The kind byte, a zero byte, the length, the sequence, the index and the count.
@@ -483,8 +522,7 @@ impl Packer {
     fn close(&mut self, at: usize) {
         let take = (self.open.len() - at - PART_HEADER) as u16;
         self.open[at + 2..at + 4].copy_from_slice(&take.to_le_bytes());
-        let parts = (u16_at(&self.open, 8) + 1).to_le_bytes();
-        self.open[8..10].copy_from_slice(&parts);
+        self.open[COUNT_AT] += 1;
     }
 
     /// Closes the open payload when it holds a part.
@@ -500,6 +538,43 @@ impl Packer {
         payload.clear();
         self.spares.push(payload);
     }
+}
+
+/// Writes `distance` into `payload`, which [`Packer`] sealed: the block's LSN less the first LSN of the write
+/// command that carries it (BLOCK-NAMES-COMMAND).
+///
+/// # Panics
+///
+/// `name` panics if `distance >= COMMAND_BLOCKS` or `payload.len() <= COMMAND_AT`.
+pub fn name(payload: &mut [u8], distance: u64) {
+    assert!(distance < COMMAND_BLOCKS, "a command holds its blocks");
+    payload[COMMAND_AT] = distance as u8;
+}
+
+/// Writes into `payload` a `distance` that a decode admitted, at the byte [`name`] writes.
+///
+/// # Panics
+///
+/// `restate` panics if `distance >= COMMAND_BLOCKS_READ` or `payload.len() <= COMMAND_AT`.
+#[cfg(any(test, fuzzing))]
+pub fn restate(payload: &mut [u8], distance: u64) {
+    assert!(
+        distance < COMMAND_BLOCKS_READ,
+        "a decode admits the distance"
+    );
+    payload[COMMAND_AT] = distance as u8;
+}
+
+// The unit header and `COMMAND_AT` place the distance byte in the first sector.
+const _: () =
+    assert!(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize + COMMAND_AT < sector::SECTOR);
+
+/// Returns the first LSN of the block's write command: `lsn` less the distance stored in `unit`, saturating at
+/// zero (BLOCK-NAMES-COMMAND). Returns `lsn` if `unit` ends before that byte.
+pub fn command(lsn: u64, unit: &[u8]) -> u64 {
+    let (_, layout) = layout();
+    let distance = unit.get(layout.header_bytes() + COMMAND_AT);
+    lsn.saturating_sub(distance.map_or(0, |&distance| u64::from(distance)))
 }
 
 /// Encodes block `block` with payload `payload`, which [`Packer`] sealed, into `unit`: the payload after the
@@ -591,6 +666,8 @@ pub type Decoded<'a> = Vec<Part<'a>>;
 /// `Unread` for bytes of another length, `Header` for a failed identity, then `Chunk`, then `Content` unless at
 /// least one part lies inside the payload, each is well formed and continues the one before it or opens the next
 /// sequence, an unfinished last part reaches the payload's end, and the bytes after the last part are zero.
+/// `decode` also returns `Content` if the stored distance is at least [`COMMAND_BLOCKS_READ`] or exceeds the block's
+/// LSN.
 pub fn decode<'a>(
     crc: Crc32c,
     expected: Block,
@@ -616,7 +693,7 @@ pub fn decode<'a>(
             Err(HeaderMismatch::Magic { .. })
         )
     {
-        return parts_of(&bytes[layout.header_bytes()..], parts);
+        return parts_of(expected.lsn, &bytes[layout.header_bytes()..], parts);
     }
     let verified = verify_header(crc, &config, bytes, &header).map_err(BlockHole::Header)?;
     let payload = &bytes[layout.header_bytes()..];
@@ -627,7 +704,7 @@ pub fn decode<'a>(
     if !skips && crc.checksum(payload) != verified.chunk_crc(0) {
         return Err(BlockHole::Chunk);
     }
-    parts_of(payload, parts)
+    parts_of(expected.lsn, payload, parts)
 }
 
 /// Decodes `bytes` as block `expected` for a reader of session `reader`. Under `Atomic`, `open` delegates to
@@ -677,7 +754,7 @@ pub fn open<'a>(
     sector::gather(unit);
     let unit: &'a [u8; UNIT_LEN] = unit;
     let start = layout.header_bytes();
-    parts_of(&unit[start..start + SECTORED_ROOM], parts)
+    parts_of(expected.lsn, &unit[start..start + SECTORED_ROOM], parts)
 }
 
 /// `verifies` accepts `bytes` when they hold exactly one unit, the record header matches `expected` under `write` for
@@ -712,8 +789,16 @@ pub fn verifies(
     chunk && (write == BlockWrite::Atomic || sector::stamped(bytes, expected.write()))
 }
 
-fn parts_of<'a>(payload: &'a [u8], mut parts: Decoded<'a>) -> Result<Decoded<'a>, BlockHole> {
-    let total = usize::from(u16_at(payload, 8));
+fn parts_of<'a>(
+    lsn: u64,
+    payload: &'a [u8],
+    mut parts: Decoded<'a>,
+) -> Result<Decoded<'a>, BlockHole> {
+    let total = usize::from(payload[COUNT_AT]);
+    let distance = u64::from(payload[COMMAND_AT]);
+    if distance >= COMMAND_BLOCKS_READ || distance > lsn {
+        return Err(BlockHole::Content);
+    }
     parts.clear();
     let mut at = PARTS_AT;
     let mut open = false;

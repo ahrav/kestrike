@@ -39,7 +39,7 @@ use crate::storage::store::{
 };
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{layout, object_key, region};
+use crate::storage::warm_sim::{PlanReserve, layout, object_key, plan_reserve, region};
 use crate::storage::{
     CacheVersion, CapturePolicy, EngineBudget, FillPublishError, InvalidateError, Storage,
     SuffixRefusal, WorkBudget,
@@ -53,6 +53,12 @@ mod need_sample_tests;
 
 #[path = "duties_slot_return_tests.rs"]
 mod slot_return_tests;
+
+#[path = "duties_reuse_tests.rs"]
+mod reuse_tests;
+
+#[path = "duties_page_step_tests.rs"]
+mod page_step_tests;
 
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
@@ -116,6 +122,7 @@ pub(super) struct Churn<'w> {
     pub(super) published: u32,
     pub(super) refused: Vec<FillPublishError>,
     pub(super) refusing: u32,
+    pub(super) unreserved: u32,
     /// The key of the last FILL whose publish the storage refused.
     pub(super) refused_key: Option<u8>,
 }
@@ -128,6 +135,7 @@ impl<'w> Churn<'w> {
             published: 0,
             refused: Vec::new(),
             refusing: 0,
+            unreserved: 0,
             refused_key: None,
         }
     }
@@ -151,7 +159,10 @@ impl<'w> Churn<'w> {
             &mut self.filling,
             (self.key, &content(self.key, self.key)),
         ) {
-            None if self.filling.is_none() => self.next(),
+            None if self.filling.is_none() => {
+                self.unreserved += 1;
+                self.next();
+            }
             None => {}
             Some(Ok(())) => {
                 let mut budget = WorkBudget::new(1 << 20);
@@ -181,6 +192,15 @@ pub(super) fn wide() -> SuffixBounds {
     }
 }
 
+pub(super) fn plan_reserve_in_small() -> PlanReserve {
+    let removals = wide().limits.uncertified;
+    assert_eq!(
+        removals, 16,
+        "the plan's reserve in small: one unit for each block the suffix log admits above its certified end"
+    );
+    plan_reserve(removals)
+}
+
 fn step_duties_every<'w>(
     stage: &Stage<'w>,
     policy: Option<CapturePolicy>,
@@ -208,6 +228,8 @@ pub(super) fn step_duties_on<'w, S: crate::storage::store::Store, D: crate::stor
         wide(),
         super::tests::periods().with_step(NonZeroU64::new(step_us).unwrap()),
     );
+    let mut duties = duties;
+    duties.margin_only = true;
     match policy {
         Some(policy) => duties.capturing(policy, EngineBudget::unlimited()).unwrap(),
         None => duties,
@@ -372,6 +394,7 @@ fn a_step_each_period_and_sooner_by_need_records_the_ends_in_the_store_before_th
 }
 
 fn churned_within_one_period(rounds: u64, period_only: bool) -> (u32, Vec<FillPublishError>) {
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties_every(&stage, None, 1 << 40);
         duties.period_only = period_only;
@@ -574,6 +597,7 @@ fn a_step_by_need_whose_sample_lost_the_capture_mutex_goes_again_one_turn_behind
 
 #[test]
 fn a_pass_under_way_has_the_set_on_the_turn_that_adopts_a_step_by_need() {
+    let _reserve = plan_reserve_in_small();
     let (mut met, mut kept, mut behind) = (0_u32, 0_u32, 0_u32);
     for flight in 4_u32..=10 {
         staged_over(warm_volume_certified(0), |mut stage| {
@@ -685,6 +709,7 @@ fn a_need_whose_sample_found_the_capture_mutex_busy_sends_its_step_on_the_next_t
 
 #[test]
 fn a_step_by_need_that_wrote_nothing_holds_the_next_until_the_period() {
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties_every(&stage, None, 1 << 40);
         let storage = stage.storage;
@@ -742,6 +767,7 @@ fn a_step_by_need_that_wrote_nothing_holds_the_next_until_the_period() {
 fn a_signal_the_log_raises_between_two_steps_reaches_the_duties_within_a_few_turns() {
     const FEW: u32 = 4;
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = step_duties_every(&stage, None, 1 << 40);
         let storage = stage.storage;
         let store = stage.store.clone();
@@ -838,6 +864,7 @@ fn a_step_the_store_left_unanswered_is_sent_again_behind_one_view_and_a_second_f
  {
     const STEP: u64 = 8 * VIEW_US;
     const AT_ONCE: u64 = 4 * ROUND_US;
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
         let armed = Rc::clone(&store.armed);
@@ -1190,49 +1217,6 @@ fn a_store_that_throttles_one_write_in_ten_receives_one_view_more_for_each_run_o
     );
 }
 
-/// A due step waits while the lane holds a page job: an INVALIDATE held on the turn a step is due sends its page job
-/// first, and the step goes out on a later turn, so a page job stays the lane's one outstanding job.
-#[test]
-fn a_due_step_waits_for_the_adoption_of_a_page_job() {
-    staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, None);
-        let mut invalidated = None;
-        let mut paged_while_due = false;
-        let mut stepped_after = false;
-        let ended = Cell::new(false);
-        let (served, _) = stage.serve_until(
-            |_, _, stop| {
-                if ended.get() {
-                    stop.store(true, Ordering::Release);
-                }
-            },
-            |owner, now| {
-                let due =
-                    duties.open == Open::Opened && now >= duties.step_at && duties.read.is_some();
-                if invalidated.is_none() && due && duties.lane.outstanding() == 0 {
-                    let mut budget = WorkBudget::new(1 << 20);
-                    let interval = Interval::new(CacheVersion(3), CacheVersion(5)).unwrap();
-                    let held = owner.invalidate_interval(&object_key(4), interval, 2, &mut budget);
-                    invalidated = Some(held.is_ok());
-                }
-                let at = duties.step_at;
-                let exit = duties.turn(owner, now);
-                assert!(
-                    !duties.paging || duties.lane.outstanding() == 1,
-                    "a page job beside another unadopted job"
-                );
-                paged_while_due |= duties.paging && invalidated.is_some() && duties.step_at == at;
-                stepped_after |= paged_while_due && duties.step_at != at;
-                ended.set(stepped_after);
-                exit
-            },
-        );
-        assert_eq!(served.exit, Exit::Stopped);
-        assert_eq!(invalidated, Some(true));
-        assert!(paged_while_due, "the page job went out before the step");
-    });
-}
-
 /// A due step waits for an idle lane: a listing due on the turn a step is due goes out first, and the step stays
 /// unsubmitted while the listing's completion is unadopted, so a step is the lane's one outstanding job at its
 /// submit. The step goes out once the listing is adopted.
@@ -1307,6 +1291,7 @@ fn a_due_step_waits_for_the_adoption_of_a_listing() {
 #[test]
 fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_served() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)));
         let storage = stage.storage;
         let mut churn = Churn::new();
@@ -1463,12 +1448,13 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
     });
 }
 
-/// QuarantineUntilBarrier: the tenure's passes publish into every checkpoint slot in turn. The start that follows
-/// is refused with `roll_due` set, the tenure keeps serving, and each capture staged a slot no other capture of the
-/// tenure staged.
+/// QuarantineUntilBarrier on a tenure whose second use has ended: the tenure's passes publish into every checkpoint
+/// slot in turn. The start that follows is refused with `roll_due` set, the tenure keeps serving, and each capture
+/// staged a slot no other capture of the tenure staged.
 #[test]
 fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         let mut slots = Vec::new();
         let mut changed = 0;
@@ -1539,10 +1525,15 @@ struct Ceilings {
 /// elapsed since the first `Opened` turn. When `change_after` is `Some(after)`, the tenure invalidates object 4 on
 /// the first turn when `idle(&duties)` holds and at least `after * CEILING_US` microseconds have elapsed since the
 /// first `Opened` turn. The removal appends one REMOVE record to the tenure's suffix.
-fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilings {
+fn ceilings_of_a_warm_tenure(
+    ceilings: u64,
+    change_after: Option<u64>,
+    defer_blocks: u64,
+) -> Ceilings {
     let mut left = None;
     staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let policy = policy_every(CEILING_US * 1_000).deferring(defer_blocks);
+        let mut duties = step_duties(&stage, Some(policy));
         let storage = stage.storage;
         let (mut opened, mut changed) = (None, None);
         let (mut looked, mut viewed) = (None, None);
@@ -1601,7 +1592,7 @@ fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilin
 
 #[test]
 fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
-    let left = ceilings_of_a_warm_tenure(60, None);
+    let left = ceilings_of_a_warm_tenure(60, None, 0);
     assert_eq!(
         left.starts.len(),
         1,
@@ -1616,7 +1607,7 @@ fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
 
 #[test]
 fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
-    let left = ceilings_of_a_warm_tenure(12, Some(5));
+    let left = ceilings_of_a_warm_tenure(12, Some(5), 0);
     let changed = left.changed.expect("the INVALIDATE ran");
     assert_eq!(
         left.starts.len(),
@@ -1648,11 +1639,28 @@ fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
     assert!(!left.roll_due);
 }
 
+#[test]
+fn one_change_within_the_policy_s_blocks_starts_no_pass_at_the_ceilings_behind_it() {
+    let left = ceilings_of_a_warm_tenure(12, Some(5), 1);
+    let changed = left.changed.expect("the INVALIDATE ran");
+    assert_eq!(
+        left.starts.len(),
+        1,
+        "the pass whose checkpoint names the tenure and none behind the change at {changed}: {:?}",
+        left.starts
+    );
+    assert!(left.starts[0] < changed, "{:?}", left.starts);
+    assert_eq!(left.published, 1);
+    assert_eq!(left.refused, Some(0));
+    assert!(!left.roll_due);
+}
+
 /// With all checkpoint slots spent, `duties.views` has the same value when the start comes due and when
 /// `roll_due` signals refusal.
 #[test]
 fn a_start_with_no_free_slot_behind_an_idle_ceiling_is_refused_ahead_of_any_later_view() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
         let storage = stage.storage;
         let (mut spent_at, mut changed) = (None, false);
@@ -1919,7 +1927,7 @@ type Beside = (bool, usize, bool);
 fn step_beside(duties: &mut CaptureDuties<'_>, owner: &TestOwner<'_>, now: u64) -> Beside {
     let at = duties.step_at;
     duties.writing = false;
-    duties.step(owner, now + VIEW_US);
+    duties.step(owner, now + VIEW_US, &mut Vec::new());
     let submitted = duties.stepping || duties.step_at != at;
     (submitted, duties.lane.outstanding(), duties.set_here())
 }
@@ -1972,7 +1980,7 @@ fn a_step_over_a_set_that_is_away_fails_the_single_holder_check() {
                 }
                 let away = duties.take_set();
                 let planted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    duties.step(owner, now + VIEW_US);
+                    duties.step(owner, now + VIEW_US, &mut Vec::new());
                 }));
                 duties.returned(away);
                 failure = planted
@@ -2138,12 +2146,25 @@ pub(super) fn run_cycle_as(
     use super::roll_tests::Trigger;
     let requested = matches!(
         roll,
-        Some(Trigger::Transfer | Trigger::Requested | Trigger::RequestedClosed)
+        Some(
+            Trigger::Transfer
+                | Trigger::StrayedTransfer
+                | Trigger::Requested
+                | Trigger::RequestedClosed
+        )
     );
+    let _reserve = plan_reserve_in_small();
     crate::host::serve::loop_tests::staged_restart_as(identity, (volume, registry), |mut stage| {
+        if roll.is_some_and(|roll| roll != Trigger::Transfer) {
+            stage.rounds.write_once(&layout());
+        }
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         duties.period_only = CYCLE_PERIOD_ONLY.with(Cell::get);
+        if let Some(flush_ns) = CYCLE_FLUSH_NS.with(Cell::get) {
+            duties.bounds.limits.flush_ns =
+                u32::try_from(flush_ns).expect("the interval fits 32 bits");
+        }
         if roll.is_some_and(|roll| roll != Trigger::Abrupt && roll != Trigger::RequestedClosed) {
             duties = duties.rolling(super::roll_tests::deadline(), super::roll_tests::least_us());
         }
@@ -2174,7 +2195,7 @@ pub(super) fn run_cycle_as(
                         pending = Some((n, rounds.get(n), Vec::new()));
                     }
                     if let Some((n, id, bytes)) = pending.as_mut()
-                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                        && let Some(outcome) = rounds.fetched_late(*id, bytes)
                     {
                         let got = (*n, outcome, std::mem::take(bytes));
                         if let Err(mismatch) = judged(&expected, got) {
@@ -2236,6 +2257,8 @@ pub(super) fn run_cycle_as(
                     && !planted
                 {
                     planted = trigger.plant(&mut duties);
+                    let rests = storage.with_suffix(|log| !log.idle()) == Ok(true);
+                    CYCLE_RESTING.with(|resting| resting.set(resting.get() + u32::from(planted && rests)));
                 }
                 if published_at.is_none() && mutations >= 4 && published(&duties) > 0 {
                     published_at = Some((mutations, published(&duties)));
@@ -2941,7 +2964,7 @@ fn a_step_outstanding_during_the_unit_commands_holds_the_pass() {
                     Some((unit, _)) => {
                         while inline.release() {}
                         window = None;
-                        if matches!(unit, Unit::Written(_) | Unit::Reading(_)) {
+                        if matches!(unit, Unit::Written(_) | Unit::Reading(..)) {
                             witnessed = Some(unit);
                         }
                     }
@@ -3252,6 +3275,7 @@ struct Lost {
 fn lost_publish(commit: bool) -> Lost {
     let mut result = None;
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
         let armed = Rc::clone(&store.armed);
         let client = Client::open(store, MemLog::default()).unwrap();
@@ -3268,6 +3292,7 @@ fn lost_publish(commit: bool) -> Lost {
         )
         .capturing(policy_every(NEVER), EngineBudget::unlimited())
         .unwrap();
+        duties.margin_only = true;
         let storage = stage.storage;
         let shared = stage.store.clone();
         let mut churn = Churn::new();
@@ -3882,6 +3907,10 @@ pub(super) fn default_signal() -> bool {
 
 thread_local! {
     pub(super) static CYCLE_PERIOD_ONLY: Cell<bool> = const { Cell::new(false) };
+    /// A `Some` value overrides the cycle's suffix flush interval in nanoseconds.
+    pub(super) static CYCLE_FLUSH_NS: Cell<Option<u64>> = const { Cell::new(None) };
+    /// `CYCLE_RESTING` counts successful `plant` calls whose subsequent suffix check reports a non-idle log.
+    pub(super) static CYCLE_RESTING: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Drives [`Duties::stepped`] with a committed read and no signal, the completion of a step whose sample's one try
@@ -4240,4 +4269,111 @@ fn the_owner_s_report_holds_the_lost_tries_of_each_open_and_step_it_adopted() {
         [(open + 1, placement), (first + 1, one), (second + 1, two)],
         "the report's counts change on the turn behind each held submission, by that job's lost try"
     );
+}
+
+struct Ahead {
+    started_with_blocks_left: Option<u64>,
+    single_free_slot: bool,
+}
+
+fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, u64)) -> Ahead {
+    use crate::failover::takeover::tests::designate;
+    use crate::host::serve::tests::inline;
+    inline(|| {
+        let (store, media) = warm_volume_certified(0);
+        designate(&store, None);
+        staged_over((store, media), |mut stage| {
+            stage.rounds.write_once(&layout());
+            let store = stage.store.clone();
+            let mut duties = step_duties_on(&stage, store, Some(policy_every(NEVER)), STEP_US);
+            duties.margin_only = false;
+            let storage = stage.storage;
+            let (mut churn, mut turn) = (Churn::new(), 0_u32);
+            let (mut started, mut single) = (None, false);
+            stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    turn += 1;
+                    tick_fills(storage, now);
+                    let read = storage.with_suffix(|log| (log.head(), log.headroom()));
+                    let (_, room) = read.unwrap();
+                    let left = room.map(|(left, _)| left);
+                    let opened = duties.open == Open::Opened;
+                    let capture = duties.capture.as_mut().unwrap();
+                    let idle = matches!(capture.pass, Pass::Idle);
+                    if opened && idle && capture.published < publications {
+                        (capture.publish_due, capture.start_at) = (true, 0);
+                    }
+                    let ready = idle && capture.published == publications;
+                    if ready {
+                        capture.pace.rates = [(1, 100); 2];
+                        capture.measured = Some(measured);
+                    }
+                    let exit = duties.turn(owner, now);
+                    let pass = &duties.capture.as_ref().unwrap().pass;
+                    if ready && !matches!(pass, Pass::Idle) {
+                        started = left;
+                    }
+                    if ready && duties.set_here() {
+                        let set = duties.here();
+                        single = set.free_slot().is_some() && !set.spare_slot();
+                    }
+                    if ready && started.is_none() {
+                        churn.step(owner, storage, now);
+                    }
+                    let ended = started.is_some() || (ready && left == Some(0)) || turn > 3_000;
+                    exit.or(ended.then_some(Exit::Stopped))
+                },
+            );
+            Ahead {
+                started_with_blocks_left: started,
+                single_free_slot: single,
+            }
+        })
+    })
+}
+
+#[test]
+fn a_tenure_whose_cut_lies_outside_the_reach_publishes_twice_its_pass_ahead_of_the_bound_within_the_reach()
+ {
+    const UNITS: u64 = 2;
+    const BLOCK_US: u64 = 100;
+    let (margin, half) = (wide().margin, region() / 2);
+    let fits = 2 * half - margin;
+    assert!(margin + 2 < half && 2 * UNITS < fits, "the premise");
+    for ((a_unit_us, beside_us), started) in [
+        ((0, 0), Some(margin + 2)),
+        ((2 * BLOCK_US, (fits - 2 * UNITS) * BLOCK_US), Some(half)),
+        ((2 * BLOCK_US, (fits - 2 * UNITS) * BLOCK_US + 1), None),
+    ] {
+        let held_us = (UNITS - 1) * BLOCK_US;
+        let lets_in = (beside_us + (UNITS * a_unit_us).max(held_us)).div_ceil(BLOCK_US);
+        let ahead = a_tenure_behind_publications_made_by_hand(1, (a_unit_us, beside_us));
+        assert_eq!(
+            ahead.started_with_blocks_left, started,
+            "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by \
+             hand, at a block each {BLOCK_US} microseconds, to {beside_us} microseconds beside the units and \
+             {a_unit_us} for each of {UNITS} units, one for the pool's four members and one more, and the \
+             policy holds the second unit {held_us} microseconds behind the first, so a pass lets in \
+             {lets_in} blocks; the pass starts twice that and the margin of {margin} ahead of the bound, at \
+             most half the region, {half} blocks, and no pass starts where it lets in more than {fits}"
+        );
+    }
+}
+
+#[test]
+fn a_tenure_with_a_single_free_slot_publishes_none_ahead_of_its_bound() {
+    let ahead_of_the_bound = wide().margin + 2;
+    for (publications, single, started) in [(1, false, Some(ahead_of_the_bound)), (2, true, None)] {
+        let ahead = a_tenure_behind_publications_made_by_hand(publications, (0, 0));
+        assert_eq!(
+            ahead.single_free_slot, single,
+            "the premise: behind {publications} publications of the tenure, of three slots"
+        );
+        assert_eq!(
+            ahead.started_with_blocks_left, started,
+            "behind {publications} publications: the blocks left to the bound where a pass starts, the \
+             margin and twice the one block that the policy's hold of the second unit lets in"
+        );
+    }
 }

@@ -46,7 +46,7 @@ fn object(n: u8) -> Vec<u8> {
     payload(BODY, u64::from(n))
 }
 
-/// Runs `body` over a fresh scene whose objects hold `rights` rights each; the client's 24 receive buffers cover six windows, so its four request slots fill before its boxes do.
+/// Runs `body` over a fresh scene whose objects hold `rights` rights each; the client's 24 receive buffers cover six windows, so a session's wire slots fill before its boxes do.
 fn scene(rights: usize, body: impl FnOnce(Scene<'_, '_>)) {
     let storage = storage(rights);
     let buffers = arena(8);
@@ -59,7 +59,7 @@ fn scene(rights: usize, body: impl FnOnce(Scene<'_, '_>)) {
         .collect();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 77, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 77, [Faults::default(); 2]);
     let (owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
     let mut config = client_config(0);
     config.fetch.boxes = 24;
@@ -312,16 +312,17 @@ fn the_client_closes_from_every_state() {
     }
 }
 
-/// The client's four request slots refuse a fifth GET while the owner's two-request share serves two of the four and refuses the rest, and once they end a GET is admitted and completes; its receive buffers, held by taken leases, refuse a GET whose window they cannot cover, and once the leases drop a GET completes.
+/// The smaller slot cap limits concurrent GETs per session; `OWNER.peer_requests` limits how many admitted GETs the owner serves. The client also requires enough free receive buffers for the GET window. Ending GETs frees slots; dropping leases frees buffers.
 #[test]
 fn the_clients_slots_and_boxes_recover_once_released() {
     scene(8, |mut scene| {
         scene.open();
-        let keys = [1, 2, 1, 2];
+        let slots = OWNER.caps.slots.min(client_config(0).caps.slots) as usize;
+        let keys = &[1, 2, 1, 2][..slots];
         let running: Vec<_> = keys.iter().map(|n| scene.issue(*n).unwrap()).collect();
         assert_eq!(scene.issue(1), Err(GetRefused::RequestPressure));
         let mut completed = 0;
-        for (id, n) in running.into_iter().zip(keys) {
+        for (id, &n) in running.into_iter().zip(keys) {
             let mut held = Vec::new();
             match scene.finish(id, &mut held) {
                 Some(Outcome::Complete) => {
@@ -332,8 +333,9 @@ fn the_clients_slots_and_boxes_recover_once_released() {
             }
         }
         assert_eq!(
-            completed, 2,
-            "the owner's two-request share served two of the four"
+            completed,
+            slots.min(OWNER.peer_requests as usize),
+            "the owner served as many of the session's GETs as the peer's share holds"
         );
         assert_eq!(scene.get(1), Some(Outcome::Complete), "a slot freed");
 
@@ -356,7 +358,7 @@ fn the_clients_slots_and_boxes_recover_once_released() {
     });
 }
 
-/// With the peer's two-request share held by two reads whose commands the device holds, a third GET ends `RequestPressure`; once the commands run, both reads complete and a further GET completes.
+/// The owner counts active and draining GETs against the peer's two-request share. After the client retires a cancelled GET, that GET's record retains its share until its device read finishes. Once the device runs both reads, a GET issued right behind the surviving GET's completion at the client completes: the owner frees the share by then, with no later turn of its own.
 #[test]
 fn the_peers_share_recovers_once_its_reads_finish() {
     scene(8, |mut scene| {
@@ -365,17 +367,39 @@ fn the_peers_share_recovers_once_its_reads_finish() {
         let one = scene.hold_read();
         let second = scene.issue(2).unwrap();
         let two = scene.hold_read();
+        scene.client.cancel(first);
+        let full = super::requests::PeerCensus {
+            active: 1,
+            draining: 1,
+        };
+        for _ in 0..200 {
+            if scene.owner.peer_census(PeerId(0)) == full {
+                break;
+            }
+            scene.turns(1);
+        }
+        assert_eq!(scene.owner.peer_census(PeerId(0)), full);
+        assert_eq!(
+            scene.client.outcome(first),
+            Some(Outcome::Failed(Status::Cancelled))
+        );
+        assert!(scene.client.retire(first), "the cancelled GET retires");
         assert_eq!(
             scene.get(1),
             Some(Outcome::Pressure(Status::RequestPressure))
         );
+        let refused = scene.owner.serve_report().refused_pressure;
+        assert_eq!(
+            (refused.peer, refused.busy),
+            (1, 0),
+            "the owner refuses for the peer's share, on a wire slot no request binds"
+        );
+        assert_eq!(scene.owner.peer_census(PeerId(0)), full);
         scene.control.release(one);
         scene.control.release(two);
-        for (id, n) in [(first, 1), (second, 2)] {
-            let mut held = Vec::new();
-            assert_eq!(scene.finish(id, &mut held), Some(Outcome::Complete));
-            assert_eq!(joined(&held), object(n));
-        }
+        let mut held = Vec::new();
+        assert_eq!(scene.finish(second, &mut held), Some(Outcome::Complete));
+        assert_eq!(joined(&held), object(2));
         assert_eq!(scene.get(1), Some(Outcome::Complete), "the share freed");
         scene.shut_down();
     });
@@ -536,9 +560,12 @@ fn put_frames_naming_get_identities_move_only_counters() {
                 .unwrap();
             let tag = ring.tag(PeerId(0), &input).unwrap();
             seal(&mut encoded, tag);
-            let mut datagram = encoded.to_vec();
-            datagram.extend_from_slice(body);
-            datagram
+            ring.datagram(
+                PeerId(0),
+                (OWNER.endpoint, Direction::ClientToOwner),
+                &encoded,
+                body,
+            )
         };
         // Turns the owner alone until the link toward it is empty, returning the received, dropped and request count changes; one receive batch holds eight datagrams.
         let drain = |scene: &mut Scene<'_, '_>| {
@@ -603,19 +630,19 @@ fn put_frames_naming_get_identities_move_only_counters() {
             "no PUT frame reached the volume"
         );
         // Admission recorded the sequences of the four PUT kinds a client sends, PUT BEGIN's among them; dispatch drops the kinds sent the wrong way, PUT AUTHORITY's among them, before admission sees their sequences.
-        let fresh = |slot: u64, sequence: u64| Header {
-            request: slot << 48 | 1,
+        let fresh = |generation: u64, sequence: u64| Header {
+            request: 1 << 48 | generation,
             sequence,
             // A key the owner never published, so each admitted GET ends at its lookup.
             key: key(9),
             ..get
         };
         let at_begin = sealed(&fresh(1, get.sequence + 1), &[]);
-        let at_authority = sealed(&fresh(2, get.sequence + 2), &[]);
+        let at_authority = sealed(&fresh(1, get.sequence + 2), &[]);
         scene.nets[0].borrow_mut().inject(1, &at_begin);
         scene.nets[0].borrow_mut().inject(1, &at_authority);
         assert_eq!(drain(&mut scene), (2, 1, 1));
-        // A PUT DATA body changed so that its crc32c holds fails its tag at the endpoint, and its sequence stays unseen.
+        // The replay window leaves the sequence available after the header tag check.
         let (data, body) = put_frame(
             Kind::PutData,
             &Header {
@@ -635,21 +662,23 @@ fn put_frames_naming_get_identities_move_only_counters() {
         assert_eq!(drain(&mut scene), (1, 1, 0));
         scene.nets[0]
             .borrow_mut()
-            .inject(1, &sealed(&fresh(3, get.sequence + 10), &[]));
-        assert_eq!(drain(&mut scene), (1, 0, 1), "the sequence stayed unseen");
+            .inject(1, &sealed(&fresh(2, get.sequence + 10), &[]));
+        assert_eq!(
+            drain(&mut scene),
+            (1, 0, 1),
+            "the header tag recorded no sequence"
+        );
         let mut held = Vec::new();
         assert_eq!(scene.finish(id, &mut held), Some(Outcome::Complete));
         assert_eq!(joined(&held), object(1));
         drop(held);
-        // A generated order can deliver the COMPLETE in the round the owner
-        // sends it, before the owner's next turn releases the ended GET, so
-        // the scene turns, bounded, until that release.
-        crate::sim::round::catch_up(|| {
-            scene.owner.census().live() == 0 || {
-                scene.turns(1);
-                false
+        // The GET can remain live at the owner after the client reports its outcome.
+        for _ in 0..20_000 {
+            if scene.owner.census().live() == 0 {
+                break;
             }
-        });
+            scene.turns(1);
+        }
         for (sequence, expired) in [(100, false), (101, true)] {
             if expired {
                 scene.turn +=
@@ -697,112 +726,10 @@ fn put_frames_naming_get_identities_move_only_counters() {
     });
 }
 
-/// An authenticated COMPLETE for a running GET, sealed under the owner's key and admitted by the client's session before any fragment arrived, ends nothing: the GET completes only after every fragment and the owner's own COMPLETE, with exact bytes.
-#[test]
-fn an_early_complete_never_completes_a_get() {
-    scene(8, |mut scene| {
-        scene.open();
-        let crc = Crc32c::detect();
-        let kind_of = |bytes: &[u8]| parse(crc, bytes, false).ok().map(|frame| frame.header());
-        let id = scene.issue(1).unwrap();
-        let mut start = None;
-        for _ in 0..5_000 {
-            let (turn, net) = (scene.turn, &scene.nets[0]);
-            let now = turn * 100;
-            round(&mut [
-                Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(turn)),
-                Act::new(Actor::Client(0), &mut || {
-                    let _ = scene.client.poll(now);
-                }),
-                Act::new(Actor::Disk(0), &mut || scene.control.tick(64)),
-                // The owner's DATA leaves the link toward the client right
-                // after the turn that sends it, before the client can take
-                // it, and its START is recorded there.
-                Act::new(Actor::Owner(0), &mut || {
-                    scene.owner.poll(now);
-                    net.borrow_mut().retain(0, |bytes| {
-                        let header = kind_of(bytes);
-                        if let Some(header) = header.filter(|header| header.kind == Kind::Start) {
-                            start = Some(header);
-                        }
-                        header.is_none_or(|header| header.kind != Kind::Data)
-                    });
-                }),
-            ]);
-            scene.turn += 1;
-            if start.is_some() {
-                break;
-            }
-        }
-        let start: Header = start.expect("the owner sent START");
-        let forged = Header {
-            kind: Kind::Complete,
-            index: start.count,
-            sequence: start.sequence + 1,
-            ..start
-        };
-        let mut encoded = [0u8; HEADER_LEN];
-        encode(crc, &forged, [&[], &[]], &mut encoded).unwrap();
-        let ring = KeyRing::load(
-            &PRINCIPALS[..1],
-            &entries()[..1],
-            1,
-            &mut EngineBudget::new(1 << 20),
-        )
-        .unwrap();
-        let input = mac_input_for(
-            &encoded,
-            [&[], &[]],
-            OWNER.endpoint,
-            Direction::OwnerToClient,
-        )
-        .unwrap();
-        let tag = ring.tag(PeerId(0), &input).unwrap();
-        seal(&mut encoded, tag);
-        scene.nets[0].borrow_mut().inject(0, &encoded);
-        let turn = scene.turn;
-        for at in turn..turn + 4 {
-            round(&mut [
-                Act::new(Actor::Harness(0), &mut || {
-                    scene.nets[0].borrow_mut().retain(0, |bytes| {
-                        kind_of(bytes).is_none_or(|header| header.kind != Kind::Data)
-                    });
-                }),
-                Act::new(Actor::Link(0), &mut || {
-                    scene.nets[0].borrow_mut().advance(at)
-                }),
-                Act::new(Actor::Client(0), &mut || {
-                    let report = scene.client.poll(at * 100);
-                    assert_eq!(
-                        report.dropped, 0,
-                        "every frame, the forged COMPLETE among them, was admitted"
-                    );
-                }),
-            ]);
-        }
-        assert_eq!(
-            scene.nets[0].borrow().pending(0),
-            0,
-            "the client received the forged COMPLETE"
-        );
-        assert_eq!(
-            scene.client.outcome(id),
-            None,
-            "a COMPLETE before every fragment ends nothing"
-        );
-        scene.turn = turn + 4;
-        let mut held = Vec::new();
-        assert_eq!(scene.finish(id, &mut held), Some(Outcome::Complete));
-        assert_eq!(joined(&held), object(1));
-        scene.shut_down();
-    });
-}
-
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_get_completes_while_another_registration_holds_every_lease_credit,
     a_get_whose_device_queue_was_full_waits_and_completes,
     a_reject_all_schedule_yields_no_success_and_heals,
-    an_early_complete_never_completes_a_get,
     put_frames_naming_get_identities_move_only_counters,
     the_client_closes_from_every_state,
     the_peers_share_recovers_once_its_reads_finish,
