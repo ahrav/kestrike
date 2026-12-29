@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
+pub(crate) use super::capture::KEYED_ALONE;
 use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, Unit};
 use super::tests::{
     Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite, unnamed_volume,
@@ -99,13 +100,23 @@ pub(super) fn policy_sized(
     (n_max, slot_bound): (usize, usize),
     q_cap: usize,
 ) -> CapturePolicy {
+    policy_paced(time_ceiling_ns, (n_max, slot_bound), q_cap, 100_000)
+}
+
+/// [`policy_sized`] whose passes stage one unit write each `unit_ns` nanoseconds, boosted or paced.
+pub(super) fn policy_paced(
+    time_ceiling_ns: u64,
+    (n_max, slot_bound): (usize, usize),
+    q_cap: usize,
+    unit_ns: u64,
+) -> CapturePolicy {
     let config = CaptureConfig {
         n_max,
         slot_bound,
         byte_trigger: u64::MAX,
         time_ceiling_ns,
-        paced_unit_ns: 100_000,
-        fast_unit_ns: 100_000,
+        paced_unit_ns: unit_ns,
+        fast_unit_ns: unit_ns,
         decision_ns: 1,
         max_removals_per_second: 1,
         q_cap,
@@ -2542,12 +2553,14 @@ pub(super) fn pass_slot(duties: &Duties<'_, impl Store, MemLog, TestPlatform>) -
     }
 }
 
-/// QuarantineUntilBarrier: a Publish whose reply never arrives leaves its slot possibly named until the settling
-/// Confirm over the next view's read commits, which quarantines the unanswered slot; the next pass reserves another
-/// slot and publishes. The parked write then cannot commit over the moved version.
+/// QuarantineUntilBarrier on a tenure whose second use has ended: a Publish whose reply never arrives leaves its
+/// slot possibly named until the settling Confirm over the next view's read commits, which quarantines the
+/// unanswered slot; the next pass reserves another slot and publishes. The parked write then cannot commit over the
+/// moved version.
 #[test]
 fn an_unanswered_publish_keeps_its_slot_possibly_named_until_the_next_settling_write() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = Unanswered::over(&stage.store, Arm::Hold);
         let armed = Rc::clone(&store.armed);
         let client = Client::open(store, MemLog::default()).unwrap();
@@ -2780,10 +2793,21 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
 }
 
 /// VerifiedBeforePublish control, planted: the Publish carries the owner thread's epoch minus one, as an epoch read
-/// before a load commit would. It is refused `Replaced` before any request, and the stage's slot is quarantined.
+/// before a load commit would. It is refused `Replaced` before any request, and the stage's slot is quarantined. The
+/// gauge counts that slot on a tenure whose second use has ended, 1 of 3, and reads 0 of 3 on a tenure that takes
+/// its slots again.
 #[test]
 fn a_publish_under_a_stale_epoch_is_refused_replaced() {
+    for (once, counted) in [(true, 1), (false, 0)] {
+        refused_under_a_stale_epoch(once, counted);
+    }
+}
+
+fn refused_under_a_stale_epoch(once: bool, counted: u64) {
     staged_over(warm_volume_certified(0), |mut stage| {
+        if once {
+            stage.rounds.write_once(&layout());
+        }
         let mut duties = capture_duties(&stage);
         let before = shard_record(&stage.store);
         let store = stage.store.clone();
@@ -2827,7 +2851,7 @@ fn a_publish_under_a_stale_epoch_is_refused_replaced() {
             Gauge::known(unresolved, slots),
             "the stage's end refreshed the gauge"
         );
-        assert_eq!(unresolved, 1);
+        assert_eq!(unresolved, counted, "{once}");
     });
 }
 
@@ -2955,6 +2979,7 @@ struct Released {
 /// walk's first turn.
 fn removal_with_the_suffix_closed() -> Released {
     staged_fresh(fresh_store(), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
         let storage = stage.storage;
         let mut filling: Filling<'_> = None;

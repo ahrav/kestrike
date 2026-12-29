@@ -44,6 +44,7 @@ impl Rig {
             instance,
             boot,
             nvme,
+            ..
         } = recorded(setup.host(), &setup.lock).unwrap();
         let pool = setup.state.with_extension("pool");
         fs::create_dir(&pool).unwrap();

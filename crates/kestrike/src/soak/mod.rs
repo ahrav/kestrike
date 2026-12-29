@@ -87,7 +87,7 @@ pub use bound::{
     BoundConfig, SMOKE_BOUND, SoakError, complain, names_mappings, owner_clock_reading, soak_bound,
     soak_status, startup_notice,
 };
-pub(crate) use bound::{core_below, current_cpu};
+pub(crate) use bound::{core_below, cpu_below, current_cpu};
 pub use failure::{FillCause, ReceiptError};
 pub use held::HeldRefusal;
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
@@ -926,7 +926,20 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 | FillReserveError::LeaseLimit
                 | FillReserveError::Bootstrapping,
             ) => return Ok(()),
-            Err(_) => {
+            // A storage-level fill is not asked whether the suffix log can take its record, so neither history
+            // cause reaches the soak's fill; either one fails it, as every other cause below does.
+            Err(
+                FillReserveError::Withdrawn
+                | FillReserveError::TornDown
+                | FillReserveError::Layout(_)
+                | FillReserveError::Closed
+                | FillReserveError::BudgetExhausted
+                | FillReserveError::Contended
+                | FillReserveError::Superseded
+                | FillReserveError::Corrupt
+                | FillReserveError::HistoryUnready
+                | FillReserveError::HistoryFull,
+            ) => {
                 self.fail(SoakFailure::Fill {
                     key: n,
                     cause: FillCause::Reservation,

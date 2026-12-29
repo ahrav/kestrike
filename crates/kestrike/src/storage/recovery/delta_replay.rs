@@ -96,7 +96,7 @@ pub struct SuffixReport {
     /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
     pub missed: u64,
     pub first_missed: Option<u64>,
-    /// `wide` counts whole INSERTs that pass the reader's check and carry more than [`LoadLimits::extents`] extents.
+    /// `wide` counts otherwise live INSERTs that exceed [`LoadLimits::extents`].
     pub wide: u64,
 }
 
@@ -809,7 +809,6 @@ fn records(
                     continue;
                 }
                 let wide = |entry: &CaptureEntry| entry.extents.len() > limits.extents;
-                load.wide += u64::from(inserted.as_ref().is_some_and(wide));
                 #[cfg(test)]
                 let first = first.filter(|_| !planted(Plant::SkipHoles));
                 #[cfg(test)]
@@ -1061,7 +1060,9 @@ fn resolve(
     load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
     let (mut fates, mut at) = (fate.iter(), 0);
     entries.retain(|entry| {
-        let live = fates.next() == Some(&0) && wide.binary_search(&at).is_err();
+        let (kept, narrow) = (fates.next() == Some(&0), wide.binary_search(&at).is_err());
+        load.wide += u64::from(kept && !narrow);
+        let live = kept && narrow;
         if !live && at >= levels[0] {
             load.paired += u64::from(!absent((entry.deadline_ns, entry.lifetime_ms)));
         }
