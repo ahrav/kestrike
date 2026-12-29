@@ -290,7 +290,10 @@ impl Plan {
         let product = Product::starting(&config, seats.recovery, Some(mapped))
             .map_err(|refused| format!("the product's plan: {refused}"))?;
         let product = match seats.owner {
-            Some(_) => product.seated(seats.recovery, seats.node)?,
+            Some(_) => {
+                let checks = product.body_check_cpus().to_vec();
+                product.seated(seats.recovery, (&checks, None), seats.node)?
+            }
             None => product,
         };
         let mut seats = seats;

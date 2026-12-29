@@ -27,6 +27,14 @@ pub(crate) enum Unit {
     Reading(u32, u32),
 }
 
+/// The write of the run behind [`Unit`]'s run, staged while that run's read-back is out. `Out(at)` awaits its result, and `Landed(at, end)` holds `at..end` for its read-back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Behind {
+    None,
+    Out(u32),
+    Landed(u32, u32),
+}
+
 #[derive(Debug)]
 pub(crate) enum Pass {
     Walking {
@@ -43,6 +51,7 @@ pub(crate) enum Pass {
         members: usize,
         staged: StagedCheckpoint,
         unit: Unit,
+        behind: Behind,
     },
     Proving {
         counter: u32,
@@ -125,11 +134,12 @@ impl Pass {
                 members,
                 staged,
                 unit,
+                behind,
             } => written(
                 volume,
                 store,
                 policy,
-                ((counter, members), staged, unit),
+                ((counter, members), staged, (unit, behind)),
                 now,
             ),
             Self::Proving {
@@ -230,6 +240,7 @@ fn encoded<D: Disk>(
                     members,
                     staged,
                     unit: Unit::Write(0),
+                    behind: Behind::None,
                 },
                 Err((refusal, reservation)) => {
                     store.possible.release(reservation);
@@ -291,7 +302,11 @@ fn written<D: Disk>(
     volume: &mut RigVolume<'_, '_, D>,
     store: &mut Store,
     policy: &mut CapturePolicy,
-    ((counter, members), mut staged, unit): ((u32, usize), StagedCheckpoint, Unit),
+    ((counter, members), mut staged, (unit, mut behind)): (
+        (u32, usize),
+        StagedCheckpoint,
+        (Unit, Behind),
+    ),
     now: u64,
 ) -> Pass {
     use UnitRefused::{Buffer, Busy, Unadmitted};
@@ -300,6 +315,21 @@ fn written<D: Disk>(
     let failed = |staged, store: &mut Store, at: u32, step: String| {
         abandoned(counter, staged, store, (at > 0, step))
     };
+    if let Behind::Out(at) = behind {
+        behind = match volume.take_unit_at(&mut staged, at) {
+            None => behind,
+            Some(UnitDone::Written { count, .. }) => {
+                let bytes = u64::from(count) * crate::storage::IO_UNIT as u64;
+                store.moved.0 = store.moved.0.saturating_add(bytes);
+                Behind::Landed(at, at.saturating_add(count))
+            }
+            Some(done) => {
+                let step = format!("unit {at}: behind {done:?}");
+                return abandoned(counter, staged, store, (true, step));
+            }
+        };
+    }
+    let run = policy.run_units().min(volume.pass_run());
     let next = match unit {
         Unit::Write(at) if at >= units => {
             return Pass::Proving {
@@ -309,7 +339,6 @@ fn written<D: Disk>(
             };
         }
         Unit::Write(at) => {
-            let run = policy.run_units().min(volume.pass_run());
             let count = run.min(units.saturating_sub(at));
             if !(policy.unit_due(now, 0) && volume.unit_share_holds(count)) {
                 unit
@@ -333,7 +362,7 @@ fn written<D: Disk>(
                 }
             }
         }
-        Unit::Written(at) => match volume.take_unit_for(&mut staged) {
+        Unit::Written(at) => match volume.take_unit_at(&mut staged, at) {
             None => unit,
             Some(UnitDone::Written { count, .. }) => {
                 let bytes = u64::from(count) * crate::storage::IO_UNIT as u64;
@@ -364,7 +393,7 @@ fn written<D: Disk>(
                 }
             }
         }
-        Unit::Reading(at, end) => match volume.take_unit_for(&mut staged) {
+        Unit::Reading(at, end) => match volume.take_unit_at(&mut staged, at) {
             None => unit,
             Some(UnitDone::Read { .. }) => {
                 let bytes = u64::from(end.saturating_sub(at)) * crate::storage::IO_UNIT as u64;
@@ -381,7 +410,11 @@ fn written<D: Disk>(
                             staged,
                         };
                     }
-                    None => Unit::Write(end),
+                    None => match std::mem::replace(&mut behind, Behind::None) {
+                        Behind::None => Unit::Write(end),
+                        Behind::Out(at) => Unit::Written(at),
+                        Behind::Landed(at, end) => Unit::Read(at, end),
+                    },
                 }
             }
             Some(done) => {
@@ -394,11 +427,40 @@ fn written<D: Disk>(
             }
         },
     };
+    if let (Unit::Reading(_, end), Behind::None) = (next, behind)
+        && end < units
+        && policy.pairs()
+        && policy.unit_due(now, 0)
+    {
+        let count = run.min(units - end);
+        if volume.unit_share_holds(count) {
+            let set = &store.possible;
+            let staging = storage.submit_capture_unit(counter, || {
+                super::super::stage_run(volume, set, &mut staged, (end, count))
+            });
+            match staging {
+                Ok(Ok(())) => {
+                    let _ = policy.submitted_run(now, count);
+                    behind = Behind::Out(end);
+                }
+                Ok(Err(Busy | Buffer | Unadmitted)) | Err(CaptureError::Unavailable) => {}
+                Ok(Err(refused)) => {
+                    let step = format!("unit {end}: behind {refused:?}");
+                    return abandoned(counter, staged, store, (true, step));
+                }
+                Err(error) => {
+                    let step = format!("unit {end}: behind {error:?}");
+                    return abandoned(counter, staged, store, (true, step));
+                }
+            }
+        }
+    }
     Pass::Writing {
         counter,
         members,
         staged,
         unit: next,
+        behind,
     }
 }
 
