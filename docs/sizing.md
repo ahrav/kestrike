@@ -758,9 +758,13 @@ puts that wait.
 
 A get's window is 32 fragments of 8,192 bytes, one more than the 31 of the
 largest object, so an owner sends a whole object ahead of the client's first
-receipt. A put's window is 16 fragments, 131,072 bytes. Each holds where both
-ends advertise 32: a session takes the lesser of its two ends' windows, so a
-client that advertises 16 keeps 16
+receipt. A put's window is 32 fragments as well on `ebs` and `nvme`, and 16 on
+`hdd`. The port's receive ring of 512 holds 448 buffers posted at the least. An
+owner grants a put 32 fragments while that grant, the fragments of the other
+puts that were granted and have not arrived, and 16 for each put that waits for
+its first grant fit those 448. It grants 16 while they fit with 16, and 8
+otherwise. Each window holds where both ends advertise 32: a session takes the
+lesser of its two ends' windows, so a client that advertises 16 keeps 16
 ([Sizing a get](agents/hosted-client.md#sizing-a-get-the-window-and-the-boxes)).
 The owner takes 16 datagrams in a poll and sends as many.
 
@@ -1346,7 +1350,7 @@ one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
 volume of 1 GiB, an owner on `hdd` charges 95,409,424 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 59,006,520;
+stages and the capture's side list, where one on `ebs` charges 59,044,920;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

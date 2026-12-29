@@ -55,6 +55,11 @@ fn body_of(datagram: &[u8]) -> &[u8] {
 
 pub const SMALL_FRAGMENTS: u32 = SMALL_EXTENT / FRAGMENT_LEN;
 
+/// The windows of a PUT's grant below its own window: while the open grants pass the posted buffers with that one,
+/// and while they pass them with `NARROW` too.
+const NARROW: u32 = 16;
+const LEAST: u32 = 8;
+
 /// The owner returns [`OwnerError::GetReserve`](super::owner::OwnerError::GetReserve) when `puts` exceeds `request_slots - get_reserve` or `peer_puts` exceeds `peer_requests - peer_get_reserve`, so the PUT caps keep both GET reserves free of PUT records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PutConfig {
@@ -93,10 +98,20 @@ impl PutConfig {
         u64::from(puts) * u64::from(window.max(LENT))
     }
 
+    fn small_fragments(&self) -> u64 {
+        u64::from(self.small_puts) * u64::from(SMALL_FRAGMENTS.min(self.window))
+    }
+
+    /// The fragments that every PUT at its cap can hold at once: its window for a large one, and [`SMALL_FRAGMENTS`]
+    /// at the most for a small one.
+    pub(crate) fn held_fragments(&self) -> u64 {
+        u64::from(self.puts.saturating_sub(self.small_puts)) * u64::from(self.window)
+            + self.small_fragments()
+    }
+
     pub(crate) fn lent_packets(&self) -> u64 {
-        let small = u64::from(self.small_puts) * u64::from(SMALL_FRAGMENTS.min(self.window));
         Self::lent_buffers(self.puts.saturating_sub(self.small_puts), self.window)
-            .saturating_add(small)
+            .saturating_add(self.small_fragments())
     }
 
     /// Lending requires `FRAGMENT_LEN` chunks and a data-packet budget per PUT large enough to cover both `window` and `LENT`.
@@ -134,9 +149,7 @@ impl PutConfig {
             && u64::from(peers) * u64::from(self.peer_small_puts) <= u64::from(self.small_puts)
             && u64::from(peers) * u64::from(self.peer_puts - self.peer_small_puts)
                 <= u64::from(self.puts - self.small_puts)
-            && u64::from(self.puts - self.small_puts) * u64::from(self.window)
-                + u64::from(self.small_puts) * u64::from(SMALL_FRAGMENTS.min(self.window))
-                <= u64::from(data_cap)
+            && self.held_fragments() <= u64::from(data_cap)
             && self.publish_tries > 0
             && self.publish_work > 0
             && self.ahead <= 1
@@ -326,6 +339,17 @@ impl<P: Platform> Put<'_, '_, P> {
             && header.index < self.granted
             && header.count == self.count()
             && self.cuts(header)
+    }
+
+    /// The posted buffers this PUT speaks for: its granted fragments that have yet to arrive, or [`NARROW`] at the
+    /// most ahead of its first grant.
+    fn open(&self) -> u32 {
+        match self.stage {
+            Some(Stage::Ready(_)) => self.granted.saturating_sub(self.consumed + self.held),
+            Some(Stage::Draining(..)) | None => 0,
+            Some(_) if self.fingerprint.shape.is_none() => NARROW,
+            Some(_) => self.count().min(NARROW),
+        }
     }
 
     fn names(&self, header: &Header) -> bool {
@@ -827,6 +851,8 @@ pub(super) struct PutCore<'m> {
     fills: bool,
     recorded_at: u64,
     window_resting: bool,
+    /// The receive buffers that the port holds posted at the least ([`posted`]).
+    posted: u32,
     /// `wait_floor` is a lower bound on the marked PUTs' wait units and equals their minimum while `floor_stale` is false. A lower floor makes `proves_no_run` harder to satisfy.
     wait_floor: u64,
     /// `floor_stale` records removal of a mark at `wait_floor`. The next progress pass with work recomputes `wait_floor` by scanning remaining marks once, batching recomputation across waiter removals.
@@ -934,6 +960,17 @@ pub(super) struct PutLimits {
     pub(super) write_cap: u64,
     /// This flag stores the result of [`PutConfig::lends`] for the receive pool's data cap and the record's chunk length.
     pub(super) lends: bool,
+    pub(super) posted: u32,
+}
+
+/// The buffers that a receive ring of `ring` descriptors holds posted at the least. The driver posts one fewer than
+/// the ring, and posts the taken ones again once an eighth of the ring is free. A transport with no ring posts a
+/// buffer for each datagram.
+pub(super) fn posted(ring: u32) -> u32 {
+    match ring {
+        0 => u32::MAX,
+        ring => ring - ring / 8,
+    }
 }
 
 impl<'m> PutCore<'m> {
@@ -1031,6 +1068,7 @@ impl<'m> PutCore<'m> {
             fills: true,
             recorded_at: 0,
             window_resting: false,
+            posted: limits.posted,
             wait_floor: u64::MAX,
             floor_stale: false,
             pending: 0,
@@ -2356,6 +2394,40 @@ impl<'m> PutCore<'m> {
         granted
     }
 
+    /// The window of the grant that the PUT at `table` gets now. Two sums stand against the posted buffers: the
+    /// fragments granted and not yet arrived, and [`NARROW`] for each PUT that waits for its first grant. The PUT
+    /// gets its own window while they fit with it, [`NARROW`] while they fit with that, and [`LEAST`] otherwise.
+    fn grant_window<C, P: Platform>(
+        &self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        table: RequestId,
+    ) -> u32 {
+        let Some(put) = requests.put_mut(table) else {
+            return 0;
+        };
+        let (window, count, base) = (put.window, put.count(), put.base);
+        let arrived = put.consumed + put.held;
+        let most = u64::from(self.live) * u64::from(self.config.window);
+        if base + LEAST >= count || most <= u64::from(self.posted) {
+            return window;
+        }
+        let (mut from, mut open) = (0, 0);
+        while let Some(slot) = next_set(&self.occupied, from) {
+            from = slot + 1;
+            if let Some((id, put)) = requests.live_put(slot)
+                && id != table
+            {
+                open += put.open();
+            }
+        }
+        let fits = |window: &u32| {
+            let own = (base + window).min(count).saturating_sub(arrived);
+            open + own <= self.posted
+        };
+        let narrow = [window, NARROW.min(window)].into_iter().find(fits);
+        narrow.unwrap_or(LEAST.min(window))
+    }
+
     fn start_run_wait<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
@@ -2421,15 +2493,9 @@ impl<'m> PutCore<'m> {
             return;
         };
         let peer = put.peer;
-        let (put, commands) = match self.commands_counted(peer, volume) {
-            Some(commands) => (put, commands),
-            None => {
-                let commands = self.commands_observed(requests, volume, peer);
-                let Some(put) = requests.put_mut(table) else {
-                    return;
-                };
-                (put, commands)
-            }
+        let commands = match self.commands_counted(peer, volume) {
+            Some(commands) => commands,
+            None => self.commands_observed(requests, volume, peer),
         };
         if commands == 0 {
             self.wait_for(requests, volume, peer, Wait::Command);
@@ -2438,6 +2504,10 @@ impl<'m> PutCore<'m> {
             }
             return;
         }
+        let window = self.grant_window(requests, table);
+        let Some(put) = requests.put_mut(table) else {
+            return;
+        };
         match self.receive(put, volume, commands, Piece::Copied(&[], None)) {
             Ok((_, wait)) => {
                 if let Some(Stage::Priming(fill)) = put.stage.take() {
@@ -2451,7 +2521,7 @@ impl<'m> PutCore<'m> {
                         })
                         .filter(|_| put.ahead == Ahead::Unasked);
                     put.first = lent.unwrap_or(FRAGMENT_LEN);
-                    put.granted = put.count().min(put.window);
+                    put.granted = put.count().min(window);
                     put.stage = Some(Stage::Ready(fill));
                     if let Ahead::Open { until_us } = put.ahead {
                         let lane = &mut self.lanes[usize::from(put.lane)];
@@ -2801,6 +2871,7 @@ impl<'m> PutCore<'m> {
         serve: &mut ServeCore,
         table: RequestId,
     ) {
+        let granting = self.grant_window(requests, table);
         let window = self.config.window;
         let Some(put) = requests.put_mut(table) else {
             return;
@@ -2813,7 +2884,7 @@ impl<'m> PutCore<'m> {
                 .filter(|at| lane.waiting(*at, put.consumed).is_some())
                 .count()
         );
-        let grant = (put.base + put.window.saturating_sub(put.held))
+        let grant = (put.base + granting.saturating_sub(put.held))
             .min(count)
             .max(put.granted);
         put.granted = grant;

@@ -1955,9 +1955,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         // called with the bundle in this frame, whose volume holds the serving authority. An unwind of either is
         // caught with its payload kept, the bundle drops inside an unwind boundary, and the same payload resumes.
         let filled = catch_unwind(AssertUnwindSafe(|| {
+            let ring = transport.rx_ring();
             if config.batch < 2
-                || u64::from(config.batch) + u64::from(transport.rx_ring())
-                    > u64::from(receive.control_reserve())
+                || u64::from(config.batch) + u64::from(ring) > u64::from(receive.control_reserve())
             {
                 return Err(OwnerError::Batch);
             }
@@ -1966,9 +1966,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if key == boot {
                 return Err(OwnerError::Entropy(EntropyError::Repeated));
             }
-            Ok((boot, key))
+            Ok((boot, key, ring))
         }));
-        let (nonce, resend_key) = match filled {
+        let (nonce, resend_key, rx_ring) = match filled {
             Ok(Ok(drawn)) => drawn,
             Ok(Err(error)) => return refuse(error, bundle, transport),
             Err(payload) => {
@@ -2021,6 +2021,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 fragments,
                 write_cap,
                 lends: config.put.lends(receive.data_cap(), shape.chunk_len),
+                posted: super::put::posted(rx_ring),
             };
             let put = PutCore::new(config.put, &limits, resend_key, &requests, &mut staged)?;
             let checks = Checker::<NicHold<'a>, Place>::charge(
@@ -7501,7 +7502,9 @@ const LOOKS: u32 = 3;
 const HAND_OVER: usize = 32;
 
 fn checks_capacity(put: &PutConfig) -> u32 {
-    put.puts.saturating_mul(put.window).max(1)
+    u32::try_from(put.held_fragments())
+        .unwrap_or(u32::MAX)
+        .max(1)
 }
 
 trait DataPass<'f, 'b: 'f> {

@@ -333,7 +333,8 @@ const OPEN_WRITES: Option<u32> = None;
 /// the command table is computed under.
 const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline_us"];
 const STATED: [&str; 2] = [RATE[0], RATE[1]];
-/// `WINDOW` sets the PUT window in fragments. The owner advertises [`GET_WINDOW`] as its session window.
+/// The PUT window of a kind whose owner copies its large PUTs. The owner advertises [`GET_WINDOW`] as its session
+/// window.
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
@@ -1304,9 +1305,15 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
+        let row = AttachShape::facts(kind);
+        let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
         let caps = OwnerConfig {
-            maintain_by_marks: AttachShape::facts(kind).maintain_by_marks,
-            ..owner(config.endpoint, &requests, AttachShape::batch(kind))
+            maintain_by_marks: row.maintain_by_marks,
+            put: PutConfig {
+                window: put_window(row.write_join, row.lends_large),
+                ..caps.put
+            },
+            ..caps
         };
         let spare = form.spare(config.keys_max);
         let layout =
@@ -1450,7 +1457,6 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let row = AttachShape::facts(kind);
         let receive = receive(&shaped, &grant, row.puts, row.lends_large);
         let maintenance = AttachShape::maintenance_bytes(kind, shaped.shape.buffer_bytes);
         let pools = pools(commands, report, &shaped, (receive, maintenance));
@@ -1716,9 +1722,9 @@ impl Plan {
         self.owner.put.lends(data, FRAGMENT_LEN)
     }
 
-    /// The body-check capacity counts one window of fragments per PUT record, capped at `u32::MAX`.
+    /// The body-check capacity counts the fragments the PUTs hold at most, capped at `u32::MAX`.
     pub fn body_checks(&self) -> u32 {
-        (self.owner.put.puts).saturating_mul(self.owner.put.window)
+        u32::try_from(self.owner.put.held_fragments()).unwrap_or(u32::MAX)
     }
 
     /// Returns a diagnostic when the plan assigns fewer body-check CPUs than the device kind requests.
@@ -2252,16 +2258,26 @@ impl Composes for Next {
     }
 }
 
+/// The PUT window of a kind. An owner that lends its large PUTs holds a buffer for each fragment of the largest object.
+fn put_window(write_join: u32, lends_large: bool) -> u32 {
+    if write_join == 0 || lends_large {
+        GET_WINDOW
+    } else {
+        WINDOW
+    }
+}
+
 /// The buffers of the packet receive pool for `shaped` under `grant`, on a kind whose row holds at most `most`
 /// large PUTs: the control reserve, data buffers for the large PUTs, and [`SMALL_FRAGMENTS`] buffers for each
 /// small PUT. [`RECEIVE`] sets the minimum pool size.
 fn receive(shaped: &Shaped, grant: &HostGrant, most: u32, lends_large: bool) -> u32 {
     let backed = AttachShape::puts_backed(most, shaped.write_buffers, grant.free_slots);
-    let lent = |puts| u32::try_from(PutConfig::lent_buffers(puts, WINDOW)).unwrap_or(u32::MAX);
+    let window = put_window(shaped.shape.write_join, lends_large);
+    let lent = |puts| u32::try_from(PutConfig::lent_buffers(puts, window)).unwrap_or(u32::MAX);
     let large = match (shaped.shape.write_join, lends_large) {
         (0, _) => lent(shaped.puts),
         (_, true) => lent(backed),
-        (_, false) => backed.saturating_mul(WINDOW),
+        (_, false) => backed.saturating_mul(window),
     };
     let data = large.saturating_add(shaped.small_puts.saturating_mul(SMALL_FRAGMENTS));
     RECEIVE.0.max(RECEIVE.1.saturating_add(data))

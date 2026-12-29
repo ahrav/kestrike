@@ -1702,12 +1702,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let kept = plan.storage.geometry().payload_units() / 16;
     assert_eq!(kept, 16_119);
     let rested = shared.map(|low| low + kept - 1_638);
-    assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (32, 16, 16), rested));
+    assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (32, 32, 16), rested));
     assert_eq!(
         (nvme.0, nvme.1, nvme.2),
-        ((23, 11), (32, 16, 32), 4_349 + kept)
+        ((23, 11), (32, 32, 32), 4_349 + kept)
     );
-    assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050 + 10_546));
+    assert_eq!(
+        (hdd.0, hdd.1, hdd.2),
+        ((32, 16), (32, 16, 16), 6_050 + 10_546)
+    );
     let unmapped = shared.expect("the table's plan has watermarks");
     page.states(&format!(
                 "The counts are those of an owner on the device kind `ebs` with no stated rate, which holds {} puts \
@@ -2300,10 +2303,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         owner.caps.window,
         grouped(fragment)
     ));
+    let ring = u32::from(crate::native::rx_ring_for(plan.dataplane().receive, 16_384));
     page.states(&format!(
-        "A put's window is {} fragments, {} bytes. Each holds where both ends advertise {}:",
+        "A put's window is {} fragments as well on `ebs` and `nvme`, and {} on `hdd`. The port's receive ring of \
+         {ring} holds {} buffers posted at the least.",
         put.window,
-        grouped(u64::from(put.window) * fragment),
+        rotating.owner.put.window,
+        ring - ring / 8
+    ));
+    page.states(&format!(
+        "Each window holds where both ends advertise {}:",
         owner.caps.window
     ));
     let older = crate::net::Caps {

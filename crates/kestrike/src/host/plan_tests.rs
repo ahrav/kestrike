@@ -249,7 +249,7 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let per_poll = (owner.caps.window, put.window, owner.batch);
     assert_eq!(
         per_poll,
-        (32, 16, 16),
+        (32, 32, 16),
         "a GET's window, a PUT's and the batch"
     );
     assert_eq!(
@@ -263,7 +263,7 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(owner.caps.meet(older).window, 4, "the lesser window");
     assert_eq!(plan.index.fills(), [4], "a fill record for each PUT");
     let staged = (dataplane.receive - dataplane.reserve, put.puts * put.window);
-    assert_eq!(staged, (424, 64), "the data buffers and the PUT windows");
+    assert_eq!(staged, (424, 128), "the data buffers and the PUT windows");
     // The owner's fills take a PUT's fragments as device references where the data buffers hold 32 packets for
     // each PUT of the cap, 128 here, and the record's chunk is a fragment's 8,192 bytes.
     assert!(
@@ -787,8 +787,8 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
     let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the lab configuration plans");
     assert_eq!(
         plan.body_checks(),
-        23 * 16,
-        "23 PUT records of a window of 16"
+        23 * 32,
+        "23 PUT records of a window of 32"
     );
 }
 
@@ -3068,6 +3068,8 @@ thread_local! {
     static ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
     static REFUSED: Cell<Option<crate::storage::StartRefusal>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The receive ring that the clients' links share at the owner, where a case sets one.
+    static RING: Cell<Option<usize>> = const { Cell::new(None) };
     /// The source slots of each client, where a case sets them in place of four. A client's link then holds
     /// eight datagrams for each slot, and 64 at the least.
     static SOURCES: Cell<Option<u32>> = const { Cell::new(None) };
@@ -3172,6 +3174,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         },
         ..caps
     };
+    let mut transport = Mux::new(owner_ends);
+    if let Some(ring) = RING.get() {
+        transport.share_ring(ring);
+    }
     let endpoint = Endpoint {
         config: caps,
         keys: Keys {
@@ -3180,7 +3186,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             epoch: 1,
             put: &CROWD[..peers],
         },
-        transport: Mux::new(owner_ends),
+        transport,
         receive: &receive,
         body_check_cpus: Vec::new(),
     };
@@ -4827,6 +4833,9 @@ mod life;
 
 #[path = "plan_put_flows_tests.rs"]
 mod put_flows;
+
+#[path = "plan_put_window_tests.rs"]
+mod put_window;
 
 #[path = "plan_places_tests.rs"]
 mod places;
@@ -7071,8 +7080,7 @@ fn a_client_that_holds_112_small_puts_open_leaves_the_other_its_112_and_a_large_
 }
 
 #[test]
-fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and_none_over_one_fewer()
- {
+fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers() {
     let plan = planned_on(&lab().0, DeviceKind::Nvme).expect("the configuration plans");
     let dataplane = plan.dataplane();
     let planned = plan.receive() - dataplane.reserve;
@@ -7081,24 +7089,17 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
         (23, 736),
         "the plan's PUT places and the data buffers of its receive pool"
     );
-    for data in [planned, planned - 1] {
-        KEPT.set(Some(plan.receive() - data));
-        let stream = puts_alone(DeviceKind::Nvme, 1_024, 20_000);
-        KEPT.set(None);
-        let (lends, checked) = stream.lent;
-        assert!(stream.published >= 1_000, "{data} data buffers: {stream:?}");
-        if data < planned {
-            assert_eq!(lends, 0, "{data} data buffers: no fill lends: {stream:?}");
-            continue;
-        }
-        let fills = stream.published..=stream.published + 23;
-        assert!(
-            fills.contains(&lends),
-            "{data} data buffers: the fill of each published PUT lends, and at most the 23 in flight at the \
-             stop beside them: {stream:?}"
-        );
-        eprintln!("{data}: lends {lends} checked {checked} {stream:?}");
-    }
+    assert!(!plan.owner.put.lends(planned - 1, 8192));
+    KEPT.set(Some(dataplane.reserve));
+    let stream = puts_alone(DeviceKind::Nvme, 1_024, 20_000);
+    KEPT.set(None);
+    let (lends, _) = stream.lent;
+    assert!(stream.published >= 1_000, "{stream:?}");
+    let fills = stream.published..=stream.published + 23;
+    assert!(
+        fills.contains(&lends),
+        "the fill of each published PUT lends, and at most the 23 in flight at the stop beside them: {stream:?}"
+    );
 }
 
 #[test]

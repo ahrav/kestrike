@@ -1210,6 +1210,21 @@ impl LinkEnd<'_> {
         self.closed = true;
     }
 
+    /// Datagrams toward this end that a receive can take.
+    pub(crate) fn receivable(&self) -> usize {
+        self.net.borrow().receivable(self.side)
+    }
+
+    /// Drops the last datagram of the queue that is due toward this end and counts it as missed.
+    pub(crate) fn miss_last(&mut self) {
+        let mut net = self.net.borrow_mut();
+        let now = net.now;
+        let queue = &net.directions[self.side].queue;
+        if let Some(at) = queue.iter().rposition(|entry| entry.due <= now) {
+            net.miss(self.side, at);
+        }
+    }
+
     /// Keeps `ring` receive buffers posted across calls, as a device ring does.
     pub(crate) fn set_ring(&mut self, ring: usize) {
         self.ring = ring;

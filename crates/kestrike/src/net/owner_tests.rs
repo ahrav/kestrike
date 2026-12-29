@@ -308,6 +308,8 @@ pub(crate) struct Mux<'a> {
     /// The count `egress_exceeded` answers with.
     pub(super) exceeded: Option<u64>,
     /// The send calls each link was offered while [`SEND_BUDGET`] stood set, by endpoint.
+    /// The receive ring that every link shares, where a case sets one.
+    card: Option<Card>,
     budgeted: Vec<u32>,
     reclaimed: bool,
     /// Whether the latest reclaim took [`RECLAIM_RECOVERS`].
@@ -315,9 +317,18 @@ pub(crate) struct Mux<'a> {
     swallow: Swallow,
 }
 
+/// One receive ring of `ring` buffers under all links of a [`Mux`]. At most `ring - 1` buffers are posted. A frame
+/// takes one when it arrives. The driver posts the taken buffers again once an eighth of the ring has been taken.
+#[derive(Debug, Clone, Copy)]
+struct Card {
+    ring: usize,
+    taken: usize,
+}
+
 impl<'a> Mux<'a> {
     pub(crate) fn new(ends: Vec<LinkEnd<'a>>) -> Self {
         Self {
+            card: None,
             budgeted: vec![0; ends.len()],
             ends,
             strangers: Vec::new(),
@@ -335,6 +346,23 @@ impl<'a> Mux<'a> {
             reclaimed: false,
             recovered: false,
             swallow: Swallow::Unset,
+        }
+    }
+
+    /// Every link of the multiplexer shares one receive ring of `ring` buffers.
+    pub(crate) fn share_ring(&mut self, ring: usize) {
+        self.card = Some(Card { ring, taken: 0 });
+    }
+
+    /// Drops the frames that arrived past the posted buffers, the newest of the fullest link first.
+    fn overrun(&mut self) {
+        let Some(card) = self.card else {
+            return;
+        };
+        let arrived: usize = self.ends.iter().map(LinkEnd::receivable).sum();
+        for _ in (card.ring - 1 - card.taken)..arrived {
+            let fullest = self.ends.iter_mut().max_by_key(|end| end.receivable());
+            fullest.expect("a link").miss_last();
         }
     }
 
@@ -377,6 +405,7 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
         self.receives += 1;
+        self.overrun();
         self.receives_after_reclaim += u64::from(std::mem::take(&mut self.reclaimed));
         // Each link takes an equal share of the batch, as a socket interleaves its senders' datagrams.
         let links = self.ends.len() + self.strangers.len();
@@ -401,6 +430,12 @@ impl<'a> Datagrams<'a> for Mux<'a> {
             }
             got += n;
         }
+        if let Some(card) = &mut self.card {
+            card.taken += got;
+            if card.taken >= card.ring / 8 {
+                card.taken = 0;
+            }
+        }
         if self.swallow == Swallow::Pending && got > 0 {
             got -= 1;
             into[got] = None;
@@ -418,6 +453,9 @@ impl<'a> Datagrams<'a> for Mux<'a> {
     }
 
     fn rx_ring(&self) -> u32 {
+        if let Some(card) = self.card {
+            return card.ring as u32;
+        }
         self.ends
             .iter()
             .chain(&self.strangers)
