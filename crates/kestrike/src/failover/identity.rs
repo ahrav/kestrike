@@ -291,17 +291,22 @@ mod verification {
         kani::cover!(!is_volume_field(len.wrapping_sub(1), &name) && admitted);
     }
 
-    /// Over two symbolic raw keys: decode admits exactly the keys whose fields both lie in `1..=0xFFFF_FFFE`, round-trips each admitted key, names the epoch field first when both fields are out of range, and orders admitted keys as their raw values.
-    #[kani::proof]
-    fn the_key_codec_admits_exactly_the_usable_fields_and_keeps_raw_order() {
-        let (raw, other): (u64, u64) = (kani::any(), kani::any());
-        let (epoch, incarnation) = ((raw >> 32) as u32, raw as u32);
+    /// What the field rule answers for a raw key: the first malformed field's refusal, or none.
+    fn refusal(raw: u64) -> Option<IdentityError> {
         let refusal = |field, value: u32| match value {
             0 => Some(IdentityError::Zero(field)),
             u32::MAX => Some(IdentityError::Reserved(field)),
             _ => None,
         };
-        let expected = refusal(Field::Epoch, epoch).or(refusal(Field::Incarnation, incarnation));
+        refusal(Field::Epoch, (raw >> 32) as u32).or(refusal(Field::Incarnation, raw as u32))
+    }
+
+    /// Over two symbolic raw keys: decode admits exactly the keys whose fields both lie in `1..=0xFFFF_FFFE`, round-trips each admitted key, names the epoch field first when both fields are out of range, and orders admitted keys as their raw values.
+    #[kani::proof]
+    fn the_key_codec_admits_exactly_the_usable_fields_and_keeps_raw_order() {
+        let (raw, other): (u64, u64) = (kani::any(), kani::any());
+        let (epoch, incarnation) = ((raw >> 32) as u32, raw as u32);
+        let expected = refusal(raw);
         kani::cover!(expected.is_none());
         kani::cover!(expected == Some(IdentityError::Reserved(Field::Epoch)));
         kani::cover!(expected == Some(IdentityError::Zero(Field::Incarnation)));
@@ -319,5 +324,19 @@ mod verification {
             (Err(error), Some(want)) => assert_eq!(error, want),
             (decoded, _) => panic!("decode returned {decoded:?} against the field rule"),
         }
+    }
+
+    /// A codec that takes the halves of the raw key the other way round names another refusal, encodes another raw key
+    /// and orders by the incarnation first. A decoder that reads a zero incarnation as 1 admits an unusable key.
+    #[kani::proof]
+    fn each_planted_key_codec_breaks_an_assertion_of_the_proof() {
+        let (raw, other): (u64, u64) = (kani::any(), kani::any());
+        let expected = refusal(raw);
+        let swapped = Key::decode(raw.rotate_left(32));
+        kani::cover!(swapped.is_err_and(|error| Some(error) != expected));
+        kani::cover!(swapped.is_ok_and(|key| key.encode() != raw));
+        let second = Key::decode(other.rotate_left(32));
+        kani::cover!(matches!((swapped, second), (Ok(a), Ok(b)) if a.cmp(&b) != raw.cmp(&other)));
+        kani::cover!(Key::decode(raw | 1).is_ok() && expected.is_some());
     }
 }

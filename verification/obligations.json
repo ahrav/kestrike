@@ -20810,7 +20810,24 @@
       "tests": [
         "failover::identity::verification::the_key_codec_admits_exactly_the_usable_fields_and_keeps_raw_order"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "failover::identity::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
+          "violation": "swapped.is_err_and(|error| Some(error) != expected)"
+        },
+        {
+          "test": "failover::identity::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
+          "violation": "swapped.is_ok_and(|key| key.encode() != raw)"
+        },
+        {
+          "test": "failover::identity::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
+          "violation": "a.cmp(&b) != raw.cmp(&other)"
+        },
+        {
+          "test": "failover::identity::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
+          "violation": "Key::decode(raw | 1).is_ok() && expected.is_some()"
+        }
+      ],
       "reference": "symbolic raw fields with three admitted and refused cover classes"
     },
     {
