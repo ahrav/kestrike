@@ -6466,9 +6466,22 @@ fn a_move_that_meets(meets: Meets) -> Met {
 /// [`a_move_that_meets`] for the exit `asks` names: the request is delivered, or the tenure's roll falls due, on
 /// the first turn that ends with the second pass at `meets`.
 fn an_exit_that_meets(asks: Asks, meets: Meets) -> Met {
+    an_exit_that_meets_under(asks, meets, None, 0)
+}
+
+/// [`an_exit_that_meets`] over duties that compose their next start from `next`. After the second pass reaches
+/// `meets` and ends, the tenure starts `more` passes one at a time. When `more > 0`, the probe stops the run once
+/// `2 + more` passes have published or abandoned.
+fn an_exit_that_meets_under(
+    asks: Asks,
+    meets: Meets,
+    next: Option<Box<dyn super::Composes>>,
+    more: u64,
+) -> Met {
     use super::capture::{Pass, Unit};
     const QUIET: u64 = 3;
     let state = Rc::new(Cell::new((0_u64, 0_u64)));
+    let mut ended_at = None::<u64>;
     let delivered_at = Rc::new(Cell::new(None::<u64>));
     let handed_at = Rc::new(Cell::new(None::<u64>));
     let passes = Rc::new(Cell::new((0_u64, 0_u64)));
@@ -6498,10 +6511,17 @@ fn an_exit_that_meets(asks: Asks, meets: Meets) -> Met {
             let read = duties.read.as_ref().map(|read| *read.value());
             let capture = duties.capture.as_mut().unwrap();
             counts.set((capture.published, capture.abandoned));
-            if delivered_at.get().is_some() {
+            let ended = capture.published + capture.abandoned;
+            let met_at = delivered_at.get();
+            if met_at.is_some() && ended >= 2 + more {
+                // The run goes on four view periods behind the last pass, so a due roll asks its admission again.
+                let from = *ended_at.get_or_insert(now);
+                let lingered = now >= from + 4 * crate::host::duties::tests::TEST_VIEW_US;
+                if more > 0 && lingered {
+                    STOP_AT.set(Some(0));
+                }
                 return;
             }
-            let ended = capture.published + capture.abandoned;
             let resting = matches!(capture.pass, Pass::Idle);
             let (mut records, mut asked) = state.get();
             let append = || {
@@ -6511,8 +6531,9 @@ fn an_exit_that_meets(asks: Asks, meets: Meets) -> Met {
             if opened && records < QUIET {
                 append();
                 records += 1;
-            } else if opened && resting && idle && asked == ended && ended < 2 {
-                if ended == 1 && records == QUIET {
+            } else if opened && resting && idle && asked == ended && (ended < 2 || met_at.is_some())
+            {
+                if ended >= 1 && records < QUIET + ended {
                     if named {
                         append();
                         records += 1;
@@ -6523,6 +6544,9 @@ fn an_exit_that_meets(asks: Asks, meets: Meets) -> Met {
                 }
             }
             state.set((records, asked));
+            if met_at.is_some() {
+                return;
+            }
             let met = match (&capture.pass, meets) {
                 (
                     Pass::Writing {
@@ -6560,20 +6584,31 @@ fn an_exit_that_meets(asks: Asks, meets: Meets) -> Met {
             }
         },
         || {
-            requested(
-                (warm(), transfer_request, never),
-                Answer::Commit,
-                super::roll_tests::deadline(),
-                |duties| {
-                    let spaced = super::capture_tests::policy_paced(
-                        super::step_tests::NEVER,
-                        (1 << 12, 1 << 12),
-                        1 << 12,
-                        SPACED_US * 1_000,
-                    );
-                    duties.capture.as_mut().unwrap().policy = spaced;
-                },
-            )
+            let run = || {
+                requested_with(
+                    (warm(), transfer_request, never),
+                    Answer::Commit,
+                    Built::BOTH,
+                    super::roll_tests::deadline(),
+                    |slot| {
+                        let spaced = super::capture_tests::policy_paced(
+                            super::step_tests::NEVER,
+                            (1 << 12, 1 << 12),
+                            1 << 12,
+                            SPACED_US * 1_000,
+                        );
+                        let duties = slot.as_mut().unwrap();
+                        duties.capture.as_mut().unwrap().policy = spaced;
+                        if let Some(next) = next {
+                            *slot = slot.take().map(|duties| duties.composing(next));
+                        }
+                    },
+                    |_| {},
+                )
+            };
+            let left = run();
+            STOP_AT.set(None);
+            left
         },
     );
     Met {
