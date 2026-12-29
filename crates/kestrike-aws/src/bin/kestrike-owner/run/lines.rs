@@ -23,6 +23,7 @@ use std::os::fd::AsFd;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use kestrike::host::duties::NamedVersion;
 use kestrike::native::{Handoff, Tally};
 
 use super::exits::End;
@@ -37,7 +38,7 @@ const DRAIN: Duration = Duration::from_secs(2);
 
 /// The two handoffs of one run.
 pub(crate) struct Lines {
-    /// In front of standard output: the open lines.
+    /// The standard-output handoff takes the open lines and the checkpoint lines.
     pub(crate) out: Handoff,
     /// In front of standard error: the recovery line, the clock line, the port's reset logs and the run's
     /// own lines.
@@ -145,6 +146,22 @@ pub(crate) fn kept_panic() -> Option<&'static str> {
 /// Offers `line` to `err`, the handoff in front of standard error, as one of the run's own lines.
 pub(super) fn said(mut err: &Handoff, line: impl std::fmt::Display) {
     let _ = err.write(format!("kestrike-owner: run: {line}\n").as_bytes());
+}
+
+/// If `out.write` fails, `told` stays unchanged, so a later call with the same `named` and `told` retries the line.
+pub(crate) fn tell(
+    mut out: &Handoff,
+    told: &mut Option<NamedVersion>,
+    named: Option<NamedVersion>,
+) {
+    let changed = |named: &NamedVersion| told.is_none_or(|told| !told.covers(named));
+    if let Some(named) = named.filter(changed)
+        && out
+            .write(format!("kestrike-owner: run: {named}\n").as_bytes())
+            .is_ok()
+    {
+        *told = Some(named);
+    }
 }
 
 /// The end of a run that ended `end` and whose handoffs counted `tallies` at its end: the one rule for the
