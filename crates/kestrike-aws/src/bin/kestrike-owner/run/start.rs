@@ -77,8 +77,8 @@ use std::sync::Arc;
 
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
-    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NodePages, NvmeBinding,
-    OwnerBudgets, OwnerLock, Seat, Seating,
+    self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata,
+    NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -378,13 +378,6 @@ pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unh
     }
 }
 
-/// What the dataplane's bring-up and its release left: `Released` with the end's value where no device is
-/// in reach of memory, and `Kept` with the cause where one is.
-pub(crate) enum Custody<T> {
-    Released(T),
-    Kept(String),
-}
-
 /// What `up`, the bring-up with the incarnation as its body and with its release, left behind it
 /// (KEPT-IN-REACH): the custody of its end, or of its unwind, which stops here. An unwind is kept, since it
 /// returned no whole release and where it began cannot be told, and so is an end that left a device in
@@ -440,27 +433,13 @@ pub(crate) fn guarded<T>(
     listed: bool,
     up: impl FnOnce(&mut OwnerLock) -> Custody<T>,
 ) -> Result<(Custody<T>, Option<BootMarkRefusal>), (End, String)> {
-    let failed = |what: String| (End::Failed, what);
-    lock.admit_boot(boot)
-        .map_err(|refused| (End::Marked, refused.to_string()))?;
-    let laid = match (listed, boot) {
-        (false, _) => None,
-        (true, Some(boot)) => {
-            let laid = lock.lay_boot_mark(boot);
-            Some(laid.map_err(|refused| failed(refused.to_string()))?)
-        }
-        (true, None) => {
-            let unread = "the host's boot id cannot be read, so no mark of the boot is laid, and this host \
-                          may run without an IOMMU";
-            return Err(failed(unread.to_owned()));
-        }
-    };
-    let custody = up(lock);
-    let unlifted = match (&custody, laid) {
-        (Custody::Released(_), Some(laid)) => lock.lift_boot_mark(laid).err(),
-        _ => None,
-    };
-    Ok((custody, unlifted))
+    bind::guarded(lock, boot, listed, up).map_err(|refused| {
+        let end = match refused {
+            Unguarded::Marked(_) => End::Marked,
+            Unguarded::Unlaid(_) => End::Failed,
+        };
+        (end, refused.to_string())
+    })
 }
 
 /// Ends a run behind its handoffs (DRAINED): offers the text of a panic the process kept, where one stands,
