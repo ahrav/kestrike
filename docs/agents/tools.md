@@ -4865,7 +4865,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
-  record of a point reads `as-found`, and no ceiling and no share is read from such a record.
+  record of a point reads `as-found`. `measure-host share` reads such a point under the condition of the
+  condition record that its series names beside it; no ceiling and no share is read from the point alone.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks.
 - The command refuses a drive that another program used while fio ran or between two of its runs.
@@ -5090,8 +5091,8 @@ without words prints the words of a refusal and the exit codes.
   series has to repeat. A drive's namespace is the NSID on the raw side and the number of the node's name on the
   cache's, since no record of an owner states an NSID. The two agree on a drive of one namespace.
 - One series holds one build, one shape, one count of queue pairs for each owner's drive, and one value each of
-  `compare`, `clock`, `journal` and `run_phases`. The
-  record names them, `unstated` where the host's record has no such member.
+  `compare`, `clock`, `journal` and `run_phases`. The record names them, `unstated` where the host's record has no
+  such member. Its `queue_pairs` holds the distinct counts and does not say which owner's drive held which.
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
@@ -5103,7 +5104,9 @@ without words prints the words of a refusal and the exit codes.
 - `write_cache` is the kernel's reading of the drive's queue. It proves no state of the drive's own cache, so leave it
   as the driver set it: `volatile` refuses what the kernel reports, and no more.
 - A rung of the same depth and queues can reach half a drive where its device queues are of one parity. The sides
-  agree in the count of distinct device queues and of the odd ones, which does not show equal rates.
+  agree in the count of distinct device queues and of the odd ones, which does not show equal rates. Over several
+  drives begin each drive's slice of `--cpus` at a processor whose device queue has one parity: where the slices
+  differ in it and the rung holds an odd count of queues, the series is refused as `unlike` in `queue spread`.
 - Several drives, and a sweep of an earlier boot, take the ceiling from a raw point over all drives at once: unpaced,
   behind a condition record of its own, with the series' `burst_s` left out and no drive under half of an even
   share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.

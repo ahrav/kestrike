@@ -57,7 +57,7 @@ impl Series {
     fn untrusted(&self, side: &Side) -> bool {
         let clock = |side: &Side| side.record.text("clock").unwrap_or_default() == UNTRUSTED;
         let mut sides = self.pairs.iter().filter_map(|pair| pair.cache.as_ref());
-        clock(side) && sides.any(|side| !clock(side))
+        clock(side) && sides.any(|side| matches!(cut(side), Ok(None)) && !clock(side))
     }
 
     fn compared(
