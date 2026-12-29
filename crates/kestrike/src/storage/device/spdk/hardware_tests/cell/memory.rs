@@ -463,6 +463,11 @@ impl Port {
         self.rings.closed()
     }
 
+    /// The datagrams the owner has sent toward this peer so far.
+    pub(crate) fn sent(&self) -> u64 {
+        self.rings.lanes[self.lane].sent.0.load(Ordering::Acquire)
+    }
+
     pub(crate) fn carried(&self) -> (u64, u64) {
         (self.filled, self.read)
     }

@@ -322,6 +322,8 @@ pub(crate) struct Peer<'s> {
     threads: Vec<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
     /// The thread of each send of the latest offer.
     threads_of: Vec<u8>,
+    /// Each thread's answers that `take` has fetched and not handed on.
+    left: [VecDeque<Answer>; PEERS],
     taken: usize,
 }
 
@@ -338,6 +340,7 @@ impl<'s> Peer<'s> {
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
             threads_of: Vec::new(),
+            left: Default::default(),
             taken: 0,
         };
         let mut lanes: Vec<_> = far.ports.into_iter().enumerate().collect();
@@ -1154,11 +1157,14 @@ impl loads::Peer for Peer<'_> {
 
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {
         self.failed()?;
-        let mut mails: Vec<_> = (self.threads.iter())
-            .map(|(shared, _)| shared.mail())
-            .collect();
+        // The queues are swapped out under the lock and read behind it: `into` grows by copies that would hold a peer's thread at its next answers.
+        for ((shared, _), left) in self.threads.iter().zip(&mut self.left) {
+            if left.is_empty() {
+                std::mem::swap(&mut shared.mail().answers, left);
+            }
+        }
         while let Some(&thread) = self.threads_of.get(self.taken) {
-            let Some(answer) = mails[usize::from(thread)].answers.pop_front() else {
+            let Some(answer) = self.left[usize::from(thread)].pop_front() else {
                 break;
             };
             into.push(answer);

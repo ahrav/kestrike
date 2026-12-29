@@ -912,6 +912,7 @@ impl Stated {
             "refused": refused,
             "owner_refused": owner_refused,
             "hashed": {"owner": {"tag": tag, "crc": crc}, "asked": {"tag": asked, "crc": asked}},
+            "end_at": "last datagram taken",
             "late_by_peer": self.late,
             "waited_for_a_place": self.waited,
             "late_ns": self.late_ns,

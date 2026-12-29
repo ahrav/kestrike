@@ -132,6 +132,9 @@ pub(super) struct Ahead<'e> {
     laid: VecDeque<Laid>,
     laying: usize,
     greeted: u64,
+    /// The owner's datagrams counted at the last look, and for each look that found new ones its count and its clock.
+    seen: u64,
+    stood: VecDeque<(u64, u64)>,
     pub(super) held: [u32; 3],
     ended: Vec<(usize, Answer)>,
 }
@@ -193,6 +196,8 @@ impl<'e> Ahead<'e> {
             laid: VecDeque::new(),
             laying: 0,
             greeted: 0,
+            seen: 0,
+            stood: VecDeque::new(),
             held: [0; 3],
             ended: Vec::new(),
         })
@@ -401,9 +406,13 @@ impl<'e> Ahead<'e> {
             let mut to = posted(&mut self.spare, &mut inside).ok_or("a posted buffer")?;
             let bytes = heads[..made].as_flattened();
             inside.write(&mut to, 0, bytes);
+            drop(inside);
             while loads::clock().is_some_and(|now| now < instant) {
-                std::hint::spin_loop();
+                self.look()?;
             }
+            let Ok(mut inside) = self.port.enter() else {
+                return Ok(());
+            };
             inside.hand(to, bytes.len());
             drop(inside);
             let at = loads::clock().unwrap_or(now);
@@ -535,13 +544,32 @@ impl<'e> Ahead<'e> {
             .unwrap_or(&[])
     }
 
-    /// Takes the datagrams that stood in the ring at one reading of the clock, `TAKES` at the most.
+    /// Notes the clock for the datagrams that entered the ring since the last look. A datagram's time is the reading that
+    /// follows the count in which it first stood, so work on earlier ones adds nothing to it.
+    pub(super) fn look(&mut self) -> Result<(), String> {
+        let sent = self.port.sent();
+        if sent != self.seen {
+            self.seen = sent;
+            let at = loads::clock().ok_or("the load's clock gave no reading")?;
+            self.stood.push_back((sent, at));
+        }
+        Ok(())
+    }
+
+    /// Takes up to `TAKES` of the datagrams that the last look counted.
     pub(super) fn receive(&mut self) -> Result<bool, String> {
         let mut control = [0; 1024];
-        let mut waiting = None;
         let mut taken = 0;
         let mut touched = [None; TAKES];
         while taken < TAKES {
+            self.look()?;
+            let read = self.port.carried().1;
+            while self.stood.front().is_some_and(|(sent, _)| *sent <= read) {
+                self.stood.pop_front();
+            }
+            let Some(&(_, took)) = self.stood.front() else {
+                break;
+            };
             let Self {
                 port,
                 crc,
@@ -554,17 +582,6 @@ impl<'e> Ahead<'e> {
             let Ok(mut inside) = port.enter() else {
                 return Ok(false);
             };
-            let (left, took) = match waiting {
-                Some(waiting) => waiting,
-                None => {
-                    let left = inside.waiting();
-                    let took = loads::clock().ok_or("the load's clock gave no reading")?;
-                    *waiting.insert((left, took))
-                }
-            };
-            if taken >= left {
-                break;
-            }
             let read = inside.take(|pieces| {
                 let Some(head) = pieces[0].first_chunk::<HEADER_LEN>() else {
                     return Taken::Nothing;
@@ -1134,7 +1151,9 @@ pub(super) fn run(
             }
             let clear = here.closed || here.next_due() > now.saturating_add(CLEAR_NS);
             for (at, session) in sessions.iter_mut().enumerate() {
+                session.look()?;
                 session.flush(now)?;
+                session.look()?;
                 match unit {
                     0 => drop(session.data()?),
                     1 => drop(session.receive()?),
