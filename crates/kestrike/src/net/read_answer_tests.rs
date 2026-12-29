@@ -759,3 +759,87 @@ fn a_request_frame_that_finds_no_token_behind_a_refusal_is_owed_nothing() {
         "behind the refusal's token neither the START nor the queued answer finds one, and the answer takes the next token ahead of the START, which was owed none"
     );
 }
+
+/// A GET of four fragments of `peer` under the session's epoch, admitted
+/// with its read started.
+fn admitted_for(core: &mut Core<Chunk>, peer: u16) -> RequestId {
+    let from = Admitted {
+        peer: PeerId(peer),
+        ..session(4)
+    };
+    let GetOutcome::Read { id, .. } = core.get(from, &asked(4), 0) else {
+        panic!("premise: a new GET of peer {peer} starts a read");
+    };
+    core.read_started(id);
+    id
+}
+
+/// One poll at `now_us` whose send takes the first frame of the batch and
+/// leaves the rest: the frame the send took, by peer, kind and status.
+fn taken_first(core: &mut Core<Chunk>, now_us: u64) -> Option<(u16, Kind, u16)> {
+    let mut first = None;
+    core.poll(now_us, 64, |frames| {
+        first = frames
+            .next()
+            .map(|out| (out.peer.0, out.header.kind, out.header.status));
+        1
+    });
+    first
+}
+
+/// A send that takes one frame a poll reaches a request frame that left on
+/// the turn it was owed. Each peer has an answer queued at every poll, and
+/// the pacers free their tokens in the same polls. Peer 0's answer takes
+/// its first token and its START, or its ERROR, finds none behind it. From
+/// the second poll on the batch is another peer's answer and, behind it,
+/// that frame on its owed turn: the send takes the answer and leaves the
+/// frame, which is owed again, so peer 0's own answer stands aside at the
+/// next poll too. The poll behind a frame the send left on its owed turn
+/// therefore stages requests first, from that frame on, and the send takes
+/// it: the third frame the send takes is peer 0's START or ERROR, with its
+/// status, and with two owed peers among three the third and the fourth
+/// are their two STARTs. Behind the ERROR, which ends its request, peer 0's
+/// answers leave again in their turn with the other peer's. A core that
+/// kept the next poll's order as it was would give the send another peer's
+/// answer first at every poll, and peer 0 would send neither its frame nor
+/// an answer for as long as the send took one frame a poll.
+#[test]
+fn a_send_of_one_frame_a_poll_reaches_the_frame_that_left_on_its_owed_turn() {
+    // The peers, whether peer 0's owed frame is an ERROR, and the polls observed.
+    for (peers, error, polls) in [(2, false, 3), (2, true, 5), (3, false, 4)] {
+        let mut core = paced_among(peers);
+        for peer in 0..peers - 1 {
+            let id = admitted_for(&mut core, peer);
+            if error {
+                core.read_refused(id, Status::Missing, 0);
+            } else {
+                deliver(&mut core, id, 4, 0..4, 0);
+            }
+        }
+        let mut taken = Vec::new();
+        for poll in 0..polls {
+            for peer in 0..peers {
+                let _ = answer_of(&mut core, peer);
+            }
+            taken.extend(taken_first(&mut core, poll * 1_000));
+        }
+        let parked = |peer| (peer, Kind::Parked, 0);
+        let start = |peer| (peer, Kind::Start, 0);
+        let expected = match (peers, error) {
+            (2, false) => vec![parked(0), parked(1), start(0)],
+            (2, true) => vec![
+                parked(0),
+                parked(1),
+                (0, Kind::Error, Status::Missing as u16),
+                parked(1),
+                parked(0),
+            ],
+            // The second frame is an answer of peer 1 or of peer 2; the owed STARTs follow it.
+            _ => vec![parked(0), taken[1], start(0), start(1)],
+        };
+        assert!(
+            taken == expected && taken[1].1 == Kind::Parked,
+            "with a send that takes one frame a poll, the frame that left on its owed turn is taken at the poll behind the one that left it, ahead of the other peers' answers: {peers} peers, an owed ERROR {error}: {taken:?}"
+        );
+    }
+}

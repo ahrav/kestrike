@@ -2064,7 +2064,7 @@ impl ServeCore {
         }
     }
 
-    /// Sends one batch through `send` at `now_us`, capped by `budget` and the batch size. A round stages at most one reply per ready peer and up to `DATA_BURST` frames per visited request, and a request's pending ERROR, START or COMPLETE stages ahead of its next DATA fragment. Replies stage first unless the previous poll left requests waiting, which holds when the shaper refused its data round before the round staged a frame, or when its replies-first batch filled `budget` while a request was marked ready; requests then stage first, replies spending only the bytes above a refused frame's need, and the poll after them returns to replies first unless the shaper refused their round. A `budget` of 0 stages nothing and keeps the staging order.
+    /// Sends one batch through `send` at `now_us`, capped by `budget` and the batch size. A round stages at most one reply per ready peer and up to `DATA_BURST` frames per visited request, and a request's pending ERROR, START or COMPLETE stages ahead of its next DATA fragment. Replies stage first unless the previous poll left requests waiting, which holds when the shaper refused its data round before the round staged a frame, when its replies-first batch filled `budget` while a request was marked ready, or when `send` left unsent a request frame that had staged on the turn its peer owed a request frame; requests then stage first, replies spending only the bytes above a refused frame's need, and the poll after them returns to replies first unless the shaper refused their round or `send` left such a frame again. A `budget` of 0 stages nothing and keeps the staging order.
     /// `send` runs once when the poll staged at least one frame and returns how many of the batch count as sent, in order; the frames after that prefix wait for the next poll, and a COMPLETE ends its request once it is inside the prefix. Returns that count.
     pub fn poll<'a, C, F>(
         &mut self,
@@ -2243,7 +2243,7 @@ impl ServeCore {
         throttled && self.staged.len() == staged_before
     }
 
-    /// Ends the requests whose COMPLETE is among the first `taken` staged frames and counts their terminals and hole resends; every later frame goes back to where it was staged from, its pacing token and shaper bytes refunded, so the next poll offers it again, and a request frame among them that left on the turn its peer was owed is owed the peer's next token again.
+    /// Ends the requests whose COMPLETE is among the first `taken` staged frames and counts their terminals and hole resends; every later frame goes back to where it was staged from, its pacing token and shaper bytes refunded, so the next poll offers it again, and a request frame among them that left on the turn its peer was owed is owed the peer's next token again and has the next poll stage requests first.
     /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` and `cursor` at the earliest unaccepted reply and request sources, where the next poll starts.
     fn settle<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, taken: usize, now_us: u64) {
         let staged = std::mem::take(&mut self.staged);
@@ -2285,6 +2285,8 @@ impl ServeCore {
             self.shaper.refund(frame.bytes);
             if frame.owed {
                 self.turns[usize::from(frame.peer.0)] = OWED;
+                // The frame stood in the batch behind replies that the send took, so the next poll stages requests first, from this frame on.
+                self.replies_first = false;
             }
             match frame.source {
                 Source::Reply(_) => self.reply_cursor = frame.peer.0,
