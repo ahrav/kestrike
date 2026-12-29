@@ -981,7 +981,9 @@ Three things follow for a person.
   count and what is free, and `ls -lR` of the owner's directory, as root, prints the files. A start of any
   owner of the host that finds too few free pages is refused: its line holds `the dataplane did not start: Arena(`
   with `code: OsCode(12)` or `code: OsCode(14)`, or `the dataplane did not start: Environment(` where the pages run
-  out at the native library's own memory. Where files of an ended owner stand beside such a line, the reboot that
+  out at the native library's own memory. A line that holds `Environment(Unprobed {` gives the library's own last
+  words and the count of free pages: the library ended ahead of its first call of a device's driver, so the start
+  removed its files and its mark, and the next start needs more free pages and no reboot. Where files of an ended owner stand beside such a line, the reboot that
   [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) asks for gives them back. A line that holds
   `the dataplane did not start: Environment(Directory(` is the refusal of a hugepage directory that this section's
   opening states, which no shortage causes and no reboot ends: its act is the directory. A line that holds

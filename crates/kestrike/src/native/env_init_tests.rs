@@ -57,6 +57,7 @@ struct Script {
     pinned: usize,
     /// The page hold the pin refused, as it reads behind the init.
     unpinned: Option<PinError>,
+    log: &'static str,
 }
 
 impl Script {
@@ -76,6 +77,7 @@ impl Script {
             pin: Ok(false),
             pinned: 0,
             unpinned: None,
+            log: "probe report\n",
         }
     }
 
@@ -150,7 +152,7 @@ impl EnvSteps for Script {
             }
         };
         self.options = Some(options);
-        (self.init, "probe report\n".into())
+        (self.init, self.log.into())
     }
 
     fn captures(&mut self) -> bool {
@@ -219,7 +221,7 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
     let steps = std::mem::take(&mut script.steps);
     // A refusal counts as probed exactly where the steps reached the native initialization.
     if let Err(refused) = &result {
-        let reached = steps.contains(&Step::Init);
+        let reached = steps.contains(&Step::Init) && !matches!(refused, EnvError::Unprobed { .. });
         assert_eq!(refused.probed(), reached, "{refused:?} behind {steps:?}");
     }
     Observed {
@@ -284,7 +286,10 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "environment init failure",
-            script: with(|s| s.init = -libc::ENODEV),
+            script: with(|s| {
+                s.init = -libc::ENODEV;
+                s.log = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0001:06:02.1 (socket 0)\n";
+            }),
             result: Err(EnvError::Init(-libc::ENODEV)),
             steps: &[Step::PreInit, Step::Init],
         },
@@ -1051,4 +1056,37 @@ fn a_start_that_holds_nothing_reaches_no_step_in_a_held_start_s_directory_and_is
         pool.to_str().map(str::to_owned),
         "the steps are handed the resolved path"
     );
+}
+
+/// DPDK's own lines on a host whose pool holds fewer free pages than the library asks: it ends ahead of its bus.
+const NO_PAGES: &str = "EAL: Detected CPU lcores: 32\n\
+                        EAL: No free 2048 kB hugepages reported on node 0\n\
+                        EAL: FATAL: Cannot get hugepage information.\n\
+                        EAL: Cannot get hugepage information.\n";
+
+#[test]
+fn an_initialization_that_failed_ahead_of_the_bus_probed_no_device_and_gives_the_library_s_words() {
+    let started = |log, unpinned| {
+        let mut script = Script::healthy(CORE);
+        script.init = -libc::EACCES;
+        script.log = log;
+        script.unpinned = unpinned;
+        let ended = Environment::initialize_with(&config(&ALLOWED), &mut script, None, None);
+        ended.map(|_| ()).expect_err("the initialization failed")
+    };
+    let refused = started(NO_PAGES, None);
+    assert!(!refused.probed(), "{refused:?}");
+    let words = format!("{refused:?}");
+    let named = "EAL: No free 2048 kB hugepages reported on node 0 | EAL: FATAL: Cannot get hugepage information.";
+    assert!(words.contains(named) && words.contains("-13"), "{words}");
+
+    let page = PinError {
+        step: PinStep::Page,
+        code: libc::ENOMEM,
+    };
+    let called = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:1f:00.0 (socket 0)\n";
+    for (log, unpinned) in [("", None), (called, None), (NO_PAGES, Some(page))] {
+        let refused = started(log, unpinned);
+        assert!(refused.probed(), "{refused:?} behind {log:?}");
+    }
 }

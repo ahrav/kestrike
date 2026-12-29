@@ -122,22 +122,30 @@ pub enum EnvError {
     Pin(PinError),
     /// SPDK's environment init failed with this code.
     Init(i32),
+    Unprobed {
+        code: i32,
+        words: String,
+    },
     /// The timer subsystem failed with this code; the environment was finalized.
     Timers(i32),
     /// The calling thread is not the configured core; the timers and the
     /// environment were finalized.
-    Core { expected: u32, found: u32 },
+    Core {
+        expected: u32,
+        found: u32,
+    },
 }
 
 impl EnvError {
-    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` carries a code and no word on whether the initialization failed ahead of its probe, in it or behind it, so it counts as probed. Every other refusal returns ahead of that call, with no device touched.
+    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` stands for a captured log that is empty or that holds the bus's call of a driver for an allowed device, and for a start that is allowed no device. `Unprobed` stands for every other failed initialization. Every other refusal returns ahead of that call, with no device touched.
     pub fn probed(&self) -> bool {
         match self {
             Self::AlreadyInitialized
             | Self::Config
             | Self::Directory(_)
             | Self::Capture
-            | Self::PreInit(_) => false,
+            | Self::PreInit(_)
+            | Self::Unprobed { .. } => false,
             Self::Pin(refused) => refused.step == PinStep::Page,
             Self::Init(_) | Self::Timers(_) | Self::Core { .. } => true,
         }
@@ -442,6 +450,15 @@ pub(crate) fn probe_words(log: &str, bdf: &str) -> String {
         true => "it wrote no line".to_owned(),
         false => words.join(" | "),
     }
+}
+
+fn last_words(log: &str) -> String {
+    let lines: Vec<&str> = log
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(4)..].join(" | ")
 }
 
 /// `probed` treats an empty log as inconclusive and returns `true`.
@@ -1068,7 +1085,28 @@ impl Environment {
         // THE FIRST REFUSED HOLD IS TAKEN AT THE LIBRARY'S RETURN: it names the failure ahead of every later step, so no timer's or core's refusal stands in its place.
         let unheld = steps.unpinned();
         if rc != 0 {
-            return Err(unheld.map_or(EnvError::Init(rc), EnvError::Pin));
+            let called = |a: &PciAddress| {
+                let PciAddress {
+                    domain,
+                    bus,
+                    device,
+                    function,
+                } = a;
+                probed(
+                    &probe_log,
+                    &format!("{domain:04x}:{bus:02x}:{device:02x}.{function:x}"),
+                )
+            };
+            return Err(match unheld {
+                Some(refused) => EnvError::Pin(refused),
+                None if config.allowed.is_empty() || config.allowed.iter().any(called) => {
+                    EnvError::Init(rc)
+                }
+                None => EnvError::Unprobed {
+                    code: rc,
+                    words: last_words(&probe_log),
+                },
+            });
         }
         if unheld.is_some() {
             // The init returned 0, so its probe ran and a device may write the library's pages. No finalizer runs here: the environment goes back live, with its timers not initialized, to a caller that proves its devices stopped ahead of the finish.
