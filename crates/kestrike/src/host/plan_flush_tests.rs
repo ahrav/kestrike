@@ -1200,18 +1200,18 @@ fn a_restart_whose_predecessor_reserved_within_a_step_of_the_capacity_opens_its_
             Some(other) => panic!("PUT {sent} ended {other:?}"),
         }
     };
-    let served = |held: (Role, &Volume), script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+    let served = |held: (Role, &Volume),
+                  stepping: Stepping,
+                  script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
         let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
-        single_reach_served(
-            device,
-            &plan,
-            config.volume_bytes,
-            held,
-            (1, Some(LAB)),
-            script,
-        )
+        let serving = (1, Some(stepping));
+        single_reach_served(device, &plan, config.volume_bytes, held, serving, script)
     };
-    assert_eq!(served((Role::Fresh, &volume), script), Exit::Stopped);
+    let late = Stepping {
+        margin_only: true,
+        ..LAB
+    };
+    assert_eq!(served((Role::Fresh, &volume), late, script), Exit::Stopped);
     let (cut, head, reserved) = ends.expect("the tenure stopped behind its PUTs");
     assert!(
         reserved + 2_048 > cut + region && cut + region - reserved >= 1_024,
@@ -1238,7 +1238,7 @@ fn a_restart_whose_predecessor_reserved_within_a_step_of_the_capacity_opens_its_
             round.stop.store(true, Ordering::Relaxed);
         }
     };
-    assert_eq!(served((Role::Restart, &volume), script), Exit::Stopped);
+    assert_eq!(served((Role::Restart, &volume), LAB, script), Exit::Stopped);
     assert_eq!(installed, KEYS, "the restart loads the residents warm");
     assert_eq!(
         (put_ended, acked, published),
