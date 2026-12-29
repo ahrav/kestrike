@@ -1463,6 +1463,39 @@ fn a_request_frame_the_send_leaves_behind_an_answer_it_left_too_does_not_lead_th
     );
 }
 
+/// The debt behind an earlier answer stands where the send leaves a later
+/// answer and the frame behind it. The bucket holds two tokens. An answer
+/// takes a token while the GET has no fragment ready, so the turn stands
+/// answered. The object then arrives and a second answer is queued: the
+/// next poll offers that answer and the first fragment behind it, and the
+/// send takes nothing. The second answer never left, but the first did and
+/// no request frame has had a token since, so the first fragment is owed
+/// the next token: the poll behind the refused one stages requests first
+/// and offers the first two fragments, and the answer leaves at the poll
+/// behind that. A core that put the turn back with every answer the send
+/// left would offer the answer and the first fragment again.
+#[test]
+fn a_frame_the_send_leaves_with_its_answer_is_owed_the_token_behind_an_earlier_answer() {
+    let mut core = paced_with(2, 2);
+    let id = admitted(&mut core, &asked(4));
+    let _ = parked_answer(&mut core);
+    let earlier = sent(&mut core, 0);
+    deliver(&mut core, id, 4, 0..4, 1_000);
+    let queued = parked_answer(&mut core);
+    let left = offered_taking(&mut core, 1_000, 0);
+    let behind = [1_000, 2_000].map(|now| sent(&mut core, now));
+    assert_eq!(
+        (earlier, queued, left, behind),
+        (
+            vec![PARKED],
+            Answer::Queued,
+            vec![PARKED, data(0)],
+            [vec![data(0), data(1)], vec![PARKED]]
+        ),
+        "behind an answer that left in an earlier poll, the first fragment that the send left with a later answer is owed the next token and leads the next poll"
+    );
+}
+
 /// An answer that the send leaves with the frame behind it leaves at the
 /// next poll, ahead of that frame, beside another peer's answers. Peer 0
 /// has an answer queued at every poll; peer 1 has one answer and a GET's

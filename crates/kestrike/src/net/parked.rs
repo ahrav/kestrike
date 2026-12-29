@@ -231,10 +231,13 @@
 //!   first, ends it with the status of its read admission,
 //!   `OwnerUnavailable` behind an unwound turn, as it ends the GETs that
 //!   still stand parked; each of those endings empties the answer the
-//!   reply ring still queues for it. Where the unwind came in the first
-//!   device submit of the read that the acquisition had admitted, the
-//!   volume keeps that read's custody, and the GET's release waits for no
-//!   read, since the owner bound none to it.
+//!   reply ring still queues for it, so no PARKED frame of the GET leaves
+//!   behind that wake. Ahead of it one can: a turn that published a fill
+//!   sends queued replies ahead of its receive, its tick and its wake, and
+//!   an answer that stood queued leaves there. Where the unwind came in
+//!   the first device submit of the read that the acquisition had
+//!   admitted, the volume keeps that read's custody, and the GET's release
+//!   waits for no read, since the owner bound none to it.
 //! - A pending fill, a busy gate or a short work budget at the fill's
 //!   observation or at the acquisition leaves the GET parked for a later
 //!   visit. Every other refusal there, and a refusal of the joined read,
