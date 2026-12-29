@@ -90,7 +90,7 @@ use crate::host::duties::{Open, Periods, Records};
 use crate::host::fencer::{Fencer, Release};
 use crate::host::link::StatusCell;
 use crate::host::recover::{Reached, Recovery, Role, Sources};
-use crate::host::serve::{Custody, Endpoint, Served};
+use crate::host::serve::{Custody, Endpoint, Served, teardown};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, MAX_DATAGRAM, PacketPool, owner_tests};
@@ -476,10 +476,10 @@ fn seed<S: Store, L: WatermarkLog>(
 /// The cut names the refused step. The tenure makes no second try and no cold fallback, and a refused recovery or
 /// bring-up ends it with the cause in the cut. The cut reads unproven where the rig holds an earlier driver, where the
 /// rig's start of the driver reads so or did not settle, where the driver's stop failed, where a step unwound with the
-/// driver in its hands, or where what the step held stays with the rig: an outstanding command table, the volume or the
-/// owner of a refused bring-up, or the owner of a teardown that did not drain. The store's directory can stand from its
-/// create on, so a tenure that fails there or behind it can leave an entry at the store's name, which refuses the next
-/// try over that state directory.
+/// driver in its hands, or where what the step held stays with the rig: an outstanding command table, the volume of a
+/// refused bring-up, or an owner whose teardown did not drain, behind its serving or behind a bring-up that ended short of
+/// live. The store's directory can stand from its create on, so a tenure that fails there or behind it can leave an entry
+/// at the store's name, which refuses the next try over that state directory.
 pub(super) fn tenure<'a, R, W>(
     rig: &mut R,
     adapter: &W,
@@ -672,7 +672,12 @@ where
                 Custody::Volume { volume, .. } => Err(kept(&rig, volume, "the volume")),
                 Custody::Owner(owner) => {
                     let what = format!("the owner, {:?}", owner.open_reason());
-                    Err(kept(&rig, owner, &what))
+                    let torn = contain(|| teardown(&gate, *owner, || turns.now(), PATIENCE_US));
+                    match torn {
+                        Ok(Ok(shutdown)) => stopped(shutdown.disk),
+                        Ok(Err(held)) => Err(kept(&rig, held, &what)),
+                        Err(_) => Err(kept(&rig, (), "the owner's release unwound")),
+                    }
                 }
             };
             return Err(Cut::new(what).behind(released));
