@@ -782,9 +782,10 @@ protects no cell of the drive. A warm start begins the count anew, and the
 owner then reports the touches before the start as unknown and never as
 zero.
 
-At 14 touches for each page of its extent, half of the first count, an
-object is written once more in place: the owner sends the record that a hit
-has just read and verified back over the same range. Nothing else changes:
+A volume starts with its rewrites off and counts all the same. Where they
+are on, at 14 touches for each page of its extent, half of the first count,
+an object is written once more in place: the owner sends the record that a
+hit has just read and verified back over the same range. Nothing else changes:
 no index entry, journal record, checkpoint or place. That holds a stretch
 below its count however the reads are spread, since no object gives its
 stretch more than its share. Three kinds of hits stay without it and get the
@@ -815,10 +816,11 @@ of one stretch and the rewrites it gave up (`Volume::read_count`); set the
 bytes against the drive's for drive-writes a day. The owner does not read
 the drive's rated writes, so that rating stands as unknown until a person
 reads it from the vendor. A rewrite goes only while a write slot beyond the
-fills' next is free and no fill waits, at most two stand at once, and the
-volume has a switch that turns them off (`Volume::rewrite_in_place`). The
+fills' next is free and no fill waits, and at most two stand at once. The
+volume's switch turns them on and off (`Volume::rewrite_in_place`). The
 owner's status and its configuration carry neither the figures nor the
-switch yet. While an object's rewrite is due, new hits of that object
+switch yet, so an owner started from its configuration counts and rewrites
+nothing. While an object's rewrite is due, new hits of that object
 wait for it: for the reads of the object that are out, at most 200
 microseconds, and then for the one write. A rewrite that the device fails or
 ends short takes its object out of the index, as a read that fails twice
