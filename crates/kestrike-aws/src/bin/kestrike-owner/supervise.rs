@@ -148,7 +148,7 @@ use std::time::Duration;
 use kestrike::bind::supervise::{
     Failed, POLICY, Program, Stopped, Supervision, file_sha256, newest, supervise,
 };
-use kestrike::bind::{Host, Mappings, escaped_path, mappings_path};
+use kestrike::bind::{Host, Mappings, escaped_path};
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::BuildIdentity;
 use kestrike::host::config::Config;
@@ -299,7 +299,7 @@ impl Supervise<'_> {
     /// The shell is called once: behind its error the word says the error and returns.
     pub(crate) fn run(self, path: &Path, config: &Config) -> u8 {
         let Self { program, stop, err } = self;
-        let volume = match Mappings::read(&mappings_path(&config.state)) {
+        let volume = match Mappings::ruled_at(&config.state) {
             Ok(mappings) => mappings.nvme.and_then(|nvme| VolumeId::new(&nvme.volume)),
             Err(error) => {
                 said(err, format_args!("supervise: the mappings: {error:?}"));

@@ -3805,6 +3805,33 @@ fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_nat
     assert!(!attached().contains(bdf));
 }
 
+#[test]
+fn an_attach_and_a_restart_refuse_a_mappings_record_that_other_users_can_write_before_any_native_call()
+ {
+    use std::os::unix::fs::PermissionsExt as _;
+    type Refusal = fn(&crate::bind::authority_tests::Setup) -> Option<SpdkAttachError>;
+    let rows: [(&str, Refusal); 2] = [
+        ("0000:ae:05.0", attach_refusal),
+        ("0000:ae:05.1", restart_refusal),
+    ];
+    for (bdf, refusal) in rows {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let record = setup.state.join("mappings");
+        let mode = |bits| std::fs::set_permissions(&record, std::fs::Permissions::from_mode(bits));
+        mode(0o666).unwrap();
+        assert_eq!(refusal(&setup), Some(SpdkAttachError::Mappings), "{bdf}");
+        assert_eq!(calls(), [], "{bdf}");
+        assert!(!attached().contains(bdf));
+        mode(0o600).unwrap();
+        assert_ne!(refusal(&setup), Some(SpdkAttachError::Mappings), "{bdf}");
+        assert_ne!(
+            calls(),
+            [],
+            "{bdf}: a record of mode 0600 reaches the native layer"
+        );
+    }
+}
+
 /// A mappings file rewritten with another boot between the restart's authority read and the connect's reread
 /// refuses `Stale` ahead of the device lock and every native call. The rewrite runs only behind a passed
 /// admission, so the authority read admitted the file, and the connect's reread compares it with the host's

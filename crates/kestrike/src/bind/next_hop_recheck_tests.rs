@@ -32,7 +32,9 @@ use std::rc::Rc;
 
 use super::binder::{BindError, BindRequest, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, stale_gateway, untouched};
-use super::fixture::{BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{
+    BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUME, owner_dir, record_at,
+};
 use super::host::Host;
 use super::kind::DeviceRequest;
 use super::lock::DeviceLock;
@@ -244,14 +246,14 @@ fn bind_over(
     );
 
     let other = fixture.root.join("owner-2");
-    let _made = fs::create_dir_all(&other);
+    let _made = owner_dir(&other);
     let (first_bytes, rewrite) = match hold {
         Hold::AheadOfTheCheck => (record, None),
         Hold::InsideTheCheck { starts_as } => {
             (starts_as, Some((mappings_path(&other), record.to_owned())))
         }
     };
-    let planted = fs::write(mappings_path(&other), first_bytes).is_ok();
+    let planted = record_at(mappings_path(&other), first_bytes).is_ok();
     let acted = Rc::new(Cell::new((0_usize, Err(ErrorKind::Other), false, None)));
     let (seen, host, locks) = (
         Rc::clone(&acted),
@@ -259,7 +261,7 @@ fn bind_over(
         fixture.device_locks(),
     );
     let empty = fixture.root.join("owner-1");
-    let _made = fs::create_dir_all(&empty);
+    let _made = owner_dir(&empty);
     let (phase, others) = match hold {
         Hold::AheadOfTheCheck => ("consultRecords", vec![other]),
         Hold::InsideTheCheck { .. } => ("confirmAbsent", vec![empty, other]),
@@ -269,7 +271,7 @@ fn bind_over(
             .map(drop)
             .map_err(|error| error.kind());
         let changed = change.make(&host);
-        let rewritten = (rewrite.as_ref()).map(|(path, bytes)| fs::write(path, bytes).is_ok());
+        let rewritten = (rewrite.as_ref()).map(|(path, bytes)| record_at(path, bytes).is_ok());
         let (runs, ..) = seen.get();
         seen.set((runs + 1, lock, changed, rewritten));
     });
