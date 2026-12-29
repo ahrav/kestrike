@@ -3173,14 +3173,12 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
         ["record", "bump"],
         "a pair recorded under a key no entry derives replays with no enrollment write"
     );
-    // Behind the seeding the passing run sends the store the bump and the Confirm of the shard record and the
-    // fence's one write of each coverage page, and each of them commits. Those commits account for every write
-    // the store received, so none of them is a write of the volume record, committed or refused.
     let (received, commits) = written(&store);
     assert_eq!(
         (received - seeded.0, commits - seeded.1),
-        (2 + u64::from(pages), 2 + usize::from(pages)),
-        "(the writes the store received behind the seeding, the commits of the shard record and its coverage pages)"
+        (3 + u64::from(pages), 3 + usize::from(pages)),
+        "the bump, the Confirm, one a coverage page and the close: each write that the store received behind the \
+         seeding is a commit of the shard record or of a coverage page, and none is a write of the volume record"
     );
     for commit in [false, true] {
         let store = self::store(shard_record(0), volume_record());
