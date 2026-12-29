@@ -287,7 +287,8 @@ configuration, and no command ends by that signal.
   calls, with
   the file `--prior` names, or else with the file at the configuration's
   `directory` path. The configuration file must parse whole, and `check`
-  takes from it its `zone`, its `directory`, its `state` path and whether
+  takes from it its `zone`, its `directory`, its `state` path, its
+  `tick_us` and whether
   it sets `population_cap`: it reads no status key
   file and checks no other value. It reads the `format` of each of its three
   files ahead of that file's shape, the configuration's first, then the
@@ -300,7 +301,7 @@ configuration, and no command ends by that signal.
   of the `uncompared` line for the compared file. A file with no `format`
   reads a parse error that names the missing field in the same places. It
   takes no lock, opens the state directory for one read of its device and
-  inode numbers, writes no
+  inode numbers and, under `--prior`, reads `status.json` there once, writes no
   file and sends no request, so it runs beside a running service. Run it
   as the service's user, as `verdict` is run: the loader takes a directory
   file only from a process of the user that owns it. Behind a whole
@@ -433,22 +434,76 @@ configuration, and no command ends by that signal.
   and so is the word beside `--prior`: a kept copy that is missing or
   fails a check admits nothing.
 
+  Under `--uncompared` both commands compare what the failing file lets
+  them read. Where its format, its shape and its values read, as in a file
+  whose listing fails a check, a file of another zone and a file that
+  lists `disks` under format 2, they hold the candidate to its hosts.
+  Every host that the failing file lists stays listed, a host that it
+  lists twice among them. Every listed host but the one that the file's
+  error names keeps its row, which is its instance, zone, partition, color
+  and state, and keeps its report key and its request key. The candidate
+  lists no host beside those, apart from the host that the error names.
+  The refusal names each host with what changed:
+  ``refused: under `--uncompared` a candidate keeps every host that directory file <path> lists, with its row and its keys, and changes only the host that the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a lower-numbered host``,
+  with `it leaves out host 13` for a host whose row is gone and
+  `it adds host 14` for a further one. So the instance that the error's
+  host shares goes to no other host, and no host leaves the listing. An
+  error that names a shard or no entry names no host, and every host then
+  keeps its row. A failing file whose format, shape or values do not read, and one
+  that fails a check of the file itself, is compared with nothing.
+
+  A repair's `version` lies above the `version` of the file at the
+  configured path, under `--prior` and under `--uncompared`, wherever that
+  file's values read:
+  `refused: it has version 6, and a repair takes a version above 6, the version of directory file <path>, which it replaces`.
+
   `--prior <file>` takes `--prior-sha256 <digest>` beside it, the SHA-256
   that `install` printed for that kept copy when it made it, and both
   commands refuse a kept copy whose bytes have another. The word stands
-  for a configured file that the loop refuses. Where the configured file
-  passes its checks and follows the kept copy, by `Directory::follows`,
-  both commands refuse the word and name the comparison with the
-  configured file in its place, so an older kept copy does not stand in
-  for a newer directory. A matching digest shows the recorded copy and
-  nothing of what the running loop holds.
+  for a configured file that the running loop refuses, and both commands
+  hold the copy to that loop. They read `status.json` in the
+  configuration's `state` directory once, as a private file of the
+  service's user, through a link where one stands at the name, and print
+  of it numbers, an outcome word and digests of 64 hexadecimal digits
+  alone. They take the copy only where all of these hold:
+
+  - the document is of format 14, the first that states both members
+    and the one format that this build reads (`--version` prints
+    `family=status.json reads=14-14 writes=14-14`), of the configuration's `zone`,
+    and its `run.directory` is the configured path;
+  - its `observed_at_us` lies at most three tick periods behind the
+    command's reading of the wall clock and not ahead of it, with
+    `tick_us` from the configuration (10 s where it names none);
+  - its `directory_read` reads `refused`, and the `sha256` there is the
+    SHA-256 of the bytes at the configured path, or reads `null` where
+    no file at that path reads for the command either;
+  - its `directory_held` states the SHA-256 of the kept copy's bytes.
+
+  Every other state is refused at exit 2 with one line that opens
+  ``refused: `--prior` takes the copy of the directory that the running loop holds while it refuses its directory file, and``.
+  It goes on with `the status document <path> is absent`; with
+  `is of format <n>, and this build reads format 14 to 14` under a loop of
+  another build; with
+  `is late` and both times in microseconds; with the outcome and both
+  digests, as
+  ``the status document <path> reads `refused` and its loop holds version 5, SHA-256 <digest>; the bytes of <kept copy> have SHA-256 <digest>``,
+  where the document reads another outcome or its loop holds other bytes;
+  or with
+  `the tick of the status document <path> refused bytes of SHA-256 <digest>, and <directory file> holds bytes of SHA-256 <digest>; a document of a later tick reads the file as it stands`.
+  So an older kept copy, the copy of a refused file and any copy over a
+  file that the loop admits are refused, and the kept copy of an edit
+  that `install` made and the loop refuses is taken. The commands read no
+  unit: a document that a run wrote inside those three tick periods counts
+  where that run has ended since, so the procedure's reading of the unit
+  stays ([Editing the directory file](../runbooks/failover/README.md#editing-the-directory-file)).
 
   Both commands refuse a configured path whose parent is the state
   directory or is reached through it, by device and inode number, with
   the line `init` and `run` print for an input there
   ([State directory](#state-directory)). An absent state directory is
   compared with nothing, and one that stands and cannot be read refuses
-  the command.
+  the command. Under `--prior` an absent state directory holds no status
+  document, and the command is refused for that.
 
   Every other outcome exits 2 with one
   line on standard error: a refused command line, with the usage; a
@@ -460,7 +515,7 @@ configuration, and no command ends by that signal.
   `refused by succession (Version) over directory file <path>; ...` in the
   run's words for that refusal, the retirement rule's line,
   ``refused: `--uncompared` admits a candidate over a compared file that fails a check, and <path> holds no such file``,
-  and the refusals of `--prior` and of a first file that a start refuses.
+  and the refusals of `--prior`, of a repair's rows and version and of a first file that a start refuses.
   The running loop compares a reread file
   with the directory it last admitted, which it holds in its process.
   While the loop holds the configured file, `check` without `--prior`
@@ -469,6 +524,8 @@ configuration, and no command ends by that signal.
   a kept copy of that content through `--prior`: without it a correct
   repair of a `Reassigned` or `Rezoned` refusal reads refused, and a
   configured file that fails a check leaves every candidate uncompared.
+  The status document names that content as `directory_held`
+  ([Status output](#status-output)).
   After a restart, the content to keep is the one the run's first
   `admitted` line names. `check` of the configured path behind the rename
   compares the file with itself, so run it ahead of `install`.
@@ -515,7 +572,7 @@ configuration, and no command ends by that signal.
   first line and then what it did:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: version 7 -> 8; zone_hold false -> true; 131 of at most 4096 hosts listed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: zone 1; a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: version 7 -> 8; zone_hold false -> true; 131 of at most 4096 hosts listed
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: installed as directory file /etc/kestrike-reconciler/directory/directory.json, SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c; the former file stands as /etc/kestrike-reconciler/directory/directory.json.kept.1646ccdc, SHA-256 of its bytes 1646ccdc3a0e8c5b0f1d2f0c9a6e4b7d8c5a3f2e1d0c9b8a7f6e5d4c3b2a1f0e
   ```
 
@@ -530,7 +587,8 @@ configuration, and no command ends by that signal.
   person removes; the copies a person no longer needs are removed the
   same way. `install` writes the configured name, kept copies and its
   staging name in the configured file's directory, and nothing else. It
-  opens the state directory for one read of its device and inode numbers,
+  opens the state directory for one read of its device and inode numbers
+  and, under `--prior`, for one read of `status.json`,
   sends no request and signals no process: the running loop reads the new
   file at its next tick and names it in its `admitted` line.
 
@@ -3856,7 +3914,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 13`: the tick's `ZoneStatus`. Per zone:
+- `status.json`, `"format": 14`: the tick's `ZoneStatus`. Per zone:
   `status_schema` (the schema of the reconciler status that the build
   seals, whose zone part the document prints under `part`), `zone`
   (the zone's number), `tick`,
@@ -3865,7 +3923,9 @@ The files:
   loop's clock, `overran` (true when `ended_us - observed_us` is above
   `tick_us`), `observed_at_us` (the tick's start) on the wall clock,
   `directory_version` (the directory the tick admitted, `null` when it
-  admitted none), `census` (the census length, `null` when unread), `cap`,
+  admitted none), `directory_held` (the directory that the run's loop
+  holds behind the tick's read, `null` while the run has admitted none),
+  `census` (the census length, `null` when unread), `cap`,
   `cap_below`, `inflight` (the in-flight count, `null` when the census was
   unread), `unit_holders` (the shard and host of each unit the tick's
   admission counted, `null` when the census was unread, as the paragraph
@@ -4124,7 +4184,9 @@ The files:
   `check`, the name of the check that refused the file, or `succession`,
   the succession rule that refused it against the directory last admitted,
   in the words of an `Unobserved` row's `error`, as `Version` or
-  `Departed(Host(13))`. With `unread` it holds `kind`, the kind of the
+  `Departed(Host(13))`, and beside it `sha256`, the SHA-256 of the bytes
+  that the tick read at the path, or `null` where a check of the file
+  itself refused it ahead of the read. With `unread` it holds `kind`, the kind of the
   error at which the open of the file, the read of its metadata or the
   read of its bytes failed, as `NotFound` or `PermissionDenied`. A `check`
   reads `Zone` for a file of another zone; `Relative`, `NotRegular`,
@@ -4148,9 +4210,22 @@ The files:
   behind the stamp and ahead of the read, is the file that this tick
   reads. A document carries `run` and `directory_read` from format 8 on,
   and a reader that requires them refuses a document of a lower format by
-  its `format`. The document is a report: the zone loop, the gates and a
+  its `format`.
+
+  The member `directory_held` states the directory that the run's loop
+  compares its next read with: `version`, the version that the loop last
+  admitted, and `sha256`, the SHA-256 of the bytes of the file that the
+  admitting tick read. On a tick that reads `admitted` it is the tick's own
+  file. On a tick that reads `refused` or `unread` it is what the last
+  admitting tick held, and it reads `null` while the run has admitted no
+  directory. The digest is the one that `sha256sum` prints for a
+  byte-for-byte copy of that file, as the copy that `install` keeps of the
+  file it replaces, and `check` and `install` hold the copy that `--prior`
+  names to it ([Commands](#commands)). A document carries `directory_held`
+  and a refusal's `sha256` from format 14 on, and those two commands refuse
+  a document of a lower format by its `format`. The document is a report: the zone loop, the gates and a
   takeover read the store and the loop's sources, and `status.sealed`, the
-  status line and the alarm rows hold neither member.
+  status line and the alarm rows hold none of the three members.
 
 
   The members `limit` and `unit_holders`: the plan admits a new start
@@ -4416,7 +4491,7 @@ member as unread and never as zero. Builds of schemas 6 and 7 wrote
 `format` 7, later builds of schema 7 write `format` 8 and `format` 9, a
 build of schema 8 writes `format` 9, a build of schema 9 writes
 `format` 10, the first builds of schema 10 write `format` 11, later
-ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and a build of schema 12 writes `format` 13: the `format` of `status.json`
+ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and the first builds of schema 12 write `format` 13 and later ones `format` 14: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
 From format 13 on the document names that schema as `status_schema`, the
 number its run prints on the `status_schema=<n>` line, on every tick, a
