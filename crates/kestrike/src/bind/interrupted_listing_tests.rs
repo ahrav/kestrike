@@ -58,10 +58,10 @@
 //! IPv6 takes the census away.
 //!
 //! The proxy listing of a bind's neighbor read is one JSON array on one
-//! line, and the kernel flags no listing of proxy entries either. The
-//! case of that listing puts it through a [`TORN6`] stand-in, fed the
-//! command the read feeds `ip`, which
-//! prints another array in that line's place on its first run.
+//! line, and the kernel flags no listing of proxy entries either. The two
+//! cases of that listing put it through a [`TORN6`] stand-in, fed the
+//! command the read feeds `ip`, which prints another array in that line's
+//! place on the runs the case names.
 
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
