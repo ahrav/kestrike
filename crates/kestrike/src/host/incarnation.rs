@@ -1584,10 +1584,9 @@ pub enum Stopped<Z, T> {
 /// [`begin`] calls as it states: once, for a restart or fresh role, with the store client and the records of the
 /// role read, ahead of every write of the sequence. A step that [`begin`] did not call, and the step of an
 /// incarnation whose periods were refused ahead of [`begin`], is dropped uncalled inside an unwind boundary.
-/// Every path of a restart or a fresh role that reaches a device step called the step first, so such an end of
-/// those roles holds no custody of a disk; a standby role's step is never called, and its takeover reaches the
-/// device. Where the drop unwinds, the incarnation ends
-/// [`Rerun::Unwound`] in the place of the exit its phases named: the refused open keeps its cause and `opened`
+/// A standby retains the vetting step until the driver drops it.
+/// If the drop unwinds, [`Rerun::Unwound`] overrides the exit selected by the incarnation's phases:
+/// the refused open keeps its cause and `opened`
 /// is told of it once, and no park runs, since that exit does not park. The serving clock
 /// ([`Composition::clock`]) that no authority took is dropped the same way by the phase that holds it at that
 /// end: ahead of [`begin`] for refused periods, in [`begin`] ahead of its sequence, and in [`recover`] and
