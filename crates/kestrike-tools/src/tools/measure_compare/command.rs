@@ -1,8 +1,9 @@
 //! The words of `measure-compare`, the read of its three files and its exit status.
 //!
 //! NO SILENT PASS: [`run`] returns 0 only behind a report that holds a `clear` line for every
-//! row of the record and that standard output took whole. An input that cannot be judged
-//! prints no line on standard output.
+//! row of the record. An open standard output took that report whole; a closed one takes no
+//! byte and leaves the status as the rows give it. An input that cannot be judged prints no
+//! line on standard output.
 
 use std::ffi::OsString;
 use std::io;
@@ -27,9 +28,11 @@ states the record's form.
 rows holds one run of the end-to-end benchmark against the benchmark's recorded baseline.
 --lines is a file of the run's MEASURE lines alone, as measure-pair lines prints them;
 --baseline is the record; --targets is the targets file of the record's kind. Each file holds
-at most 1 MiB. The tool names no kind: the record's kind, the targets file's and the prefix of
-each target agree. No input states the workload that the run played: the caller holds the
-run's workload file to the record's workload_sha256.
+at most 1 MiB. Of a line the tool reads its target, its value and the marks under members, and
+nothing else: it does not show that measure-pair wrote the line. The tool names no kind: the
+record's kind, the targets file's and the prefix of each target agree. No input states the
+workload that the run played: the caller holds the run's workload file to the record's
+workload_sha256.
 For each row of the record, in the record's order, it prints on standard output
   COMPARE {\"target\": T, \"direction\": D, \"value\": V, \"figure\": F, \"noise_floor\": N,
   \"spread\": S, \"floors_read_on\": R, \"word\": W}
@@ -40,17 +43,22 @@ word that holds: no-target, the targets file holds no row of its target; no-line
 no line for it; head-lead, the recorded spread stands above the row's noise floor, so the row
 goes to the head lead and is not judged clear; worse, for a below row the run's value less the
 figure is above the floor, for an above row the figure less the run's value is; clear, every
-other row, equality among them. The comparison is exact, in decimals. A line whose target the
-record lacks passes with a note on standard error.
+other row, equality among them. The comparison is exact, in decimals: a whole number is read
+by its digits, and a number with a fraction or an exponent is refused where its token holds
+more digits than a double carries or states a value beyond a double's range, so a record whose
+row's five values lie so far apart that no such token states their spread is refused by the
+spread's path. A line whose target the record lacks passes with a note on standard error.
 Exit 0: every row of the record is clear. Exit 1: a row is not clear, with every line printed;
-or an input that cannot be judged, with standard output empty and one line on standard error
-that names the file and the reason: a file that is absent or not read, a record that lacks a
-member of its form or holds one that is unknown or of another type, a figure that is not the
-median of its five runs' values or a spread that is not their greatest less their least, kinds
-that differ, a targets row that states no direction or no noise floor, a line that is no
-MEASURE line, a target that stands twice, or a line that carries the mark no_install or
-no_digests; or a report that standard output does not take whole, with one line that names the
-stream. A closed standard output takes no line and leaves the status as the rows give it.
+or an input that cannot be judged, with standard output empty and one diagnostic on standard
+error that names the file and the reason: a file that is absent or not read, a record that
+lacks a member of its form or holds one that is unknown or of another type, a figure that is
+not the median of its five runs' values or a spread that is not their greatest less their
+least, kinds that differ, a targets row that states no direction or no noise floor, a line
+that is no MEASURE line, a target that stands twice, or a line that carries the mark
+no_install or no_digests; or a report that standard output does not take whole, with one
+diagnostic that names the stream. A diagnostic is written as a best effort, and a path or a
+member's name that holds a line feed is written as it stands. A closed standard output takes
+no line and leaves the status as the rows give it.
 Exit 2: a usage fault, with its cause and this text; a target other than 64-bit Linux on
 x86-64 or aarch64; or a SIGXFSZ that cannot be caught.
 ";

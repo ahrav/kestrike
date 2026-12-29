@@ -1,5 +1,7 @@
 //! The reader of the benchmark's recorded baseline. [`Record::read`] takes a record that is
-//! whole and refuses every other by the path of the member at fault.
+//! whole and refuses every other: a fault of the bytes as JSON is named in the reader's own
+//! words, and every other refusal names the path of the member at fault, which is empty for
+//! the record itself.
 //!
 //! WHOLE-RECORD: a record that [`Record::read`] returns holds each member of its form and no
 //! other, each of the form's type; its `rows` and the `values` of each of its five runs name

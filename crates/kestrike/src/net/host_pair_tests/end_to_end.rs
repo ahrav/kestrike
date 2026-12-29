@@ -8,9 +8,11 @@
 //! program's lines. It relays each line of a child's standard output to its own standard
 //! error: the harness writes the case's name and its `ok` on standard output, and the lane
 //! reads a witness in either stream. It fails, and starts no later child, where a child ends
-//! at another status than 0, prints no line it owes or outlives its share. A row of the
-//! targets file that the pair program printed no line for fails the case behind the
-//! comparison, which names the row.
+//! at another status than 0, prints no line it owes or outlives its share. A share ends the
+//! case's wait for a line and for the child's exit: a line that is already queued is taken
+//! also at the share's end, so a child that prints without pause is read on and is ended by
+//! the lane's deadline, not by its share. A row of the targets file that the pair program
+//! printed no line for fails the case behind the comparison, which names the row.
 //!
 //! The inputs are the variables `KESTRIKE_END_TO_END_` with the names of [`INPUTS`]: the
 //! built program; its settings file, which holds the credential and which the case never
@@ -18,7 +20,10 @@
 //! digests of the owner's patch set as the run's order states them, with one space between,
 //! or `none`; the tools binary; the kind's sealed workload and targets files; the client
 //! class's sustained rate; the record; and a directory for the case's files, which the case
-//! also names as the top level that the tools binary takes and that neither tool reads.
+//! also names as the top level that the tools binary takes and that neither tool reads. The
+//! case reads the record, the workload file and the targets file once, ahead of its first
+//! child, and names them to the tools by path: it does not see a file that is replaced during
+//! the run, so WORKLOAD HELD and ROWS HELD hold for the bytes the case read.
 //!
 //! Invariants owned by this module:
 //!
@@ -34,7 +39,13 @@
 //! - NO ERROR STREAM RELAYED: a child's standard error goes to a new file of mode 0600 in
 //!   the case's directory and to neither stream of the case: the lane counts the case's
 //!   streams, and the sentence of a start that the program was refused can hold a path of
-//!   the settings file. A failure names the child, its status and that file.
+//!   the settings file. A child that ended at another status than 0 fails the case by the
+//!   child's name, its status and that file; a child past its share by the child's name, its
+//!   process number and that file; a child that did not start by the child's name and the
+//!   error; and a child that printed no line it owes by the child's name and what it
+//!   printed: the program's counts of `statuses` lines and of digest lines, the rows that the
+//!   pair program printed no line for with the comparison's end, and for the comparison that
+//!   it printed no closing line.
 //! - NO SIGNAL TO THE PROGRAM: the program holds a device, parks for good behind a contained
 //!   start or stop, and is ended by a signal with no stop of its port. Where it outlives its
 //!   share the case fails with its process number and leaves it standing. The two tools hold
@@ -94,6 +105,9 @@ fn created(path: &Path) -> Result<File, String> {
 /// output to `relay` as the line arrives, and returns the lines once the child ended at
 /// status 0 inside `share`, which counts from the child's start. A thread reads the pipe,
 /// since a parked program never closes it, and ends its read at a line that is no UTF-8 text.
+/// The share ends the wait for a line and for the child's exit. A line that is already queued
+/// is taken also at the share's end, so a child that prints without pause is read on past its
+/// share, and the lane's deadline ends it.
 ///
 /// # Errors
 ///

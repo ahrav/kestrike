@@ -10732,6 +10732,7 @@
             "restart::a_failed_rerun_reports_its_child_s_captured_lines_under_an_inherited_nocapture",
             "tools::activation_records::check::tests::a_signer_passes_only_as_a_person_the_operator_file_lists_for_a_role_slot",
             "tools::measure_compare::record::tests::a_record_that_lacks_a_member_of_its_form_is_refused",
+            "tools::measure_compare::record::tests::a_record_whose_member_is_unknown_or_of_another_type_or_off_its_runs_is_refused",
             "tools::measure_compare::record::tests::negative_control_a_reader_that_defaults_a_missing_member_takes_the_record",
             "tools::measure_compare::rows::tests::each_drawn_row_takes_the_word_of_the_predicate_over_whole_thousandths",
             "tools::measure_compare::rows::tests::each_row_of_the_boundary_table_takes_its_word_and_a_row_that_is_not_clear_fails_the_run",

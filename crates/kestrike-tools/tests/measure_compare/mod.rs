@@ -156,8 +156,10 @@ fn each_input_that_cannot_be_judged_names_its_file_and_prints_no_line() {
     }
 }
 
-/// A usage fault ends the tool at status 2 with its cause and the usage on standard error and
-/// an empty standard output.
+/// A usage fault ends the tool at status 2 with an empty standard output and a standard error
+/// that opens with the fault's cause and the usage text's opening line. The case compares the
+/// cause and the opening of that line, `usage: measure-compare rows --lines FILE`, and no later
+/// byte of the usage.
 #[test]
 fn each_usage_fault_prints_its_cause_and_the_usage_and_ends_at_status_2() {
     let faults: [(&[&str], &str); 6] = [

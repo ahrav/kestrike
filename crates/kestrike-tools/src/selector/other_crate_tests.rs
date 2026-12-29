@@ -576,6 +576,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "tools::measure_compare::rows::tests::negative_control_a_comparison_with_above_rows_reversed_judges_a_worse_row_clear",
     "tools::measure_compare::rows::tests::negative_control_a_comparison_that_skips_a_missing_row_prints_no_word_for_it",
     "tools::measure_compare::record::tests::a_record_that_lacks_a_member_of_its_form_is_refused",
+    "tools::measure_compare::record::tests::a_record_whose_member_is_unknown_or_of_another_type_or_off_its_runs_is_refused",
     "tools::measure_compare::record::tests::negative_control_a_reader_that_defaults_a_missing_member_takes_the_record",
     "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name",
     "verify_receipts::pointer_tests::a_property_links_a_record_by_the_one_form_of_its_intent_ref",
