@@ -6,7 +6,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 use super::attachments::{ControlPlane, InstanceId, Unlisted};
-use super::fresh::resume::Resuming;
 use super::fresh::tests::{
     Card, Log, Records, fresh_of, holder, holding, plane, plane_of, records, shard_now,
     shard_record, store, volume_record,
@@ -228,6 +227,13 @@ fn unknown() -> End {
     })
 }
 
+fn over() -> End {
+    Err(Refused {
+        check: Check::Restart,
+        flip: None,
+    })
+}
+
 fn bumps(store: &Shared) -> usize {
     let store = store.0.borrow();
     let versions = store.versions(&Key::Shard(shard())).iter();
@@ -277,8 +283,8 @@ fn a_late_copy_of_the_first_bump_wins_ahead_of_the_second_and_fails_its_conditio
                 matches!(landed[..], [Outcome::Committed(_)]),
                 "request {at}"
             );
-            assert_eq!((end, host.commands()), (unknown(), vec![]), "request {at}");
-            assert!(host.local.refused, "request {at}: the refusal is retained");
+            assert_eq!((end, host.commands()), (over(), vec![]), "request {at}");
+            assert!(!host.local.refused, "request {at}: no retention");
         } else {
             assert_eq!(landed, [Outcome::NotCommitted(Refusal::Condition)]);
             assert_eq!((end, host.commands()), (Ok(1), COMMANDS.to_vec()));
@@ -339,7 +345,8 @@ fn a_paused_incarnation_of_the_host_that_wins_the_first_attempt_keeps_it() {
         let mut host = Host::new();
         let end = host.start(Stepped::over(&store, at, wakes), MemLog::default());
         assert_eq!(twin.take(), Some((Ok(1), COMMANDS.to_vec())));
-        assert_eq!((end, host.commands()), (unknown(), vec![]), "request {at}");
+        assert_eq!((end, host.commands()), (over(), vec![]), "request {at}");
+        assert!(!host.local.refused, "request {at}: no retention");
         assert_eq!(shard_now(&store), shard_record(1), "request {at}");
     }
 }
@@ -404,8 +411,8 @@ fn a_second_bump_with_no_acknowledged_commit_goes_back_to_the_read() {
         let store = awaiting(&[LOST, Arm::Pass, Arm::Pass, second]);
         let mut host = Host::new();
         let end = host.start(store.clone(), MemLog::default());
-        assert_eq!((end, host.commands()), (unknown(), vec![]), "{second:?}");
-        assert!(host.local.refused, "{second:?}");
+        assert_eq!((end, host.commands()), (over(), vec![]), "{second:?}");
+        assert!(!host.local.refused, "{second:?}");
         assert_eq!((bumps(&store), shard_now(&store)), (1, shard_record(1)));
     }
 }
@@ -655,7 +662,6 @@ fn landed(at: usize, writer: impl FnOnce(&Shared) + 'static) -> (End, Host, Shar
     let shared = store.clone();
     let mut host = Host::new();
     let lands = Stepped::over(&store, at, move || writer(&shared));
-    let _resuming = Resuming::set();
     let end = host.start(lands, MemLog::default());
     (end, host, store)
 }
