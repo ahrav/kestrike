@@ -762,6 +762,7 @@ fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
         copied: false,
         waited: false,
         end_kind,
+        written_ahead: 0,
     }
 }
 
