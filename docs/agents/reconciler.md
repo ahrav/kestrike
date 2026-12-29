@@ -3978,8 +3978,8 @@ The files:
   beside the gate's members as they stand at the survey. Its members:
   - `state` and `reason`, under their variant names in
     `crates/kestrike/src/failover/rollout/gate.rs`.
-  - `hold_alarm`: true once a hold has stood for the gate's hold-alarm
-    bound. The sealed status holds the same reading as
+  - `hold_alarm`: true once the installed wave took no step for the gate's
+    hold-alarm bound, or a gate with no unfinished wave held that long. The sealed status holds the same reading as
     `zones.gate.hold_alarm`, label `raised` or `clear`, which the alarm
     row `wave-held` reads and `part.gate.hold_alarm` prints.
   - `unreleased`: the count of the gate's unreleased actions.
