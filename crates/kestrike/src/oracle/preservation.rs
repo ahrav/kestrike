@@ -28,21 +28,23 @@
 //! capture shows that a publication of that label landed, and the
 //! publication's version decides which interval invalidations cover the
 //! entry.
-//! Under a cancelled or timed-out invalidation of the entry's key, a fact
-//! row of that key and the entry's label recorded behind the invalidation's
-//! invocation and ahead of the activation can decide whether the entry is a
-//! member; a row with no such invalidation ahead of it decides nothing here.
-//! A `RecoveryExclusion` row states that a committed coverage page covers the
-//! entry or that the load applies a whole record of its removal: the entry
-//! is no member, whatever binding stands beside it, and in the activated
-//! tenure a restore of it from the activated cut fails, as does a hit of it
-//! behind the activation that no publication in that tenure or above it can
-//! explain. A `Binding` row states that neither holds: with no exclusion
-//! beside it, an entry that the retained set holds once the invalidations
-//! that the row speaks of and that can take hold below the activated tenure
-//! alone are left out is a member. An entry that unknown
-//! outcomes alone remove stays inconclusive with no such row, with a binding
-//! that leaves another unknown removal of it standing, and with both rows
+//! Under a live cancelled or timed-out invalidation of the entry's key
+//! invoked ahead of the activation, a fact row of that key and the entry's
+//! label recorded ahead of the activation can decide whether the entry is a
+//! member; a row with no such invalidation decides nothing here. A
+//! `RecoveryExclusion` row, on either side of the invalidation, states that a
+//! committed coverage page covers the entry or that the load applies a whole
+//! record of its removal: the entry is no member, whatever binding stands
+//! beside it, and in the activated tenure a restore of it from the activated
+//! cut fails, as does a hit of it in that tenure behind the activation that
+//! no publication or replacement of its key and label explains. One explains
+//! the hit where it may take hold in that very tenure and was invoked ahead
+//! of the hit's answer. A `Binding` row states that neither holds for the
+//! invalidations invoked ahead of the row: with no exclusion beside it, an
+//! entry that the retained set holds once those of them that can take hold
+//! below the activated tenure alone are left out is a member. An entry that
+//! unknown outcomes alone remove stays inconclusive with no such row, with a
+//! binding that leaves an unknown removal of it standing, and with both rows
 //! where neither that restore nor that hit stands. Whoever records a fact
 //! row reads the page behind the activated tenure's fence of it, or the
 //! media of a tenure that is fenced, so that no write of the lost owner
@@ -251,18 +253,19 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     }
 }
 
-/// The unanswered invalidations that a `fact` row of captured `entry` speaks
-/// of at `activation`: each live cancelled or timed-out one of the entry's
-/// key invoked ahead of such a row that was recorded ahead of the
-/// activation. A cancellation or a timeout bounds no effect, so the
-/// invocation places it.
+/// The unanswered invalidations that a `fact` row of captured `entry`,
+/// recorded ahead of `activation`, speaks of: each live cancelled or
+/// timed-out one of the entry's key invoked ahead of the activation, and for
+/// a binding ahead of the row as well. A cancellation or a timeout bounds no
+/// effect, so the invocation places it.
 ///
-/// An exclusion stays true once it is true, whatever other effect was open
-/// and whatever binding was read ahead of it: a committed page that covers
-/// the entry, or the applied removal of its frozen identity, removes it. So
-/// a restore beside both facts fails, while a miss beside both stays
-/// inconclusive. A binding says of these invalidations alone that they left
-/// the entry in place.
+/// An exclusion stays true once it is true, whatever other effect was open,
+/// whatever binding was read ahead of it and on whichever side of the
+/// invalidation it was read: a committed page that covers the entry, or the
+/// applied removal of its frozen identity, removes it. So a restore beside
+/// both facts fails, while a miss beside both stays inconclusive. A binding
+/// says of the invalidations ahead of it alone that they left the entry in
+/// place.
 fn spoken_of<'r>(
     rows: &[&'r Row],
     activation: &Activation,
@@ -280,20 +283,26 @@ fn spoken_of<'r>(
     let Some(last) = recorded.map(|row| row.responded).max() else {
         return Vec::new();
     };
+    let bound = match fact {
+        DurableFact::RecoveryExclusion => Some(activation.at),
+        _ => last,
+    };
     of_key()
         .filter(|row| {
             row.kind == ActionKind::Invalidate
                 && row.pending_effect()
                 && !row.evidence.is_recovery()
-                && row.invoked < last
+                && row.invoked < bound
         })
         .collect()
 }
 
 /// The first row of `activation`'s tenure that shows captured `entry` held
 /// by the activation's load: a restore of it from the activated cut, or a
-/// hit of it, where no publication of its key and label may take hold in
-/// that tenure or above it. `live` holds the history's live rows.
+/// hit of it that no publication of its key and label explains. As where
+/// retention judges a live-only entry, one explains the hit where it may
+/// take hold in that very tenure and was invoked ahead of the hit's answer.
+/// `live` holds the history's live rows.
 fn revived<'r>(
     live: &[&'r Row],
     log: &ActivationLog,
@@ -308,7 +317,9 @@ fn revived<'r>(
             && match (row.kind, row.outcome) {
                 (ActionKind::Restore, _) => row.records_event() && row.cut == activation.cut,
                 (ActionKind::Lookup, Some(Outcome::Hit)) => {
-                    (published.iter()).all(|(_, segment)| *segment < activation.tenure)
+                    (published.iter()).all(|&(by, segment)| {
+                        segment != activation.tenure || row.interval().1 <= by.interval().0
+                    })
                 }
                 _ => false,
             }
