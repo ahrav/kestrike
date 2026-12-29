@@ -14194,6 +14194,18 @@ the place ended in a success that the device posted.
   the tenure's first region and no further. A slot gets no such exception: each
   slot is used once, and a slot in its second use is not published. The tenure
   ends at the end of its room by its roll.
+- **A publication with no answer.** The store took it, or can still take it
+  while the record has the version that it was sent on (`commits`). The owner
+  keeps both slots possible and gains no room. Its next own write of the record
+  (`confirms`) keeps the checkpoint that it read and commits on that read's
+  version alone. An answer to it settles the set. Where the publication had
+  landed, the write commits on the publication's version, and the record names
+  the new slot. Where it had not, the write takes the version that the
+  publication needs, so the record keeps the old slot for good. The other slot
+  is free from then on, and the named cut gives room. A write with no answer
+  settles nothing, and neither does a read or a deadline: behind each of them
+  the owner cannot tell whether the publication will still land.
+  `NamedSlotIsNotWritten` holds the rule at each state.
 - **The stop is the metadata area's.** A payload write that ends badly stops no
   second use of a block, of a slot or of another payload unit, since a payload
   place has a rule of its own, which the last point of this list states.
@@ -14273,10 +14285,11 @@ can lie inside it.
 An entry that one load took for part of the tail can come back at the next one.
 That ends at the record of the next tenure's own suffix or at a publication
 that the store took from it. A publication that committed with no answer ends
-the return as well, and it gives the owner no room. Until then that tenure's
-journal is closed, so it acknowledged no fill and no removal of an entry that
-it held. Where it wrote a fill's payload over the late entry's unit, the entry
-comes back and its GET answers a miss.
+the return as well, and it gives the owner no room ahead of the own write that
+settles it. Until the return ends that tenure's journal is closed, so it
+acknowledged no fill and no removal of an entry that it held. Where it wrote a
+fill's payload over the late entry's unit, the entry comes back and its GET
+answers a miss.
 
 ### What each rule rests on
 
@@ -14295,6 +14308,7 @@ rules that hold with every switch off.
 | Rule of `checksHold` | What it says |
 |---|---|
 | `SecondUseIsGated` | Each block, slot and payload unit is taken behind its gates, as the history has them. Each grant of room over a block and each publication of a slot in its second use stand behind the same gates, a bad end anywhere in the metadata area among them, and each new record lies in the room that was granted. No place has two commands without a terminal. |
+| `NamedSlotIsNotWritten` | No command is out on a slot that the record names, or that a publication with no answer can still make it name. |
 | `ResendHoldsTheSameBytes` | A block that goes out again holds the bytes of each attempt of it that can still land. |
 | `HitIsOwn` | A GET answers with the bytes of the entry's own PUT, or it misses. |
 | `LoadTakesItsOwn` | Each record and each row that a load took is the one that its owner wrote for that place. |
@@ -14348,11 +14362,11 @@ publication's among them.
 | `restart-by-end-self` | 2, 3, 1, 2 | `safety` would hold with `END_SELF` in the place of `DISABLE`. |
 
 With eight workers on eight CPUs, every search but `bad-end-no-end` and
-`cleared-no-end` took 853 seconds together. A change of the model runs those
-searches and the directed cases, 564 seconds more, ahead of its push. The two
+`cleared-no-end` took 907 seconds together. A change of the model runs those
+searches and the directed cases, 635 seconds more, ahead of its push. The two
 others are left to the lane's scheduled run, which runs every case. Over the
-bounds of their rows `bad-end-no-end` has 10,935,008 states and took 325
-seconds. `cleared-no-end` has 54,914,131 and took 2,019, past the 1,100 that the
+bounds of their rows `bad-end-no-end` has 11,405,686 states and took 322
+seconds. `cleared-no-end` has 57,392,069 and took 2,109, past the 1,100 that the
 runner gives a case, so it sets a deadline of 5,400.
 
 Each `reach-` case but one is a run inside the bounds of a root: `turned`,
@@ -14360,6 +14374,9 @@ Each `reach-` case but one is a run inside the bounds of a root: `turned`,
 `no-resend-behind-a-made-up-end`,
 `slot-across`, `slot-across-late-unit`, `slot-within`,
 `slot-behind-a-bad-end`, `slot-behind-an-unanswered-publication`,
+`slot-behind-the-write-that-settles`,
+`slot-of-a-publication-that-can-land-no-more`,
+`writes-with-no-answer-settle-nothing`,
 `block-again-beside-an-unseen-attempt`,
 `payload-again-behind-a-durable-remove`, `invalidation-beside-a-second-use`,
 `granted-room-behind-the-bad-end-of-an-earlier-block`,
@@ -14402,6 +14419,8 @@ violation of `LoadTakesItsOwn`.
 | `slot-past-the-bad-end-of-a-block` | `bad-end` | `SecondUseIsGated`: a pass asks for a bad end of that slot alone, and a block of the tenure ended badly. |
 | `slot-published-behind-a-bad-end` | `bad-end` | `SecondUseIsGated`: a slot in its second use is published once a block ended badly. |
 | `slot-with-a-child-open`, `slot-of-an-unanswered-publication` | `slot-within` | `SecondUseIsGated`: a slot is taken with one of its gates open. |
+| `settled-by-a-write-with-no-answer` | `slot-within` | `NamedSlotIsNotWritten`: the publication can still land, the owner's next write has no answer, and a pass takes the slot of that publication. |
+| `settled-to-the-other-slot` | `slot-within` | `NamedSlotIsNotWritten`: the publication landed, the next write is answered, and a pass takes the slot that the record names. |
 | `room-behind-the-bad-end-of-another-block` | `bad-end` | `SecondUseIsGated`: a settled cut gives the room over a block that ended well, and the block behind that one ended badly ahead of the grant. |
 | `room-over-a-block-that-ended-badly` | `bad-end` | `SecondUseIsGated`: a posted error counts as the end of a block, and the settled cut gives the room over it. |
 | `resend-clears-the-bad-end` | `bad-end` | `SecondUseIsGated`: grants go on behind the resend's success. |
@@ -14429,7 +14448,7 @@ violation of `LoadTakesItsOwn`.
 ### Where the displaced writer model meets the code
 
 The replay below ties the journal's room and the checkpoint's slots to the code
-on eleven runs. No trace ties the payload units (`freeUnit`, `HOLDS_GRANTED`,
+on fourteen runs. No trace ties the payload units (`freeUnit`, `HOLDS_GRANTED`,
 `answer`), the coverage pages or `clears` to it. Each row pairs a line of the
 model with the item that carries it, or says that none does.
 
@@ -14442,6 +14461,7 @@ model with the item that carries it, or says that none does.
 | `resends`, `RETRIES` | `SuffixLog::take_within`, which encodes each attempt from the block's kept payload, and `metadata_retries` of `crates/kestrike/src/storage/volume/config.rs`. Behind a deadline, a stop or a reservation conflict the log still offers the block, and the volume holds its writer shut (`delta_shut` of `crates/kestrike/src/storage/volume/metadata.rs`). |
 | `freeUnit`, `HOLDS_GRANTED` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs`, and `ExtentAllocator::hold` with its four checks, of `crates/kestrike/src/storage/extent/allocator.rs` |
 | `publish`, `leastCut` | `publish` of `crates/kestrike/src/storage/checkpoint.rs` |
+| `confirms`, `settled` | `write` and `PossiblyNamed::succeeded` of the same file, for every own write of the record: `confirm`, `certify`, the raised end, a reservation and a later `publish`. The model takes a write that also certifies or opens as `confirms` and then that step. |
 | `starts`, its reads | `replayed` under CLOSED-TAIL and CHECK-BEFORE-APPLY of `crates/kestrike/src/storage/recovery/delta_replay.rs`, the unit's identity in `crates/kestrike/src/storage/recovery/checkpoint.rs`, and `Volume::stage_warm` of `crates/kestrike/src/storage/volume/warm.rs`, which installs what a damaged slot leaves |
 | `clears` | `fall_back` of `crates/kestrike/src/host/fallback.rs` and `dropped` of `crates/kestrike/src/failover/flip.rs` |
 | `raises`, `opens`, `takesRecords` | `open_suffix` of `crates/kestrike/src/storage/checkpoint.rs`, and `SuffixLog::require`, under which an unopened log refuses each change |
@@ -14456,7 +14476,7 @@ model with the item that carries it, or says that none does.
 journal and the checkpoint slots alone. The model's payload units (`freeUnit`,
 `HOLDS_GRANTED`, `answer`) stay with the table above.
 
-`crates/kestrike/src/storage/displaced_replay_fixtures` holds eleven traces, 197
+`crates/kestrike/src/storage/displaced_replay_fixtures` holds fourteen traces, 247
 steps in all. Each is a `reach-` run of the family under that run's bounds and
 switches, and records its recipe, its seed, its constants, its count of steps
 and the model's SHA-256. `displaced_fixtures` writes them. Two attempts of one
@@ -14469,6 +14489,9 @@ block can be in flight at once, so the seed picks the one that lands.
 | `no-resend-behind-a-made-up-end` | 10 | An end that the driver made up opens no resend, for the queued block either. The attempt lands torn and is the tail of the next load. |
 | `slot-behind-a-bad-end` | 12 | A slot in its second use, whose publication is refused behind a block's bad end. |
 | `slot-behind-an-unanswered-publication` | 19 | The store takes a publication and its answer is lost. No slot is free and there is no settled cut. A takeover loads that checkpoint and writes both slots again. |
+| `slot-behind-the-write-that-settles` | 17 | The same publication, then a REMOVE whose block stays out. The next own write is answered: the slot that the record no longer names is free, and the cut gives room. A pass takes that slot again and a takeover loads it. |
+| `slot-of-a-publication-that-can-land-no-more` | 15 | The store holds the publication back. The next own write takes its version, so the store refuses it from then on. A pass takes its slot again and a takeover loads it. |
+| `writes-with-no-answer-settle-nothing` | 18 | The store holds the publication and the next own write back, then takes the publication. A second own write lands with its answer lost. Both slots stay possible until the third is answered. |
 | `granted-room-behind-the-bad-end-of-an-earlier-block` | 18 | A bad end behind a grant. The next record takes the room that was granted. |
 | `granted-room-behind-the-bad-end-of-a-slot` | 19 | The same behind the bad end of a slot unit. |
 | `granted-room-over-an-earlier-tenure-s-place` | 32 | A restart that raises the earlier suffix's end and opens its own, then two grants, a bad end, and a record over the unit of the first tenure's block. |
@@ -14482,14 +14505,16 @@ calls:
 
 | Model step | Calls |
 |---|---|
-| `insert`, `remove` | `reserve_unbound` for one more block, `SuffixLog::extend`, `frame`, `record` and `seal`, and `take_within` where the log was idle |
+| `insert`, `remove` | `reserve_unbound` for one more block where the head has reached the reserved end, `SuffixLog::extend`, `frame`, `record` and `seal`, and `take_within` where the log was idle |
 | `sendNext`, `resends` | `take_within` |
 | `succeeds` of a block | The bytes are copied to the block's unit, then `written`, then `covered` at the settled floor |
 | `fails` of a block | `JournalWords::stray`, `SuffixLog::strayed`, `PossiblyNamed::stray` and `SuffixLog::failed` |
 | `lands` | The bytes of the attempt that the trace picked are copied to its unit |
 | `startPass` | `Capture::start` and `StagedCheckpoint::new` |
 | `succeeds`, `fails` of a slot unit | The unit lands and is read back, or the stage is abandoned behind the calls of a bad end |
-| `publish`, `abandonPass` | `checkpoint::publish`, which commits, commits with its answer lost (`Unknown`), or answers `Superseded` |
+| `publish`, `abandonPass` | `checkpoint::publish`, which commits, commits with its answer lost or is held back by the store (`Unknown` both), or answers `Superseded` |
+| `commits` | The store double applies the publication that it held back |
+| `confirms` | `checkpoint::confirm` over a fresh read, answered, with its answer lost, or held back, and then `covered` at the settled floor. Behind an answered one the store double applies what it held back, and none of it commits |
 | `starts` | A `SlotReader` over the image, then `Client::bump` or `Client::take_over`, a new set and a new log that is required |
 | `raises`, `opens` | `certify_suffixes` with the end that the load gave; `place`, `reserve_unbound`, `open` and `turns` |
 
@@ -14527,39 +14552,38 @@ What one side holds and the other does not:
 - **A third slot.** A layout has three slots at least. The set takes the lowest
   free one, so no pass takes the third, and behind a bad end it can be free
   where the model has none.
-- **The end of an unanswered publication.** The model keeps both slots possible
-  and gives no room until the tenure ends. In the code the next own shard write
-  that the store answers settles the set (`PossiblyNamed::succeeded` of
-  `crates/kestrike/src/storage/checkpoint.rs`): the slot that the record does
-  not name is free, and the room follows the record's cut. The driver makes such
-  a write for each record, so the trace takes no record there, and neither the
-  model nor a trace covers a second use behind that write.
 - **A slot unit** of the model holds the rows of one payload unit. Part 1 stands
   for the stage's first unit, which holds the counts, and part 2 for the rest.
 - **The reserved end.** The driver reserves one block at a time, so the end is
-  the head. Behind an opening with no record yet it is one past the head.
+  the head. Behind an opening with no record yet it is one past the head. A
+  reservation is an own write of the record and settles the set. Where a trace
+  takes a record between a publication with no answer and the write that settles
+  it, the driver reserves that block ahead of the publication.
 - **A full queue** is compared at no state, since the reserved end refuses a
   record ahead of it.
 - **`book`**, the rules, the pages and the payload are the model's alone.
 
-No trace takes `certify`, `invalidate` or `clears`, sends a publication that
-the store never takes, or loads a damaged slot unit.
+No trace takes `certify`, `invalidate` or `clears`, or loads a damaged slot
+unit.
 
 A driver that breaks one rule fails at a named state: room given on the settled
 cut alone at state 7 of `room-at-the-late-success` on `capacity`; a bad end that
 is told to nobody at state 4 of `bound-and-roll` on `turns`; a set that never
 hears of it at state 11 of `slot-behind-a-bad-end` on `admitted`; and a resend
 with one other byte at state 8 of `resend-beside-its-first-attempt` on
-`attempt`. Five more, a block or an attempt that never lands, a resend behind a
-made-up end, an end that is not raised and a set that forgets an unanswered
-publication, fail as well. So does one edit of a
+`attempt`. A set that settles to the slot of its read behind a write with no
+answer fails at state 9 of `writes-with-no-answer-settle-nothing` on
+`possible`, and a settling write that is never sent at state 10 of
+`slot-behind-the-write-that-settles` on `capacity`. Five more, a block or an
+attempt that never lands, a resend behind a made-up end, an end that is not
+raised and a set that forgets an unanswered publication, fail as well. So does one edit of a
 recorded state for each compared quantity, and a trace of another model text,
 length, recipe or pick.
 
 The `displaced-replay` case makes the traces again with `displaced_fixtures`,
 requires each to equal its committed file byte for byte and replays them, so a
 changed model fails it. The replay is a simulation result: it shows agreement on
-these eleven schedules.
+these fourteen schedules.
 
 LIMITS: a finite instance of a model written by hand. A block holds one
 record. A load's read of the medium is one step, so a landing between two
@@ -14578,15 +14602,22 @@ that is being filled out of the model.
 The three searches of one road each take a journal unit again, and no slot and
 no payload unit.
 
-Three larger instances were searched outside the cases, each to its end:
+Four larger instances were searched outside the cases, each to its end:
 
 - `safety` over the bounds of `granted-room-over-an-earlier-tenure-s-place`,
-  with one bad end and one resend: 60,779,255 states.
+  with one bad end and one resend: 62,923,565 states.
 - `safety` over three tenures, three blocks, two PUTs and two stages, with an
   INVALIDATE, one bad end, one resend and a cut offered below an inherited end:
-  3,112,667 states.
-- `safety` over three tenures, two blocks, two PUTs and three stages, with one bad
-  end, one resend and one unseen attempt: 42,777,350 states.
+  3,217,262 states.
+- `safety` over three tenures, one block, one PUT and four stages, with one
+  unseen attempt: 421,183 states. `checksHold` over the same bounds with no
+  switch on: 9,070,849. A displaced owner's slot write can stay open there while
+  the next tenure settles a publication with no answer and takes a slot again.
+
+An own write that certifies or raises an end behind a publication with no answer,
+and whose own answer is lost, has no step in the model. With those two steps
+added so, `bad-end`, `two-writes` and `two-writes-no-end` end with no violation
+at 4,162,534, 127,526 and 237,460 states.
 
 One history lies in no root and in none of these: a named slot's unit is
 damaged at one load and whole again at a later one, by the unseen attempt of its

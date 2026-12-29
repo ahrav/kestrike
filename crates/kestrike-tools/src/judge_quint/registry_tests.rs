@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 243] = [
+const CITED: [(&str, &str, &str); 245] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1655,6 +1655,16 @@ const CITED: [(&str, &str, &str); 243] = [
         "displaced-owner-late-write-model",
         "displaced-mutant-slot-of-an-unanswered-publication",
         "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-settled-by-a-write-with-no-answer",
+        "violation NamedSlotIsNotWritten",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-settled-to-the-other-slot",
+        "violation NamedSlotIsNotWritten",
     ),
     (
         "displaced-owner-late-write-model",
