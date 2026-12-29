@@ -3567,8 +3567,10 @@ fn rt6_stats(entries: u32, discarded: u32) -> String {
 /// Reads of the IPv6 route table that lack the ENI's default route, as the kernel lists the table when another
 /// route leaves between two `read` calls of it, are not believed once `rt6_stats` counts a deletion across the
 /// listing, even when two consecutive listings agree, nor when only the tables' node count moved, nor when only
-/// the third or the sixth count moved, as traffic moves them with no route deleted, nor alone under a
-/// still census, as the kernel has given one; two agreeing listings under a still census refuse `Management`. A
+/// the third count moved, nor when only the sixth, as traffic moves each with no route deleted, nor alone under a
+/// still census, as the kernel has given one; two agreeing listings under a still census refuse `Management`. The
+/// third and the sixth count have a row each, in which that count alone moves, across the first listing: a compare
+/// that left either one out would count that listing and take the two short listings, which agree. A
 /// deletion across every listing refuses as unverifiable, and so does a table without its census.
 #[test]
 fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
@@ -3627,19 +3629,24 @@ fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
     );
     table.all_taken();
     stats.all_taken();
-    let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &TRAFFIC_MOVED);
-    let table = table_reads(
-        &fixture,
-        "proc/thread-self/net/ipv6_route",
-        &[&other, &other, &whole, &whole],
-    );
-    assert_eq!(
-        fixture.host.resolve_eni(&metadata, ENI),
-        Err(EniError::Management),
-        "two listings across counts that traffic alone moves"
-    );
-    table.all_taken();
-    stats.all_taken();
+    for (census, count) in [
+        (&ALLOCATIONS_MOVED, "the third count"),
+        (&LIVE_MOVED, "the sixth count"),
+    ] {
+        let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", census);
+        let table = table_reads(
+            &fixture,
+            "proc/thread-self/net/ipv6_route",
+            &[&other, &other, &whole, &whole],
+        );
+        assert_eq!(
+            fixture.host.resolve_eni(&metadata, ENI),
+            Err(EniError::Management),
+            "a listing across a change to {count} alone"
+        );
+        table.all_taken();
+        stats.all_taken();
+    }
     fixture.file("proc/thread-self/net/ipv6_route", &whole);
     fs::remove_file(fixture.root.join("proc/thread-self/net/rt6_stats")).unwrap();
     assert_eq!(
@@ -3847,18 +3854,30 @@ const NODES_MOVED: [&str; 8] = [
     "0036 001c 0001 001d 0000 0000 0319\n",
 ];
 
-/// Census reads around four listings, the first two across counts that traffic moves with no route deleted: the
-/// third count alone moves across the first, the kernel's allocations of destination entries, and the sixth
-/// alone across the second, the entries that live. The others move nothing.
-const TRAFFIC_MOVED: [&str; 8] = [
+/// Census reads around four listings, the first across a count that traffic moves with no route deleted: the
+/// third count alone moves across it, the kernel's allocations of destination entries. The others move nothing.
+const ALLOCATIONS_MOVED: [&str; 8] = [
     "0036 001c 0001 001d 0000 0002 0319\n",
     "0036 001c 0002 001d 0000 0002 0319\n",
     "0036 001c 0002 001d 0000 0002 0319\n",
-    "0036 001c 0002 001d 0000 0003 0319\n",
-    "0036 001c 0002 001d 0000 0003 0319\n",
-    "0036 001c 0002 001d 0000 0003 0319\n",
-    "0036 001c 0002 001d 0000 0003 0319\n",
-    "0036 001c 0002 001d 0000 0003 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+    "0036 001c 0002 001d 0000 0002 0319\n",
+];
+
+/// Census reads around four listings, the first across the other count that traffic moves with no route deleted:
+/// the sixth count alone moves across it, the destination entries that live. The others move nothing.
+const LIVE_MOVED: [&str; 8] = [
+    "0036 001c 0001 001d 0000 0002 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
+    "0036 001c 0001 001d 0000 0003 0319\n",
 ];
 
 /// `ena_function` returns a pass over the device only when `proc/net/dev` lists its name after the route tables, so a host whose listing cannot be read refuses the resolution as `Unverifiable("route")`. The sibling is the same tree with its listing in place.
