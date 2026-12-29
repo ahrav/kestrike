@@ -369,13 +369,14 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds, and a count it refuses is the start's refusal by its line, with no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
+/// The closure holds the claim from `binding::claimed` through `start`. When `early` is set, it also requires [`hugepages_pooled`] to succeed and `DmaObserved::read(&host.0).movable` to be `None`. A claim or hugepage refusal preserves its diagnostic and leaves the environment and stop mark unchanged.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,
     start: impl FnOnce(&Recorded) -> Result<E, Refused>,
 ) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
     move |nvme| {
+        let _claim = super::binding::claimed(host, nvme)?;
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
             if let Some(roads) = DmaObserved::read(&host.0).movable {

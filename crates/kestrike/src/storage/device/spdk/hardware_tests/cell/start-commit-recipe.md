@@ -28,7 +28,7 @@ Three files of the executor may name an item of the crate's `bind` module, and n
 binding file's head form, `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of
 `cell/binding.rs` declares and the line `pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};` beside it re-exports from, and
 `cell/binding/proof.rs`, the read of the stop mark ahead of an environment, which the line `pub(crate) mod proof;`
-declares and which takes the lock of a controller's address through the binding file's own import. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
+declares and which names a device entry and its instance mark through the binding file's own import. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
 controller, the bind request, the manifest and the binder. `cell/binding_start.rs` holds the same items against the
 bind module of the start commit and holds no `mod kinds;` line and no `mod proof;` line. No `mod` line names it, so the tree of this commit
 compiles `cell/binding.rs` with the other kinds' file and the proof's file and leaves `cell/binding_start.rs` as text, and the start tree,
@@ -47,6 +47,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `kinds_subcommand` | the dispatch of the binary's `kinds-*` subcommands to the other kinds' commands | a stub that prints the subcommand list and exits 2; the start tree builds no binary, so no start-form run calls it |
 | `by_kind`, `labelled` | the binder the composed measure's case takes for its workload file's kind, the EBS binder for `ebs` and the other kinds' binder for every other word, and the hold of the other kinds' label at open | the EBS binder for every kind, whose `attached` names a kind other than `ebs` in its refusal, and no hold |
 | `quiet` | the read of the stop mark ahead of an environment, from `cell/binding/proof.rs`: it lifts a mark of this boot behind the proof that the volume's controller is quiet while it cannot write memory, and is the standing read for every other mark | the standing read, `marked`: the start commit's crate holds no such proof, so a mark of this boot refuses the start |
+| `claimed` | the driver's claim of the recorded function ahead of an environment, from `cell/binding/proof.rs`: under the lock of the controller's address it holds the function's PCI pair to the record and, where the record holds an instance mark, the instance the host shows to that mark | `Ok` with nothing held: the start commit's crate holds no such claim and its records no instance mark |
 | `planned_record`, `session_at` | the shard record literal the cell plans with, and the session its bump activates over the simulated store | the start commit's `store_tests::record` and `recovery::session_at` |
 | `read_step` | the soak's read step, run where the rig holds a handle, with the rig's count of consecutive closed reads: it fails at the soak's bound of them | never called, since no handle exists |
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |

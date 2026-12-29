@@ -44,7 +44,7 @@ mod kinds;
 pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};
 
 pub(crate) mod proof;
-pub(crate) use proof::quiet;
+pub(crate) use proof::{claimed, quiet};
 #[cfg(test)]
 mod quiet_tests;
 

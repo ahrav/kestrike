@@ -57,6 +57,10 @@ pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<
     marked(state, boot)
 }
 
+pub(crate) fn claimed(_: &Host, _: &Recorded) -> Result<(), Refused> {
+    Ok(())
+}
+
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;

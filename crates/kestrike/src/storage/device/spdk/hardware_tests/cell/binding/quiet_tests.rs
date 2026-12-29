@@ -1,11 +1,12 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, and the host's hugepage counts.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold six obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold seven obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
+//! - INSTANCE: On both boot-mark paths, start rejects an instance-mark mismatch before any controller call or environment startup. For a record without an instance mark, start preserves a current-boot mark and rejects the record on the marked path. On the unmarked path, start accepts that record if the PCI pair matches.
 //! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
 
@@ -32,6 +33,11 @@ fn line(why: &str) -> String {
     )
 }
 
+/// The host fixture uses the same instance mark as `bind::mappings_tests::marked`.
+const BOUND: &str = "4711\n";
+
+const OTHER_INSTANCE: &str = "the function at the recorded address: the host shows another instance than the one the record's bind bound";
+
 /// One start's place: a state directory with its record, a host rooted in the scratch with every hugepage count at 0, and the directory of the address locks.
 struct Place {
     _scratch: Scratch,
@@ -44,10 +50,17 @@ struct Place {
 
 impl Place {
     fn new() -> Self {
+        Self::of(Record(bind::mappings_tests::marked(Record::sample().0)))
+    }
+
+    fn unmarked() -> Self {
+        Self::of(Record::sample())
+    }
+
+    fn of(mappings: Record) -> Self {
         let scratch = Scratch::new();
         let state = scratch.path().join("state");
         fs::create_dir(&state).unwrap();
-        let mappings = Record::sample();
         scratch.with_state(|dir| mappings.write(dir)).unwrap();
         let (instance, boot) = mappings.pair();
         let host = made_host(&scratch.path().join("now"), instance, boot);
@@ -59,6 +72,7 @@ impl Place {
         fs::create_dir_all(&function).unwrap();
         fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
         fs::write(function.join("device"), "0x8061\n").unwrap();
+        fs::write(function.join(bind::INSTANCE_MARK), BOUND).unwrap();
         Self {
             _scratch: scratch,
             state,
@@ -73,9 +87,8 @@ impl Place {
         self.state.join(UNSTOPPED)
     }
 
-    /// The recorded controller's address and its recorded PCI pair.
     fn at(&self) -> At<'_> {
-        (self.held.bdf(), self.held.0.pci)
+        (&self.held.0, self.held.1.marks.nvme)
     }
 
     /// The entry of the function at the recorded address that holds one half of its PCI pair.
@@ -133,10 +146,9 @@ impl Place {
     }
 }
 
-/// A controller's address with the PCI pair its record holds.
-type At<'a> = (&'a str, (u16, u16));
+type At<'a> = (&'a bind::NvmeBinding, Option<bind::InstanceMark>);
 
-/// A start's read of the mark over the scripted controller: the host, the controller, its address with its recorded pair, the directory the owner lock holds, and the boot.
+/// A start's read of the mark over the scripted controller: the host, the controller, its record, the directory the owner lock holds, and the boot.
 type Read = fn(&Host, &Double, At<'_>, &Path, &str) -> Result<(), String>;
 
 /// The start's read: [`proved`] on the scripted clock.
@@ -169,7 +181,7 @@ fn locked(
     let pause = |interval| {
         double.paused(interval);
         tries.set(tries.get() + 1);
-        let took = bind::DeviceLock::acquire(&locks, at.0).is_ok();
+        let took = bind::DeviceLock::acquire(&locks, &at.0.bdf).is_ok();
         taken.set(taken.get() + u32::from(took));
     };
     let proved = proved(host, double, at, pause, state, boot);
@@ -374,6 +386,58 @@ fn a_function_of_another_pair_at_the_recorded_address_is_refused_ahead_of_any_ca
     assert_eq!(unread, refused(no_pair));
     assert_eq!(left, (0, true), "the controller's calls and the mark");
     assert_eq!(recorded, (Ok(()), 1, Some(CALLS)), "the recorded pair");
+}
+
+/// INSTANCE: The PCI pair identifies the model. The instance mark distinguishes a replacement volume of that model at the recorded address.
+#[test]
+fn another_instance_of_the_recorded_model_at_the_address_is_refused_by_name_before_any_register() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let double = Double::over(Scene::killed());
+    let shown = place.host.0.pci(place.held.bdf()).join(bind::INSTANCE_MARK);
+    fs::write(&shown, "4712\n").unwrap();
+    let unmarked = place.begin(&double, true);
+    place.killed();
+    let marked = place.begin(&double, true);
+    let left = (double.log().len(), double.writes().len(), place.marked());
+    fs::write(&shown, BOUND).unwrap();
+    let same = place.begin(&double, true);
+    let lifted = !place.marker().exists();
+    drop((double, place));
+    let refused = Err(Untenured::refused(OTHER_INSTANCE.to_owned()));
+    assert_eq!(unmarked, (refused, 0, None), "with no mark of this boot");
+    let kept = Err(Untenured::marked(line(OTHER_INSTANCE)));
+    assert_eq!(marked, (kept, 0, None), "under a mark of this boot");
+    assert_eq!(left, (0, 0, true), "the calls, the writes and the mark");
+    assert_eq!(same, (Ok(()), 1, Some(CALLS)), "the recorded instance");
+    assert!(
+        lifted,
+        "the proof over the recorded instance lifted the mark"
+    );
+}
+
+#[test]
+fn a_record_with_no_instance_mark_starts_by_its_pair_and_is_refused_under_a_mark_of_this_boot() {
+    let _quiet = spawn_quiet();
+    let place = Place::unmarked();
+    let double = Double::over(Scene::killed());
+    let by_pair = place.begin(&double, true);
+    let device = place.pair("device");
+    fs::write(&device, "0x8062\n").unwrap();
+    let other = place.begin(&double, true);
+    fs::write(&device, "0x8061\n").unwrap();
+    place.killed();
+    let marked = place.begin(&double, true);
+    let left = (double.log().len(), place.marked());
+    drop((double, place));
+    assert_eq!(by_pair, (Ok(()), 1, Some(0)), "with no mark of this boot");
+    let pair = "the function at the recorded address: its PCI pair reads 1d0f:8062, and the record holds 1d0f:8061";
+    let refused = Err(Untenured::refused(pair.to_owned()));
+    assert_eq!(other, (refused, 0, None), "another pair");
+    let why = "the mapped device entry carries no mark of the instance its bind bound";
+    let kept = Err(Untenured::marked(line(why)));
+    assert_eq!(marked, (kept, 0, None), "under a mark of this boot");
+    assert_eq!(left, (0, true), "the controller's calls and the mark");
 }
 
 /// HUGEPAGE-COUNTS: the counts refuse at both of their reads. With the host's overcommit setting, a size's overcommit count or a size's surplus count above 0, or a count that reads as no number: a start with no mark is refused ahead of its environment on a host with no IOMMU, by the count's line and with no mark written, and starts its environment where an IOMMU stands; and a start under a mark of this boot is refused ahead of the proof's first call of the controller, with the mark kept and no environment. With every count at 0 both starts are admitted.
