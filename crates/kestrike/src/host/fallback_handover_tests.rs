@@ -862,8 +862,9 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
 /// The count judges an end of the bring-up that is a hold at its tenure or a turn that unwound, and no other.
 /// Over a record at the count, with the hold of a load refused for the recovery clock stored, the fallback is
 /// called under each exit a bring-up returns with its owner in custody. A hold at the tenure and an unwound
-/// turn come back as the park at that tenure; a stop, a rerun for the volume's metadata, a hold at a later
-/// tenure, a deposed end, a request to retire and a fault each stand as they were returned. A hold at the tenure
+/// turn come back as the park at that tenure; a stop, a rerun for the volume's metadata, a rerun behind a cold
+/// open that zeroed a unit, a hold at a later
+/// tenure, a deposed end, a request to retire, a refused device and a fault each stand as they were returned. A hold at the tenure
 /// and an unwound turn stand as well over a stored read of the same checkpoint and figure that names another
 /// tenure or another active volume than the owner's. A decision that
 /// read the record alone would park the request to retire, whose park publishes no request, and one that took
@@ -902,9 +903,17 @@ fn at_the_count_no_exit_but_a_hold_at_the_tenure_and_an_unwound_turn_parks() {
             (Exit::Rerun(Rerun::Unwound), true),
             (Exit::Stopped, false),
             (Exit::Rerun(Rerun::Metadata), false),
+            (Exit::Rerun(Rerun::Cleared), false),
             (Exit::Held { recovery: later }, false),
             (Exit::Deposed, false),
             (Exit::Retire(target), false),
+            (
+                Exit::Refused(Refusal::Device {
+                    outcome: MetadataOutcome::OtherDevice,
+                    tenure: target,
+                }),
+                false,
+            ),
             (Exit::Fault(String::new()), false),
         ];
         for (exit, parked) in rows {

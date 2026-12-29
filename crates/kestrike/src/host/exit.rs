@@ -180,8 +180,9 @@ pub enum Rerun {
     TimeNamespace,
 }
 
-/// What parked an incarnation, for [`Exit::Refused`]: the check that refused its sequence, or the bound that
-/// parked its warm bring-up behind a sequence that completed.
+/// What parked an incarnation, for [`Exit::Refused`]: the check that refused its sequence, or, behind a sequence
+/// that completed, the device its bring-up found in the volume's place or the bound that parked its warm
+/// bring-up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     Restart(restart::Check),
