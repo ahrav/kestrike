@@ -126,6 +126,7 @@ pub(super) struct Plan {
     unit_copy: usize,
     read_share: ReadShare,
     whole_unit: bool,
+    side_by_side: bool,
     one_copy: bool,
     small_join: Option<u32>,
     pages_out: Option<u32>,
@@ -423,6 +424,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// [`write_room`](Self::write_room) counts lent read slots when `read_share` is `Lent`, the `ebs` kind's read share; the `nvme` and `hdd` kinds attach `Kept`.
     pub(super) read_share: ReadShare,
     pub(super) whole_unit: bool,
+    /// Whether a read of several commands submits them one behind another in the waiting pass: the row's `side_by_side`, on a volume that reads ahead.
+    pub(super) side_by_side: bool,
     pub(super) one_copy: bool,
     pub(super) touches: Option<super::touches::Touches>,
     pub(super) touches_taken: bool,
@@ -649,6 +652,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unit_copy,
                 read_share,
                 whole_unit,
+                side_by_side,
                 one_copy,
                 small_join,
                 pages_out,
@@ -780,6 +784,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 - report_commands,
             read_share,
             whole_unit,
+            side_by_side,
             one_copy,
             touches_taken: false,
             rewrites: super::rewrite::Rewrites::new(),
@@ -1204,6 +1209,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unit_copy,
             read_share: facts.read_share,
             whole_unit: AttachShape::facts(facts.kind).whole_unit,
+            side_by_side: AttachShape::facts(facts.kind).side_by_side && composed.read_ahead > 0,
             one_copy: AttachShape::facts(facts.kind).one_copy,
             small_join: AttachShape::facts(facts.kind).small_join,
             pages_out,
@@ -1724,7 +1730,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             end,
             next_chunk: 0,
             layout: None,
-            granted: false,
+            grants: 0,
             token: None,
             unmapped: false,
             command: Command {
@@ -1758,7 +1764,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(unsubmitted) if !self.is_lost() && unsubmitted.waits() => {
                 // The read waits for room outside the ready set, so its deadline joins the bound.
                 if let Some((_, record)) = self.reads.slot_mut(slot) {
-                    record.granted = true;
+                    record.grants = 1;
                     self.next_deadline = self.next_deadline.min(record.deadline);
                 }
                 let share = matches!(unsubmitted, Unsubmitted::Behind) || self.share_full();
@@ -1810,7 +1816,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Writes that exceed the combined write and metadata shares borrow read slots.
     #[inline]
     pub(super) fn share_full(&self) -> bool {
-        self.read_free <= self.borrowed_read_slots()
+        self.free_reads() == 0
+    }
+
+    /// The slots of the read share that a read can take now: the free ones less those the writes borrowed.
+    #[inline]
+    fn free_reads(&self) -> u32 {
+        self.read_free.saturating_sub(self.borrowed_read_slots())
+    }
+
+    /// Whether the read share has a slot and the response pool a buffer for each of a read's `grants` kept commands, or for as many as the share and the pool hold at all.
+    pub(super) fn fits_side_by_side(&self, grants: u8) -> bool {
+        let pool = self.table.pools().pool(PoolKind::ReadResponse);
+        let buffers = pool.span().1.count - pool.retired();
+        let most = self.read_commands.min(buffers);
+        self.free_reads().min(pool.free_count()) >= u32::from(grants).min(most)
     }
 
     /// Records `token`'s binding, or marks the record incomplete once its reserved room is full.
@@ -1956,7 +1976,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.unmapped = false;
         match result {
             Ok(token) => {
-                record.granted = false;
+                record.grants = record.grants.saturating_sub(1);
                 if record.layout.is_some() && command.extent == current {
                     record.next_chunk = command.end;
                 }
@@ -2077,7 +2097,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             *slot = command.token;
         }
-        record.granted = false;
+        record.grants = 0;
         record.end(ReadStatus::Cancelled);
         self.ready.set(op.slot, true);
         self.waiting.set(op.slot, false);
@@ -2091,7 +2111,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Permits the live read `op` one more command: a read waiting for its grant submits that command in this call, as [`read`](Self::read) submits the first; on a volume that reads ahead, a read with its current command outstanding or being verified, more to read in its current extent or the [`MAX_READ_AHEAD`] extents after it and fewer than `read_ahead` commands ahead submits the next command ahead in this call, before or after its header verified; either submit waits in the waiting set, as one refused as full does, while another read waits there for a command of the read share; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays no grant; any other read keeps the grant for the tick that verifies and hands off its current command's chunks, within that tick's submit burst, where the command joins the waiting set while another read waits for a command of the read share.
     ///
     /// [`read`](Self::read) submits a read's first command, which carries its header, or keeps it waiting under a kept grant, and every later command needs its own grant; a read waiting for one holds no buffer and no table slot and stays outside the tick's work, so the caller bounds how many response buffers each read holds.
-    /// A kept grant admits one command however many grants kept it, and a cancel or the delivery of the operation's `Done` clears it, so an ended operation submits nothing more.
+    /// A kept grant admits one command however many grants kept it, except that a waiting read on a volume whose reads leave side by side keeps one grant for each command left in its extent, and a cancel or the delivery of the operation's `Done` clears it, so an ended operation submits nothing more.
     /// The call returns [`Grant::Exhausted`] when submitted commands reach the end of the read's last extent; otherwise, it returns [`Grant::Merged`] if the read holds a kept grant or [`Grant::Added`] if it does not.
     /// A grant reserves nothing in the arena: the command acquires its response buffer at its submit, and a submit the pool, the read share, the table or the device queue refuses as full keeps the grant in the waiting set for a later [`poll_storage`](Self::poll_storage) to retry, a command ahead included, so a read whose command ahead found no room still submits it before its current command's terminal once room frees; any other refusal of a waiting read's command ends the read as a tick's refused submit does, `Quiesced`, `Lost` or `DeviceError`, delivered by the next tick, and any other refusal of a command ahead keeps the grant for the read's next command.
     /// A submit whose driver call unwinds leaves the read admitted and `unmapped` while this call unwinds, as a first submit's does under `read`.
@@ -2103,13 +2123,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub fn grant_read(&mut self, op: ReadOp) -> Result<Grant, ControlRefusal> {
         // A tick that unwound outside a submit's driver call leaves the table admitting, so the volume's own loss state fences the submit.
         let lost = self.is_lost();
+        let (chunk_len, windows, ahead) =
+            (self.record.chunk_len(), self.read_windows, self.read_ahead);
+        let together = op.slot < self.reads.len() && self.waits_side_by_side(op.slot);
         let record = self.undecided(op)?;
         if !record.more_to_read() {
             return Ok(Grant::Exhausted);
         }
         let deadline = record.deadline;
-        let kept = record.granted;
-        record.granted = true;
+        let kept = record.granted();
+        // SIDE-BY-SIDE: a waiting read with several commands left keeps a grant for each of them, and the waiting pass submits them one behind another.
+        if kept && together {
+            let most = record.kept_most((chunk_len, windows), ahead);
+            if u32::from(record.grants) < most {
+                record.grants += 1;
+                return Ok(Grant::Added);
+            }
+            if most > 1 {
+                return Ok(Grant::Merged);
+            }
+        }
+        record.grants = record.grants.max(1);
         let next = matches!(record.stage, Stage::Next) && !record.unmapped;
         // While another read waits for a command of the read share, this grant's submit joins the waiting set for the tick's waiting pass.
         let behind = self.waiting.share_other(op.slot);

@@ -275,6 +275,10 @@ pub(crate) struct KindFacts {
     pub(crate) reads: Option<u32>,
     /// `read_parts` caps the number of commands per buffer read for this device kind.
     pub(crate) read_parts: u32,
+    /// Whether one object's commands leave side by side. An `io2` volume at its limit was read to charge adjoining
+    /// commands that stand one behind another on one queue pair as one operation of up to 262,144 bytes, and to end
+    /// that joining at another command of 16,384 bytes or more between two of them.
+    pub(crate) side_by_side: bool,
     pub(crate) best_fit: bool,
     pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
@@ -784,6 +788,7 @@ impl AttachShape {
                 puts: PUTS_MAX,
                 reads: None,
                 read_parts: 4,
+                side_by_side: true,
                 best_fit: true,
                 hold_full: true,
                 write_join: 262_144,
@@ -808,6 +813,7 @@ impl AttachShape {
                 puts: 32,
                 reads: None,
                 read_parts: 1,
+                side_by_side: false,
                 best_fit: true,
                 hold_full: false,
                 write_join: 131_072,
@@ -832,6 +838,7 @@ impl AttachShape {
                 puts: 32,
                 reads: Some(8),
                 read_parts: 1,
+                side_by_side: false,
                 best_fit: false,
                 hold_full: false,
                 write_join: 262_144,

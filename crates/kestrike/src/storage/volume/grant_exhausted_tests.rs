@@ -99,7 +99,7 @@ fn granted(volume: &mut TestVolume<'_, '_>, op: ReadOp, accepted: impl Fn() -> u
     let record = volume.reads.get(op.slot, op.generation);
     Granted {
         answer,
-        kept: record.map(|record| record.granted),
+        kept: record.map(|record| record.granted()),
         more: record.map(|record| record.more_to_read()),
         accepted: accepted(),
     }
@@ -136,7 +136,7 @@ fn run(read_ahead: u8, chunks: u32, lead: usize, at: Lead) -> Run {
     let admitted = {
         let record = volume.reads.get(op.slot, op.generation);
         (
-            record.map(|record| record.granted),
+            record.map(|record| record.granted()),
             record.map(|record| record.more_to_read()),
             accepted(),
         )

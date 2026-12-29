@@ -14,7 +14,8 @@
 //! A command whose submit unwound ends only at the proven stop: the first tick after the table proved a stop, delivered every record and had every taken terminal applied.
 //! A tick marks itself armed for its length, so a tick that unwinds leaves the volume lost.
 //! A read waiting for a grant waits outside the ready set with its deadline under `next_deadline`; a read whose kept grant's submit found no room, for its next command or for a command ahead, waits in the waiting set, and a tick submits from that set only while the read share has a free slot (`share_full` is false), stopping at the first submit refused as full.
-//! The waiting pass submits in slot order from a cursor of its own, which moves to the slot after each read it submits and stays on every other call, so a waiting read is attempted within `read_ops - 1` waiting submits of other reads, wherever the tick's cursor stands.
+//! The waiting pass submits in slot order from a cursor of its own, which moves to the slot after each read it submits and stays on every other call, so a waiting read is attempted within the kept commands of `read_ops - 1` other reads, wherever the tick's cursor stands.
+//! SIDE-BY-SIDE: a volume whose row joins adjoining commands keeps a waiting read's grants apart, one for each command, and the waiting pass submits them one behind another ahead of the next slot. A read whose kept commands do not all find a slot of the share and a buffer ends the pass, first in the next one and marked as waiting for the share, so every read that comes later waits behind it until they do.
 //! While another read waits in the waiting set for a command of the read share, `read` queues the first command there, a grant queues any command it would otherwise submit in that call, and the tick's scan queues a kept grant's next command and a hand-off's command ahead for the waiting pass of the same call; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays none of them.
 //! A read that joins the waiting set in a tick that makes no submit of it, because an earlier submit of the call found no room or the call's submit burst is spent, waits for a command of the read share until a submit of it finds the share with room; a read already in the set keeps the mark it has through a tick that found a command of the share free and makes no submit of it.
 //! A tick that finds the read share full (`share_full`) moves every waiting read into that subset, and a terminals call whose output has room for terminals does the same before it takes them from the table, so a read whose submit found the share with room is passed by later reads only until the share is full again.
@@ -605,9 +606,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     None => Stage::Reading,
                 };
                 // While another read waits for a command of the read share, the command ahead joins the waiting set for the waiting pass.
-                let wants = record.granted && quota > 0 && self.can_read_ahead(slot);
+                let wants = record.granted() && quota > 0 && self.can_read_ahead(slot);
                 let behind = wants && self.waiting.share_other(slot);
-                let ahead = (wants && !behind).then(|| self.submit_next_ahead(slot));
+                let together = self.waits_side_by_side(slot);
+                let ahead = (wants && !behind && !together).then(|| self.submit_next_ahead(slot));
                 match ahead {
                     Some(Submission::Submitted) => {
                         submitted += 1;
@@ -634,7 +636,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             match record.stage {
                 Stage::Ending(status) => {
-                    record.granted = false;
+                    record.grants = 0;
                     let info = record.info();
                     out.push(ReadEvent::Done { op, info, status });
                     let report = &mut self.report;
@@ -689,12 +691,17 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     }
                     continue;
                 }
-                Stage::Next if !closed && record.granted && !record.unmapped && quota > 0 => {
+                Stage::Next if !closed && record.granted() && !record.unmapped && quota > 0 => {
                     // While another read waits for a command of the read share, the next command joins the waiting set for the waiting pass.
                     if self.waiting.share_other(slot) {
                         bound = bound.min(deadline);
                         self.place(slot, Place::Waiting);
                         self.waiting.wait(slot, true);
+                        continue;
+                    }
+                    if self.waits_side_by_side(slot) {
+                        bound = bound.min(deadline);
+                        self.place(slot, Place::Waiting);
                         continue;
                     }
                     let submission = self.submit_next(slot);
@@ -751,6 +758,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// Submits waiting reads in slot order from `waiting_cursor`, wrapping once, while `quota` and the read share allow, counting each in `submitted`, and stops at the first submit that finds no room.
     /// Each submit moves `waiting_cursor` to the slot after the submitted read and every other outcome leaves it, so the next call's pass starts at or before the read a refusal stopped at, and the reads this call submitted come last in its order.
+    /// On a volume whose reads leave side by side the cursor stays on a read until its kept commands are out, and the pass ends at a read whose kept commands do not all fit the share and the pool, or pass a quota that this call has begun to spend.
     /// A submitted read leaves the waiting set with its deadline in `bound`; a refusal that decided the outcome moves the read to the ready set for the next tick to deliver.
     /// A read whose deadline is at or below `now`, one a sweep that stopped for output room left unvisited, submits nothing and keeps its deadline in `bound`, so a later sweep ends it `TimedOut`.
     #[inline(never)]
@@ -777,12 +785,27 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             let ahead = !matches!(record.stage, Stage::Next);
             debug_assert!(
-                ahead || (record.granted && !record.unmapped),
+                ahead || (record.granted() && !record.unmapped),
                 "a waiting read holds a kept grant for its next command"
             );
             if ahead && !self.ahead_waits(slot) {
                 self.waiting.set(slot, false);
                 continue;
+            }
+            // SIDE-BY-SIDE: a read whose kept commands do not all fit ends the pass and stays first in it, marked, so the slots and buffers that come free gather for it and no other read passes it.
+            if self.side_by_side
+                && let Some(grants) = self.reads.slot(slot).map(|record| record.grants)
+                && grants > 1
+            {
+                if !self.fits_side_by_side(grants) {
+                    self.waiting.wait(slot, true);
+                    self.waiting_cursor = slot;
+                    break;
+                }
+                if *quota < u32::from(grants) && *submitted > 0 {
+                    self.waiting_cursor = slot;
+                    break;
+                }
             }
             let submission = if ahead {
                 self.submit_next_ahead(slot)
@@ -794,6 +817,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     *submitted += 1;
                     *quota -= 1;
                     *bound = (*bound).min(deadline);
+                    // SIDE-BY-SIDE: the read's further kept commands leave ahead of the next slot's, in this call or, where the quota or the share ends here, first in the next one.
+                    if self.side_by_side && self.ahead_waits(slot) {
+                        (from, self.waiting_cursor) = (slot, slot);
+                        continue;
+                    }
                     self.waiting.set(slot, false);
                     self.waiting_cursor = if slot + 1 == count { 0 } else { slot + 1 };
                 }
@@ -826,13 +854,19 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         );
     }
 
+    /// Whether the read in `slot` leaves its commands to the waiting pass, which submits them one behind another.
+    #[inline]
+    pub(super) fn waits_side_by_side(&self, slot: u32) -> bool {
+        self.side_by_side && self.waiting.contains(slot)
+    }
+
     pub(super) fn ahead_waits(&self, slot: u32) -> bool {
         self.read_ahead > 0
             && self
                 .reads
                 .generation_of(slot)
                 .and_then(|generation| self.reads.get(slot, generation))
-                .is_some_and(|record| record.granted)
+                .is_some_and(|record| record.granted())
             && self.can_read_ahead(slot)
     }
 
