@@ -11244,17 +11244,8 @@ fn a_clean_stop_refused_at_the_authorization_s_staging_name_names_the_device_dir
     assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(file.line()));
 }
 
-#[test]
-fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_nothing() {
+fn submitted(rig: &Sim<'_>) -> Vec<(Operation, u64, u32)> {
     use crate::storage::device::sim::Captured as Seen;
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    stopped_clean_in(&mut rig, dir);
-    let storages = Storages::default();
-    let (record, tenure) = opened(&mut rig, dir, &storages);
-    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
     let capture = rig.control().unwrap().capture();
     assert!(!capture.overflow);
     let submitted = |event: &Seen| match event {
@@ -11264,6 +11255,22 @@ fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_no
         Seen::Delivered { .. } => None,
     };
     let commands: Vec<_> = capture.events.iter().filter_map(submitted).collect();
+    let whole = "the capture holds every command the attached device accepted";
+    assert_eq!(capture.accepted, commands.len() as u64, "{whole}");
+    commands
+}
+
+#[test]
+fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_nothing() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    stopped_clean_in(&mut rig, dir);
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let commands = submitted(&rig);
     let read = |start, len| (Operation::Read, start, len);
     let restart = [read(0, 4096), read(4096, 4096), read(36864, 8192)];
     assert_eq!(commands, restart);

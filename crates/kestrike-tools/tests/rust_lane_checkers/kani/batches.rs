@@ -603,8 +603,8 @@ fn a_line_feed_in_the_path_of_the_kani_target_directory_or_of_the_checkout_fails
     }
 }
 
-/// The lane removes a directory under its target directory, so it takes none that another user owns or can write,
-/// and none that holds its evidence.
+/// Because the lane removes a directory beneath its target, it rejects targets that another user owns or can write
+/// to, and targets whose `kani` directory holds the evidence.
 #[test]
 fn a_kani_target_directory_of_another_or_over_the_evidence_fails_the_lane_ahead_of_its_removal() {
     let fixture = BatchLane::new();
@@ -680,7 +680,7 @@ fn a_kani_target_directory_of_another_or_over_the_evidence_fails_the_lane_ahead_
     }
 }
 
-/// `rm --one-file-system` passes a bind mount of the directory's own file system.
+/// `rm --one-file-system` enters a bind mount of the directory's own file system.
 #[test]
 fn a_kani_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount() {
     let fixture = BatchLane::new();

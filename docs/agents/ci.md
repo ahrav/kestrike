@@ -7808,19 +7808,32 @@ without the attribute takes its old name in that file. The scan evaluates no
 `cfg` and does not read one that stands on an enclosing module. A function in a
 macro's input counts as declared. A macro template's function is compared under
 its written name, such as `$name`, in the file that holds the template, and no
-call of the macro is followed.
+call of the macro is followed. `ignore-existing` and the report of a new
+ignored test read an ignore attribute ahead of a template's function under the
+same written name.
 
 A loss is seen only where the merge base that the scan compares holds the case.
 The hook compares with the old remote tip, or with the merge base with
 `origin/main` for a new ref or a tip that this clone lacks. So a merge can
-bring a case from another branch, drop its attribute, and pass the hook. After
-such a merge, scan against the branch that held the case:
-`bash scripts/tool.sh scan-weakened-tests --base origin/main` where that branch
-is `main`. The CI step scans a pull request from its base branch, for a branch
-of this repository and only while `agent-checks` is enabled.
+bring a case from another branch, drop its attribute, and pass the hook. A
+rebase passes it the same way: a branch that is rebased onto a commit holding
+a case the old remote tip lacks, and pushed again, can drop that case's
+attribute. After either, scan against the commit that held the case, named by
+its id: `bash scripts/tool.sh scan-weakened-tests --base HEAD^2` where the
+merge is the head, and `--base` with the full id of the commit rebased onto
+after a rebase. `origin/main` can stand behind the local `main` that was
+merged, and a scan from it then misses the loss.
+
+The CI step scans a pull request where four conditions hold. The pull
+request's branch is of this repository, which the `if` of the
+`comment-policy` job requires. `agent-checks` is enabled. A run started: the
+workflow's `pull_request` trigger lists no activity types, so GitHub starts
+one when the pull request is opened or reopened or its branch takes a push,
+and none when its base branch changes. Each earlier step of the job passed,
+since the step carries no `if`.
 
 A pushed ref with no comparison base prints that its scan was skipped. The CI
-step still scans its pull request under the same two conditions.
+step still scans its pull request under the same four conditions.
 
 ### The landed format table
 
