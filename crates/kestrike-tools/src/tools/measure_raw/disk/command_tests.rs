@@ -931,11 +931,11 @@ fn a_lock_that_another_program_releases_is_waited_for() {
     let other = File::open(cell.at("drive0")).expect("the drive");
     other.lock().expect("the other program's lock");
     let held = Duration::from_secs(2);
+    let begun = Instant::now();
     let holder = std::thread::spawn(move || {
         std::thread::sleep(held);
         drop(other);
     });
-    let begun = Instant::now();
     let line = format!("{} {COMMON} {POINT}", cell.drive(0));
     cell.run(Word::Point, &line)
         .expect("the drive is taken behind the release");

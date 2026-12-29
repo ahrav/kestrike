@@ -4794,9 +4794,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 - `--drive PATH=SERIAL` is the mark of a drive that may be destroyed. `lsblk -d -o NAME,SERIAL`
   prints the serial, which NVMe gives to a controller: the command refuses a serial that names no
   one namespace. It serves drives of one path, and it refuses a zoned drive, whose `queue/zoned`
-  reads another word than `none`. It needs read and write access to the drive's node,
-  and to read the record's directory. Its `flock` lies on the node that `--drive` named, so a
-  program that takes its lock on another node of the same drive does not see it.
+  reads another word than `none`. It needs read and write access to the drive's node, and to read
+  the record's directory. Its `flock` lies on the node that `--drive` named, so a program that
+  takes its lock on another node of the same drive does not see it.
 - `--fio` names fio itself. A stop ends the one process that the command started, and no program
   that a launcher started behind it. The command holds that program open and starts it by the
   descriptor; a rewrite of the file in place is not covered. fio counts the processors online by
@@ -4861,9 +4861,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   bound that the command asks of fio's figure, and the record states the figure. `parts` holds the
   rates, the counts and the percentiles of each size with depth levels: fio states the levels of
   each queue, and their mean over the queues, weighted by the requests that each issued, is this
-  command's. A rung of N queues ran on the first
-  N of its drive's `processor_queues`, which pairs each processor with its device queue, each over
-  `region_bytes`. `queue_entries` of a drive are the entries of one device queue.
+  command's. A rung of N queues ran on the first N of its drive's `processor_queues`, which pairs
+  each processor with its device queue, each over `region_bytes`. `queue_entries` of a drive are
+  the entries of one device queue.
   `device_commands` is the commands that the device queues of the rung hold together, one fewer
   than its entries for each. `device_in_flight` is a bound worked out from these and no reading. It
   counts whole requests: commands of one request more can be at the device, and it can be 0 while
