@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use super::member::{Member, Share, Split, split};
+use super::member::{MEMBER, Member, Share, Split, YOUNG_KEYS, split};
 use crate::measure::sha256;
 use crate::measure::tape::{self, FORM, TapeError, draw, quoted};
 use crate::measure::workload::Workload;
@@ -35,11 +35,49 @@ pub(super) fn mutation(member: &Member, seed: u64, i: u64) -> Option<(&'static s
     }
 }
 
-fn worded(line: &str, (member, seed, i): (&Member, u64, u64), population: u64) -> Option<String> {
+const OPEN_KEYS: u64 = 2;
+const SATURATION_KEYS: u64 = 3;
+const CLASSES: u64 = 4;
+
+/// `Young::key` requires `1 <= keys <= population`.
+#[derive(Clone, Copy)]
+struct Young<'w> {
+    keys: u64,
+    population: u64,
+    weights: &'w [u64],
+}
+
+impl Young<'_> {
+    fn key(&self, seed: u64, stream: u64, i: u64) -> u64 {
+        self.population - self.keys + draw(seed, stream, i) % self.keys
+    }
+
+    fn class(&self, seed: u64, key: u64) -> usize {
+        let total: u128 = self.weights.iter().map(|&weight| u128::from(weight)).sum();
+        let point = u128::from(draw(seed, CLASSES, key)) % total.max(1);
+        let mut sum = 0u128;
+        let above = |&weight: &u64| {
+            sum += u128::from(weight);
+            point < sum
+        };
+        self.weights.iter().position(above).unwrap_or(0)
+    }
+
+    fn asked(&self, seed: u64, stream: u64, i: u64) -> (String, String) {
+        let key = self.key(seed, stream, i);
+        (key.to_string(), self.class(seed, key).to_string())
+    }
+}
+
+fn worded(
+    line: &str,
+    (member, seed, i): (&Member, u64, u64),
+    (population, young): (u64, Option<Young<'_>>),
+) -> Option<String> {
     let fields: Vec<&str> = (line.strip_prefix('[')?.strip_suffix("]\n")?)
         .split(',')
         .collect();
-    let [offset, word, key, class, _] = fields.as_slice() else {
+    let [offset, word, key, class, version] = fields.as_slice() else {
         return None;
     };
     let loaded = key.parse::<u64>().ok()? < population;
@@ -47,21 +85,47 @@ fn worded(line: &str, (member, seed, i): (&Member, u64, u64), population: u64) -
         true => mutation(member, seed, i),
         false => None,
     };
+    let asked = young
+        .filter(|_| loaded)
+        .map(|young| young.asked(seed, OPEN_KEYS, i));
+    if drawn.is_none() && asked.is_none() {
+        return Some(line.to_owned());
+    }
+    let (key, class) = asked.unwrap_or_else(|| ((*key).to_owned(), (*class).to_owned()));
     Some(match drawn {
         Some((word, version)) => format!("[{offset},\"{word}\",{key},{class},{version}]\n"),
-        None => line.to_owned(),
+        None => format!("[{offset},{word},{key},{class},{version}]\n"),
     })
 }
 
+fn saturated(line: &str, seed: u64, i: u64, young: Young<'_>) -> Option<String> {
+    let fields: Vec<&str> = (line.strip_prefix('[')?.strip_suffix("]\n")?)
+        .split(',')
+        .collect();
+    let [offset, word, _, _, version] = fields.as_slice() else {
+        return None;
+    };
+    let (key, class) = young.asked(seed, SATURATION_KEYS, i);
+    Some(format!("[{offset},{word},{key},{class},{version}]\n"))
+}
+
 const LINE: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Load,
+    Open,
+    Saturation,
+}
 
 struct Composing<'m, W> {
     out: W,
     line: Vec<u8>,
     number: usize,
-    open: bool,
+    section: Section,
     at: u64,
     of: (&'m Member, u64, u64),
+    young: Option<Young<'m>>,
     headers: [String; 2],
     fault: Option<usize>,
 }
@@ -75,13 +139,22 @@ impl<W: Write> Composing<'_, W> {
             (_, Err(_)) => None,
             (1, Ok(line)) => (line == self.headers[0]).then(|| self.headers[1].clone()),
             (_, Ok(line)) if line.starts_with("{\"section\":") => {
-                (self.open, self.at) = (line.starts_with("{\"section\":\"open\""), 0);
+                let named = |name: &str| line.starts_with(&format!("{{\"section\":\"{name}\""));
+                self.section = match (named("open"), named("saturation")) {
+                    (true, _) => Section::Open,
+                    (_, true) => Section::Saturation,
+                    _ => Section::Load,
+                };
+                self.at = 0;
                 Some(line.to_owned())
             }
             (_, Ok(line)) => {
-                let row = match self.open {
-                    true => worded(line, (member, seed, self.at), population),
-                    false => Some(line.to_owned()),
+                let row = match (self.section, self.young) {
+                    (Section::Open, young) => {
+                        worded(line, (member, seed, self.at), (population, young))
+                    }
+                    (Section::Saturation, Some(young)) => saturated(line, seed, self.at, young),
+                    _ => Some(line.to_owned()),
                 };
                 self.at += 1;
                 row
@@ -121,9 +194,24 @@ impl<W: Write> Write for Composing<'_, W> {
 }
 
 pub fn write(bytes: &[u8], seed: u64, out: &mut impl Write) -> Result<(), Refusal> {
-    let Split { plain, member } = split(bytes).map_err(Refusal::File)?;
+    let Split {
+        plain,
+        member,
+        young_keys,
+    } = split(bytes).map_err(Refusal::File)?;
     let workload =
         Workload::read(plain.as_bytes()).map_err(|refusal| Refusal::File(refusal.to_string()))?;
+    let population = workload.population_objects();
+    if let Some(young) = young_keys.filter(|&young| young > population) {
+        return Err(Refusal::File(format!(
+            "{MEMBER}.{YOUNG_KEYS}: {young} keys are more than the {population} of sizes.population_objects"
+        )));
+    }
+    let young = young_keys.map(|keys| Young {
+        keys,
+        population,
+        weights: workload.weights(),
+    });
     let header = |digest: &str| {
         let kind = quoted(workload.kind());
         format!(
@@ -134,9 +222,10 @@ pub fn write(bytes: &[u8], seed: u64, out: &mut impl Write) -> Result<(), Refusa
         out,
         line: Vec::new(),
         number: 0,
-        open: false,
+        section: Section::Load,
         at: 0,
-        of: (&member, seed, workload.population_objects()),
+        of: (&member, seed, population),
+        young,
         headers: [header(workload.sha256()), header(&sha256::hex(bytes))],
         fault: None,
     };

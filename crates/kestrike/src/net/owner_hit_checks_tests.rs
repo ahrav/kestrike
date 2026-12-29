@@ -91,6 +91,7 @@ fn a_get_over_two_read_buffers(walked: bool) -> ((u64, u64), u64, u32) {
         2,
         "premise: the object lies in two read buffers"
     );
+    assert_eq!(owner.verdicts_taken(), 2, "one verdict for each read");
     (
         owner.staged_digests(),
         after.validated_bytes - before.validated_bytes,
@@ -407,7 +408,7 @@ fn rest() {
     std::thread::sleep(std::time::Duration::from_micros(50));
 }
 
-fn wrongly_tagged(scene: &Scene<'_, '_>, peer: usize, frame: &[u8]) -> Vec<u8> {
+pub(super) fn wrongly_tagged(scene: &Scene<'_, '_>, peer: usize, frame: &[u8]) -> Vec<u8> {
     let mut header: [u8; HEADER_LEN] = *frame.first_chunk().expect("a whole header");
     header[AUTHENTICATED_LEN] ^= 1;
     let route = (OWNER.endpoint, Direction::ClientToOwner);
