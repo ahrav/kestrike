@@ -47,6 +47,7 @@ pub(super) fn checker(owners: u8, keys: usize) -> Checker {
         leaked: None,
         acted: false,
         order: super::order::Order::new(super::Plant::None, 0),
+        decodes: super::Decodes::default(),
     }
 }
 

@@ -958,6 +958,40 @@ fn decoded(bytes: &[u8]) -> Option<(u8, u8, u32)> {
     opens_content(key, version, owner, bytes).then_some((key, owner, version))
 }
 
+/// For each key, the object its bytes last decoded to, under the owner and
+/// version its header names. Bytes of that length under that header are
+/// that object or no object, so a later decode of them compares them with
+/// the copy and draws no fill.
+#[derive(Debug, Default)]
+struct Decodes(RefCell<Vec<Option<((u8, u32), Vec<u8>)>>>);
+
+impl Decodes {
+    /// What [`decoded`] returns for `bytes`.
+    fn decoded(&self, bytes: &[u8]) -> Option<(u8, u8, u32)> {
+        let named @ (key, owner, version) = header(bytes)?;
+        let mut kept = self.0.borrow_mut();
+        let at = usize::from(key);
+        if kept.len() <= at {
+            kept.resize_with(at + 1, || None);
+        }
+        let slot = &mut kept[at];
+        if let Some((known, object)) = slot
+            && *known == (owner, version)
+            && object.len() == bytes.len()
+        {
+            return (object.as_slice() == bytes).then_some(named);
+        }
+        let found = decoded(bytes);
+        if found.is_some() {
+            let (known, object) = slot.get_or_insert_default();
+            *known = (owner, version);
+            object.clear();
+            object.extend_from_slice(bytes);
+        }
+        found
+    }
+}
+
 /// The key, owner and version the header of `bytes` names, when `bytes`
 /// start with the header [`content`] writes.
 fn header(bytes: &[u8]) -> Option<(u8, u8, u32)> {
@@ -1156,6 +1190,7 @@ struct Checker {
     /// the plant.
     acted: bool,
     order: order::Order,
+    decodes: Decodes,
 }
 
 impl Reached {
@@ -1451,7 +1486,7 @@ impl Checker {
     }
 
     fn recorded(&self, key: u8, bytes: &[u8]) -> Option<u32> {
-        let (named, written, version) = decoded(bytes)?;
+        let (named, written, version) = self.decodes.decoded(bytes)?;
         let upload = self.keys.get(usize::from(key))?.uploads.get(&version)?;
         (named == key && upload.owner == written && upload.len as usize == bytes.len())
             .then_some(version)
@@ -1683,7 +1718,7 @@ impl Checker {
                 return None;
             }
         }
-        if let Some((named, _, version)) = decoded(bytes) {
+        if let Some((named, _, version)) = self.decodes.decoded(bytes) {
             let state = &self.keys[usize::from(key)];
             if named == key
                 && !state.uploads.contains_key(&version)
@@ -4063,6 +4098,7 @@ pub(crate) fn run(
                     leaked: None,
                     acted: false,
                     order: order::Order::new(shape.plant, topology.hot),
+                    decodes: Decodes::default(),
                 },
                 phase: Phase::Done,
                 progress: 0,
