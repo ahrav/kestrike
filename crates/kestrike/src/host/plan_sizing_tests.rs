@@ -1541,6 +1541,24 @@ fn the_sizing_page_states_the_plan_s_figures() {
         work(DeviceKind::Hdd),
         work(DeviceKind::Hdd)
     ));
+    page.states(
+        "With the bound on a run of marked objects, a full owner of 1,780,000 objects that gets had each read \
+         once took 4 puts a turn on `nvme` and let none wait in 12,000 turns, where the hand without the bound \
+         let one wait 1,118 turns; on `ebs`, at 11 puts in 4 turns, those figures are none and 2,708. A full \
+         `ebs` owner of 1,000,000 such objects let no put wait at 7 puts in 4 turns, where calls at the least \
+         let one wait 7,382 turns.",
+    );
+    // One slot in 1,024 of 1,000,064, and what 108,000 removals a second hold in 120 ms.
+    let mark = 976 + 12_960_u64;
+    page.states(&format!(
+        "An `ebs` owner rated at 256,000 operations a second that took 63,560 puts a second of the four sizes \
+         below, at a turn of 20 microseconds, got back the 2,538 slots of one 40 ms answer of its store over \
+         508 calls, 10 ms, at most 6 slots a call. With two such answers out at once it kept 8,807 slots free \
+         or more, of a mark of {}. The longest of its calls spent 1,249 steps; a call at the least is funded \
+         with 614 and one at the most with {}. One run each on a simulated device.",
+        grouped(mark),
+        grouped(614 * u64::from(work(DeviceKind::Ebs)))
+    ));
     let on = |kind| {
         let mapped = crate::host::recover_reach_tests::mapped(kind);
         let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));

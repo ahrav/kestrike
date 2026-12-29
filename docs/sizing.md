@@ -195,6 +195,19 @@ turn of 10 microseconds 4 times the least refused none. Gets of the newest
 25,600 keys beside those puts found none gone at 1, 4, 6, 8 and 16 times
 the least. One run each; no device ran for these figures.
 
+With the bound on a run of marked objects, a full owner of 1,780,000 objects
+that gets had each read once took 4 puts a turn on `nvme` and let none wait in
+12,000 turns, where the hand without the bound let one wait 1,118 turns; on
+`ebs`, at 11 puts in 4 turns, those figures are none and 2,708. A full `ebs`
+owner of 1,000,000 such objects let no put wait at 7 puts in 4 turns, where
+calls at the least let one wait 7,382 turns. An `ebs` owner rated at 256,000
+operations a second that took 63,560 puts a second of the four sizes below, at
+a turn of 20 microseconds, got back the 2,538 slots of one 40 ms answer of its
+store over 508 calls, 10 ms, at most 6 slots a call. With two such answers out
+at once it kept 8,807 slots free or more, of a mark of 13,936. The longest of
+its calls spent 1,249 steps; a call at the least is funded with 614 and one at
+the most with 2,456. One run each on a simulated device.
+
 Gets that come back to more than nine tenths of a full volume's objects lose
 some of them to eviction. In a simulation of 58,300 objects with one put of a
 new object to 19 gets, a set of 95 in 100 that was read all the time missed
