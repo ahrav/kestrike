@@ -593,8 +593,13 @@ on an EBS volume whose two rates are stated,
 an acknowledged fill is on the volume within 2 ms and two writes of the journal's device, unless the pace near the
 region's bound rests its block, for 10 ms at the most. A write is the journal
 command's own time as the owner sees it, from its submission to the poll that takes its end. A power cut there loses at
-the most the fills acknowledged in that time. On a volume whose writes take longer this page states no such time. It states none either for an EBS volume with
-a rate left out: one block goes a command there, and the queue of 8 blocks is eight writes. On one `ebs` volume at
+the most the fills acknowledged in that time. On a volume whose writes take longer this page states no such time.
+On an EBS volume of which the configuration leaves out one rate or both, one block goes a command, and at most 8 blocks
+are not durable, the open one counted. A record there waits for eight writes at the most, its own block's among them, or,
+where that is longer, for the 2 ms its open block gathers and its own block's write: some 8 milliseconds where a write
+takes 1 millisecond, and the pace near the region's bound can rest its block for up to 10 ms. That is a time and no bound.
+On a simulated volume at that write time the oldest acknowledged fill that 40 cuts lost was 7.9 milliseconds old with the
+queue kept full, and 3.0 with fills so few that each block gathered its 2 ms. On one `ebs` volume at
 nine tenths of its rate, 95 of 1,408,403 journal writes took over 1 ms, 3 over 2 ms, and the longest 3.2 ms. On a
 simulated volume with the queue kept full, 40 cuts an arm at 0.4 and at 1.0 ms a write, beside the load alone, beside a
 pass, with one write of 3 ms and with the region's turn in the queue, lost nothing older than that
