@@ -6,7 +6,7 @@ use core::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 
 use super::store::dynamo::{Dynamo, Exchange, Fault, classify};
-use super::store::sim::{Arm, MemLog, Point, Shared, hooked};
+use super::store::sim::{Arm, Journal, MemLog, Point, Shared, hooked};
 use super::store::{
     AT_ONCE, Bumped, Client, Item, Key, Outcome, ReadFailure, Refusal, Regression, Store,
     StoreError, Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
@@ -205,16 +205,66 @@ pub(crate) fn seeded_under(session: &crate::storage::Session) -> Shared {
     store
 }
 
-pub(crate) fn naming_store(session: &crate::storage::Session) -> Shared {
+fn naming_record(session: &crate::storage::Session) -> ShardRecord {
     let target = session.target();
-    planted(&instance_reach(ShardRecord {
+    instance_reach(ShardRecord {
         shard: session.shard(),
         generation: target.generation,
         owner: target.owner,
         attempts: target.attempts,
         active: session.active(),
         ..record()
-    }))
+    })
+}
+
+pub(crate) fn naming_store(session: &crate::storage::Session) -> Shared {
+    planted(&naming_record(session))
+}
+
+pub(crate) fn labeled_read(
+    session: &crate::storage::Session,
+    label: Option<crate::failover::records::Label>,
+) -> Read<ShardRecord> {
+    let store = planted(&ShardRecord {
+        label,
+        ..naming_record(session)
+    });
+    client(&store)
+        .read(Key::Shard(session.shard()))
+        .expect("the planted record reads")
+}
+
+pub(crate) fn format_fixture<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) -> Result<(), crate::storage::MetadataOutcome> {
+    use crate::failover::records::{Label, LabelState};
+    if volume.label() == crate::storage::Labeled::Shared {
+        return volume.format_from(crate::storage::volume_fixture::fixture_format);
+    }
+    let id = crate::entropy::nonce_from(crate::storage::volume_fixture::fixture_format)
+        .expect("the fixture's ID is nonzero");
+    let label = Label {
+        state: LabelState::Pending,
+        id: crate::storage::FormatId(id),
+    };
+    let read = labeled_read(volume.tenure(), Some(label));
+    volume.format_under(&read)
+}
+
+pub(crate) fn replay_fixture<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) -> Result<crate::storage::Readiness, crate::storage::ReadinessError> {
+    use crate::failover::records::{Label, LabelState};
+    let feed = volume.storage().feed_contract();
+    if volume.label() == crate::storage::Labeled::Shared {
+        return volume.begin_replay(feed, 0);
+    }
+    let label = volume.format_id().map(|id| Label {
+        state: LabelState::Committed,
+        id,
+    });
+    let read = labeled_read(volume.tenure(), label);
+    volume.begin_replay_under(&read, feed, 0)
 }
 
 /// One attempt: read the shard record, refuse unless `host` owns it, and bump `E`.
@@ -3681,6 +3731,81 @@ fn batched_calls_make_their_raised_marks_durable_with_one_log_write() {
     assert_eq!(&log.log.held(), owner.watermark());
 }
 
+/// Each 16-key `read_all_resent` call persists its raised marks in one journal write before returning. A refused
+/// key fails alone. Each key after a regressed key returns `Withdrawn` and raises no mark.
+#[test]
+fn a_call_of_sixteen_shard_records_logs_its_raised_marks_beside_a_refused_key_and_ahead_of_a_regression()
+ {
+    fn call(
+        survey: &mut Client<Shared, Journal>,
+        keys: &[Key],
+    ) -> Vec<Result<Version, StoreError>> {
+        let mut clock = || None;
+        let mut resends = Resends::timed(16, (0, 10_000_000), &mut clock);
+        let bytes = crate::failover::records::SINGLE_REACH_LEN;
+        let read = survey.read_all_resent::<ShardRecord>(keys, bytes, &mut resends);
+        read.into_iter()
+            .map(|read| read.map(|read| read.version()))
+            .collect()
+    }
+    let store = Shared::new();
+    let shards: Vec<Shard> = (1..=16).map(|number| Shard::new(number).unwrap()).collect();
+    for &shard in &shards {
+        seed_shard(&store, ShardRecord { shard, ..record() });
+    }
+    let keys: Vec<Key> = shards.iter().map(|&shard| Key::Shard(shard)).collect();
+    let bump = |at: usize| {
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(keys[at]).unwrap();
+        owner.bump(&read).unwrap();
+    };
+    let journal = Journal::default();
+    let mut survey = Client::open(store.clone(), journal.clone()).unwrap();
+    let first = Version::FIRST;
+    let second = first.next().unwrap();
+    assert_eq!(call(&mut survey, &keys), vec![Ok(first); 16]);
+    journal.take();
+
+    bump(2);
+    bump(9);
+    (0..5).for_each(|_| store.schedule(Arm::Pass));
+    store.schedule(Arm::Unavailable);
+    let mut expected = vec![Ok(first); 16];
+    (expected[2], expected[9]) = (Ok(second), Ok(second));
+    expected[5] = Err(StoreError::Unavailable);
+    assert_eq!(call(&mut survey, &keys), expected, "the refused key alone");
+    let writes = journal.take();
+    assert_eq!(writes.len(), 1, "one log write at the call's return");
+    let (raised, mark) = &writes[0];
+    assert_eq!(raised.as_deref(), Some(&[keys[2], keys[9]][..]));
+    let version = |mark: &Watermark, at: usize| mark.shard_mark(shards[at]).map(|held| held.0);
+    assert_eq!([version(mark, 2), version(mark, 9)], [Some(second); 2]);
+    assert_eq!(&journal.log.held(), survey.watermark());
+
+    [1, 4, 12].into_iter().for_each(bump);
+    (0..9).for_each(|_| store.schedule(Arm::Pass));
+    store.schedule(Arm::StaleCurrentRead);
+    let mut expected = vec![Ok(first); 9];
+    [1, 2, 4]
+        .into_iter()
+        .for_each(|at| expected[at] = Ok(second));
+    expected.push(Err(StoreError::Regression(Regression::Value(keys[9]))));
+    expected.resize(16, Err(StoreError::Withdrawn));
+    assert_eq!(call(&mut survey, &keys), expected, "a regression at key 9");
+    assert_eq!(survey.alarm(), super::store::Alarm::Regression);
+    let writes = journal.take();
+    assert_eq!(writes.len(), 1, "one log write behind the regression");
+    let (raised, mark) = &writes[0];
+    assert_eq!(raised.as_deref(), Some(&[keys[1], keys[4]][..]));
+    let held = journal.log.held();
+    assert_eq!([version(&held, 1), version(&held, 4)], [Some(second); 2]);
+    assert_eq!(
+        version(mark, 12),
+        Some(first),
+        "a key behind the regression"
+    );
+}
+
 /// `Grouped` records each `read_all` and `write_all` call's keys and the value of `taken` at entry.
 struct Grouped {
     store: Shared,
@@ -5111,6 +5236,51 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
     assert!(
         unreported.is_empty(),
         "raises into a file the path no longer names, with the path's later load: {unreported:?}"
+    );
+}
+
+/// A log file that another writer cut by one byte, or lengthened by one slot, behind the client's open takes no
+/// in-place raise: the read that raises a new mark answers the log's error, the client stands withdrawn under the
+/// log's alarm, the file keeps the bytes the change left, and a later load refuses it. The new mark's slot is the
+/// first of the table, so it lies inside the file at either length.
+#[test]
+fn file_log_raise_into_a_file_of_another_length_fails_the_read_and_writes_nothing() {
+    use super::store::{Alarm, FileLog};
+
+    let directory = fresh_directory("watermark-resized");
+    let path = directory.join("mark");
+    let mut seen = Vec::new();
+    for length in [8_319, 8_448] {
+        FileLog::new(path.clone())
+            .unwrap()
+            .record(&Watermark::default())
+            .unwrap();
+        let mut owner = Client::open(seeded(), FileLog::new(path.clone()).unwrap()).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert_eq!(
+            file.metadata().unwrap().len(),
+            8_320,
+            "a header and 64 slots of 128 bytes each"
+        );
+        file.set_len(length).unwrap();
+        let left = std::fs::read(&path).unwrap();
+        let mut read = || owner.read::<ShardRecord>(Key::Shard(shard())).map(drop);
+        let reads = [read(), read()];
+        let kept = std::fs::read(&path).unwrap() == left;
+        let loaded = FileLog::new(path.clone()).unwrap().load();
+        let loaded = loaded.map(drop).map_err(|error| error.kind());
+        seen.push((length, reads, owner.alarm(), kept, loaded));
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let refused = |length| {
+        let reads = [Err(StoreError::Log), Err(StoreError::Withdrawn)];
+        let loaded = Err(std::io::ErrorKind::InvalidData);
+        (length, reads, Alarm::Log, true, loaded)
+    };
+    assert_eq!(
+        seen,
+        [refused(8_319), refused(8_448)],
+        "each length: the raising read and the next, the alarm, whether the file kept its bytes, and a later load"
     );
 }
 

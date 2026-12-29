@@ -1644,7 +1644,7 @@ fn headroom_eviction_and_its_reclaim_debit_no_io() {
 /// eight-unit target above the seven free units nine one-unit objects
 /// leave, and the 35-slot target above their 31 free slots, the first
 /// in-flight unit meets the unit target while the slot target stays short;
-/// one headroom stage commits the four victims the slot target takes.
+/// two headroom stages commit the four victims the slot target takes, two each.
 /// Headroom eviction stops when free plus in-flight slots reach the slot
 /// target.
 #[test]
@@ -1665,7 +1665,7 @@ fn headroom_commits_victims_up_to_the_slot_target_and_an_expired_member_stands_o
     }
     // The first victim meets the unit target; the slot target takes four.
     let domain = storage.domain_report().unwrap();
-    assert_eq!((first.evicted, evictions), (4, 4), "{domain:?}");
+    assert_eq!((first.evicted, evictions), (2, 4), "{domain:?}");
     assert_eq!((domain.in_flight, domain.in_flight_units), (4, 4));
     assert_eq!(domain.free_units + domain.in_flight_units, 11);
     assert_eq!(domain.free_slots + domain.in_flight, min_free_slots);
@@ -3288,8 +3288,8 @@ fn every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order() {
     assert_eq!(crate::instrument::allocations(), before);
     assert_eq!(
         removed,
-        [(1, 0), (0, 2)],
-        "three units short of low_units = 4, the expired member in the first call and two victims in the second cover the shortfall"
+        [(1, 2), (0, 0)],
+        "three units short of low_units = 4, under half of the mark, the expired member and two victims cover the shortfall in the first call"
     );
     assert_eq!(
         seen,
@@ -3796,9 +3796,9 @@ fn a_volume_two_units_short_loses_its_two_expired_residents_and_no_living_one() 
     );
     storage.platform.ticks(&[Some(10 * SECOND)]);
     let first = maintain(&storage);
-    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
+    assert_eq!((first.expired, first.evicted), (2, 0), "{first:?}");
     assert!(first.more_work, "{first:?}");
-    assert_eq!(settle(&storage), (1, 0));
+    assert_eq!(settle(&storage), (0, 0));
     assert_eq!(storage.expired_in_place(), Some(0));
     let mut reader = storage.register().unwrap();
     for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
@@ -3827,8 +3827,8 @@ fn a_two_unit_publication_beside_one_unit_expired_residents_evicts_no_living_one
     assert_eq!(free(), RESERVE);
     storage.platform.ticks(&[Some(10 * SECOND)]);
     let first = maintain(&storage);
-    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
-    assert_eq!(settle(&storage), (3, 0));
+    assert_eq!((first.expired, first.evicted), (4, 0), "{first:?}");
+    assert_eq!(settle(&storage), (0, 0));
     assert!(!storage.domain_report().unwrap().short());
     let mut reader = storage.register().unwrap();
     for n in living {
@@ -3880,12 +3880,12 @@ fn an_index_ask_ends_at_its_first_removal_and_the_next_refusal_asks_again() {
 fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
     const SECOND: u64 = 1_000_000_000;
     let short_by_two = || {
-        let storage = ready(3);
+        let storage = ready(4);
         publish_big(&storage, 1);
         for n in [2, 3] {
             super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
         }
-        for n in 4..=15 {
+        for n in 4..=14 {
             publish_big(&storage, n);
         }
         storage.platform.ticks(&[Some(10 * SECOND)]);
@@ -3909,10 +3909,18 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
         left < headroom,
         "{left} steps left of {headroom}: {first:?}"
     );
+    let domain = first
+        .domain
+        .unwrap_or_else(|| storage.domain_report().unwrap());
+    assert_eq!(
+        (domain.low_units, 2 * domain.free_units >= domain.low_units),
+        (4, true),
+        "premise: half of the mark stands free: {domain:?}"
+    );
     assert_eq!(first.evicted, 0, "{first:?}");
     assert_eq!(settle(&storage), (1, 0));
     let mut reader = storage.register().unwrap();
-    for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
+    for n in (1..=14).filter(|n| ![2, 3].contains(n)) {
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
     }
 }
@@ -4086,9 +4094,11 @@ fn stands(storage: &Storage<TestPlatform>, id: super::allocation::AllocationId) 
 }
 
 fn met_reading(storage: &Storage<TestPlatform>) -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    let clock = storage.live_pool().unwrap().insert_step.load(Relaxed);
-    storage.maintain.met_step.load(Relaxed) == clock
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let met = access.tables().domain.bound_since == 0;
+    access.release();
+    met
 }
 
 fn read_keys(storage: &Storage<TestPlatform>, keys: impl IntoIterator<Item = u8>) {
@@ -4144,12 +4154,8 @@ fn tables_short_at_their_first_reading_evict_from_the_tail_and_keep_the_next_pub
     let storage = storage_with(Some(watermarks(4, 2)));
     let keys = fill_big(&storage);
     assert_eq!(keys.len(), 15);
-    assert_eq!(
-        storage
-            .maintain
-            .met_step
-            .load(std::sync::atomic::Ordering::Relaxed),
-        u64::MAX,
+    assert!(
+        !met_reading(&storage),
         "premise: no reading stands, as behind a start that served no client"
     );
     let first = maintain(&storage);
@@ -4424,4 +4430,82 @@ fn every_fill_read_inside_a_tenth_of_the_pool_behind_its_publication_is_found() 
             reads.len()
         );
     }
+}
+
+/// A volume of 64 units under a low-unit mark of 16 that held 63 residents of one unit, less the residents of
+/// `freed`, whose units have returned.
+fn pool_under_a_mark_of_sixteen(freed: &[u8]) -> Storage<TestPlatform> {
+    let body_cap = 4 * crate::storage::IO_UNIT - 2048;
+    let storage = storage_arena(64, Some(watermarks(16, 1)), body_cap, 1, 0, 96);
+    for n in 1..=63u8 {
+        publish_big(&storage, n);
+    }
+    for &n in freed {
+        super::attempt_tests::invalidate(&storage, &key(n)).unwrap();
+    }
+    let _ = storage.certify(&mut generous()).unwrap();
+    storage.service(&mut generous()).unwrap();
+    storage
+}
+
+#[test]
+fn a_call_takes_two_victims_from_a_volume_under_its_mark_unless_a_fill_waits_or_half_the_mark_is_gone()
+ {
+    const APART: [u8; 9] = [2, 9, 16, 23, 30, 37, 44, 51, 58];
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    let at_rest = storage.domain_report().unwrap();
+    assert_eq!(
+        (
+            at_rest.free_units,
+            at_rest.longest_run,
+            at_rest.kept_run,
+            at_rest.members
+        ),
+        (10, 1, 0, 54),
+        "premise: ten free units lie apart, six under the mark and two over half of it, and no fill asked for a run"
+    );
+    let calls: Vec<usize> = (0..4).map(|_| maintain(&storage).evicted).collect();
+    assert_eq!(
+        calls,
+        [2, 2, 2, 0],
+        "the six units the volume lacks leave in three calls. The wrong form takes the six in the first call"
+    );
+
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    assert_eq!(maintain(&storage).evicted, 2);
+    for n in 64..=66u8 {
+        publish_big(&storage, n);
+    }
+    let calls: Vec<usize> = (0..4).map(|_| maintain(&storage).evicted).collect();
+    assert_eq!(
+        calls,
+        [3, 2, 2, 0],
+        "three fills behind the first call take three units, so the second call takes three victims and leaves \
+         the volume as short as the first left it. The wrong form takes two victims in each call whatever \
+         arrived, and its free units fall with each fill"
+    );
+
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    let refused = storage
+        .reserve(
+            Some(0),
+            Some(4 * crate::storage::IO_UNIT - 2048),
+            &mut generous(),
+        )
+        .map(drop);
+    assert_eq!(refused, Err(ReserveError::PayloadFull));
+    assert_eq!(storage.domain_report().unwrap().kept_run, 4);
+    let first = maintain(&storage).evicted;
+    assert!(
+        first >= 6,
+        "a fill of four units found no run, so the first call takes the six units the volume lacks: {first}"
+    );
+
+    let storage = pool_under_a_mark_of_sixteen(&APART[..3]);
+    assert_eq!(storage.domain_report().unwrap().free_units, 4);
+    assert_eq!(
+        maintain(&storage).evicted,
+        12,
+        "four free units are under half of the mark, so the first call takes the twelve units the volume lacks"
+    );
 }

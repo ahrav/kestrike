@@ -12,15 +12,15 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, core_below, inspection_arena, owner_lock, recorded, release, started_within,
-    startup_notice, torn_down,
+    Recorded, SPDK, core_below, frames_held, inspection_arena, owner_lock, recorded,
+    registration_refusal, release, started_within, startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
-    ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
-    write_signals_blocked,
+    ArenaRegistration, Disarm, DmaObserved, DmaPolicy, EnvConfig, Environment, NativeDma, Reserved,
+    Watchdog, pci_address, write_signals_blocked,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
@@ -259,8 +259,10 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         instance,
         boot,
         nvme,
+        mark,
     } = recorded(host, lock)?;
     let device = Named::of(&nvme).map_err(|error| format!("mappings: {error:?}"))?;
+    let device = device.marked(mark);
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
@@ -302,7 +304,7 @@ pub(super) fn claimed(
     device: Named<'_>,
     out: &mut dyn Sink,
 ) -> Result<DeviceClaim, Result<Judged, Unjudged>> {
-    DeviceClaim::acquire(host, device.entry()).map_err(|error| {
+    DeviceClaim::acquire_marked(host, device.entry(), device.mark()).map_err(|error| {
         let (judged, printed) = reported(out, provenance, device, Err(&error));
         printed.map(|()| judged)
     })
@@ -330,6 +332,7 @@ pub(super) fn opened(
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     let limits = limits()?;
+    frames_held(DmaObserved::read(&NativeDma), allow_no_iommu)?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
     let config = EnvConfig {
         core,
@@ -345,7 +348,7 @@ pub(super) fn opened(
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(
-                format!("registration: {}", error.refusal()),
+                registration_refusal(&error, allow_no_iommu),
                 teardown_watchdog,
                 |watchdog| env.finish(watchdog),
                 || release(arena),

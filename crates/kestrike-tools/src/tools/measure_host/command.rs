@@ -18,6 +18,8 @@ use crate::tools::measure_pair::published;
 const GENERATOR_PPM: u64 = 250_000;
 const FLAGS: &str =
     "--owners --run --cycle --workload --commit --executable --record --generator-ppm";
+const UNIT: &str = "--unit takes DIR=SERIAL, with a SERIAL of 1 to 20 printable ASCII characters \
+                    with no space and no =, or a volume ID";
 
 const USAGE: &str = "\
 usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN --cycle CYCLE
@@ -27,25 +29,35 @@ docs/agents/tools.md, section The measurement road. Section The tool measure-hos
 judge gives one figure for the N owners that ran in step on this host in this boot, each one run of
 kestrike-measure measure or kinds-measure. Run it behind the owners as the directories' user. DIR is an
 owner's state directory as its owner left it: no file states its host, its boot or the time namespace of
-its stamps, or ties cell-record to the drive of cell-identity. SERIAL is that drive's serial; for the
+its stamps, or ties cell-record to the drive of cell-identity. SERIAL is that drive's serial, 1 to 20
+printable ASCII characters with no space and no =, or a volume ID (vol and hexadecimal digits); for the
 kinds ebs and hdd a volume ID reads alike with and without its hyphen. COMMIT is the starter's word, so
 SHA256, the executable's digest as measure-symbols prints it, is held beside it. PPM bounds each owner's
 generator share, of saturation alone, 1 to 1000000 and 250000 where unset. No RUN begins with --.
 A refusal prints one word, the unit's serial and the reason:
-  missing        another count of units than N (no unit); a directory, file or member that is absent, not
-                 read or of no form the cell writes; a link at one of DIR's files; an exit other than 0,
-                 read ahead of the kind, the generator and the samples; an exit of 0 beside a failure or a
-                 hit reported from draining, or with no judged line
+  missing        another count of units than N, or an N of 0 (no unit); a directory that is absent or not
+                 read, a link at DIR being followed; one of its three files that is absent, not read or a
+                 link; a member of cell-record or cell-identity that is absent or of no form the cell
+                 writes; an exit other than 0, read ahead of the kind, the generator and the samples; an
+                 exit of 0 beside a failure or a hit reported from draining; five phases with no judged
+                 line; three phases with one, with a verdict other than none or with a class other than
+                 characterization
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
   stale          another run, cycle, commit or executable than the call's, or files of another boot
-  unlike         a form other than 1; another kind, workload digest or drive span than FILE's; other phases
-                 than a whole run's five; units that differ in phases, class, seed, tools digest, shape,
-                 clock, compare or journal
-  generator      a null generator, one whose share its members do not give or is at or above PPM, or one
-                 of fewer compared than hit bytes without edges or of another saturation than the samples'
-  judge          a samples file of another digest, run or seed than its record's, one that measure-judge
-                 samples refuses, or one that no whole run of the cell writes
+  unlike         a form other than 1; another kind, workload digest, stated concurrency or drive span than
+                 FILE's; phases other than the five or the first three; units that differ in phases,
+                 class, seed, tools digest, the rates of their volumes, shape, clock, compare,
+                 pool_bytes, concurrency, fills_in_flight or journal
+  serving        for the kind ebs alone, a record whose serving is absent or null: its owner served under a
+                 clock that stood still and sent no Report behind its attach gate
+  generator      a null generator, one whose share its members do not give or is at or above PPM, or one of
+                 another saturation than the samples'; for a compare other than edges, compared bytes below
+                 the hit bytes or beside none; under edges, compared bytes under 128 a hit or over 1 GiB a
+                 get that ended hit or error
+  judge          a samples file of another digest, run or seed than its record's, or of a short run and of
+                 another kind or other phases; one of five phases that measure-judge samples refuses; one
+                 of three with a get mismatched or off its tape; or one that no run of the cell writes
   apart          a shared window that is empty or under nine tenths of the shortest owner's span
   idle           an owner with no counted byte in a shared window, or under one tenth of an even share
 Files are of another boot where cell-record was last modified ahead of the kernel's btime or cell-samples
@@ -55,9 +67,12 @@ same screen the namespace of a cell-identity older than btime is null and double
 instance_type and boot_id are those of this command's host. In a line HOST, low and high are the values at
 the ranks of a nominal 95 percent interval for independent requests, or null. --record writes one JSON
 object to FILE, a new file, also at exit 1; its member exit is the judgment alone.
-Exit 0: the record and every line are whole. Exit 1: a refusal, with its record and no HOST line. Exit 2:
-a usage fault, another system than 64-bit Linux, a time namespace other than the host's, an entry at FILE,
-or a workload file, clock or boot not read; no record. Exit 3: a write failed, and FILE may stand.
+Exit 0: the record and every line are whole; with standard output closed the command writes the record,
+prints no line and exits 0. Exit 1: a refusal, with its record and no HOST line. Exit 2:
+a usage fault, another system than Linux on x86-64 or aarch64, a time namespace other than the host's or
+not read, SIGXFSZ not caught, an entry at FILE, or a workload file, clock or boot not read; no record. Exit
+3: FILE or the lines are not written whole, and FILE may stand. A line that standard error refuses leaves
+the exit as it is.
 ";
 
 pub(super) type Call = (Asked, Workload, Host);
@@ -93,7 +108,7 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
     while let Some(flag) = words.next() {
         if flag == "--unit" {
             let named = words.next().and_then(unit);
-            units.push(named.ok_or("--unit takes DIR=SERIAL")?);
+            units.push(named.ok_or(UNIT)?);
         } else {
             others.push(flag.clone());
             others.extend(words.next().cloned());

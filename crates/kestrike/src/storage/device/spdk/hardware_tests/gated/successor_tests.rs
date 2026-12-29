@@ -1083,7 +1083,11 @@ fn a_restart_in_the_state_directory_of_a_host_that_never_took_over_is_refused_ah
 fn a_restart_behind_a_takeover_that_fell_back_is_refused_and_a_cold_open_fails_the_ask_for_warm() {
     let mut doubled = Doubled::new();
     let mut former = former(&mut doubled, false);
-    assert!(shard_record(&former.setup).checkpoint.is_some());
+    let named = shard_record(&former.setup).checkpoint.unwrap();
+    assert!(
+        named.units > 1,
+        "the premise: the former's checkpoint holds an entry: {named:?}"
+    );
     former.media = crate::storage::device::sim::media(shape().bytes + 4096);
     let arena = shape().arena(TestPlatform::heap(4096));
     let taking = taking(Some(words(former.session)));

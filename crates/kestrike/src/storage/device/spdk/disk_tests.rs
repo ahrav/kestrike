@@ -113,6 +113,8 @@ pub(super) struct Script {
     pub(super) origins: Vec<Origin>,
     /// Results for the next I/O-queue submits; an empty queue answers 0.
     pub(super) submit_rc: VecDeque<i32>,
+    /// The callback and the argument of the last timeout registration.
+    pub(super) timeout: Option<(sys::spdk_nvme_timeout_cb, *mut c_void)>,
     /// When set, an accepted I/O-queue submit runs its own callback with the next scripted status before it answers, and an accepted Get Features submit does the same with its scripted status.
     pub(super) submit_inline: bool,
     /// When set, a refused I/O-queue submit runs its own callback with the next scripted status before it answers its nonzero result.
@@ -952,10 +954,11 @@ unsafe impl Native for Scripted {
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         _: u64,
         _: u64,
-        _: sys::spdk_nvme_timeout_cb,
-        _: *mut c_void,
+        callback: sys::spdk_nvme_timeout_cb,
+        arg: *mut c_void,
     ) {
         record(Call::RegisterTimeout, ctrlr.addr());
+        SCRIPT.with_borrow_mut(|script| script.timeout = Some((callback, arg)));
     }
 
     unsafe fn read(
