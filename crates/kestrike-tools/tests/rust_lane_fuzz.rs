@@ -72,6 +72,7 @@ struct Answers {
     fuzz_exit: u8,
     frame_exit: u8,
     doctests_exit: u8,
+    fetch_exit: u8,
     seeds_only: bool,
     /// The lane is `fuzz-smoke` in place of `fuzz`.
     smoke: bool,
@@ -122,6 +123,7 @@ case " $* " in
       printf 'encoded=[%s] RUSTFLAGS=[%s]\n' "${{CARGO_ENCODED_RUSTFLAGS-unset}}" "${{RUSTFLAGS-unset}}" > "$STUB_FRAME_ARGS.env"
     fi
     cat "$STUB_RUN"; exit {} ;;
+  *" fetch "*) printf '%s\n' "$*" > "$STUB_BUILD_ENV.fetch"; exit {} ;;
   *" --doc "*)
     if [ -n "${{STUB_DOCTESTS:-}}" ]; then
       printf '%s\n' "$@" > "$STUB_DOCTESTS"
@@ -131,7 +133,7 @@ case " $* " in
   *) cat "$STUB_RUN"; exit 0 ;;
 esac
 "#,
-        answers.build_exit, answers.frame_exit, answers.doctests_exit
+        answers.build_exit, answers.frame_exit, answers.fetch_exit, answers.doctests_exit
     );
     executable(&lane.bin().join("cargo"), &cargo);
     executable(
@@ -429,6 +431,55 @@ fn the_frame_run_passes_the_tracked_dictionary_and_its_nonzero_exit_fails_the_la
     let control = Lane::new();
     let (step, recorded) = frame(&control, 0);
     assert!(!recorded.is_empty(), "frame_exit=0: {step:?}");
+}
+
+#[test]
+fn a_fuzz_package_whose_tracked_lock_does_not_hold_ends_the_lane_ahead_of_its_runs() {
+    let lock = "crates/kestrike/fuzz/Cargo.lock";
+    let lane = Lane::new();
+    let mut git = lane.command("git");
+    git.current_dir(top())
+        .args(["ls-files", "--error-unmatch", lock]);
+    let tracked = lane.run_within(git, LIMIT);
+    assert_eq!(tracked.code, Some(0), "{lock} is tracked: {tracked:?}");
+    let frame = lane.path("frame-args.txt");
+    let (step, recorded) = campaign(
+        &lane,
+        Answers {
+            fetch_exit: 101,
+            ..Default::default()
+        },
+        &[("STUB_FRAME_ARGS", frame.as_os_str())],
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(
+        newlines(lane.read("campaign-build-env.txt.fetch")),
+        "+nightly-2026-07-27 fetch --locked --manifest-path crates/kestrike/fuzz/Cargo.toml\n"
+    );
+    assert_eq!(
+        newlines(lane.read("evidence/failure.txt")),
+        "fuzz-lock failed; see fuzz-lock.txt in the evidence\n"
+    );
+    assert!(!frame.exists() && recorded.is_empty(), "{step:?}");
+}
+
+#[test]
+fn a_second_fuzz_run_in_one_evidence_directory_starts_from_the_tracked_seeds_and_no_crash_input() {
+    let lane = Lane::new();
+    let (first, _) = campaign(&lane, Answers::default(), &[]);
+    let names = |directory: &str| {
+        let entries = fs::read_dir(lane.path(directory)).expect("the directory of the evidence");
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let seeds = names("evidence/seeds");
+    assert!(!seeds.is_empty(), "{first:?}");
+    fs::write(lane.path("evidence/seeds/found-by-the-first-run"), "1").unwrap();
+    fs::write(lane.path("evidence/artifacts/crash-of-the-first-run"), "1").unwrap();
+    let (second, _) = campaign(&lane, Answers::default(), &[]);
+    assert_eq!(names("evidence/seeds"), seeds, "{second:?}");
+    assert_eq!(names("evidence/artifacts").len(), 0, "{second:?}");
 }
 
 #[test]

@@ -1,8 +1,8 @@
 use super::block::FormatId;
 use super::block::Layout;
 use super::root::{
-    self, Decision, Labeled, Probed, Root, StoreLabel, decide, decide_kept, decide_under,
-    warm_gate, warm_gate_under,
+    self, Decision, Head, HeadSlots, Labeled, Probed, Root, StoreLabel, decide, decide_kept,
+    decide_under, warm_gate, warm_gate_under,
 };
 use super::unwritten_tests::{armed, atomic_area, led_root, probed, seed};
 use super::{MetadataOutcome, Slot, Undecodable};
@@ -996,5 +996,221 @@ fn every_row_of_the_store_label_table_holds() {
             refused(FormatMismatch),
             "{label:?} over two IDs at one generation"
         );
+    }
+}
+
+const FIRST: FormatId = FormatId([0x44; 16]);
+
+fn headed(slots: HeadSlots, first: Labeled) -> Option<Head> {
+    Some(Head { slots, first })
+}
+
+fn both_gates(
+    pair: &(Probed, Probed),
+    label: Labeled,
+    head: Option<Head>,
+) -> (Option<MetadataOutcome>, Decision) {
+    (
+        warm_gate_under(&pair.0, &pair.1, (label, head)),
+        decide_under(&pair.0, &pair.1, &session(), (label, head)),
+    )
+}
+
+#[test]
+fn a_range_whose_own_slots_hold_arbitrary_bytes_ends_by_the_drive_s_first_slots() {
+    let area = atomic_area(SLOTS.metadata_units);
+    let zeroed = vec![0; SLOTS.unit as usize];
+    let mut words = SplitMix64::new(ARBITRARY);
+    let mut seeded = [zeroed.clone(), zeroed.clone()];
+    seeded.iter_mut().for_each(|slot| seed(&mut words, slot));
+    let own = (
+        probed(&area, &seeded[0], Slot::A),
+        probed(&area, &seeded[1], Slot::B),
+    );
+    let unit = (
+        probed(&area, &zeroed, Slot::A),
+        probed(&area, &zeroed, Slot::B),
+    );
+    let zeros = HeadSlots::of(&unit.0, &unit.1);
+    assert_eq!(zeros, HeadSlots::Zeros);
+    let committed = Labeled::Committed(OWN);
+    let ends = |outcome| (Some(outcome), refused(outcome));
+    let unreadable = |slot| ends(MetadataOutcome::SlotUnreadable { slot });
+    assert_eq!(
+        both_gates(&own, committed, None),
+        unreadable(Slot::A),
+        "a whole drive"
+    );
+    for first in [Labeled::Unlabeled, Labeled::Pending(FIRST)] {
+        assert_eq!(
+            both_gates(&own, committed, headed(zeros, first)),
+            unreadable(Slot::A),
+            "{first:?}: no root was recorded at the head, so its zeros say nothing of the drive"
+        );
+    }
+    let recorded = headed(zeros, Labeled::Committed(FIRST));
+    let blank = ends(MetadataOutcome::BlankDevice);
+    assert_eq!(both_gates(&own, committed, recorded), blank);
+    let damaged = |slot: Slot| match slot {
+        Slot::A => (own.0.clone(), unit.1.clone()),
+        Slot::B => (unit.0.clone(), own.1.clone()),
+    };
+    for slot in [Slot::A, Slot::B] {
+        assert_eq!(
+            both_gates(&damaged(slot), committed, None),
+            unreadable(slot),
+            "a whole drive with slot {slot:?} damaged waits for a person"
+        );
+        assert_eq!(
+            both_gates(&damaged(slot), committed, recorded),
+            blank,
+            "slot {slot:?} damaged: the first range committed its roots at the head, so zeros there are \
+             another drive's, a blank one, and the bytes in one slot of this range are not this range's \
+             damaged root"
+        );
+    }
+}
+
+#[test]
+fn every_row_of_the_head_table_holds() {
+    let other = Some(MetadataOutcome::OtherDevice);
+    let blank = Some(MetadataOutcome::BlankDevice);
+    let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::A };
+    let one = |id| HeadSlots::Roots(id, None);
+    let two = |x, y| HeadSlots::Roots(x, Some(y));
+    let (absent, pending, committed) = (
+        Labeled::Unlabeled,
+        Labeled::Pending(OWN),
+        Labeled::Committed(OWN),
+    );
+    let (unrecorded, begun, recorded) = (
+        Labeled::Unlabeled,
+        Labeled::Pending(FIRST),
+        Labeled::Committed(FIRST),
+    );
+    let own = (invalid(), invalid());
+    // The range's label, the head, the first range's label, and the end the head gives.
+    let rows: [(Labeled, HeadSlots, Labeled, Option<MetadataOutcome>); 32] = [
+        (committed, HeadSlots::Zeros, recorded, blank),
+        (committed, HeadSlots::Zeros, begun, None),
+        (committed, HeadSlots::Zeros, unrecorded, None),
+        (committed, HeadSlots::Zeros, Labeled::Shared, None),
+        (committed, one(FIRST), recorded, None),
+        (committed, one(FIRST), begun, None),
+        (committed, two(OTHER, FIRST), recorded, None),
+        (committed, two(FIRST, OTHER), recorded, None),
+        (committed, one(OTHER), recorded, other),
+        (committed, one(OTHER), begun, other),
+        (committed, two(OTHER, THIRD), recorded, other),
+        (committed, one(OWN), recorded, other),
+        (committed, one(OTHER), unrecorded, None),
+        (committed, one(OTHER), Labeled::Shared, None),
+        (committed, HeadSlots::Other, recorded, None),
+        (pending, HeadSlots::Zeros, recorded, None),
+        (pending, HeadSlots::Zeros, unrecorded, None),
+        (pending, one(FIRST), recorded, None),
+        (pending, one(FIRST), begun, None),
+        (pending, two(THIRD, FIRST), recorded, None),
+        (pending, one(OTHER), recorded, other),
+        (pending, one(OTHER), unrecorded, other),
+        (pending, two(OTHER, THIRD), unrecorded, other),
+        (pending, HeadSlots::Other, unrecorded, None),
+        (absent, HeadSlots::Zeros, recorded, None),
+        (absent, one(FIRST), recorded, None),
+        (absent, one(FIRST), begun, None),
+        (absent, one(OTHER), recorded, other),
+        (absent, one(OTHER), begun, other),
+        (absent, one(OTHER), unrecorded, other),
+        (absent, one(OTHER), Labeled::Shared, other),
+        (Labeled::Shared, one(OTHER), unrecorded, None),
+    ];
+    for (label, slots, first, ends) in rows {
+        let row = (label, slots, first);
+        let today = both_gates(&own, label, None);
+        let cold = match (ends, label) {
+            (Some(outcome), _) => refused(outcome),
+            (None, Labeled::Committed(_)) => refused(unreadable),
+            (None, _) => Decision::Unformatted,
+        };
+        assert_eq!(
+            today.1,
+            match label {
+                Labeled::Committed(_) => refused(unreadable),
+                _ => Decision::Unformatted,
+            },
+            "{row:?}: today's cold end"
+        );
+        let warm = match (ends, label) {
+            (Some(outcome), Labeled::Committed(_)) => Some(outcome),
+            _ => today.0,
+        };
+        assert_eq!(
+            both_gates(&own, label, headed(slots, first)),
+            (warm, cold),
+            "{row:?}"
+        );
+    }
+}
+
+#[test]
+fn the_head_changes_no_end_of_a_pair_that_holds_a_valid_root_or_a_slot_whose_read_failed() {
+    let heads = [
+        headed(HeadSlots::Zeros, Labeled::Committed(FIRST)),
+        headed(HeadSlots::Roots(OTHER, None), Labeled::Unlabeled),
+        headed(
+            HeadSlots::Roots(OTHER, Some(THIRD)),
+            Labeled::Committed(FIRST),
+        ),
+        headed(HeadSlots::Other, Labeled::Pending(FIRST)),
+    ];
+    let labels = [
+        Labeled::Shared,
+        Labeled::Unlabeled,
+        Labeled::Pending(OWN),
+        Labeled::Committed(OWN),
+    ];
+    let decided = |probed: &Probed| matches!(probed, None | Some(Ok(_)));
+    let kept: Vec<_> = pairs()
+        .into_iter()
+        .filter(|(a, b)| decided(a) || decided(b))
+        .collect();
+    assert!(
+        kept.len() >= 8,
+        "the pairs hold valid roots and unread slots: {}",
+        kept.len()
+    );
+    for pair in &kept {
+        for label in labels {
+            let today = both_gates(pair, label, None);
+            for head in heads {
+                assert_eq!(
+                    both_gates(pair, label, head),
+                    today,
+                    "{pair:?} {label:?} {head:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_drive_s_first_slots_read_zeros_roots_or_neither() {
+    let roots = |x, y| HeadSlots::Roots(x, y);
+    let rows = [
+        ((blank(), blank()), HeadSlots::Zeros),
+        ((below(OWN), below(OWN)), roots(OWN, Some(OWN))),
+        ((below(OWN), below(OTHER)), roots(OWN, Some(OTHER))),
+        ((below(OTHER), invalid()), roots(OTHER, None)),
+        ((blank(), below(OTHER)), roots(OTHER, None)),
+        ((blank(), invalid()), HeadSlots::Other),
+        ((invalid(), invalid()), HeadSlots::Other),
+        ((foreign(), blank()), HeadSlots::Other),
+        ((UNREADABLE, blank()), HeadSlots::Other),
+        ((blank(), UNREADABLE), HeadSlots::Other),
+        ((UNREADABLE, below(OWN)), HeadSlots::Other),
+        ((below(OWN), UNREADABLE), HeadSlots::Other),
+    ];
+    for ((a, b), slots) in rows {
+        assert_eq!(HeadSlots::of(&a, &b), slots, "{a:?} {b:?}");
     }
 }
