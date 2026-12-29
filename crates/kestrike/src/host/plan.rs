@@ -171,7 +171,7 @@ use std::time::Duration;
 
 use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
-use super::incarnation::Serving;
+use super::incarnation::{PassShape, Serving};
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
@@ -1723,9 +1723,12 @@ impl Plan {
     }
 
     pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
-        let run = self.shaped.shape.buffer_bytes / IO_UNIT as u32;
-        let quarter = delta_blocks(&self.layout) / SLOTS;
-        let pass = (run, self.walk_slots, quarter, self.stated_blocks_a_second());
+        let pass = PassShape {
+            run_units: self.shaped.shape.buffer_bytes / IO_UNIT as u32,
+            walk_slots: self.walk_slots,
+            defer_blocks: delta_blocks(&self.layout) / SLOTS,
+            stated_blocks: self.stated_blocks_a_second(),
+        };
         Serving {
             plane: Some(plane),
             bounds: self.suffix,
