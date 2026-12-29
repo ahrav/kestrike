@@ -6704,9 +6704,10 @@ impl<'c> Fleet<'c> {
     /// time ceiling exceeds every run's duration. With the roll cap, a capture start that finds
     /// no free checkpoint slot makes the tenure's roll due (`Duties::bound_refused`): a roll that starts and
     /// runs to its end ends the duties `Rerun(Planned)`, and the process's next incarnation restarts the shard
-    /// in place. A tenure that owes a replacement checkpoint, or whose record names no checkpoint when no slot
-    /// is left, ends `Rerun(Withdrawn)` at that refusal instead, where the start is no roll's and the owner
-    /// still takes writes (`Duties::unreplaced`). In a scenario whose duties
+    /// in place. A tenure that owes a replacement checkpoint, one whose warm load holds every fill past the open
+    /// of its suffix log, or one whose record names no checkpoint when no slot is left, ends `Rerun(Withdrawn)`
+    /// at that refusal instead, where the start is no roll's and the owner still takes writes
+    /// (`Duties::unreplaced`). In a scenario whose duties
     /// take planned requests, [`Fleet::planned_duties`] adds the capture policy, the link, the request intake and
     /// the roll cap, and the storage clock follows the round ([`Fleet::advance_clocks`]).
     fn duties_of<'w>(
