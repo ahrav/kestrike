@@ -2444,6 +2444,8 @@ thread_local! {
     static SOURCES: Cell<Option<u32>> = const { Cell::new(None) };
     static PATIENCE: Cell<Option<u64>> = const { Cell::new(None) };
     static OWNER_KEPT: Cell<bool> = const { Cell::new(false) };
+    /// `TAIL` retains `shutdown.tail` from this thread's most recent `Served::Ended` result.
+    static TAIL: Cell<Option<crate::net::Tail>> = const { Cell::new(None) };
     /// The commands the cases' driver keeps accepted at once, where a case sets it under the queue its plan
     /// asks.
     static QUEUE: Cell<Option<u32>> = const { Cell::new(None) };
@@ -2755,7 +2757,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             )
         });
         match served {
-            Served::Ended { exit, .. } => exit,
+            Served::Ended { exit, shutdown } => {
+                TAIL.set(Some(shutdown.tail));
+                exit
+            }
             Served::Kept { ending, .. } if PATIENCE.get().is_some() => {
                 OWNER_KEPT.set(true);
                 ending

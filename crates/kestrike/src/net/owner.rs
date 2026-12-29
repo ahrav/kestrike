@@ -5909,6 +5909,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 disk,
                 transport: self.transport,
                 report,
+                tail: Tail::Unread,
             }),
             // A quiesced volume reports `Quiesced` again; the owner comes back whole if the device says otherwise.
             Err(refused) => {
@@ -6206,6 +6207,15 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     /// The caller must stop the transport's device before undoing the native [`ArenaRegistration`](crate::native::ArenaRegistration).
     pub transport: T,
     pub report: OwnerReport,
+    /// [`Owner::shutdown`] sets `tail` to [`Tail::Unread`].
+    pub tail: Tail,
+}
+
+/// One reading of the journal's pending records at an owner's shutdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tail {
+    Records(u64),
+    Unread,
 }
 
 /// What keeps an owner from shutting down.

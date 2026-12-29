@@ -359,6 +359,13 @@ enum End {
     AheadOfThePublish,
     /// The power is cut behind such an INVALIDATE where the store's record names the cut of the pass in flight.
     BehindThePublish,
+    /// `Failing` follows `Put` with a 215-millisecond flush interval and the ninth key's record alone in the open
+    /// block. From the stop round onward, each round injects `DeviceStatus::Kernel(-5)` into at most one pending
+    /// write whose first unit lies in the journal. The variant carries the teardown's patience in microseconds.
+    Failing(u64),
+    /// `Contended` follows `Failing` up to the stop round. The first teardown round sets `SUFFIX_BUSY` to
+    /// `u32::MAX` to simulate contention.
+    Contended(u64),
 }
 
 #[derive(Debug)]
@@ -383,6 +390,10 @@ struct Restarted {
     kept: bool,
     members: Option<u64>,
     evicted: u64,
+    /// The journal writes of `End::Failing` that took the injected error.
+    failed: u64,
+    /// The first tenure's `Shutdown::tail`.
+    tail: Option<crate::net::Tail>,
 }
 
 fn ring_key(n: u64) -> [u8; 32] {
@@ -404,7 +415,7 @@ fn ring_object(n: u64, version: u64) -> Vec<u8> {
 fn restarted(end: End) -> Restarted {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{get, put, single_reach_served};
+    use super::{end_second_use, get, journal_units, put, single_reach_served};
     use crate::host::recover::Role;
     use crate::net::UploadOutcome;
 
@@ -424,11 +435,17 @@ fn restarted(end: End) -> Restarted {
             | End::Deposed
             | End::Evicted
             | End::Busy
+            | End::Failing(_)
+            | End::Contended(_)
     );
+    let alone = matches!(end, End::Failing(_) | End::Contended(_));
+    let mut failed = 0_u64;
     let flush_ns = match end {
         End::Put(flush_ns) | End::Replace(flush_ns) => Some(flush_ns),
         End::Unanswered(_) => Some(250_000),
-        End::Deposed | End::Evicted | End::Busy => Some(215_000_000),
+        End::Deposed | End::Evicted | End::Busy | End::Failing(_) | End::Contended(_) => {
+            Some(215_000_000)
+        }
         _ => None,
     };
     if let Some(flush_ns) = flush_ns {
@@ -441,7 +458,9 @@ fn restarted(end: End) -> Restarted {
             ..super::SUFFIX_SMALL
         });
     }
-    if let End::Unanswered(patience_us) = end {
+    if let End::Unanswered(patience_us) | End::Failing(patience_us) | End::Contended(patience_us) =
+        end
+    {
         super::PATIENCE.set(Some(patience_us));
     }
     let (mut pending, mut after, mut ends) = (false, 0_u64, [None; 2]);
@@ -464,6 +483,13 @@ fn restarted(end: End) -> Restarted {
             evicted = round.storage.maintain_totals().evicted;
             if end == End::Busy && after == 1 {
                 crate::storage::SUFFIX_BUSY.set(1);
+            }
+            if matches!(end, End::Contended(_)) && after == 1 {
+                crate::storage::SUFFIX_BUSY.set(u32::MAX);
+            }
+            if matches!(end, End::Failing(_)) {
+                let journal = journal_units(&round.layout);
+                failed += u64::from(end_second_use(round.control, &journal));
             }
         }
         if cut.is_some() || rested {
@@ -528,8 +554,12 @@ fn restarted(end: End) -> Restarted {
                 return;
             }
         }
+        let idle = || round.storage.with_suffix(|log| log.idle()) == Ok(true);
+        if alone && sent == 2 * KEYS && upload.is_none() && !idle() {
+            return;
+        }
         let (n, version) = match end {
-            End::Put(_) if sent >= 2 * KEYS => (KEYS, 1),
+            End::Put(_) | End::Failing(_) | End::Contended(_) if sent >= 2 * KEYS => (KEYS, 1),
             End::Evicted if sent >= 2 * KEYS => (sent - KEYS, 1),
             _ => (sent % KEYS, 1 + sent / KEYS),
         };
@@ -586,6 +616,10 @@ fn restarted(end: End) -> Restarted {
     let fresh = (Role::Fresh, &volume);
     let first = single_reach_served(device, &plan, bytes, fresh, serving, script);
     super::PATIENCE.set(None);
+    if matches!(end, End::Contended(_)) {
+        crate::storage::SUFFIX_BUSY.set(0);
+    }
+    let tail = super::TAIL.take();
     let kept = super::OWNER_KEPT.replace(false);
     let rolls = roll_tests::starts();
     let left = cut.unwrap_or(volume);
@@ -631,6 +665,8 @@ fn restarted(end: End) -> Restarted {
         kept,
         members,
         evicted,
+        failed,
+        tail,
     }
 }
 
@@ -748,6 +784,77 @@ fn a_stop_whose_seal_finds_the_capture_mutex_held_tries_again_and_keeps_the_put(
         busy.after,
         free.after + 1,
         "the round whose try finds the mutex held polls once and reads the clock once more"
+    );
+}
+
+fn lacks_the_ninth_key(left: &Restarted) -> bool {
+    let second: Vec<(u64, Option<u64>)> = (0..8).map(|n| (n, Some(2))).collect();
+    left.wanted.len() == 9
+        && left.wanted[..8] == second
+        && left.wanted[8] == (8, Some(1))
+        && left.installed == 8
+        && left.read.len() == 9
+        && left.read[..8] == served_as_wanted(&second)
+        && left.read[8] == (crate::net::Outcome::Missing, Vec::new())
+}
+
+#[test]
+fn a_stop_whose_last_block_the_device_refuses_ends_as_a_fault_that_counts_the_record_it_left() {
+    let left = restarted(End::Failing(1_000_000));
+    assert!(
+        left.pending,
+        "premise: the ninth key's record stands in the open block where the stop is asked: {left:?}"
+    );
+    assert_eq!(
+        left.failed, 5,
+        "premise: the block's write and each of its four retries took an error: {left:?}"
+    );
+    assert_eq!(
+        (left.rolls, left.kept),
+        (0, false),
+        "the owner shut down inside its patience: {left:?}"
+    );
+    assert_eq!(
+        left.tail,
+        Some(crate::net::Tail::Records(1)),
+        "the PUT of one new key appended one record, and its block is on no completed write: {left:?}"
+    );
+    let fault = "journal: the stop left records on no completed write: 1";
+    assert_eq!(
+        left.exits,
+        (Exit::Fault(fault.to_owned()), Exit::Stopped),
+        "the wrong form ends this stop `Exit::Stopped`, as a stop that wrote every record ends"
+    );
+    assert!(
+        lacks_the_ninth_key(&left),
+        "the restart serves what the journal held ahead of the failed block: {left:?}"
+    );
+}
+
+#[test]
+fn a_stop_that_finds_the_capture_mutex_held_through_its_patience_ends_as_a_fault_with_no_count() {
+    let left = restarted(End::Contended(40_000));
+    assert!(
+        left.pending,
+        "premise: the ninth key's record stands in the open block where the stop is asked: {left:?}"
+    );
+    assert_eq!(left.tail, Some(crate::net::Tail::Unread), "{left:?}");
+    let fault = "journal: the stop read no count of the records it left";
+    assert_eq!(
+        left.exits,
+        (Exit::Fault(fault.to_owned()), Exit::Stopped),
+        "the wrong form reads a log it could not read as a log with no pending record"
+    );
+    assert_eq!(
+        (left.after, left.kept),
+        (402, false),
+        "a patience of 40 ms is 400 rounds of 100 microseconds: the teardown's first clock read, 200 rounds of \
+         the seal and the read that passes its half, then 199 reads behind the close and the read that \
+         passes what is left; the owner shut down: {left:?}"
+    );
+    assert!(
+        lacks_the_ninth_key(&left),
+        "no seal landed, so the restart serves what the journal held ahead of the ninth key: {left:?}"
     );
 }
 
