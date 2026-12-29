@@ -224,6 +224,9 @@ pub(super) type Shared<'t> = &'t (dyn Fn() -> Option<u64> + Sync);
 /// ([`Call::ending`]): `Ok(false)` where the connection gives none, and the look's words where it failed.
 pub(super) type Look<'t> = &'t (dyn Fn() -> Result<bool, String> + Sync);
 
+/// The look that a fill's connection handed out ([`Call::ending`]), as the fill keeps it for its watcher.
+type OwnLook = Box<dyn Fn() -> Result<bool, String> + Send>;
+
 /// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it, one
 /// `pause` of `WATCH` between two reads. It reads the clock behind each read of the record, and takes a record
 /// only where that reading lies inside the limit: an answer first read behind the limit is refused as one that
@@ -1126,7 +1129,7 @@ fn relaying<C: Call>(
     let (asking, done) = (&asked, &finished);
     let (sent, word) = (&noted.sent, &noted.word);
     let limit = &Mutex::new(None);
-    let gone: &Mutex<Option<Box<dyn Fn() -> Result<bool, String> + Send>>> = &Mutex::new(None);
+    let gone: &Mutex<Option<OwnLook>> = &Mutex::new(None);
     let departed = || (gone.lock().unwrap().as_ref()).map_or(Ok(false), |look| look());
     let unrelayed = &noted.lost;
     let half = asks_behind(exercise.keys);
