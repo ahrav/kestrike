@@ -1076,11 +1076,15 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
 fn the_command_s_limit_ends_fio_and_leaves_no_process() {
     let cell = Cell::new("measure-raw-limit");
     cell.write("behavior", "exec sleep 600\n");
-    let line = format!("{} --cpus 0 --limit-s 5 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 11 {POINT}", cell.drive(0));
+    let begun = Instant::now();
     let refusal = cell
         .run(Word::Point, &line)
         .expect_err("a run past the limit");
-    assert_eq!(refusal, "the command reached its 5 s and killed fio");
+    let took = begun.elapsed();
+    let within = Duration::from_secs(11)..Duration::from_secs(40);
+    assert!(within.contains(&took), "{took:?}");
+    assert_eq!(refusal, "the command reached its 11 s and killed fio");
     let id = kept(&cell, "fio.pid");
     assert!(
         !Path::new("/proc").join(id.trim()).exists(),

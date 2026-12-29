@@ -389,7 +389,7 @@ A drive bound to a user-space driver has no path and is refused as absent.
                  that another program takes meanwhile starts no other. A rewrite of that file in
                  place is not covered.
   --record FILE  a new file, made ahead of the first write and written whole at the end, in a
-                 directory that the command may read
+                 directory that the command may read, write and search
 Conditions, made by the command:
   fresh           a discard of the whole drive, then one sequential write of the span. A drive whose
                   queue reports no discard is refused, and so is a discard that the kernel did not
