@@ -294,6 +294,8 @@ pub(crate) fn under_mark(
         let pool = pool.display();
         format!("; files of this owner's earlier starts under {pool} stay: {error}")
     });
+    #[cfg(test)]
+    crate::bind::removal_step();
     lock.lift_proven_boot_mark(standing, boot, proven)
         .map_err(|error| refused(&format_args!("the mark's removal: {error}")))?;
     Err(format!(
