@@ -272,6 +272,8 @@ pub use bringup::{
 };
 #[cfg(test)]
 pub(crate) use bringup::{Native, Stages, run};
+#[cfg(test)]
+pub(crate) use burst::port_offset;
 pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, PortCounts, Prepared,
     TxBurst, Unproven,

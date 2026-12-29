@@ -236,10 +236,18 @@ impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
 
     /// Sends `batch` to this endpoint: the client names its owner peer 0, and the transport is handed each datagram under the endpoint's own index. For an endpoint behind the first, one call takes at most [`SEND_CHUNK`] datagrams, the prefix the send contract lets a transport take, which is every datagram the engine client hands one call.
     fn send(&mut self, batch: &[Outgoing<'_, 'm>]) -> Result<usize, DatagramError> {
+        self.send_counted(batch, &[])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'm>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
         let mut hub = self.hub.borrow_mut();
         // The first endpoint is the transport's peer 0 as it is its client's.
         if self.endpoint == OWNER || batch.is_empty() {
-            return hub.transport.send(batch);
+            return hub.transport.send_counted(batch, resends);
         }
         let chunk = &batch[..batch.len().min(SEND_CHUNK)];
         let mut named = [chunk[0]; SEND_CHUNK];
@@ -249,7 +257,8 @@ impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
                 ..*datagram
             };
         }
-        hub.transport.send(&named[..chunk.len()])
+        let resends = &resends[..resends.len().min(chunk.len())];
+        hub.transport.send_counted(&named[..chunk.len()], resends)
     }
 }
 

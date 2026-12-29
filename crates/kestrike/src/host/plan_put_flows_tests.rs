@@ -1,0 +1,143 @@
+//! A client uploads to a planned owner over eight flows, each with a delay of its own or dead.
+
+use std::sync::atomic::Ordering;
+
+use super::{
+    LARGEST, LIMITS, Round, SLOTS, SOURCES, Volume, WINDOW, configured, object_key, planned, tenure,
+};
+use crate::host::Exit;
+use crate::host::config::Config;
+use crate::host::recover::Role;
+use crate::net::{FragmentGeometry, GET_WINDOW, Kind, UploadOutcome};
+use crate::storage::CacheVersion;
+
+/// The round in which the upload begins, behind the round that opens the session.
+const BEGIN: u64 = 200;
+
+/// A case ends when the upload ends or `PATIENCE` rounds after it begins.
+const PATIENCE: u64 = 2_000;
+
+#[derive(Debug)]
+struct Uploaded {
+    outcome: Option<UploadOutcome>,
+    /// The kind, the index field and the port of each datagram the client sent for the upload.
+    left: Vec<(Kind, u32, u16)>,
+}
+
+impl Uploaded {
+    /// The ports from which fragment `index` left, in send order.
+    fn ports(&self, index: u32) -> Vec<u16> {
+        let data = self.left.iter().filter(|left| left.0 == Kind::PutData);
+        data.filter(|left| left.1 == index)
+            .map(|left| left.2)
+            .collect()
+    }
+}
+
+/// One client uploads an object of `body` bytes. A datagram of port `p` arrives `lag[p]` rounds late, and port
+/// `dead` loses each of its datagrams. The client polls until it has sent every datagram that is due in a round.
+fn uploaded(body: usize, lag: [u64; 8], dead: Option<u16>) -> Uploaded {
+    let config = Config {
+        endpoint: crate::net::owner_tests::OWNER.endpoint,
+        volume_iops: Some(32_000),
+        ..configured()
+    };
+    let config = super::clients::crowded(config, 1);
+    let plan = planned(&config).expect("the client's plan");
+    LIMITS.set(Some(config.limits));
+    SLOTS.set(Some(2));
+    WINDOW.set(Some(GET_WINDOW));
+    SOURCES.set(Some(32));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object: Vec<u8> = (0..body).map(|at| (at / 8_192 + at % 251) as u8).collect();
+    let (mut id, mut prepared, mut supplied) = (None, false, false);
+    let (mut outcome, mut rounds, mut left) = (None, 0_u64, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if rounds < BEGIN {
+            return;
+        }
+        let client = &mut round.clients[0];
+        if rounds == BEGIN {
+            round.nets[0].borrow_mut().part_flows(lag, dead);
+            let begun = client.put(object_key(1), CacheVersion(0), round.now, 2_000_000);
+            id = Some(begun.expect("an active session"));
+        }
+        let id = id.expect("the upload began");
+        for _ in 0..8 {
+            if !prepared {
+                prepared = client.prepare(id, 0, body as u32, 60_000).is_ok();
+            } else if let Some(first) = client.put_first(id).filter(|_| !supplied) {
+                let total = body as u64;
+                for index in 0..FragmentGeometry::cut_fragments(first, total) as u32 {
+                    let range = FragmentGeometry::cut_fragment(first, index, total);
+                    let piece = &object[range.start as usize..range.end as usize];
+                    client.supply(id, index, piece).expect("a source slot");
+                }
+                supplied = true;
+            }
+            client.poll(round.now);
+            outcome = outcome.or(client.put_outcome(id));
+        }
+        if outcome.is_some() || rounds == BEGIN + PATIENCE {
+            let net = round.nets[0].borrow();
+            let sent = &net.flows().expect("parted flows").left;
+            left = sent
+                .iter()
+                .filter_map(|&(kind, index, port)| Some((kind?, index, port)))
+                .collect();
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+    LIMITS.set(None);
+    for cell in [&SLOTS, &WINDOW, &SOURCES] {
+        cell.set(None);
+    }
+    assert_eq!(exit, Exit::Stopped);
+    Uploaded { outcome, left }
+}
+
+#[test]
+fn an_upload_of_31_fragments_leaves_over_eight_ports_and_is_sent_once_where_the_flows_reorder_it() {
+    for lag in [[0; 8], [0, 4, 1, 3, 2, 4, 0, 3], [3, 0, 0, 0, 0, 0, 0, 0]] {
+        let seen = uploaded(LARGEST, lag, None);
+        assert_eq!(seen.outcome, Some(UploadOutcome::Published), "{lag:?}");
+        for index in 0..31 {
+            let own = (index % 8) as u16;
+            assert_eq!(seen.ports(index), [own], "fragment {index} under {lag:?}");
+        }
+        let control = seen.left.iter().filter(|left| left.0 != Kind::PutData);
+        let ports: Vec<u16> = control.map(|left| left.2).collect();
+        assert_eq!(ports, [0, 0], "BEGIN and PREPARE under {lag:?}");
+    }
+}
+
+#[test]
+fn an_upload_whose_flow_is_dead_is_published_by_resends_from_the_next_port() {
+    for dead in 1..8_u16 {
+        let seen = uploaded(LARGEST, [0; 8], Some(dead));
+        assert_eq!(seen.outcome, Some(UploadOutcome::Published), "port {dead}");
+        for index in (0..31).filter(|index| index % 8 == u32::from(dead)) {
+            let ports = seen.ports(index);
+            assert_eq!(
+                ports[..2],
+                [dead, (dead + 1) % 8],
+                "fragment {index} leaves the dead port {dead} for the next one"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_upload_of_one_fragment_leaves_whole_from_its_slot_s_port() {
+    let seen = uploaded(8_192, [0, 9, 9, 9, 9, 9, 9, 9], None);
+    assert_eq!(seen.outcome, Some(UploadOutcome::Published));
+    let whole = [
+        (Kind::PutBegin, 0, 0),
+        (Kind::PutPrepare, 0, 0),
+        (Kind::PutData, 0, 0),
+    ];
+    assert_eq!(seen.left, whole);
+}
