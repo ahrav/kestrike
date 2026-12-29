@@ -148,16 +148,17 @@
 //! What explains two labels of one key has to hold in one legal order. It
 //! covers each live-only label that the activated tenure uses, by a
 //! publication of that tenure, and each label it restores, by a publication
-//! without the witness that the cut can hold. It covers as well each
+//! without the witness that the cut can hold. Another captured label that
+//! the tenure uses with no restore stands on either. It covers as well each
 //! live-only label whose visibility ends in the tenure are all excused: by a
 //! witnessed publication of the cut beside the refusal or the cover that the
 //! ends report, or by a publication of the tenure, which the ends then
 //! select. Where
 //! no order holds such an explanation for both, the later of the two rows
 //! shows a live-only entry. The rule on a dropped cut reads two hits of a
-//! later tenure in the same way ([`revived`]). A label that the tenure
-//! neither uses nor restores, and whose visibility no row of the tenure
-//! ends, constrains neither.
+//! later tenure in the same way ([`revived`]). A label that the cut did not
+//! capture, and one that no row of the tenure uses, restores or ends,
+//! constrains neither.
 //!
 //! A publication that takes hold above the tenure of the capture is not
 //! the one that cut captured, whether the activated tenure published it or a
@@ -3172,7 +3173,9 @@ fn judge_cut(
 /// without the witness that the cut can hold ([`held`]). An attempt behind
 /// the capture explains no restore, since the capture shows that the label
 /// had landed. Beside an acknowledged publication that the cut cannot hold,
-/// a restored label counts for nothing, since that one alone lands. A
+/// a restored label counts for nothing, since that one alone lands. Another
+/// captured label that the tenure uses with no restore counts as a restored
+/// one does, and a publication of the tenure explains its use as well. A
 /// live-only label counts as well where every one of its ends in the tenure
 /// is excused. An order that excuses them, a witnessed publication of the
 /// cut beside the refusal or the cover, or one that lands a publication of
@@ -3181,9 +3184,10 @@ fn judge_cut(
 /// that the tenure uses is explained by a publication of the tenure alone:
 /// behind an excused end no legal order holds a use of the label in the same
 /// tenure. Where every choice of the explanations fails, the later of
-/// the two labels' first rows shows a live-only entry. A label that the
-/// tenure neither uses nor restores, and whose visibility no row of it ends,
-/// constrains nothing.
+/// the two labels' first rows shows a live-only entry. A label that the cut
+/// did not capture, and one that no row of the tenure uses, restores or
+/// ends, constrains nothing. The oracle's domain holds a key to
+/// `MAX_LABELS_PER_KEY` labels, so a pair is every credited label of a key.
 fn judge_live_only(
     live: &[&Row],
     log: &ActivationLog,
@@ -3373,20 +3377,36 @@ fn judge_live_only(
             alone: false,
         });
     }
-    for (at, &restore) in live.iter().enumerate() {
-        let known = credited.iter().any(|known| alike(known.entry, restore));
-        if known || !restores.iter().any(|row| std::ptr::eq(*row, restore)) {
-            continue;
-        }
-        let captures = owed.iter().map(|&(entry, _)| entry);
-        let latest = (captures.filter(|entry| alike(entry, restore))).max_by_key(|e| e.responded);
-        let Some(entry) = latest else {
-            continue;
-        };
-        let origins = reading(live, log, entry, &[]);
-        if !origins.republished {
+    // The restores come first, so that a restored label stands at its
+    // restore. A label that the tenure uses with no restore stands on a
+    // publication of the tenure as well.
+    for restored in [true, false] {
+        for (at, &row) in live.iter().enumerate() {
+            let named = |entry: &Row| row.acquired_key() == entry.key() && row.label == entry.label;
+            let counts = if restored {
+                restores.iter().any(|restore| std::ptr::eq(*restore, row))
+            } else {
+                log.tag(row) == tenure && names_label(row, row.acquired_key(), row.label)
+            };
+            if !counts || credited.iter().any(|known| named(known.entry)) {
+                continue;
+            }
+            let captures = owed.iter().map(|&(entry, _)| entry);
+            let latest = (captures.filter(|entry| named(entry))).max_by_key(|e| e.responded);
+            let Some(entry) = latest else {
+                continue;
+            };
+            let origins = reading(live, log, entry, &[]);
+            if origins.republished {
+                continue;
+            }
             let candidates = origins.candidates.into_iter().map(|(row, _)| row);
-            let by: Vec<&Row> = candidates.filter(|row| row.provider.is_none()).collect();
+            let mut by: Vec<&Row> = candidates.filter(|row| row.provider.is_none()).collect();
+            if !restored {
+                let own = publications(live, log, entry).into_iter();
+                let own = own.filter(|&(_, segment)| segment == tenure);
+                by.extend(own.map(|(row, _)| row));
+            }
             credited.push(Credited {
                 at,
                 entry,
@@ -3400,9 +3420,10 @@ fn judge_live_only(
         if together == Ok(true) {
             return Ok(false);
         }
-        // A restored label whose publications land in no order of these rows
-        // stands on another reading of them, which [`owed`] took. A label
-        // whose ends a stopped search excused has no order of its own either.
+        // A label that is not live-only and whose publications land in no
+        // order of these rows stands on another reading of them, which
+        // [`owed`] took. A label whose ends a stopped search excused has no
+        // order of its own either.
         for label in pair.iter().filter(|label| label.alone) {
             if !lands(&[&label.by])? {
                 return Ok(false);
@@ -3435,11 +3456,13 @@ struct Credited<'r> {
     entry: &'r Row,
     /// What can explain it: a publication of the tenure for a used live-only
     /// label, one without the witness that the cut can hold for a restored
-    /// one, and for a label whose ends are all excused either a publication
+    /// one, either of the two for another captured label that the tenure
+    /// uses, and for a label whose ends are all excused either a publication
     /// of the tenure or a witnessed publication of the cut beside the refusal
     /// or the cover that took the label out.
     by: Vec<Explanation<'r>>,
     /// Whether the label counts beside another only where one of its
-    /// explanations lands by itself: a restored label and an excused one.
+    /// explanations lands by itself, as every label but a used live-only one
+    /// does.
     alone: bool,
 }

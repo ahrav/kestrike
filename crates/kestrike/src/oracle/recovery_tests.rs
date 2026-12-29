@@ -2459,6 +2459,80 @@ fn a_publication_of_the_tenure_explains_an_excused_end_in_the_joint_order() {
     }
 }
 
+/// A captured label that the tenure uses with no restore joins the other
+/// label of its key in one legal order, as a restored one does.
+///
+/// T0 attempts A at version one with the witness and at version three
+/// without it, and B at version two with the witness, and the cut captures
+/// both. A owes nothing, since either attempt may be the cut's, and B is
+/// live-only. T1 records a timed-out cover of versions two and three, an end
+/// of B by expiry and a hit of A, and restores nothing. A label publishes
+/// once. Where version three is A's, the hit needs the cover refused, and
+/// the end then selected the live-only B. Where version one is A's, the hit
+/// is the live-only A's. So the history fails at the hit.
+///
+/// With a cover of version two alone, one order lands it and version three,
+/// and the history passes. It passes as well where T1 attempts A at version
+/// five ahead of the cover of both: the cover lands, and the hit reads T1's
+/// own A.
+#[test]
+fn a_use_with_no_restore_joins_the_excused_end_of_another_label() {
+    use super::outcome::VisibilityCause::Expiry;
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    let history = |cover: Cover, own: bool| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        attempt(&mut s, 3, None);
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if own {
+            attempt(&mut s, 5, None);
+        }
+        let mut invalidation = s.begin_invalidate(K);
+        invalidation.set_covers(cover);
+        s.close_custody(invalidation, TIMED_OUT);
+        s.ended(K, B, Expiry);
+        hit_at(&mut s, 1);
+        s.finish()
+    };
+    let account = |history: &History| {
+        let told = |verdict| match verdict {
+            Verdict::Violation(failed) => (failed.rule.text(), failed.op),
+            verdict => panic!("{verdict:?}"),
+        };
+        preserved(history).map_err(told).map(|accounts| {
+            let counts = accounts
+                .iter()
+                .map(|account| (account.members, account.served));
+            counts.collect::<Vec<_>>()
+        })
+    };
+    let both = Cover::Range { lo: 2, hi: 3 };
+    let used = history(both, false);
+    judges("a cover of both", &used, Due::LiveOnly(ActionKind::Lookup));
+    let hit = (used.rows().iter()).rfind(|row| row.kind == ActionKind::Lookup);
+    let shown = (
+        "a recovery restored a live-only entry",
+        hit.expect("the hit of A").op,
+    );
+    assert_eq!(account(&used), Err(shown), "a cover of both, the account");
+    let passes = [
+        (
+            "a cover of version two alone",
+            history(Cover::Range { lo: 2, hi: 2 }, false),
+        ),
+        ("A attempted by T1 as well", history(both, true)),
+    ];
+    for (case, history) in passes {
+        judges(case, &history, Due::Passes);
+        assert_eq!(account(&history), Ok(vec![(0, 0)]), "{case}, the account");
+    }
+}
+
 /// A removal of a live-only entry's label in T1, which restores nothing of
 /// its key, selects a member that T1 held.
 ///
