@@ -642,6 +642,7 @@ pub use owner_budgets::{
     BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, PORT_HEAP, PROBE_HEAP,
     Seat, Seating, Short, node_of, share,
 };
+pub(crate) use owners_root::recorded_volumes;
 pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};

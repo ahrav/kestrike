@@ -9598,10 +9598,18 @@ fn a_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_writ
             connects.set(connects.get() + 1);
             Err(ConnectError::Attach(SpdkAttachError::Connect))
         };
-        let vet = |client: &mut Client<Recorder, MemLog>,
-                   _: Role,
-                   volume: &VolumeRecord,
-                   _: &ShardRecord| one_layout(plan, client, volume);
+        let shown = [("", Some(DRIVE)), ("owner.1", Some(LAST))];
+        let root = crate::host::ranges::tests::drive_root(&format!("vetted-{own}-{epoch}"), &shown);
+        let state = if own == DRIVE {
+            root.clone()
+        } else {
+            root.join("owner.1")
+        };
+        let vet =
+            |client: &mut Client<Recorder, MemLog>,
+             role: Role,
+             volume: &VolumeRecord,
+             _: &ShardRecord| one_layout(plan, client, (role, &state), volume);
         let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
         let begun = begin(
             (
