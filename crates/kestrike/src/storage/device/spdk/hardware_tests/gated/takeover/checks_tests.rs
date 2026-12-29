@@ -304,10 +304,11 @@ fn a_readback_holds_each_extent_to_the_overwrite_s_block() {
     drop(disk.returned());
 }
 
-/// The disk holds the blocks of its last overwrite alone, so it reads for that one alone. Behind a second overwrite an
-/// ask that names the first gets no read and no record, and neither does one that names no overwrite of the tenure. The
-/// ask that names the second is read, and its record states that number. A disk that took any ask would answer for the
-/// first overwrite out of the second one's blocks.
+/// The disk holds the blocks of its last overwrite alone, so it reads for that one alone. An ask that names the first
+/// overwrite and stands while the writes of a second one are out gets no read and no record behind that one's end, and
+/// neither does one that comes behind it or one that names no overwrite of the tenure. The ask that names the second is
+/// read, and its record states that number. A disk that took any ask would answer for the first overwrite out of the
+/// second one's blocks.
 #[test]
 fn a_readback_is_read_only_for_the_overwrite_whose_blocks_the_disk_holds() {
     let setup = owner_setup();
@@ -315,23 +316,35 @@ fn a_readback_is_read_only_for_the_overwrite_whose_blocks_the_disk_holds() {
     let (inner, dir) = (Handle::default(), setup.state.as_path());
     let mut disk = serving(inner.clone(), &setup, (&arena, &Kept::default()));
     overwritten(&mut disk, &inner, dir, 1);
-    overwritten(&mut disk, &inner, dir, 2);
-    let from = taken(&inner);
-    for (ask, named) in [(3, 1), (4, 4), (5, 0)] {
-        asks(dir, ask, reread(named));
+    let writes = taken(&inner);
+    asks(dir, 2, Act::Overwrite);
+    turned(&mut disk, 8);
+    asks(dir, 3, reread(1));
+    turned(&mut disk, 8);
+    assert_eq!(taken(&inner), writes + EXTENTS, "the second one's writes");
+    let reads = lands(&mut disk, &inner, writes);
+    lands(&mut disk, &inner, reads);
+    let from = writes + 2 * EXTENTS;
+    let none = |disk: &mut Recorder<'_, Handle>, named: u64| {
         for _ in 0..2 {
-            turned(&mut disk, 8);
+            turned(disk, 8);
         }
         assert_eq!(kinds(&inner, from), [], "an ask that names {named}");
         assert_eq!(stated(&setup, "readback"), None, "it names {named}");
+        assert_eq!(stated(&setup, "overwrite").unwrap()["ask"], 2);
+    };
+    none(&mut disk, 1);
+    for (ask, named) in [(4, 1), (5, 5), (6, 0)] {
+        asks(dir, ask, reread(named));
+        none(&mut disk, named);
     }
-    asks(dir, 6, reread(2));
+    asks(dir, 7, reread(2));
     turned(&mut disk, 8);
     assert_eq!(kinds(&inner, from), STARTS.map(|start| ("read", start)));
     lands(&mut disk, &inner, from);
     let record = stated(&setup, "readback").unwrap();
     let read = (&record["ask"], &record["overwrite_ask"], equal(&record));
-    assert_eq!(read, (&json!(6), &json!(2), vec![true; EXTENTS]));
+    assert_eq!(read, (&json!(7), &json!(2), vec![true; EXTENTS]));
     drop(disk.returned());
 }
 
