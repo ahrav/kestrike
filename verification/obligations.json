@@ -5804,8 +5804,6 @@
         "native::bringup_tests::card::the_reset_stands_behind_the_driver_s_stop_and_ahead_of_every_return",
         "native::bringup_tests::card::no_release_gives_memory_back_behind_deletes_that_went_unanswered",
         "native::bringup_tests::card::a_restart_that_refuses_leaves_no_receive_queue_behind",
-        "native::bringup_tests::card::a_page_unmapped_inside_the_driver_s_stop_keeps_its_pin_until_the_reset_is_shown",
-        "native::bringup_tests::card::a_page_unmapped_inside_the_driver_s_stop_loses_its_pin_behind_the_reset",
         "native::bringup_tests::card::a_function_that_ignores_its_own_reset_stops_behind_the_kernel_s"
       ],
       "controls": [

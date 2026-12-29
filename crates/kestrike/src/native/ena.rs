@@ -862,7 +862,6 @@ impl<'e> EnaPort<'e> {
         // SAFETY: reads the calling thread's socket.
         let socket = unsafe { sys::rte_socket_id() };
         let (rx_ring, tx_ring) = (self.report.rx_ring, self.report.tx_ring);
-        super::pin::keep();
         // SAFETY: the port is configured and stopped and holds its lease; the receive pool is the one `start` was given, which teardown releases only after this port's stop proof.
         unsafe {
             native(
@@ -875,7 +874,6 @@ impl<'e> EnaPort<'e> {
             )?;
             native("start", sys::rte_eth_dev_start(id))?;
         }
-        super::pin::give_back();
         self.state = State::Started;
         self.seen = self.read_causes().ok_or(PortError::Counters)?;
         // The first service after a start reads the reset-cause counters against this baseline; receives may reach the new ring at once.
@@ -1214,7 +1212,6 @@ unsafe impl Port for EnaPort<'_> {
             self.lost(&format!("the clear of its bus mastering: {error}"));
             return Err(Unproven);
         }
-        super::pin::keep();
         // After a failed start, the port can be `Configured` or `Reinitialized` while the driver still counts it as started and retains queues until stop. A failed restart step leaves the port `Restarting`. The driver's stop returns zero for an unstarted port.
         // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear, and the function showed no request pending behind that.
         if self.state != State::Stopped && unsafe { self.stop_driver() } != 0 {
@@ -1228,7 +1225,6 @@ unsafe impl Port for EnaPort<'_> {
             self.lost(&error.to_string());
             return Err(Unproven);
         }
-        super::pin::give_back();
         self.state = State::Stopped;
         Ok(())
     }
