@@ -78,7 +78,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::disks::DiskRecords;
 use crate::failover::zone_loop::evidence::{
-    HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
+    Ending, HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
     VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, loss_run, terminated,
     tick_evidence,
 };
@@ -594,6 +594,25 @@ type Intake = (
     BTreeSet<Host>,
 );
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Settled {
+    Held,
+    Unpublished,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READS_EVERY_HOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn reads_every_host() -> bool {
+    #[cfg(test)]
+    let every = READS_EVERY_HOST.get();
+    #[cfg(not(test))]
+    let every = false;
+    every
+}
+
 fn tag(bytes: &[u8]) -> Option<[u8; TAG_LEN]> {
     bytes.last_chunk::<TAG_LEN>().copied()
 }
@@ -853,6 +872,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(rows) if instances && !late_instances => terminated(rows),
             _ => Vec::new(),
         };
+        let rule = HostRule::of(&self.bounds);
+        let mut reports = true;
+        for entry in directory.zone_hosts() {
+            let host = entry.host;
+            let ending = self.instances.ending(host, &rule);
+            let returned = matches!(
+                (self.settled.get(&host), ending),
+                (Some(_), Ending::Listed) | (Some((_, Ending::Absent)), Ending::Terminated)
+            );
+            if returned {
+                self.settled.remove(&host);
+            }
+            let ended = entry.state == DirectoryState::Retired && ending.ended();
+            reports &= !unanswered.contains(&host) || (ended && !reads_every_host());
+        }
         if late_instances {
             self.instances.late();
         }
@@ -949,7 +983,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let unnamed = unnamed.filter(|_| store && volumes.is_ok());
         let counted = unnamed.is_some() || volumes.is_err();
         let complete = Completeness {
-            reports: unanswered.is_empty(),
+            reports,
             instances,
             volumes: volumes.is_ok(),
             store: store && looked_up && counted,
@@ -1010,6 +1044,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             for host in next.rekeyed(held) {
                 self.reports.forget(host);
+                self.settled.remove(&host);
                 self.forget_runs(host);
                 self.tags.remove(&host);
                 self.refused.remove(&host);
@@ -1030,69 +1065,107 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let keys = directory.keys();
         let zone: Vec<Host> = directory.zone_hosts().map(|entry| entry.host).collect();
         self.telemetry.track(&zone);
+        self.settled
+            .retain(|host, _| zone.binary_search(host).is_ok());
+        let settled = &self.settled;
+        let asked: Vec<Host> = (zone.iter().copied())
+            .filter(|host| !settled.contains_key(host))
+            .collect();
+        let mut answers = sources.latest(&asked).into_iter();
+        let rule = HostRule::of(&self.bounds);
         let (mut unanswered, mut refused) = (BTreeSet::new(), Vec::new());
         let mut absent = Vec::new();
         let mut read = BTreeSet::new();
         for entry in directory.zone_hosts() {
             let host = entry.host;
-            let standing = self.refused.remove(&host);
-            let bytes = match sources.latest(host) {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => {
-                    if self.reports.latest(host).is_some() {
-                        absent.push(host);
-                    }
-                    self.reports.answered(host, now_us);
-                    self.reports.unmeasured(host);
+            match self.settled.get(&host) {
+                Some((Settled::Held, _)) => {
+                    self.repeated(host, now_us, &mut read);
                     continue;
                 }
-                Err(Unreachable) => {
-                    unanswered.insert(host);
+                Some((Settled::Unpublished, _)) => {
+                    self.unpublished(host, now_us, &mut absent);
                     continue;
+                }
+                None => {}
+            }
+            let standing = self.refused.remove(&host);
+            let answer = 'read: {
+                let bytes = match answers.next().unwrap_or(Err(Unreachable)) {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => {
+                        self.unpublished(host, now_us, &mut absent);
+                        break 'read Some(Settled::Unpublished);
+                    }
+                    Err(Unreachable) => {
+                        unanswered.insert(host);
+                        break 'read None;
+                    }
+                };
+                let own = |writer: Host| keys.report(writer).filter(|_| writer == host);
+                let tag = tag(&bytes);
+                match self.reader.accept_boot(&bytes, own) {
+                    Ok((report, admission)) => {
+                        if let Some(tag) = tag {
+                            self.tags.insert(host, tag);
+                        }
+                        self.telemetry.forget(host);
+                        self.reports.accepted(report, admission, now_us);
+                        if self.reports.holds_last(host) {
+                            read.insert(host);
+                        }
+                        Some(Settled::Held)
+                    }
+                    Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {
+                        self.repeated(host, now_us, &mut read);
+                        Some(Settled::Held)
+                    }
+                    Err(ReportError::Duplicate) => {
+                        refused.push((host, ReportError::Duplicate));
+                        self.reports.refused(host, now_us);
+                        if tag.is_none() || standing != tag {
+                            unanswered.insert(host);
+                        }
+                        if let Some(tag) = tag {
+                            self.refused.insert(host, tag);
+                        }
+                        None
+                    }
+                    Err(error) => {
+                        self.telemetry.refused(host, &bytes, error);
+                        refused.push((host, error));
+                        self.reports.refused(host, now_us);
+                        self.reports.unmeasured(host);
+                        None
+                    }
                 }
             };
-            let own = |writer: Host| keys.report(writer).filter(|_| writer == host);
-            let tag = tag(&bytes);
-            match self.reader.accept_boot(&bytes, own) {
-                Ok((report, admission)) => {
-                    if let Some(tag) = tag {
-                        self.tags.insert(host, tag);
-                    }
-                    self.telemetry.forget(host);
-                    self.reports.accepted(report, admission, now_us);
-                    if self.reports.holds_last(host) {
-                        read.insert(host);
-                    }
-                }
-                Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {
-                    self.telemetry.forget(host);
-                    self.reports.answered(host, now_us);
-                    if self.reports.holds_last(host) {
-                        read.insert(host);
-                    }
-                }
-                Err(ReportError::Duplicate) => {
-                    refused.push((host, ReportError::Duplicate));
-                    self.reports.refused(host, now_us);
-                    if tag.is_none() || standing != tag {
-                        unanswered.insert(host);
-                    }
-                    if let Some(tag) = tag {
-                        self.refused.insert(host, tag);
-                    }
-                }
-                Err(error) => {
-                    self.telemetry.refused(host, &bytes, error);
-                    refused.push((host, error));
-                    self.reports.refused(host, now_us);
-                    self.reports.unmeasured(host);
-                }
+            let ending = self.instances.ending(host, &rule);
+            let settles = entry.state == DirectoryState::Retired && ending.ended();
+            if let Some(answer) = answer.filter(|_| settles && !reads_every_host()) {
+                self.settled.insert(host, (answer, ending));
             }
         }
         for &host in &unanswered {
             self.reports.unanswered(host, now_us);
         }
         (unanswered, refused, absent, read)
+    }
+
+    fn repeated(&mut self, host: Host, now_us: u64, read: &mut BTreeSet<Host>) {
+        self.telemetry.forget(host);
+        self.reports.answered(host, now_us);
+        if self.reports.holds_last(host) {
+            read.insert(host);
+        }
+    }
+
+    fn unpublished(&mut self, host: Host, now_us: u64, absent: &mut Vec<Host>) {
+        if self.reports.latest(host).is_some() {
+            absent.push(host);
+        }
+        self.reports.answered(host, now_us);
+        self.reports.unmeasured(host);
     }
 
     fn verdicts(
@@ -1531,6 +1604,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (mut named, settled) = Lookup::named(read, |volume| self.volumes.listed(volume, tick));
         let unnamed: Vec<VolumeId> = (self.volumes.unavailable(tick))
             .filter(|volume| !named.contains(volume) && !settled.contains(volume))
+            .filter(|volume| !self.uncounted.contains(volume))
             .collect();
         let (mut recordless, mut undecoded, mut answered) = (false, false, true);
         let mut owned: BTreeMap<Shard, BTreeSet<VolumeId>> = BTreeMap::new();
@@ -1595,9 +1669,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let tagged = (listed.iter())
             .filter(|row| row.layout.is_some())
             .map(|row| row.volume);
+        let kept = &self.survey.retired;
         let due = tagged
             .chain(self.survey.unread.iter().copied())
-            .filter(|volume| !named.contains(volume) && !retired.contains(volume));
+            .filter(|volume| !named.contains(volume) && !retired.contains(volume))
+            .filter(|volume| !kept.contains(volume));
         Some(due.collect())
     }
 
@@ -1611,11 +1687,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             omitted: Vec::new(),
             named: Vec::new(),
             unread: BTreeSet::new(),
+            retired: BTreeSet::new(),
         };
         let keys: Vec<Key> = due.iter().map(|&volume| Key::Volume(volume)).collect();
         let read = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
         for (&volume, read) in due.iter().zip(read) {
             let held = present(read);
+            if matches!(&held, Ok(Some(record)) if !live(record)) {
+                pass.retired.insert(volume);
+            }
             let selected = held.map(|held| held.and_then(|held| held.shard.zip(debtor(&held))));
             match selected {
                 Ok(Some((shard, host)))
@@ -1678,6 +1758,7 @@ pub(super) struct Pass {
     pub(super) named: Vec<(VolumeId, (Shard, Host))>,
     /// The volumes whose record the pass failed to read or decode.
     pub(super) unread: BTreeSet<VolumeId>,
+    pub(super) retired: BTreeSet<VolumeId>,
 }
 
 /// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. A debt

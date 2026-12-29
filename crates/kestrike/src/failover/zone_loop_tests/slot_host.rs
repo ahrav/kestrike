@@ -80,11 +80,12 @@ struct Blind<'a> {
 }
 
 impl ReportSource for Blind<'_> {
-    fn latest(&mut self, named: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        if named == self.host {
-            return Ok(self.frozen.clone());
-        }
-        self.world.latest(named)
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        let mut answer = |named: &Host| match *named == self.host {
+            true => Ok(self.frozen.clone()),
+            false => self.world.latest(&[*named]).remove(0),
+        };
+        hosts.iter().map(&mut answer).collect()
     }
 }
 

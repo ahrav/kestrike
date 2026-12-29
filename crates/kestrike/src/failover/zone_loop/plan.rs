@@ -5195,6 +5195,8 @@ pub(crate) struct Memory {
     pub(super) unread: BTreeSet<VolumeId>,
     /// The due volumes of the last survey that read a volume listing.
     due: Option<BTreeSet<VolumeId>>,
+    pub(super) retired: BTreeSet<VolumeId>,
+    pub(super) reported: bool,
 }
 
 /// One survey of [`ZoneLoop::survey`]: the observation, the plan made over it and the zone's status, with the
@@ -5358,9 +5360,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if now_us.saturating_sub(started_us) >= self.bounds.config().debt_max_us {
             memory.unread.clear();
             memory.due = None;
+            memory.retired.clear();
             return;
         }
         let view = observation.zone.as_ref().ok();
+        let listed = view.and_then(|view| view.volumes.as_ref().ok());
+        let listed: Option<BTreeSet<VolumeId>> =
+            listed.map(|listed| listed.iter().map(|row| row.volume).collect());
+        if let Some(listed) = &listed {
+            memory.retired.retain(|volume| listed.contains(volume));
+        }
         match view.and_then(|view| Some((view, self.due(view)?))) {
             Some((view, due)) if observation.answered => {
                 let pass = self.omitted(view, &due, sources);
@@ -5372,6 +5381,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     debts.name(volume, at, started_us);
                 }
                 self.survey.unread = pass.unread;
+                let listed = |volume: &VolumeId| {
+                    (listed.as_ref()).is_some_and(|listed| listed.contains(volume))
+                };
+                (self.survey.retired).extend(pass.retired.into_iter().filter(listed));
                 self.survey.due = Some(due);
             }
             Some((_, due)) => {
@@ -5432,6 +5445,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             volumes,
             ..
         } = observation.complete;
+        let heard = |view: &ZoneView| view.hosts.iter().all(|host| host.answered);
+        memory.reported |= observation.zone.as_ref().is_ok_and(heard);
         let seen = &mut memory.seen;
         seen.reports |= reports;
         seen.instances |= instances;

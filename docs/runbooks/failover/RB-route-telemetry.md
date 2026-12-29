@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The operator knows which producer went silent or which report the reconciler refused, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `telemetry` and whose `runbook` is this guide. `status-absent` and `status-late` name [RB-control-plane](RB-control-plane.md) directly. |
@@ -78,10 +78,10 @@ it stands from the journal's refusal line for that host to its closing line
 opens a second one. The same holds for the ticket `report-schema` of [RB-route-deploy](RB-route-deploy.md).
 
 On the reconciler service of this tree the report source answers `Unreachable` for every host, and the warm-up
-hold stays on for a run whose every admitted directory listed a host in the zone; `shard-silent` and `host-silent`
+hold stays on for a run whose every admitted directory listed a host in the zone other than a retired one whose instance has ended; `shard-silent` and `host-silent`
 guard on that hold and stay quiet while it holds
 ([RB-activation](RB-activation.md#step-4-the-service-has-a-report-source)). A run that admitted a directory with
-no host in the zone read the reports whole on that tick: its warm-up can end, and the hold then no longer keeps
+no host in the zone but retired ones whose instances have ended read the reports whole on that tick: its warm-up can end, and the hold then no longer keeps
 the two rows quiet. `shard-silent` then fires while `zones.classes.silent` is above 0 on six statuses in a row.
 `host-silent` fires once an admitted directory lists a host in the zone that it does not retire, since such a
 host has no report advance and counts silent. With no such host no host counts in the gauge's population, so

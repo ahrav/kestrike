@@ -32,7 +32,9 @@ use crate::failover::report::status::{
 use crate::failover::report::{Reader, TAG_LEN};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
-use crate::failover::zone_loop::evidence::{InstanceMemory, ReportMemory, ViewRun, VolumeMemory};
+use crate::failover::zone_loop::evidence::{
+    Ending, InstanceMemory, ReportMemory, ViewRun, VolumeMemory,
+};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
@@ -79,6 +81,7 @@ pub struct ZoneLoop<S, L> {
     /// its last accepted report. The value is the duplicate's tag.
     refused: BTreeMap<Host, [u8; TAG_LEN]>,
     reports: ReportMemory,
+    settled: BTreeMap<Host, (observe::Settled, Ending)>,
     instances: InstanceMemory,
     volumes: VolumeMemory,
     /// Per directory shard of the last admitted call, its run of complete views (`VolumeJudgement::streak` and
@@ -199,6 +202,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             tags: BTreeMap::new(),
             refused: BTreeMap::new(),
             reports: ReportMemory::default(),
+            settled: BTreeMap::new(),
             instances,
             ticks: 0,
             counted_us: None,
