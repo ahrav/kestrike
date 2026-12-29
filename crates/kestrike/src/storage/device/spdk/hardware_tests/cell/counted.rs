@@ -216,7 +216,7 @@ pub(super) struct Seated {
 
 const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once";
 const OWNERS_RULE: &str =
-    "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS and YOUNG_KEYS";
+    "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS";
 const WATCHERS_RULE: &str =
     "none or second beside several owners, and unset where OWNERS_SEATS names each owner's watcher";
 
@@ -294,10 +294,7 @@ impl Several {
             return Ok(None);
         }
         let owners = processor(&count).filter(|owners| (2..=8).contains(owners));
-        let apart = [PLAYS, YOUNG]
-            .iter()
-            .all(|name| var(&Reader::name(name)).is_none());
-        let owners = owners.filter(|_| apart);
+        let owners = owners.filter(|_| var(&Reader::name(PLAYS)).is_none());
         let owners = owners.ok_or_else(|| refused(OWNERS, &count, OWNERS_RULE))?;
         let word = reader.text(OWNERS_SEATS)?;
         let seats: Option<Vec<Seated>> = word.split(';').map(Seated::worded).collect();

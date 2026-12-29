@@ -1071,6 +1071,47 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
     assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
 }
 
+/// On a full range the oldest laid keys are evicted, and a get of one is a miss that the drive never answers.
+#[test]
+fn the_gets_of_each_of_two_owners_ask_its_youngest_laid_keys_alone() {
+    let product = [
+        ("OWNER", "product"),
+        ("SINCE_TRIM_BYTES", "0"),
+        ("BESIDE_RELEASE", "{}"),
+        ("YOUNG_KEYS", "3"),
+    ];
+    let words: std::collections::HashMap<String, std::ffi::OsString> = (product.into_iter())
+        .chain(TWO)
+        .map(|(name, word)| (format!("KESTRIKE_CELL_{name}"), word.into()))
+        .collect();
+    let turned = asked_of(&|name| words.get(name).cloned());
+    let turned = turned.expect("two owners take the word").unwrap();
+    assert_eq!(turned.several.as_ref().unwrap().seats.len(), 2);
+    let rows = |op| (0..8).map(move |key| row(op, key)).collect::<Vec<_>>();
+    let (laid, open) = (rows(Op::Fill), rows(Op::Get));
+    let keys = |sends: &[Planned]| {
+        let keys = sends.iter().map(|send| send.key);
+        keys.collect::<std::collections::BTreeSet<_>>()
+    };
+    let named = |keys: std::ops::Range<u64>| keys.map(super::ops::key_bytes).collect();
+    for seed in [7, 8] {
+        let of = (DeviceKind::Nvme, seed);
+        let mut load = load_of(&turned, (&laid, &open), (&[CLASS], None), of).unwrap();
+        load.phase(Ask::Standing).unwrap();
+        let hits = Ask::Hits {
+            pace: Pace::Closed,
+            sends: 64,
+        };
+        assert_eq!(keys(&load.phase(hits).unwrap().sends), named(5..8));
+        let own = load.phase(Ask::Own).unwrap().sends;
+        assert_eq!(
+            keys(&own),
+            named(0..8),
+            "the read of an owner's own keys asks each"
+        );
+    }
+}
+
 /// Two watchers on one processor hand each other's frames over late, so each owner's has a place of its own.
 #[test]
 fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_word_holds_where_none_does()
