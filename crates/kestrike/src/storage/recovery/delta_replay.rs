@@ -630,9 +630,9 @@ pub fn patch(
 /// The bytes a replay holds for one record that keeps an entry: its entry, its report identity, its key run's
 /// identities and key, its key and slot sort words, its fate, its slot pair, its patch key and slot, its key's filter
 /// word and the two ends of its key's bucket. The bound counts the entry once: [`records`] shrinks its entries to
-/// their count before any other holding of a record is made, and while the decode runs, an entry's growth room, one
-/// more entry at the most, stands in the place of the holdings that follow the decode, which this sum counts at more
-/// than one entry.
+/// their count before [`keys`], [`Patch::new`] and [`resolve`] make their holdings, and while the decode runs, an
+/// entry's growth room, one more entry at the most, stands in the place of those holdings, which this sum counts at
+/// more than one entry.
 ///
 /// The sum holds no term for the entry's routed copy, [`ROUTED`]. A destination's run is reserved at its count and
 /// filled once [`patch`] has returned, in the replay's job or in a route job behind it, so the copy never stands
