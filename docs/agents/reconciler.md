@@ -423,8 +423,9 @@ configuration, and no command ends by that signal.
   command reads the store, so neither knows which shards a host owns:
   `--retire` is asked for every retirement, and the state that the compared
   directory lists is the one fact of a host that they read. A host that is retired while it owns a
-  shard of single reach leaves that shard's row of the status document as
-  it read before the edit and fires no alarm of its own, so read the shard
+  shard of single reach leaves that shard with no owner that can act: its
+  row of the status document takes the blocker `OwnerRetired`, unless an
+  earlier rule names another, and no alarm fires for it, so read the shard
   records that name the host owner ahead of the retirement, as
   [RB-host-replacement](../runbooks/failover/RB-host-replacement.md) step 4
   does.
