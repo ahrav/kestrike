@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 62 |
+| Revision | 63 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -32,11 +32,11 @@ its hits. The state ends by itself: `until-first-publish-failed-unit` and `until
 tenure's first Publish, and `until-log-opens` and an upload that waits behind a removal with the store's next
 acknowledged write of the shard record.
 
-Behind a recovery line whose `fills-held` names one of the three causes the owner writes one more line to the same
-standard error, `fills-open g <g> a <a> at <tick>`, in the turn in which that hold ends. It names the tenure of the
-recovery line and a tick on the clock of that line's spans, and from that turn on no upload waits for the hold. A
-recovery line that reads `fills-held 0 none` is followed by no such line, and a tenure that ends under its hold writes
-none.
+An owner that starts to serve under a hold writes one line to the same standard error,
+`fills-open g <g> a <a> at <tick>`, in the turn in which that hold ends. The line needs no GET and no recovery line:
+where the clients only upload, it is the one line of the two. It names the tenure and a tick on the clock of the
+recovery line's spans, and from that turn on no upload waits for the hold. It stands behind a recovery line that names
+the hold and ahead of one that reads `fills-held 0 none`. A tenure that ends under its hold writes none.
 
 Where a hold `until-log-opens` stands for longer than a view period with no `fills-open` line behind it, one of two
 things keeps the log closed. The store does not answer the owner's writes, which the recovery line's `silent-asks`,
