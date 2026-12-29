@@ -118,10 +118,9 @@ pub(super) struct Start<'l> {
     files: Option<HeldStart>,
     laid: Option<BootMark>,
     built: bool,
-    recorded: bool,
+    recorded: Option<HeldEntry>,
     attached: bool,
     rebuild: Option<ArenaReleased>,
-    done: bool,
 }
 
 fn checked(lock: &OwnerLock, pool: &Path, entry: &HeldEntry) -> Result<(), HeldRefusal> {
@@ -238,10 +237,9 @@ pub(super) fn admitted<'l>(
         files,
         laid: None,
         built: false,
-        recorded: false,
+        recorded: None,
         attached: false,
         rebuild: None,
-        done: false,
     })
 }
 
@@ -269,7 +267,24 @@ impl Start<'_> {
         let Some(released) = self.rebuild.take() else {
             return Err(stays(&"no proven stop of its controller is told"));
         };
+        if let Some(entry) = &mut self.recorded {
+            entry.files.retain(|(name, _)| name != ARENA);
+            self.written().map_err(|error| stays(&error))?;
+        }
         made.unlink_arena(released).map_err(|error| stays(&error))
+    }
+
+    fn written(&self) -> std::io::Result<()> {
+        let entries: Vec<HeldEntry> = (self.standing.iter().chain(&self.recorded))
+            .cloned()
+            .collect();
+        match &self.boot {
+            Some(boot) if !entries.is_empty() => self.lock.write_held_record(&HeldRecord {
+                boot: boot.clone(),
+                entries,
+            }),
+            _ => self.lock.remove_held_record(),
+        }
     }
 
     pub(super) fn mark(&mut self) -> Result<(), String> {
@@ -288,7 +303,7 @@ impl Start<'_> {
 
     fn record(&mut self, device: &NvmeBinding) -> Result<(), String> {
         let made = self.files.as_ref().and_then(HeldStart::made);
-        let (Some(made), Some(boot)) = (made, &self.boot) else {
+        let (Some(made), true) = (made, self.boot.is_some()) else {
             return Ok(());
         };
         let failed = |error: &dyn fmt::Display| format!("held memory: the record: {error}");
@@ -311,22 +326,14 @@ impl Start<'_> {
                 names.join(", ")
             ));
         }
-        let mut entries = self.standing.clone();
-        entries.push(HeldEntry {
+        self.recorded = Some(HeldEntry {
             number,
             functions: vec![device.bdf.clone()],
             serial: device.serial.clone(),
             card: None,
             files,
         });
-        let record = HeldRecord {
-            boot: boot.clone(),
-            entries,
-        };
-        self.recorded = true;
-        self.lock
-            .write_held_record(&record)
-            .map_err(|error| failed(&error))
+        self.written().map_err(|error| failed(&error))
     }
 
     pub(super) fn opening<T, E: From<String>>(
@@ -375,7 +382,7 @@ impl Start<'_> {
     }
 
     pub(super) fn ended(&mut self) -> Result<(), String> {
-        if self.attached || std::mem::replace(&mut self.done, true) {
+        if self.attached {
             return Ok(());
         }
         if let Some(files) = &self.files {
@@ -386,15 +393,9 @@ impl Start<'_> {
                 )
             })?;
         }
-        if std::mem::take(&mut self.recorded) {
-            let rest = match (self.standing.is_empty(), &self.boot) {
-                (false, Some(boot)) => self.lock.write_held_record(&HeldRecord {
-                    boot: boot.clone(),
-                    entries: self.standing.clone(),
-                }),
-                _ => self.lock.remove_held_record(),
-            };
-            rest.map_err(|error| format!("held memory: the record keeps this start: {error}"))?;
+        if self.recorded.take().is_some() {
+            self.written()
+                .map_err(|error| format!("held memory: the record keeps this start: {error}"))?;
         }
         match (self.laid.take(), self.standing.is_empty()) {
             (Some(laid), true) => self

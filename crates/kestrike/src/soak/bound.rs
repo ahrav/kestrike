@@ -4,6 +4,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::acceptance::behind;
 use super::held::{HeldRefusal, POOL, Start, Unadmitted, admitted};
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
@@ -806,8 +807,8 @@ pub fn soak_bound(
         begun: false,
     };
     let inputs = (reservations, serving);
-    let (mut start, mut refused) = (None, None);
-    let outcome = guarded(receipt, config.patience, |guard, receipt| {
+    let mut refused = None;
+    let outcome = guarded(receipt, config.patience, |(guard, start), receipt| {
         bound_run(
             &lock,
             config,
@@ -815,15 +816,13 @@ pub fn soak_bound(
             (prepared, &host),
             inputs,
             receipt,
-            (guard, &mut start, &mut refused),
+            (guard, start, &mut refused),
         )
     });
     if let Some(refusal) = refused {
         return Err(SoakError::Held(refusal));
     }
-    let ended = start.as_mut().map_or(Ok(()), Start::ended);
-    let outcome = conclude(outcome, ended)?;
-    Ok(outcome.map(|failure| (failure, reach)))
+    Ok(outcome?.map(|failure| (failure, reach)))
 }
 
 pub(super) const LEAST_ARENA_PAGES: u64 = 2;
@@ -840,17 +839,26 @@ impl From<String> for SoakError {
     }
 }
 
-/// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns.
-pub(super) fn guarded<W: Concluding>(
+/// `guarded` keeps any SIGTERM guard installed by `run` active through `Start::ended` and `concluded`, even when
+/// `Start::ended` returns an error.
+pub(super) fn guarded<'l, W: Concluding>(
     mut receipt: Begun<W>,
     patience: Duration,
-    run: impl FnOnce(&mut Option<Serving>, &mut Begun<W>) -> Outcome,
+    run: impl FnOnce((&mut Option<Serving>, &mut Option<Start<'l>>), &mut Begun<W>) -> Outcome,
 ) -> Outcome {
-    let mut serving = None;
-    let outcome = run(&mut serving, &mut receipt);
-    let outcome = concluded(receipt, outcome, patience);
+    let (mut serving, mut start) = (None, None);
+    let outcome = run((&mut serving, &mut start), &mut receipt);
+    let ended = start.as_mut().map_or(Ok(()), Start::ended);
+    let outcome = concluded(receipt, closed(outcome, ended), patience);
     drop(serving);
     outcome
+}
+
+fn closed(outcome: Outcome, ended: Result<(), String>) -> Outcome {
+    match outcome {
+        Err(error) => Err(behind(error, ended)),
+        ran => conclude(ran, ended),
+    }
 }
 
 pub(super) fn bound_run<'l, W: Write>(
@@ -892,6 +900,10 @@ pub(super) fn bound_run<'l, W: Write>(
         allow_no_iommu: bound.allow_no_iommu,
     };
     posture_admitted(observed, policy)?;
+    // SIGTERM asks the run to close. Default SIGTERM handling can terminate the process between writing the boot
+    // mark and recording held memory, or while the arena is registered or the controller attached, and in
+    // no-IOMMU mode DMA can continue after the process exits.
+    *guard = Some(announced(bound.run));
     let pool = Path::new(POOL);
     let files = policy.allow_no_iommu.then(|| lock.held_start(pool));
     let files = files.transpose().map_err(|error| {
@@ -951,10 +963,6 @@ pub(super) fn bound_run<'l, W: Write>(
             ));
         }
     };
-    // SIGTERM asks the run to close while the arena is registered or the
-    // controller attached; the default disposition would end the process
-    // with both live, and in no-IOMMU mode that proves nothing about DMA.
-    *guard = Some(announced(bound.run));
     let (outcome, watchdog, arena) = attach_and_bump(
         &env,
         (first_shape, storage, arena),
@@ -965,14 +973,10 @@ pub(super) fn bound_run<'l, W: Write>(
         receipt,
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
-    let finished = finished.and_then(|()| match steps.held {
-        Some(start) => {
-            start.unattached();
-            start.ended()
-        }
-        None => Ok(()),
-    });
-    conclude(outcome, finished)
+    if let (Ok(()), Some(start)) = (&finished, steps.held) {
+        start.unattached();
+    }
+    closed(outcome, finished)
 }
 
 /// FRAME-HELD ahead of what a start builds and of the environment's start, which is given the volume's address.
