@@ -514,19 +514,23 @@ impl<'w> Outgoing<'w> {
         }
     }
 
-    /// Fails the read-back of the pass's first unit at the device. The fourth failure ends the pass, so that read is
-    /// held from its submit to the stop of fills and fails on the turn behind it.
+    /// Fails the read-back of the first unit of the pass that the request meets. The fourth failure ends the pass, so
+    /// that read is held from its submit until fills stop or the exit drops the pass, and fails on the turn behind.
     fn fail_the_read_back(&mut self) {
-        let pass = self.duties.capture.as_ref().map(|capture| &capture.pass);
-        let Some(Pass::Writing {
+        let capture = self.duties.capture.as_ref().expect("a capture policy");
+        let Pass::Writing {
             staged,
             unit: Unit::Reading(0, _),
             retries,
             ..
-        }) = pass
+        } = &capture.pass
         else {
             return;
         };
+        if self.ahead == Ahead::CheckpointAndPass && capture.published == 0 {
+            return;
+        }
+        let ends = self.crashes.contains_key(&Point::K1) || capture.dropped;
         let unit = layout().prefix_unit(staged.slot(), 0);
         let capture = self.control.capture();
         let read = capture.events.iter().rev().find_map(|event| match *event {
@@ -542,9 +546,8 @@ impl<'w> Outgoing<'w> {
         let Some(read) = held.find(|held| Some(held.token) == read && !held.moved) else {
             return;
         };
-        let stopped = self.crashes.contains_key(&Point::K1);
         match (*retries == 3, self.last_read) {
-            (true, Some(token)) if stopped => self.control.release(token),
+            (true, Some(token)) if ends => self.control.release(token),
             (true, Some(_)) => {}
             (last, _) => {
                 let failure = Fault::Status(DeviceStatus::Kernel(-5));
@@ -569,13 +572,13 @@ impl<'w> Outgoing<'w> {
             own.certified > own.start.max(record.cut) && self.log()?.durable >= own.certified + 2;
         let (cut, runs) = (self.duties.own_cut(owner), self.running().is_some());
         let filled = cut.is_some_and(|cut| self.ledger.filled_from(cut));
-        let runs_on = self.act != Act::FailsThePass || self.last_read.is_some();
         let (stands, publishes) = match self.ahead {
             Ahead::Nothing => (spread, false),
-            Ahead::Pass => (runs && runs_on, spread),
+            Ahead::Pass => (runs, spread),
             Ahead::Checkpoint => (spread && filled && !runs, cut.is_none()),
             Ahead::CheckpointAndPass => (filled && runs, cut.is_none() || spread && filled),
         };
+        let stands = stands && (self.act != Act::FailsThePass || self.last_read.is_some());
         let capture = self.duties.capture.as_mut().expect("a capture policy");
         if publishes && matches!(capture.pass, Pass::Idle) {
             (capture.publish_due, capture.start_at) = (true, 0);
