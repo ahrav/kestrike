@@ -6641,6 +6641,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.holds_every_fill()
     }
 
+    pub(crate) fn holds_fills(&self) -> bool {
+        self.volume.holds_fills()
+    }
+
     pub fn fills_held(&self) -> Option<crate::storage::FillHold> {
         self.volume.fills_held()
     }

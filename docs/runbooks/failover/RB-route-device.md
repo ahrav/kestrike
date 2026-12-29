@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 59 |
+| Revision | 60 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -30,9 +30,21 @@ shard, and every shard of the host moves once its heartbeats stop.
 An owner whose recovery line reads `fills-held` or `fills-waiting` above zero holds or delays its fills and serves
 its hits. The state ends by itself: `until-first-publish-failed-unit` and `until-first-publish-left-out` with the
 tenure's first Publish, and `until-log-opens` and an upload that waits behind a removal with the store's next
-acknowledged write of the shard record. Where it stands for longer than a view period, the store is not answering
-the owner's writes, which the line's `silent-asks`, `slow-store-calls` and `longest-store-call-us` and the entry's
-`store` counts show: go by [RB-store-degraded](RB-store-degraded.md).
+acknowledged write of the shard record.
+
+Behind a recovery line whose `fills-held` names one of the three causes the owner writes one more line to the same
+standard error, `fills-open g <g> a <a> at <tick>`, in the turn in which that hold ends. It names the tenure of the
+recovery line and a tick on the clock of that line's spans, and from that turn on no upload waits for the hold. A
+recovery line that reads `fills-held 0 none` is followed by no such line, and a tenure that ends under its hold writes
+none.
+
+Where a hold `until-log-opens` stands for longer than a view period with no `fills-open` line behind it, one of two
+things keeps the log closed. The store does not answer the owner's writes, which the recovery line's `silent-asks`,
+`slow-store-calls` and `longest-store-call-us` and the entry's `store` counts show: go by
+[RB-store-degraded](RB-store-degraded.md). Or the open loses the log's local lock to the owner's other work at each
+try, which sends the store no request and raises none of these counts: the length of the hold alone shows no fault of
+the store. Record the recovery line and the counts, and where a minute passes with no `fills-open` line, escalate to
+`{escalation_owner}`.
 
 ## Decision table
 
