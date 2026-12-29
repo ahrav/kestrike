@@ -187,6 +187,12 @@ pub(super) fn condition(of: String, record: &Doc, kind: &str) -> Result<Settings
     Ok(Settings { of, held })
 }
 
+pub(super) fn declared(series: &Series) -> Settings {
+    let of = "the series".to_owned();
+    let held = vec![("condition", series.condition.clone())];
+    Settings { of, held }
+}
+
 pub(super) fn climbed(
     (of, record, rung): (String, &Doc, &str),
     series: &Series,

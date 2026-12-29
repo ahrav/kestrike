@@ -68,7 +68,8 @@ A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form
   unlike     sides, ceiling, series or builds of different settings, or two metrics in one call
   ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung
-             began inside the series' burst_s, or a point that was paced, too short or left a drive idle
+             began inside the series' burst_s, or a point that was paced, late, too short or left a
+             drive idle
   condition  a condition other than fresh and preconditioned
   count      under ten pairs, or another count than was set ahead of the first run
   order      instants against the stated order, or whole pairs of one order alone
@@ -152,14 +153,11 @@ pub(in super::super) fn run(args: &[OsString]) -> u8 {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let (paths, record) = match input::admit(os, arch, args, arguments) {
         Ok(asked) => asked,
-        Err(why) => {
-            said(&format!("{why}\n{USAGE}"));
-            return 2;
-        }
+        Err(why) => return said(&format!("{why}\n{USAGE}"), 2),
     };
     let judged = judged(&paths);
     if let Err(refusal) = &judged {
-        said(&escaped(&format!("{}: {}", refusal.word, refusal.why)));
+        said(&escaped(&format!("{}: {}", refusal.word, refusal.why)), 1);
     }
     let held = judged.as_ref().ok();
     let refused = judged.as_ref().err().map(|refusal| {
@@ -185,9 +183,6 @@ pub(in super::super) fn run(args: &[OsString]) -> u8 {
     });
     match written {
         Ok(()) => u8::from(judged.is_err()),
-        Err(why) => {
-            said(&why);
-            3
-        }
+        Err(why) => said(&why, 3),
     }
 }
