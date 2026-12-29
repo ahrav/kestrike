@@ -23,7 +23,7 @@ use crate::storage::store_tests::client;
 use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
     CacheVersion, EngineBudget, FillPublishError, FormatId, InvalidateError, Labeled, Readiness,
-    WorkBudget,
+    SuffixShort, WorkBudget,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -306,7 +306,11 @@ fn an_instance_reach_restart_behind_a_spent_sequence_opens_warm_stops_its_open_a
             Some(Err(InvalidateError::History)),
             "{case}: object 9, direct"
         );
-        assert_eq!(seen.fill, Some(Err(FillPublishError::History)), "{case}");
+        assert_eq!(
+            seen.fill,
+            Some(Err(FillPublishError::History(SuffixShort::Unopened))),
+            "{case}"
+        );
         assert_eq!(
             seen.invalidate,
             Some(Err(InvalidateError::History)),

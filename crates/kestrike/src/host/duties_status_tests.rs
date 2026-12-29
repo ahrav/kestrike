@@ -2532,7 +2532,7 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
  {
     use crate::failover::report::alarm_tests::window_of;
     use crate::failover::rollout::tests::admitted_pairs;
-    use crate::storage::FillPublishError;
+    use crate::storage::{FillPublishError, SuffixShort};
     let limit = 2 * window_of("handoff-due") + 4;
     let volume = warm_volume_certified(1);
     let restarted =
@@ -2570,8 +2570,9 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
     );
     assert!(
         !second.refused.is_empty()
-            && (second.refused.iter()).all(|refused| *refused == FillPublishError::History),
-        "the storage refuses each FILL History: {:?}",
+            && (second.refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Unopened)),
+        "the storage refuses each FILL History, under the log that never opened: {:?}",
         second.refused
     );
     let (_, _, freed) = standby_wave(roll_flags(second.entries.last().unwrap()));

@@ -50,7 +50,7 @@ use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
 use super::super::super::recovery::delta::{Cause, Record};
-use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
+use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog, SuffixShort};
 use super::super::super::recovery::suffix_tests::take;
 use super::super::super::recovery::{LSN_SHIFT, position};
 use super::super::super::store_tests::{client, shard};
@@ -305,7 +305,7 @@ fn a_refused_append_refuses_the_fill_or_removal_before_acknowledgment_and_change
     let slot = super::super::super::writable_tests::next_slot(&storage, &key(2));
     assert_eq!(
         publish(&storage, &mut dev, &key(2), &[2; 40]).err(),
-        Some(FillPublishError::History)
+        Some(FillPublishError::History(SuffixShort::Room))
     );
     assert_eq!(words(), before, "the refused fill changed nothing");
     conserved_at(&storage, slot, RETIRED);
@@ -4489,7 +4489,7 @@ fn a_poisoned_capture_drains_its_blocks_and_then_admits_checkpoint_units() {
         "the tick published the drained prefix"
     );
     // The closed log stays required: a fill and a removal refuse `History` and change nothing.
-    refused(&storage, &mut dev);
+    refused(&storage, &mut dev, SuffixShort::Room);
     let session = predecessor_session().get();
     let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
     let checkpoint = Checkpoint {
@@ -4752,7 +4752,7 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
     let mut dev = cold(&storage, &buffers);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     storage.require_suffix().unwrap();
-    refused(&storage, &mut dev);
+    refused(&storage, &mut dev, SuffixShort::Unopened);
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
@@ -4768,7 +4768,7 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
         ..SUFFIX_LIMITS
     };
     assert!(!open(invalid));
-    refused(&storage, &mut dev);
+    refused(&storage, &mut dev, SuffixShort::Unopened);
     assert!(open(SUFFIX_LIMITS));
     drop(publish(&storage, &mut dev, &key(2), &[2; 40]).unwrap());
     let mut budget = WorkBudget::new(1 << 20);
@@ -4791,8 +4791,9 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
 }
 
 /// A fill and a removal of `key(1)`'s entry each refuse `History` and change no membership word or log state, and
-/// the entry still serves.
-fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
+/// the entry still serves. The fill's refusal carries `short`, how the log the caller built stands: `Unopened` for
+/// a required log that never opened and `Room` for one closed behind its open.
+fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, short: SuffixShort) {
     let pool = storage.pool();
     let words = || {
         (
@@ -4805,7 +4806,7 @@ fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
     let before = words();
     assert_eq!(
         publish(storage, dev, &key(2), &[2; 40]).err(),
-        Some(FillPublishError::History)
+        Some(FillPublishError::History(short))
     );
     let mut budget = WorkBudget::new(1 << 20);
     assert_eq!(

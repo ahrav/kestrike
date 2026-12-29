@@ -634,7 +634,7 @@ fn publish_key(world: &mut Mixed<'_, '_, '_>, now: u64, n: u8, witness: &'static
 fn attempt_past_cap(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     match publish_written(world, now, 4) {
         Ok(()) => mark(world, PAST_CAP_ACKED),
-        Err(Some(FillPublishError::History)) => mark(world, PAST_CAP_REFUSED),
+        Err(Some(FillPublishError::History(_))) => mark(world, PAST_CAP_REFUSED),
         Err(_) => premised(world, false, PAST_CAP_REFUSED),
     }
 }

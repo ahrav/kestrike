@@ -2310,7 +2310,7 @@ pub(crate) enum FillRefused {
 pub(crate) fn refused_unrecorded(filled: &Result<(), FillRefused>) -> bool {
     *filled
         == Err(FillRefused::Publish(
-            crate::storage::FillPublishError::History,
+            crate::storage::FillPublishError::History(crate::storage::SuffixShort::Unopened),
         ))
 }
 

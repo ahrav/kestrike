@@ -66,7 +66,7 @@ use crate::storage::{
     AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
     EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError,
     LoadCause, LoadRefusal, LookupError, MetadataOutcome, Readiness, ServiceReport, SlotIndex,
-    SlotState, Storage,
+    SlotState, Storage, SuffixShort,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -1603,7 +1603,7 @@ fn a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_
         let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
         media.borrow_mut()[at] ^= 0xff;
         let (left, filled) = stopped_ahead_of_its_reservation(&second.left, reading, fill);
-        let history = Err(FillPublishError::History);
+        let history = Err(FillPublishError::History(SuffixShort::Unopened));
         let expected = fill.then_some((second.ran.filled[1].1, history));
         assert_eq!(
             filled, expected,
@@ -3252,7 +3252,7 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
                     }
                     tick_fills(storage, now);
                     match fill(owner, storage, &mut filling, (n, &content(n, n))) {
-                        Some(Err(FillPublishError::History)) => refused.push(behind),
+                        Some(Err(FillPublishError::History(_))) => refused.push(behind),
                         Some(Ok(())) => recorded.set(log_open(storage)),
                         Some(Err(other)) => panic!("the FILL of object {n}: {other:?}"),
                         None => return exit,
@@ -3353,7 +3353,7 @@ fn a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_
                     tick_fills(storage, now);
                     match fill(owner, storage, &mut filling, (n, &content(n, n))) {
                         Some(Ok(())) => recorded.set(log_open(storage)),
-                        Some(Err(FillPublishError::History)) => {}
+                        Some(Err(FillPublishError::History(_))) => {}
                         Some(Err(other)) => panic!("the FILL of object {n}: {other:?}"),
                         None => return exit,
                     }

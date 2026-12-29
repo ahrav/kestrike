@@ -1060,7 +1060,7 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
     assert_eq!(
         (&shown.acts[2], shown.changed, moved(&name, &shown)),
         (
-            &"fill 10: Err(Publish(History))".to_string(),
+            &"fill 10: Err(Publish(History(Room)))".to_string(),
             (0, 1, 3),
             (Vec::new(), Vec::new())
         ),
@@ -1093,7 +1093,7 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
         ),
         (
             &"fill 10: Ok(())".to_string(),
-            &"fill 11: Err(Publish(History))".to_string(),
+            &"fill 11: Err(Publish(History(Room)))".to_string(),
             (0, 2, 3),
             (Vec::new(), Vec::new())
         ),

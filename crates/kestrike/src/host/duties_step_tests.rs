@@ -42,7 +42,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, object_key, region};
 use crate::storage::{
     CacheVersion, CapturePolicy, EngineBudget, FillPublishError, InvalidateError, Storage,
-    SuffixRefusal, WorkBudget,
+    SuffixRefusal, SuffixShort, WorkBudget,
 };
 
 #[path = "duties_power_cut_tests.rs"]
@@ -346,7 +346,8 @@ fn a_step_each_period_and_sooner_by_need_records_the_ends_in_the_store_before_th
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert!(
-            (churn.refused.iter()).all(|refused| *refused == FillPublishError::History),
+            (churn.refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
             "{:?}",
             churn.refused
         );
@@ -442,7 +443,7 @@ fn duties_that_step_at_the_period_alone_stop_at_their_first_reservation() {
     assert!(u64::from(published) <= wide().step, "{published} published");
     assert!(!refused.is_empty(), "the log refused no FILL");
     assert!(
-        (refused.iter()).all(|refused| *refused == FillPublishError::History),
+        (refused.iter()).all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
         "{refused:?}"
     );
 }
@@ -736,7 +737,8 @@ fn a_step_by_need_that_wrote_nothing_holds_the_next_until_the_period() {
         );
         assert!(!churn.refused.is_empty(), "the log refused no FILL");
         assert!(
-            (churn.refused.iter()).all(|refused| *refused == FillPublishError::History),
+            (churn.refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
             "{:?}",
             churn.refused
         );
@@ -922,7 +924,8 @@ fn a_step_the_store_left_unanswered_is_sent_again_behind_one_view_and_a_second_f
         );
         assert!(!churn.refused.is_empty(), "the log refused no FILL");
         assert!(
-            (churn.refused.iter()).all(|refused| *refused == FillPublishError::History),
+            (churn.refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
             "{:?}",
             churn.refused
         );
@@ -1427,7 +1430,10 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
             "the pass started by the next turn"
         );
         assert!(rolled.is_some(), "the handoff set roll_due");
-        assert_eq!(churn.refused.last(), Some(&FillPublishError::History));
+        assert_eq!(
+            churn.refused.last(),
+            Some(&FillPublishError::History(SuffixShort::Room))
+        );
         let (appended, removal) = at_bound.expect("the log reached the bound");
         assert_eq!(
             appended,
@@ -2331,7 +2337,7 @@ pub(super) fn run_cycle_as(
                                     mutations += 1;
                                     target = None;
                                 }
-                                Some(Err(FillPublishError::History)) => target = None,
+                                Some(Err(FillPublishError::History(_))) => target = None,
                                 Some(Err(FillPublishError::Closed)) if draining(owner) => {
                                     target = None;
                                 }

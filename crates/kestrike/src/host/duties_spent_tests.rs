@@ -26,7 +26,8 @@ use crate::storage::store::{Client, Key, Refusal, StoreError};
 use crate::storage::store_tests::shard;
 use crate::storage::warm_sim::{block_unit, invalidation_of, object_key, storage};
 use crate::storage::{
-    CacheVersion, FillPublishError, IO_UNIT, InvalidateError, LSN_LIMIT, Readiness, WorkBudget,
+    CacheVersion, FillPublishError, IO_UNIT, InvalidateError, LSN_LIMIT, Readiness, SuffixShort,
+    WorkBudget,
 };
 
 /// The record names a checkpoint of objects 1 to 4 and one suffix `[LSN_LIMIT, LSN_LIMIT + 1)` certified to its end,
@@ -386,7 +387,11 @@ fn assert_refuses_behind_the_stop(
         Some(Err(InvalidateError::History)),
         "{case}: the absent key, direct"
     );
-    assert_eq!(spent.fill, Some(Err(FillPublishError::History)), "{case}");
+    assert_eq!(
+        spent.fill,
+        Some(Err(FillPublishError::History(SuffixShort::Unopened))),
+        "{case}"
+    );
     assert_eq!(
         spent.invalidate,
         Some(Err(InvalidateError::History)),
@@ -1341,7 +1346,11 @@ fn assert_stands_stopped(behind: &Behind, case: &str) {
         behind.records[1], behind.records[0],
         "{case}: the shard record stands as the stop left it"
     );
-    assert_eq!(behind.fill, Some(Err(FillPublishError::History)), "{case}");
+    assert_eq!(
+        behind.fill,
+        Some(Err(FillPublishError::History(SuffixShort::Unopened))),
+        "{case}"
+    );
     assert_eq!(
         behind.invalidate,
         Some(Err(InvalidateError::History)),

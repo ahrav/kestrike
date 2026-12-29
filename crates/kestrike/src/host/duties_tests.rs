@@ -31,7 +31,8 @@ use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage as test_storage};
 use crate::storage::{
-    CacheVersion, CpuSet, Disk, FillPublishError, LoadedEnds, Storage, WorkBudget, WritableFill,
+    CacheVersion, CpuSet, Disk, FillPublishError, LoadedEnds, Storage, SuffixShort, WorkBudget,
+    WritableFill,
 };
 
 const VIEW_US: u64 = TEST_VIEW_US;
@@ -351,7 +352,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
         );
         assert_eq!(
             closed,
-            Some(Err(FillPublishError::History)),
+            Some(Err(FillPublishError::History(SuffixShort::Unopened))),
             "a fill before the log opens"
         );
         assert_eq!(opened.get(), Some(Ok(())), "a fill after the log opens");

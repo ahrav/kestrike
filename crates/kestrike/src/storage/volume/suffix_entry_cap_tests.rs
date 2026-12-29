@@ -129,7 +129,7 @@ use crate::storage::volume_fixture::{
 };
 use crate::storage::{
     CaptureError, FillPublishError, FillReserveError, InvalidateError, LoadCause, MetadataOutcome,
-    ReadStatus, RetireOutcome, ServingAuthority, Storage, WarmSource, WorkBudget,
+    ReadStatus, RetireOutcome, ServingAuthority, Storage, SuffixShort, WarmSource, WorkBudget,
 };
 
 thread_local! {
@@ -1347,7 +1347,12 @@ fn a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes() {
     drop(dev);
     assert_eq!(
         (counter != first, during, opened, after),
-        (true, Err(FillPublishError::History), true, Ok(())),
+        (
+            true,
+            Err(FillPublishError::History(SuffixShort::Unopened)),
+            true,
+            Ok(())
+        ),
         "the replacement pass refuses the fill of key 3 before its acknowledgment, publishes, and the suffix opens \
          and acknowledges key 4"
     );
@@ -1659,7 +1664,7 @@ fn a_fill_refused_ahead_of_the_open_leaves_its_record_on_a_dropped_entry_s_unit_
         );
         assert_eq!(
             second.early,
-            Some(Err(FillPublishError::History)),
+            Some(Err(FillPublishError::History(SuffixShort::Unopened))),
             "key {new}: the fill ahead of the open is refused at its publication"
         );
         let named =
@@ -1711,7 +1716,7 @@ fn control_a_suffix_opened_behind_the_refused_fill_closes_the_predecessor_s_and_
     let Early { second, third, .. } = fill_ahead_of_the_open(EARLY, Then::OpenTheSuffix);
     assert_eq!(
         second.early,
-        Some(Err(FillPublishError::History)),
+        Some(Err(FillPublishError::History(SuffixShort::Unopened))),
         "premise: the fill ahead of the open is refused at its publication"
     );
     assert_eq!(
@@ -2167,7 +2172,10 @@ fn a_fill_whose_extent_rows_pass_the_entry_cap_is_refused_before_any_change() {
         records,
         next,
     } = two_extent_tenure();
-    assert_eq!(fill, Err(crate::storage::FillPublishError::History));
+    assert_eq!(
+        fill,
+        Err(crate::storage::FillPublishError::History(SuffixShort::Room))
+    );
     assert_eq!(members, (1, 1), "no member was added");
     assert_eq!(rows, (2, 2), "no row was added");
     assert_eq!(records.0, records.1, "no suffix record was appended");
