@@ -1,31 +1,13 @@
-//! Keeping the process while a device may still write its memory.
-//!
-//! A controller or a port whose stop is not proven, and a function the environment probed and no stop
-//! followed, may still write the memory it was given. So nothing it could reach is released and the process
-//! does not end: [`hold`] parks the calling thread for good, with what it was handed still allocated and with
-//! the owner lock held. The arena stands mapped where the release left it mapped: behind a held release it
-//! stands, and behind a start that was refused at the environment's stage, whose release ran to its end and
-//! stopped no function, it is unmapped, and what a probed function could reach is the environment's own
-//! pages, which stay while the process lives. A start refused behind that stage with no port attached, at
-//! the registration, at the stage's attach or at the port's attach, is no such start: the bring-up's release
-//! stops the functions its environment was allowed itself, at the port's stop stage. Where that stop proved
-//! each function stopped the release ran on through it and the start is not kept, and where it gave no
-//! proof the release is held at that stage with the arena mapped and comes back to `run`, which keeps the
-//! process. That holds on every host, with an IOMMU or without one. On a host its configuration lists as one
-//! that may run without an IOMMU the mark of the boot stands beside a kept process, laid ahead of the
-//! start's first hugepage and never lifted on this path: where the held process is ended from outside, the
-//! boot's next start reads the mark and is refused. A held process ends by no stop request; containing the
-//! host is its operator's.
-//!
-//! A teardown that passes its deadline keeps the process as well, whatever its stops had proven: the
-//! watchdog asks [`Parked`] to contain on its own thread, which is held there, and the watchdog's drop joins
-//! that thread, so the run's thread waits inside the release for good and no end is returned.
-
 use std::io::Write;
+use std::sync::mpsc;
 
-use kestrike::native::{Ended, ReleaseStage, Stage, StartError, Supervisor};
+use kestrike::bind::supervise::CUSTODY;
+use kestrike::native::{
+    Drained, Ended, Handoff, LEFT, ReleaseStage, Stage, StartError, Supervisor,
+};
 
-use super::lines::kept_panic;
+use super::exits::End;
+use super::lines::{DRAIN, kept_panic};
 
 /// Whether a start that ended `ended` left a device that may still write memory: its bring-up reached the
 /// environment's stage, whose probe turns a function's bus mastering on, and its release shows no proven
@@ -36,9 +18,9 @@ use super::lines::kept_panic;
 /// that cannot be read. A release that ran to its end through the port's stop shows each stop proven, the
 /// caller's ahead of the port's, and so does a held release whose stages hold the port's stop and the
 /// registration's undo. A start refused at its environment's stage or at its registration registered
-/// nothing, so its release has no undo to run: there the port's stop stage is the stop of each function the
-/// environment was allowed, and a release held behind it, at the environment's finish or at the arena's
-/// release, shows each stop proven.
+/// nothing, so its release has no undo to run: there the port's stop stage is the stop of the network function,
+/// no controller was attached, and a release held behind that stage, at the environment's finish or at the
+/// arena's release, shows each stop proven.
 pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     let ahead = match &ended.body {
         Err(StartError::Environment(refused)) => !refused.probed(),
@@ -57,28 +39,62 @@ pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     !ahead && !proven
 }
 
-/// Writes `why` once on standard error and parks the calling thread for good. Where the process's hook kept
-/// a panic (`lines::kept_panic`), the line holds its text behind `why`: a kept process never reaches the
-/// run's end, which would name it. A line standard error refuses is dropped: the write signals are ignored
-/// for the process ahead of its first word, so the write fails as a write.
-pub(crate) fn hold(why: &str) -> ! {
-    let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
-    let panicked = panicked.unwrap_or_default();
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "kestrike-owner: run: {why}{panicked}; the process keeps its custody until the host is contained"
-    );
-    loop {
-        std::thread::park();
+/// What a run does behind a stop that is not proven.
+#[derive(Clone)]
+pub(crate) enum Unproven {
+    Parks,
+    Ends(Drained),
+}
+
+impl Unproven {
+    pub(crate) fn of(files: bool, err: &Handoff) -> Self {
+        match files {
+            true => Self::Ends(err.drained()),
+            false => Self::Parks,
+        }
+    }
+
+    pub(crate) fn hold(&self, why: &str) -> ! {
+        let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
+        let panicked = panicked.unwrap_or_default();
+        let head = format!("kestrike-owner: run: {why}{panicked}");
+        let Self::Ends(lines) = self else {
+            let line = format!("{head}; {KEPT}");
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+            let _ = std::io::stdout()
+                .lock()
+                .write_all(format!("{CUSTODY}{line}\n").as_bytes());
+            loop {
+                std::thread::park();
+            }
+        };
+        lines.within(DRAIN);
+        let (writing, written) = mpsc::channel::<()>();
+        let line = std::thread::Builder::new().spawn(move || {
+            let _writing = writing;
+            let _ = writeln!(std::io::stderr().lock(), "{head}; {LEFT}");
+        });
+        if line.is_ok() {
+            let _ = written.recv_timeout(DRAIN);
+        }
+        // SAFETY: `_exit` takes any status and runs no handler and no destructor of the process.
+        unsafe { libc::_exit(End::Left.status().into()) }
     }
 }
 
+const KEPT: &str =
+    "the process keeps its custody: the host's IOMMU contains its devices, so end the process";
+
 /// The supervisor of the dataplane's port, of its recoveries and of its teardown watchdog: asked to contain,
-/// it keeps the process ([`hold`]) and observes no containment.
-pub(crate) struct Parked;
+/// it goes on as [`Unproven::hold`] does and observes no containment.
+pub(crate) struct Parked(pub(crate) Unproven);
 
 impl Supervisor for Parked {
     fn contain(&self) {
-        hold("a stop of the dataplane stayed unproven or passed its deadline");
+        (self.0).hold("a stop of the dataplane stayed unproven or passed its deadline");
+    }
+
+    fn leaves(&self) -> bool {
+        matches!(self.0, Unproven::Ends(_))
     }
 }

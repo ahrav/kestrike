@@ -15,8 +15,9 @@
 //!    local record's read, so a retained refusal keeps its flip over such a record, and ahead of the first device
 //!    command and the bump.
 //! 3. Detect the driver: a held device address or device lock, which a live earlier incarnation or a bind holds, a binding
-//!    other than the userspace driver, or a mappings record that the attach cannot hold to the running host refuses.
-//!    Then wait for the controller to report ready.
+//!    other than the userspace driver, a mappings record that the attach cannot hold to the running host, or a
+//!    recorded size or sector size that the attach refuses or that differs from the live one refuses. Then wait for
+//!    the controller to report ready.
 //! 4. Set the local record's host ID.
 //! 5. Report #1: the own pair registered and the one holder of a type-2 reservation, with one record carrying the own
 //!    host ID and every other registrant a recorded pair of the volume record or a registrant under the key of an
@@ -308,6 +309,9 @@ pub enum Driver {
     /// instance or another boot, or the host showed no instance and boot to hold it to. The condition is that
     /// error whole, so this value does not tell the three states apart.
     StaleRecord,
+    /// The attach refused for the recorded size (`SpdkAttachError::Geometry`): it read a live size or sector size
+    /// other than the one the bind recorded, or it refused the record's own size lines ahead of its connect.
+    GeometryMismatch,
 }
 
 impl Driver {
@@ -315,6 +319,7 @@ impl Driver {
         match error {
             SpdkAttachError::KernelBinding => Some(Self::KernelBinding),
             SpdkAttachError::Stale => Some(Self::StaleRecord),
+            SpdkAttachError::Geometry => Some(Self::GeometryMismatch),
             SpdkAttachError::AlreadyAttached
             | SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock) => Some(Self::LiveQueues),
             _ => None,
@@ -414,7 +419,7 @@ pub enum Check {
     /// pair or another pair for that attach (`Local::Unenrolled`, `Local::Altered`). Step 2 also refuses the local
     /// record ([`Local`]).
     Local(Local),
-    /// Step 3: a host-local driver condition; holds (DEVICE-FAILURE-HOLD).
+    /// Step 3: a [`Driver`] condition, which the attach found; holds (DEVICE-FAILURE-HOLD).
     Driver(Driver),
     /// Step 3: the controller did not report ready; holds (DEVICE-FAILURE-HOLD).
     Ready(Failed),

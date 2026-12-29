@@ -1385,6 +1385,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/device/spdk/quiet_port.rs",
+     "symbol": "pub(crate) fn admitted",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/bind/supervise/shell.rs",
      "symbol": "pub const POLICY",
      "sha256": null
@@ -2247,8 +2252,18 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "pub fn named_version",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/config.rs",
      "symbol": "pub enum ConfigError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "pub fn starting",
      "sha256": null
     }
    ],
@@ -2539,6 +2554,11 @@
     {
      "path": "crates/kestrike/src/host/serve.rs",
      "symbol": "pub fn ended",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/reserve.rs",
+     "symbol": "fn try_hold",
      "sha256": null
     }
    ],

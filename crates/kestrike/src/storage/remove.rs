@@ -259,7 +259,11 @@ enum Step<'k> {
     /// pair whose fingerprint the shard's fill table associates with a
     /// current, undeparted attempt is left in place and the hold ends with
     /// [`Ending::Replacing`]; the table is only read.
-    OnlyIfFound { refuse: bool },
+    OnlyIfFound {
+        refuse: bool,
+        /// The time of the removal's suffix record; `None` reads the clock for it.
+        at: Option<u64>,
+    },
     /// The step commits either way: the ordering point of an invalidation
     /// of `key`. The hold revokes `key`'s current attempt when `spares`
     /// returns `false` for the attempt's cache version.
@@ -280,9 +284,16 @@ impl Step<'_> {
     fn cause(self) -> Option<Cause> {
         match self {
             Self::Always { .. } => Some(Cause::Invalidate),
-            Self::OnlyIfFound { refuse: true } => Some(Cause::Evict),
-            Self::OnlyIfFound { refuse: false } => Some(Cause::Expire),
+            Self::OnlyIfFound { refuse: true, .. } => Some(Cause::Evict),
+            Self::OnlyIfFound { refuse: false, .. } => Some(Cause::Expire),
             Self::Required => None,
+        }
+    }
+
+    fn at(self) -> Option<u64> {
+        match self {
+            Self::OnlyIfFound { at, .. } => at,
+            Self::Always { .. } | Self::Required => None,
         }
     }
 }
@@ -329,7 +340,7 @@ impl<P: Platform> Storage<P> {
         &self,
         fingerprint: u64,
         id: AllocationId,
-        refuse_replacing: bool,
+        (refuse_replacing, at): (bool, Option<u64>),
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Retirement<'_, P>, RemoveError> {
@@ -347,6 +358,7 @@ impl<P: Platform> Storage<P> {
             budget,
             Step::OnlyIfFound {
                 refuse: refuse_replacing,
+                at,
             },
             |candidate, budget| {
                 budget.debit(WorkKind::Comparison)?;
@@ -378,7 +390,7 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
     ) -> Result<RetireOutcome, RemoveError> {
         let fingerprint = self.route(key).map_or(0, |route| route.fingerprint());
-        self.remove_exact(fingerprint, id, false, tries, budget)
+        self.remove_exact(fingerprint, id, (false, None), tries, budget)
             .map(Retirement::record)
     }
 
@@ -645,7 +657,7 @@ impl<P: Platform> Storage<P> {
                             .map(Some)
                             .map_err(Ending::from)
                     }
-                    (Step::OnlyIfFound { refuse: true }, Some(_)) => {
+                    (Step::OnlyIfFound { refuse: true, .. }, Some(_)) => {
                         // SAFETY: as above.
                         match unsafe { self.associated(route, budget) } {
                             Ok(true) => Err(Ending::Replacing),
@@ -657,7 +669,9 @@ impl<P: Platform> Storage<P> {
                 };
                 match joint {
                     Ok(joint) => clear_member(
-                        (self.pool(), || self.platform.now_ticks()),
+                        (self.pool(), || {
+                            step.at().or_else(|| self.platform.now_ticks())
+                        }),
                         tables,
                         found,
                         step,

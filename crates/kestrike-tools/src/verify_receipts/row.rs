@@ -206,7 +206,7 @@ impl Verdict {
 /// says which files of the judged commit its lane's judge reads beside the command's own,
 /// which stored run it cannot bind to the judged commit and how its own run stopped, and
 /// its own verdict is the mutant's.
-/// [`Arm::passed_over`] names the refusals a lane-run mismatch causes.
+/// [`Arm::passed_over`] names the refusals that the lane's own stop causes.
 pub(super) trait Arm {
     /// The jobs the arm serves.
     fn jobs(&self) -> &'static [&'static str];
@@ -239,9 +239,10 @@ pub(super) trait Arm {
         ran_on(commit, evidence).map(Some)
     }
 
-    /// Returns `true` when `receipt` identifies a mismatch in the lane's run as the cause of
-    /// `refused`. [`verdict`] treats that refusal like [`PASSED_OVER`]; the run remains
-    /// uncredited.
+    /// Returns `true` when `receipt` shows the lane's own stop as the cause of `refused`: the
+    /// lane ended its run ahead of what the refusal misses. [`verdict`] treats that refusal
+    /// like [`PASSED_OVER`], and gives it as the reason of a tool failure only where the arm
+    /// names every refusal of the run; the run remains uncredited.
     fn passed_over(&self, _refused: &Refused, _receipt: &Value) -> bool {
         false
     }
@@ -690,8 +691,12 @@ pub(super) fn reported(
 /// names the run passed under each target, is the selection's own refusal, a mismatch, as a
 /// record's test is under its record: a name that passed in another target of the lane's run
 /// credits no row that names this one. A record's test is judged by its name, as `credit`
-/// judges it: the inventory binds a record's tests to their targets. With none of these, a run with a refusal of any kind is a tool failure, as is a
-/// record the run did not judge. What is left is credited, its detail the selection's entries
+/// judges it: the inventory binds a record's tests to their targets. With none of these, a
+/// run with a refusal of any kind is a tool failure. It gives the run's first refusal that
+/// [`Arm::passed_over`] does not name, and the first of all where the arm names each, so a
+/// refusal that the lane's own stop caused is not given as what stopped the lane. A record
+/// the run did not judge is a tool failure as well. What is left is credited, its detail the
+/// selection's entries
 /// behind `credited at <revision>` and ahead of each record of `assumed`. Where the run is
 /// `mutated`, one under `--mutant`, what is a mismatch otherwise is a tool failure: the
 /// mutant is applied behind a credited judgment alone, so the run gives no verdict on it.
@@ -746,7 +751,8 @@ pub(super) fn verdict(
             parts.push(arm.entry(run.checkout, test)?);
         }
     }
-    if let Some(first) = lane.refusals.first() {
+    let own = |refused: &&Refused| !arm.passed_over(refused, &lane.receipt);
+    if let Some(first) = lane.refusals.iter().find(own).or(lane.refusals.first()) {
         let reason = said(&first.reason);
         let reason = format!(
             "{reason}; no refusal names the row's selection, and a run with a refusal credits none"

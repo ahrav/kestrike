@@ -680,6 +680,7 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,
+            ahead: 0,
         },
         ..OWNER
     }

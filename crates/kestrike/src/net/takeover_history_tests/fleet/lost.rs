@@ -317,9 +317,8 @@ impl Fleet<'_> {
         }
         for at in self.on_instance(member) {
             self.lose_disk(at);
-            let cell = &mut self.cells[at];
-            cell.device = Device::Lost;
-            cell.world.events.push(Event::VolumeLost);
+            self.cells[at].device = Device::Lost;
+            self.record_loss(at)?;
         }
         self.list_instance(member, InstanceState::Terminated);
         Ok(lost)

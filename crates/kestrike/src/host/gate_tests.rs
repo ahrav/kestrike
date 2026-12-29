@@ -823,6 +823,114 @@ fn an_ebs_composition_over_a_131_072_grant_departs_at_its_first_member() {
 }
 
 #[test]
+fn a_start_whose_composition_departs_at_every_member_is_refused_at_each_in_the_shape_s_order() {
+    let (gate, shape) = (HostGate::serving(), EBS);
+    let half = shape.buffer_bytes / 2;
+    let mut held = AttachShape {
+        read_ops: shape.read_ops + 1,
+        read_commands: shape.read_commands - 1,
+        read_ahead: shape.read_ahead ^ 1,
+        buffer_bytes: shape.buffer_bytes,
+        table_depth: shape.table_depth + 1,
+        metadata_commands: shape.metadata_commands + 1,
+        write_join: 0,
+    };
+    let mut buffers = (half, half);
+    let started = |held: AttachShape, buffers: (u32, u32)| {
+        let (storage, arena) = (storage_of(held), arena(buffers.0, buffers.1));
+        let registry = shared_table(Vec::new());
+        let queue = u32::from(shape.table_depth) + 1;
+        let (disk, control) = device(&registry, queue, shape.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let tenure = acquired(&gate, disk, &arena, &clock);
+        let issued = || control.accepted(Operation::Read) + control.accepted(Operation::Write);
+        let before = (commands(&registry), issued());
+        let (wire, mut budget) = (Wire::new(), EngineBudget::new(1 << 26));
+        let receive = wire.pool();
+        let attachment = attachment(&storage, held.table_depth);
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment,
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let unbrought = match started {
+            Ok(owner) => {
+                drop(release(Custody::Owner(Box::new(owner)), &control));
+                return None;
+            }
+            Err(unbrought) => unbrought,
+        };
+        let driver = matches!(unbrought.custody, Custody::Driver { .. });
+        let quiet = (commands(&registry), issued()) == before;
+        assert!(
+            driver && quiet,
+            "the driver comes back with no command issued"
+        );
+        assert_eq!((budget.used(), storage.is_issued()), (0, false));
+        let exit = unbrought.exit.clone();
+        drop(release(unbrought.custody, &control));
+        Some(exit)
+    };
+    for (member, departs, of_the_shape) in [
+        (ShapeMember::ReadOps, held.read_ops, shape.read_ops),
+        (
+            ShapeMember::ReadCommands,
+            held.read_commands,
+            shape.read_commands,
+        ),
+        (
+            ShapeMember::ReadAhead,
+            u32::from(held.read_ahead),
+            u32::from(shape.read_ahead),
+        ),
+        (ShapeMember::ReadBuffer, half, shape.buffer_bytes),
+        (ShapeMember::ReceiveBuffer, half, shape.buffer_bytes),
+        (
+            ShapeMember::TableDepth,
+            u32::from(held.table_depth),
+            u32::from(shape.table_depth),
+        ),
+        (
+            ShapeMember::MetadataCommands,
+            held.metadata_commands,
+            shape.metadata_commands,
+        ),
+        (ShapeMember::WriteJoin, held.write_join, shape.write_join),
+    ] {
+        let refusal = ShapeRefusal::Departs {
+            member,
+            held: departs,
+            shape: of_the_shape,
+        };
+        assert_eq!(
+            started(held, buffers),
+            Some(Exit::Fault(format!("attach shape: {refusal:?}"))),
+            "{member:?}"
+        );
+        match member {
+            ShapeMember::ReadOps => held.read_ops = shape.read_ops,
+            ShapeMember::ReadCommands => held.read_commands = shape.read_commands,
+            ShapeMember::ReadAhead => held.read_ahead = shape.read_ahead,
+            ShapeMember::ReadBuffer => buffers.0 = shape.buffer_bytes,
+            ShapeMember::ReceiveBuffer => buffers.1 = shape.buffer_bytes,
+            ShapeMember::TableDepth => held.table_depth = shape.table_depth,
+            ShapeMember::MetadataCommands => held.metadata_commands = shape.metadata_commands,
+            ShapeMember::WriteJoin => held.write_join = shape.write_join,
+            _ => unreachable!("{member:?} is no row of this table"),
+        }
+    }
+    assert_eq!(held, shape);
+    assert_eq!(
+        started(held, buffers),
+        None,
+        "the mended composition starts"
+    );
+}
+
+#[test]
 fn a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses() {
     let registry = shared_table(Vec::new());
     let (disk, _control) = device(&registry, 8, 16_384);
@@ -1326,8 +1434,8 @@ fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_dro
 mod served;
 
 /// Under a stated rate the serving gate holds a start to the shape its kind's queue of 192 gives and returns
-/// the shape the start attaches with. The volume ends 16,000 operations a second, 800 in half the Report
-/// deadline of 100 ms, so the queue binds: 128 reads in a table of 192. A driver that keeps 192 commands
+/// the shape the start attaches with. The volume ends 64,000 operations a second, 2,880 in the 45 ms that half
+/// the Report deadline of 100 ms leaves its table, so the queue binds: 128 reads in a table of 192. A driver that keeps 192 commands
 /// returns that shape. One that keeps 64 returns 46 reads in a table of 64, and one that keeps 48 returns 34 in
 /// 48, each worked by hand in the rule's own cases, with the buffers of the asked shape. A start composed for
 /// the lower counts, and one that kept the `ebs` shape, are refused by their first member: the storage holds
@@ -1344,7 +1452,7 @@ fn the_serving_gate_holds_a_start_to_the_shape_it_asked_and_returns_the_counts_i
     let io2 = HostGrant {
         read_bytes: 64 << 20,
         write_bytes: 24 << 20,
-        operations: Some(16_000),
+        operations: Some(64_000),
         bytes: None,
         clients: 2,
         extents: 1,
@@ -1401,7 +1509,7 @@ fn the_serving_gate_holds_a_start_to_the_shape_it_asked_and_returns_the_counts_i
         gate.admit(&storage_of(EBS), &arena, &driver(192), 16, &slow)
             .map(drop),
         Err(ShapeRefusal::ReportBound {
-            bound: 5,
+            bound: 4,
             today: 16
         })
     );
