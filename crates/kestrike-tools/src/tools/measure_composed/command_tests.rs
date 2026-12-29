@@ -1353,11 +1353,20 @@ fn turn(selected: &str) -> String {
 
 /// The fixture's record with `turn` as its first member.
 fn turned(turn: &str) -> String {
-    changed(
+    let record = changed(
         RECORD,
         "{\"form\":1,",
         &format!("{{\"turn\":{turn},\"form\":1,"),
-    )
+    );
+    let states = |word: &&str| turn.contains(&format!("\"shape_selected\":{word}}}"));
+    match ["true", "false", "null"].into_iter().find(states) {
+        Some(word) => changed(
+            &record,
+            "\"shape_selected\":false,",
+            &format!("\"shape_selected\":{word},"),
+        ),
+        None => record,
+    }
 }
 
 /// The files of five phases and two phases of fills whose seven phase lines state 61 waits and 2 record waits.
@@ -1381,7 +1390,13 @@ fn the_record_of_a_run_under_the_planned_turn_prints_the_turn_and_each_phase_s_w
     let counts = ",\"waits\":61,\"record_waits\":2}";
     assert_eq!(line.matches(counts).count(), 7, "{line}");
     let stripped = line.replace(&printed, "\"phases\":[").replace(counts, "}");
-    assert_eq!(stripped, plain);
+    let selected = "\"shape_selected\":true,";
+    assert_eq!(stripped.matches(selected).count(), 1, "{stripped}");
+    let stripped = stripped.replace(selected, "\"shape_selected\":false,");
+    assert_eq!(
+        stripped, plain,
+        "the turn, the waits and the attach's word apart"
+    );
 
     let old = (waited().composed).replace(WAITED, "\"waits\":61,\"writes_failed\":");
     let old = Files {
@@ -1492,6 +1507,14 @@ fn a_planned_turn_beside_an_attach_that_was_not_shape_selected_is_refused_as_no_
         .recorded(&own("\"shape_selected\":false,"))
         .unwrap_err();
     assert!(refusal.starts_with(uncounted), "{refusal}");
+    let both = changed(
+        &turned(&turn("true")),
+        "\"shape_selected\":true,",
+        "\"shape_selected\":false,",
+    );
+    let refusal = waited().recorded(&both).unwrap_err();
+    let apart = "the record: the member turn states another shape_selected than the record";
+    assert!(refusal.starts_with(apart), "{refusal}");
     let refusal = waited().recorded(&own("")).unwrap_err();
     let absent = "the record: the member turn states the planned turn and no shape_selected";
     assert!(refusal.starts_with(absent), "{refusal}");

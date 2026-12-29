@@ -722,6 +722,13 @@ fn turned(turn: Option<&Value>, selected: Option<&Value>) -> Result<Option<Strin
     if let Some((key, _)) = members.iter().find(|(key, _)| !known(key)) {
         return Err(named(&format!("states the unknown member {key}")));
     }
+    if let (Some(own), Some(record)) = (member("shape_selected"), selected)
+        && own != record
+    {
+        return Err(named(
+            "states another shape_selected than the record: where both state one they agree",
+        ));
+    }
     match member("shape_selected").or(selected) {
         Some(Value::Bool(true)) => Ok(Some(written(turn))),
         Some(Value::Bool(false) | Value::Null) => Err(named(
