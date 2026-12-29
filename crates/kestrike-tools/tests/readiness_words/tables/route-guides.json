@@ -4295,7 +4295,7 @@
   {"case": "the_committed_device_guide_reads_a_rise_of_read_defects_as_one_failed_read_each_and_a_first_extent_miss_among_them",
    "document": "docs/runbooks/failover/RB-route-device.md",
    "region": [{"row": "Revision"}],
-   "equals": "57"},
+   "equals": "58"},
   {"case": "the_committed_device_guide_reads_a_rise_of_read_defects_as_one_failed_read_each_and_a_first_extent_miss_among_them",
    "document": "docs/runbooks/failover/RB-route-device.md",
    "region": [{"cells": "read-defect", "cell": 1}],
@@ -5246,5 +5246,10 @@
   {"case": "the_committed_client_guide_says_which_refusals_of_a_put_share_status_5_and_which_read_9",
    "document": "crates/kestrike/src/net/put.rs",
    "region": [{"written": true}],
-   "count": {"Self::Journal(SuffixShort::Room) => Status::ObjectPressure,": 1}}
+   "count": {"Self::Journal(SuffixShort::Room) => Status::ObjectPressure,": 1}},
+  {"case": "the_committed_device_guide_says_where_a_failed_read_s_place_goes_past_the_hold_set",
+   "document": "docs/runbooks/failover/RB-route-device.md",
+   "region": [{"cells": "read-failed", "cell": 2}],
+   "in": ["Past that set the storage holds no further place for a failed read: the units of a read that failed twice join the free set again, and the next fill of their size is written there.",
+          "What becomes of a failed write's place past the set is the row `holds-refused`'s."]}
 ]}
