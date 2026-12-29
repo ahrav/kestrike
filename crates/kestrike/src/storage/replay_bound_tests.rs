@@ -27,6 +27,9 @@ enum Kind {
     /// [`Kind::Past`] whose INSERTs each claim the units of the first. The replay withholds every one of them, so the
     /// load issues each read of the suffix once more.
     Lapped,
+    /// [`Kind::Past`] whose extents each span two units across a 64-unit boundary of their own, so no two spans join and
+    /// each takes two filter words.
+    Crossing,
     /// [`Kind::Widest`] whose second INSERT claims the first unit of the first. The replay withholds both entries,
     /// so the load issues each read of the suffix once more.
     Shared,
@@ -53,7 +56,7 @@ impl Kind {
     /// The most extents an INSERT of the kind carries, which the kind's replay takes as its reader's limit.
     fn extents(self) -> usize {
         match self {
-            Self::Inserts | Self::Removes | Self::Past | Self::Lapped => 1,
+            Self::Inserts | Self::Removes | Self::Past | Self::Lapped | Self::Crossing => 1,
             Self::Sevens | Self::Mixed => 7,
             Self::Widest | Self::Shared | Self::Replaces => EXTENT_LIMIT as usize,
         }
@@ -109,6 +112,19 @@ fn levels(
                 Record::Insert(made)
             };
             ((1..=96).map(wide).collect(), SLOT)
+        }
+        Kind::Crossing => {
+            // 65 INSERTs of 2,115 extents hold 137,475 extents, just past 2^17, so a list of them that grew by
+            // doubling has almost as much room again.
+            let first = limits.payload_end.next_multiple_of(64);
+            let crossing = |at| ExtentLocator::new(first + 64 * at + 63, 2).unwrap().bits();
+            let past = |serial: usize| {
+                let mut made = suffix_entry(serial, SLOT, 5, 0, limits);
+                let at = (serial as u64 - 1) * EXTENT_LIMIT;
+                made.extents = (at..at + EXTENT_LIMIT).map(crossing).collect();
+                Record::Insert(made)
+            };
+            ((1..=65).map(past).collect(), SLOT)
         }
         Kind::Shared => {
             let shared = wide(1, 1, limits).extents[0];
@@ -319,13 +335,19 @@ fn a_dense_suffix_replays_within_its_charge_in_order_and_wrapped() {
 
 #[test]
 fn inserts_past_the_reader_s_limit_replay_within_the_charge_of_that_limit_and_install_none() {
-    let (read, held) = replayed(Kind::Past, 4, Shape::InOrder);
-    assert_eq!(held, SLOT);
-    assert_eq!((read.load, read.rereads), ((held, 0, true), 0), "{read:?}");
-    assert!(
-        read.raw < read.peak && charged(&read, Kind::Past),
-        "{read:?}"
-    );
+    for kind in [Kind::Past, Kind::Crossing] {
+        let (read, held) = replayed(kind, 4, Shape::InOrder);
+        assert_eq!(held, SLOT);
+        assert_eq!(
+            (read.load, read.rereads),
+            ((held, 0, true), 0),
+            "{kind:?}: {read:?}"
+        );
+        assert!(
+            read.raw < read.peak && charged(&read, kind),
+            "{kind:?}: {read:?}"
+        );
+    }
 }
 
 #[test]
