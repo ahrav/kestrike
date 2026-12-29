@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 100 |
+| Revision | 101 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -993,8 +993,13 @@ of every device, and refuse with exit status 1 and the line
 `kestrike-bind: Marked: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`,
 with no driver file, no network state and no record written. An entry at a name
 `cell-unstopped.<pid>.aside` that holds this boot's id refuses the same way, and so does an entry that does
-not read as the mark of another boot. The mark of another boot bars neither command. Start no
-`kestrike-soak` over a directory whose mark holds the running boot's id either: the soak reads no mark. The way on is the
+not read as the mark of another boot. The mark of another boot bars neither command. `kestrike-soak`
+keeps the owner's rule where it runs under `KESTRIKE_ALLOW_NO_IOMMU=1` on a host with no guest IOMMU, in its soak run
+and in its device acceptance mode. It lays the mark ahead of the memory that it gives the volume's controller and lifts it
+behind each end that showed that controller stopped or gave it no memory, so a soak that a signal killed or that parked
+leaves a mark of the running boot. The next soak over the directory then ends with exit status 2 and the line
+`kestrike-soak: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`:
+a soak makes no proof of a quiet controller and lifts no mark of an earlier start in its boot. The way on is the
 reboot and, behind it, the bind with `--earlier-boot`
 ([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)). Remove no
 entry `cell-unstopped` by hand inside that boot either, at its name or at a name `cell-unstopped.<pid>.aside`:
@@ -1054,8 +1059,10 @@ Three things follow for a person.
   pool causes: the host's kernel can move a huge page by itself, and
   [the bind runbook's section on such a host](RB-bind-volume.md#a-host-whose-kernel-can-move-its-huge-pages) has its
   act.
-- **The files hold the owner's memory and no other's.** A `kestrike-soak` run keeps none. What a soak that a
-  signal ended leaves is stated in [its section](RB-bind-volume.md#the-soaks-inputs-refusals-and-verdict).
+- **A soak's files stand there too.** On a host with no guest IOMMU a `kestrike-soak` under
+  `KESTRIKE_ALLOW_NO_IOMMU=1` takes its memory from files under `/dev/hugepages`, in the directory named by the numbers
+  of its state directory. What a soak that a signal ended leaves is stated in
+  [its section](RB-bind-volume.md#the-soaks-inputs-refusals-and-verdict).
 
 ### Step M1: Read the refused start and ask for the reboot
 
