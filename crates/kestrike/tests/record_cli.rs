@@ -970,6 +970,11 @@ fn request(pk: &str) -> String {
 
 const WID: &str = "\\tAAAAAAAAAAAAAAAAAAAAAA==";
 
+/// The two lines the store read prints behind its `pk:` line for the table `t` and the Region `r`, the values
+/// the cases write into the example and into README's block and that [`request`] expects the store to be asked
+/// under.
+const STORE: &str = "table: t\nregion: r\n";
+
 const VALID: &str = "printf 't\\tshard#7\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
 
 /// The stand-in `aws` uses this reply when the requested key is absent from `t`.
@@ -1292,7 +1297,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         let payload_runs = usize::from(outcome.starts_with("ver: "));
         let (printed, read) = match unasked {
             true => (outcome, String::new()),
-            false => (format!("pk: {pk}\n{outcome}"), request(pk)),
+            false => (format!("pk: {pk}\n{STORE}{outcome}"), request(pk)),
         };
         assert_eq!(text(&output.stdout), printed, "{case}");
         assert!(
@@ -1335,7 +1340,7 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
     let dir = example_dir("entered");
     let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
     let ver = "18446744073709551615";
-    let decoded = format!("pk: shard#7\nver: {ver}\n{fields}");
+    let decoded = format!("pk: shard#7\n{STORE}ver: {ver}\n{fields}");
     let aliased = "declare -n pk=other; readonly other='shard#9'";
     for (prefix, entered, runs) in [
         ("readonly pk='shard#9'", "shard#7\n", 0),
@@ -1393,7 +1398,7 @@ fn the_help_s_example_decodes_with_each_operator_value_replaced_in_one_place() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert_eq!(
         text(&output.stdout),
-        format!("pk: shard#7\nver: 5\n{fields}")
+        format!("pk: shard#7\n{STORE}ver: 5\n{fields}")
     );
     assert_eq!(asked(&stderr), request("shard#7"));
 }
@@ -1522,7 +1527,7 @@ fn readme_s_store_read_prints_no_item_for_a_reply_of_the_table_alone() {
         );
         let wanted = (
             Some(status),
-            format!("pk: shard#7\n{outcome}"),
+            format!("pk: shard#7\n{STORE}{outcome}"),
             request("shard#7"),
             1 + usize::from(status == 0),
         );
