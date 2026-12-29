@@ -484,7 +484,8 @@ higher than each of the five allows on the host:
   for itself;
 - its CPUs, less one: each role polls on a CPU of its own, which an owner's
   start takes in the host's table of owner budgets, and its helpers run on
-  the permitted CPUs that no running owner's entry named at its start
+  the permitted CPUs that no running owner's entry named at its start and
+  that no owner's body-check threads took
   (`OwnerBudgets::enter` in `crates/kestrike/src/bind/owner_budgets.rs`); a
   later owner can take one of them. A start that finds one such CPU takes it
   and runs its helpers on the permitted CPUs that running owners poll on,
@@ -714,25 +715,33 @@ the 4 puts has on `ebs`.
 An owner of this kind checks the bodies of its uploads and of its hits on two
 threads beside its own, each bound to a CPU of its own, on which it polls
 without rest. The kind asks the two (`AttachShape::body_checkers` in
-`crates/kestrike/src/storage/device/shape.rs`), and the plan takes them from
-the CPUs the owner is permitted beside the one it polls on: the lowest of
-those stays with the recovery helpers and the store lane, and the two highest
-take one body-check thread each (`checking` in
-`crates/kestrike/src/host/plan.rs`). So permit an owner of a local drive four
-CPUs: its own, one for recovery and two for the checks. An owner with three
-runs one body-check thread, and an owner with two runs none and checks each
-body on its own thread, as an owner of `ebs` or `hdd` does. Such an owner
-starts as before. Its plan names what it lacks, as
-`body checks: 1 of 2 threads: the CPUs the owner is permitted beside its own and one for its recovery helpers number 1`
-(`Plan::body_check_shortfall`), and each thread that runs carries the name
-`body-check`. Each fragment of an upload goes to
+`crates/kestrike/src/storage/device/shape.rs`), and the start takes their
+CPUs in the host's table of owner budgets, under the lock it takes its own
+CPU under (`OwnerBudgets::enter` in
+`crates/kestrike/src/bind/owner_budgets.rs`). Of the CPUs the owner is
+permitted that no running owner polls on and no running owner's check file
+names, the lowest stays with the recovery helpers and the store lane, and
+the two highest of the owner's node take one body-check thread each. The
+start writes the two into a file `budgets.<n>.checks` beside its entry, so
+owners that start under one set of permitted CPUs take CPUs that do not
+meet while the set holds them: two owners of a local drive under a set of
+eight take three each, and their helpers run on the other two. So permit an
+owner of a local drive four CPUs: its own, one for recovery and two for the
+checks. An owner that finds three runs one body-check thread, and an owner
+that finds two runs none and checks each body on its own thread, as an
+owner of `ebs` or `hdd` does. An owner that finds a CPU for its helpers and
+none for its two threads, where other owners' check files name the rest,
+runs one thread on the CPU that the fewest of those files name. Such an
+owner starts as before. Its start names what it has on its error stream, as
+`body checks: 1 of 2 threads on processors of their own, [5]: no further processor is free beside the owner's and the one of its recovery helpers`,
+its plan names the same (`Plan::body_check_shortfall`), and each thread
+that runs carries the name `body-check`. Each fragment of an upload goes to
 the thread that owes fewer bytes of bodies, and the first thread checks the
-hits as well, one part of a hit ahead of each fragment. The host's table of
-owner budgets names an owner's own CPU alone. Owners that start under one set
-of permitted CPUs therefore plan their body-check threads on the same CPUs,
-the highest of the set, and a later owner can take one of them as its own;
-give each owner of a local drive a set of four that no other owner is
-permitted.
+hits as well, one part of a hit ahead of each fragment. An owner of a build
+that writes no check file names no check CPU, and a start beside it says so
+and counts none for it: until each owner of a host runs a build that writes
+the file, give each owner of a local drive a set of four that no other owner
+is permitted.
 
 Its low-unit mark is 12,409 units where the mark of an owner of 4 puts is 10,328,
 both under an `object_bytes` of 253,888. Each holds the 8,060 units that a mapped

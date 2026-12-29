@@ -1554,24 +1554,55 @@ impl Plan {
 
     /// Returns a diagnostic when the plan assigns fewer body-check CPUs than the device kind requests.
     pub fn body_check_shortfall(&self) -> Option<String> {
-        let (named, asked) = (self.checks.cpus.len(), self.checks.asked);
-        (named < asked).then(|| {
-            format!(
-                "body checks: {named} of {asked} threads: the CPUs the owner is permitted beside its \
-                 own and one for its recovery helpers number {named}"
-            )
+        let Checks {
+            asked,
+            cpus,
+            shares,
+        } = &self.checks;
+        let alone = cpus.len() - usize::from(shares.is_some());
+        (alone < *asked).then(|| match (shares, cpus.first()) {
+            (Some(whose), Some(shared)) => format!(
+                "body checks: {alone} of {asked} threads on CPUs of their own: one thread runs on CPU \
+                 {shared}, which the check file of {whose} names as well"
+            ),
+            _ => format!(
+                "body checks: {alone} of {asked} threads: the CPUs free for them beside the owner's own \
+                 and one for its recovery helpers number {alone}"
+            ),
         })
     }
 
+    pub fn body_checkers(&self) -> usize {
+        self.checks.asked
+    }
+
     /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
-    pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
+    pub fn seated(
+        mut self,
+        mut recovery: CpuSet,
+        (checks, shares): (&[usize], Option<&str>),
+        node: Option<u32>,
+    ) -> Result<Self, String> {
         let nodes = match node {
             Some(node) => NodeMask::from_nodes(&[node as usize])
                 .ok_or_else(|| format!("node {node} lies beyond the node mask"))?,
             None => node_zero(),
         };
-        let (recovery, checks) = checking(recovery, self.checks.asked);
-        self.checks = checks;
+        let asked = self.checks.asked;
+        if checks.len() > asked {
+            let named = checks.len();
+            return Err(format!(
+                "the seat names {named} body-check CPUs and the plan asks {asked}"
+            ));
+        }
+        for cpu in checks {
+            recovery.remove(*cpu);
+        }
+        self.checks = Checks {
+            asked,
+            cpus: checks.to_vec(),
+            shares: shares.map(str::to_owned),
+        };
         let placed = self.storage.placed(nodes, recovery);
         self.storage = placed.map_err(|error| format!("storage config: {error:?}"))?;
         self.configured.volume.nodes = nodes;
@@ -1790,6 +1821,7 @@ impl Plan {
 struct Checks {
     asked: usize,
     cpus: Vec<usize>,
+    shares: Option<String>,
 }
 
 /// `checking` reserves the lowest CPU in each nonempty `recovery` set for recovery helpers and assigns up to `asked` of the highest remaining CPUs to body checks.
@@ -1800,7 +1832,12 @@ fn checking(mut recovery: CpuSet, asked: usize) -> (CpuSet, Checks) {
     for cpu in &cpus {
         recovery.remove(*cpu);
     }
-    (recovery, Checks { asked, cpus })
+    let checks = Checks {
+        asked,
+        cpus,
+        shares: None,
+    };
+    (recovery, checks)
 }
 
 /// The mask of node 0, on which the plan places the volume's memory and the arena.
