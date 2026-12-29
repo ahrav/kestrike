@@ -46,28 +46,27 @@ fn other_owner(fixture: &Fixture, name: &str) -> PathBuf {
     dir
 }
 
-/// Arms a swap of the record at `name` around the read that follows `phase`. Ahead of the read a copy
-/// that others can write takes the name, and behind the read's pin of the file a copy at 0600 takes the
-/// name back. A look at the name finds a file at 0600 ahead of `phase` and behind the pin; the read
-/// alone holds the file that others can write.
-fn swap_around_the_read(
+/// Arms a change of the record at `name` around the read that follows `phase`, which no look at the
+/// name can see. Behind the read's pin of the file, a copy at 0600 takes the name and the pinned file
+/// turns writable by others, in that order. The name holds a file at 0600 ahead of `phase`, between
+/// `phase` and the pin, and behind the pin; the file the read opened alone reads 0666.
+fn widened_behind_the_pin(
     fixture: &Fixture,
     name: &Path,
     phase: &'static str,
 ) -> replay_control::Ahead {
-    let (writable, private) = (
-        fixture.root.join("writable-copy"),
-        fixture.root.join("private-copy"),
-    );
-    for copy in [&writable, &private] {
-        fs::copy(name, copy).unwrap();
-    }
-    set_mode(&writable, 0o666);
-    let name = name.to_owned();
+    let private = fixture.root.join("private-copy");
+    fs::copy(name, &private).unwrap();
+    set_mode(&private, 0o600);
+    let (pinned, name) = (fs::File::open(name).unwrap(), name.to_owned());
     replay_control::ahead_of(phase, move || {
-        fs::rename(&writable, &name).unwrap();
-        let back = Box::new(move || fs::rename(&private, &name).unwrap());
-        super::held_directory::PINNED.set(Some(back));
+        let widen = Box::new(move || {
+            fs::rename(&private, &name).unwrap();
+            pinned
+                .set_permissions(fs::Permissions::from_mode(0o666))
+                .unwrap();
+        });
+        super::held_directory::PINNED.set(Some(widen));
     })
 }
 
@@ -356,22 +355,21 @@ fn a_consult_and_a_release_read_a_record_on_its_directory_s_mount_alone() {
 }
 
 /// The rule judges the file the read opened, and no look at its name. The name holds a file at 0600
-/// when the consult first looks at another owner's inventory and when the release takes its lock, and
-/// again once the read has pinned its file. Between the two a copy that others can write holds the name,
-/// and the read opens it. A rule that judged the name ahead of the read or behind its pin would admit
-/// the record; the rule on the opened file refuses it.
+/// through the whole call: when the consult first looks at another owner's inventory, when the release
+/// takes its lock, at the read's own pin and behind it. Behind the pin a copy at 0600 takes the name
+/// and the pinned file alone turns writable by others, so the read opens a file that others can write
+/// under a name that never shows one. A rule that judged a look at the name, ahead of the read, at its
+/// pin or behind it, would admit the record; the rule on the opened file refuses it.
 #[test]
 fn the_rule_judges_the_file_the_read_opened_and_no_look_at_its_name() {
-    let copies = |fixture: &Fixture| {
-        ["writable-copy", "private-copy"].map(|copy| fixture.root.join(copy).exists())
-    };
+    let copy = |fixture: &Fixture| fixture.root.join("private-copy").exists();
     let fixture = fixture();
     let other = other_owner(&fixture, "owner-2");
     let inventory = mappings_path(&other);
     let binder = binder(&fixture);
-    let swap = swap_around_the_read(&fixture, &inventory, "consultRead");
+    let widened = widened_behind_the_pin(&fixture, &inventory, "consultRead");
     let (refused, nothing) = refused_bind(&fixture, &binder, std::slice::from_ref(&other));
-    drop(swap);
+    drop(widened);
     assert_eq!(
         refused,
         untrusted(&inventory, PathFault::Writable(0o666)),
@@ -379,17 +377,17 @@ fn the_rule_judges_the_file_the_read_opened_and_no_look_at_its_name() {
     );
     assert!(nothing, "the bind recorded, wrote or moved");
     assert_eq!(
-        (copies(&fixture), mode_of(&inventory)),
-        ([false, false], 0o600),
-        "premise: each copy took the inventory's name, the one at 0600 last"
+        (copy(&fixture), mode_of(&inventory)),
+        (false, 0o600),
+        "premise: the copy at 0600 took the inventory's name behind the pin"
     );
 
     let fixture = self::fixture();
     let binder = bound(&fixture);
     let own = mappings_path(&fixture.state_dir());
-    let swap = swap_around_the_read(&fixture, &own, "readRecord");
+    let widened = widened_behind_the_pin(&fixture, &own, "readRecord");
     let (refused, nothing) = refused_release(&fixture, &binder, &[]);
-    drop(swap);
+    drop(widened);
     assert_eq!(
         refused,
         untrusted(&own, PathFault::Writable(0o666)),
@@ -397,9 +395,9 @@ fn the_rule_judges_the_file_the_read_opened_and_no_look_at_its_name() {
     );
     assert!(nothing, "the release wrote or moved");
     assert_eq!(
-        (copies(&fixture), mode_of(&own)),
-        ([false, false], 0o600),
-        "premise: each copy took the record's name, the one at 0600 last"
+        (copy(&fixture), mode_of(&own)),
+        (false, 0o600),
+        "premise: the copy at 0600 took the record's name behind the pin"
     );
 }
 
