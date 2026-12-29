@@ -21,7 +21,7 @@ Pull requests and pushes to `main` run, in dependency order:
    preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight, on a build runner whose service
-   has a memory maximum of 18 GiB, as
+   has a memory maximum of 20 GiB, as
    [Runner capacity and isolation](#runner-capacity-and-isolation) states.
    The workflow that holds the lane's job, `agent-checks`, is switched off
    in the repository's settings, so no runner runs the lane today and
@@ -84,7 +84,7 @@ Pull requests and pushes to `main` run, in dependency order:
    write in a subshell, or through `declare` or `unset`, leaves the lane
    running where the script handles its failure.
    The two bounds sum to
-   12288 MiB, 6144 MiB less than the 18432 MiB at which the service of this
+   12288 MiB, 8192 MiB less than the 20480 MiB at which the service of this
    lane's runner ends a step. The bounds read two figures of one test
    binary and the maximum counts every process of the step, so that
    difference is no measured reserve. The tree's figure also holds each
@@ -376,7 +376,7 @@ Pull requests and pushes to `main` run, in dependency order:
    own step. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
-   in `scripts/rust-lane.sh` (17408 MiB) or whose record holds no row, at
+   in `scripts/rust-lane.sh` (19456 MiB) or whose record holds no row, at
    that step and ahead of the next one, and the line of a figure above
    the bound names the remedy; on
    another count it states the figure and goes on. A build step whose
@@ -504,7 +504,7 @@ Pull requests and pushes to `main` run, in dependency order:
    MiB in a cgroup of that size, which the kernel then killed, and 13,066
    MiB outside one. One such check read 7,278 MiB on 2026-12-19 and 10,674
    MiB on 2026-12-28, in the records below, so two at once would pass the
-   18,432 MiB that this lane's runner has. A check
+   20,480 MiB that this lane's runner has. A check
    generates no code, so one job costs the step the seconds of checking
    units in turn. Each listing
    still compiles the workspace's doctests: rustdoc builds them every
@@ -8809,10 +8809,11 @@ refuses every other mount configuration and umask.
 
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory and a
-four-CPU quota, with autostart enabled. A VM of that size holds one service
-with a memory maximum of 18 GiB beside one with 12 GiB. The workspace lane
-requires the service of 18 GiB. No label and no check of the lane holds
-that requirement today: the
+four-CPU quota, with autostart enabled. The workspace lane requires a service
+with a memory maximum of 20 GiB; the other lanes' services have 12 GiB. The two
+maximums together are the whole memory of such a VM, so the machine that runs
+the workspace lane has more than 32 GiB or holds no second service. No label
+and no check of the lane holds that requirement today: the
 workflow's `runs-on` names a VM's label, which both registrations of a VM
 carry, and the lane reads no memory maximum of the cgroup it runs in.
 The lane's service needs `LimitNOFILE=65535` in its unit. A unit that sets
@@ -8870,7 +8871,7 @@ the library test target's for 148 of its 247 seconds, and the two held at most
 did not raise the build's peak there.
 
 No workspace build has been measured on an x64 registration, so no figure
-here says whether a compile fits the 18 GiB maximum of the lane's runner
+here says whether a compile fits the 20 GiB maximum of the lane's runner
 service there.
 
 The memory maximum bounds the compilers a job runs at once. The largest
@@ -8881,8 +8882,8 @@ stands the compiler of the tools crate's library test target, which holds
 that crate's unit tests. The workspace lane builds the seven
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
-largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 17 GiB
-(17,408 MiB), 1,024 MiB less than the 18 GiB maximum of the lane's runner
+largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 19 GiB
+(19,456 MiB), 1,024 MiB less than the 20 GiB maximum of the lane's runner
 service. The bound reads one process behind the step's end, and the
 service's maximum counts every process of the step together, so the
 difference is no measured reserve: the kernel can end a step's compiler
@@ -9016,6 +9017,17 @@ MiB, `net_unit` 14,495, the library's test target 14,478, `cell_unit` 12,991,
 `storage_unit` 12,243 and the tools library's 12,180. In that frame the least
 room under the bound is `failover_unit`'s, 2,485 MiB; under the bound of
 15,360 MiB it was 437.
+On 2026-12-29 the frame grew again, to the service of 20 GiB and the bound of
+19,456 MiB. A whole run of the lane on the tree of the commit `7dd9431b75`, on
+such a host with other work beside it, in a cgroup with a four-CPU quota, a
+20 GiB memory maximum and no swap, read 9,728 MiB for the worker's target,
+15,558 MiB for `net_unit`, 16,332 MiB for `failover_unit`, 13,195 MiB for
+`storage_unit`, 13,693 MiB for `cell_unit`, 15,341 MiB for the library's test
+target, 12,390 MiB for the tools library's and 5,327 MiB for `build`. At
+`main`'s commit `6c26223fb7`, in such a cgroup and from an empty target
+directory, `failover_unit` alone read 16,411 MiB, 997 MiB under the bound of
+17,408 MiB, and the cgroup's own peak was 17,348 MiB with no kill. The least
+room under the new bound is that target's, 3,045 MiB.
 
 The frame of these figures holds the SPDK install under a prefix that holds
 the install alone, as `/opt/spdk-v25.05.1-x86-64-v2` is on an x64
@@ -9061,7 +9073,9 @@ day. At that growth its 2,164 MiB of room under the bound of 15,360 MiB last
 `failover_unit` grew faster behind it: from 12,613 MiB at `582758ce2a` to
 14,923 MiB at `aee053b037`, 2.8 days apart by their commit times, 816 MiB a
 day. At that growth its 2,485 MiB of room under the bound of 17,408 MiB last
-three days.
+three days. It then read 16,411 MiB at `6c26223fb7`, one day behind
+`aee053b037` by their commit times, 1,476 MiB in that day. At that growth its
+3,045 MiB of room under the bound of 19,456 MiB last two days.
 
 The sanitized compilers of the `asan` lane read higher: in three runs of
 26 December 2026 on x86-64 hosts of 8 CPUs with 31 GiB and no memory
@@ -9156,7 +9170,7 @@ before a registration takes jobs; the first job that reads it fails otherwise.
 Before activating routing, verify that all four Linux registrations are online, native preflight succeeds on the new runners,
 and concurrent short, build, and nightly work respects the resource and network
 limits. Verify as well that the `workspace` job lands on a registration whose
-service has the 18 GiB maximum: the workflow's `runs-on` names a VM's label,
+service has the 20 GiB maximum: the workflow's `runs-on` names a VM's label,
 which both registrations of that VM carry. Verify actual GitHub runner assignment and the required workflow result
 before claiming the migration complete.
 
