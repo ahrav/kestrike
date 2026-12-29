@@ -8,11 +8,13 @@
 //!
 //! Invariants:
 //!
-//! - ONE-STRETCH: the time from the first answer that shows a capture in flight to the question ahead of the last such
-//!   answer is seen in flight, and no other time is. A start gives its pass a new counter, a pass that ended or was
-//!   abandoned never flies again, and so a capture is in flight in one stretch. The storage ends a pass at the owner's
-//!   turn behind the adoption of its Publish, so the last answer can stand behind the pass, and the question ahead of
-//!   it cannot.
+//! - ONE-STRETCH: the time from the first answer that shows a capture in flight to the answer ahead of the last such one
+//!   is seen in flight, and no other time is. A start gives its pass a new counter, a pass that ended or was abandoned
+//!   never flies again, and so a capture is in flight in one stretch. The storage ends a pass at the owner's turn behind
+//!   the adoption of its Publish, so the last answer can stand behind the pass, and the one ahead of it cannot. That end
+//!   is one try of the capture mutex in each owner's turn. Where the lane holds the mutex the try is lost, and each turn
+//!   that it is lost for adds one turn to the time seen where the question of that turn finds the mutex free. No read
+//!   that both trees hold shows the adoption, so that rest stays.
 //! - NO-GUESS: the question is one try of the capture mutex. A try that finds the mutex held shows nothing. It is counted
 //!   apart, and what it costs shows in the time seen.
 //! - WITHHOLDS-ALONE: a span whose time seen in flight falls under the share prints no row, and no span prints one on the
@@ -20,7 +22,10 @@
 //! - ASKED-IN-SPAN: the witness asks in no other turn. A thread that tries the capture mutex and finds it held by the
 //!   question gives up its try. Beside the owner's thread, which asks, the lane alone tries it, in the job that opens the
 //!   log and in a suffix step. The log stands open ahead of a span, and a step that loses its try leaves its work to the
-//!   next step. A span whose requests move no log loses nothing by that.
+//!   next step, which can write the store once more. The load can leave such work behind. No hit waits for it and none is
+//!   refused by it. The watch's reading of the owner's report ([`Turn::checkpoint`](super::tenure::Turn::checkpoint))
+//!   tries the same mutex once in each serving turn, in the load and in every span, one of fills included, on both trees,
+//!   and no count shows it.
 
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{CaptureError, Storage};
@@ -45,8 +50,8 @@ pub(super) struct Witness {
     flying: Option<u32>,
     /// The instant up to which a pass was seen in flight last, or the span's begin.
     seen_us: u64,
-    /// The instant of the last question, whatever its answer.
-    asked_us: u64,
+    /// The instant of the last answer that showed the capture flying.
+    last_us: u64,
     shown: Shown,
 }
 
@@ -55,7 +60,6 @@ impl Witness {
     pub(super) fn begun(at_us: u64) -> Self {
         Self {
             seen_us: at_us,
-            asked_us: at_us,
             ..Self::default()
         }
     }
@@ -84,16 +88,17 @@ impl Witness {
         answer: Result<(), CaptureError>,
     ) -> Result<(), CaptureError> {
         self.shown.asked += 1;
-        let ahead_us = std::mem::replace(&mut self.asked_us, at_us);
         match answer {
             Ok(()) if self.flying == Some(self.capture) => {
+                let ahead_us = std::mem::replace(&mut self.last_us, at_us);
                 self.shown.flown_us += ahead_us.saturating_sub(self.seen_us);
                 self.seen_us = ahead_us;
             }
             Ok(()) => {
                 let unseen_us = at_us.saturating_sub(self.seen_us);
                 self.shown.unseen_us = self.shown.unseen_us.max(unseen_us);
-                (self.flying, self.seen_us) = (Some(self.capture), at_us);
+                self.flying = Some(self.capture);
+                (self.seen_us, self.last_us) = (at_us, at_us);
             }
             Err(CaptureError::Unavailable) => self.shown.held += 1,
             // The capture asked was the last to start, and its pass ended.

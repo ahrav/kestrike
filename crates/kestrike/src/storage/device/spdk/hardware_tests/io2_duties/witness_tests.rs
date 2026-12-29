@@ -32,21 +32,21 @@ fn a_witness_sees_in_flight_the_time_from_a_pass_s_first_answer_to_the_one_ahead
         (40, Ok(()), 0, 5, 0),
         (45, HELD, 0, 10, 1),
         (47, HELD, 0, 12, 2),
-        (60, Ok(()), 12, 13, 2),
-        (70, IDLE, 12, 23, 2),
-        (80, NONE, 12, 33, 2),
-        (90, Ok(()), 12, 43, 2),
-        (95, HELD, 12, 43, 3),
-        (100, IDLE, 12, 43, 3),
-        (120, Ok(()), 12, 43, 3),
-        (150, Ok(()), 12, 43, 3),
-        (155, Ok(()), 42, 43, 3),
-        (160, ENDED, 42, 43, 3),
-        (195, ENDED, 42, 45, 3),
-        (196, IDLE, 42, 46, 3),
-        (197, Ok(()), 42, 47, 3),
-        (198, Ok(()), 42, 47, 3),
-        (199, Ok(()), 43, 47, 3),
+        (60, Ok(()), 5, 20, 2),
+        (70, IDLE, 5, 30, 2),
+        (80, NONE, 5, 40, 2),
+        (90, Ok(()), 5, 50, 2),
+        (95, HELD, 5, 50, 3),
+        (100, IDLE, 5, 50, 3),
+        (120, Ok(()), 5, 50, 3),
+        (150, Ok(()), 5, 50, 3),
+        (155, Ok(()), 35, 50, 3),
+        (160, ENDED, 35, 50, 3),
+        (202, ENDED, 35, 52, 3),
+        (203, IDLE, 35, 53, 3),
+        (204, Ok(()), 35, 54, 3),
+        (205, Ok(()), 35, 54, 3),
+        (206, Ok(()), 36, 54, 3),
     ];
     for (asked, (at_us, answer, flown_us, unseen_us, held)) in (1..).zip(answers) {
         assert_eq!(witness.read(at_us, answer), Ok(()), "at {at_us} us");
@@ -59,7 +59,7 @@ fn a_witness_sees_in_flight_the_time_from_a_pass_s_first_answer_to_the_one_ahead
         assert_eq!(witness.shown(at_us), expected, "at {at_us} us");
     }
     for last in [CaptureError::Poisoned, CaptureError::Closed] {
-        assert_eq!(witness.read(200, Err(last)), Err(last));
-        assert_eq!(witness.shown(200).flown_us, 43);
+        assert_eq!(witness.read(210, Err(last)), Err(last));
+        assert_eq!(witness.shown(210).flown_us, 36);
     }
 }
