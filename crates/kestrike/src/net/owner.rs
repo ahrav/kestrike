@@ -122,6 +122,8 @@ pub struct OwnerConfig {
     pub caller_maintains: bool,
     /// When set, a maintenance call takes the storage's maintenance minimum while the volume has room, and `maintain_work` steps under need: the last call's report reads the volume in need ([`OwnerConfig::need`]), or a PUT waits for room. When clear, every call takes `maintain_work` steps.
     pub maintain_by_marks: bool,
+    /// Under `maintain_by_marks`, a call of a volume with room takes [`Storage::maintain_ahead`](crate::storage::Storage::maintain_ahead) in place of the storage's maintenance minimum, and at most `maintain_work`.
+    pub maintain_ahead: bool,
     pub put: PutConfig,
     /// Caps on GETs parked behind a fill in progress and the wake pass's per-turn visits.
     pub follow: FollowConfig,
@@ -142,7 +144,18 @@ impl OwnerConfig {
         Some(under || empty_handed)
     }
 
-    /// The steps that fund one maintenance call: `least`, the storage's maintenance minimum, while the caps go by the marks and `pressed` is false, and `maintain_work` otherwise.
+    /// The steps of a call of a volume with room over `storage`.
+    pub(crate) fn maintain_least<P: Platform>(
+        &self,
+        storage: &crate::storage::Storage<P>,
+    ) -> usize {
+        match self.maintain_ahead {
+            true => storage.maintain_ahead().min(self.maintain_work),
+            false => storage.maintain_minimum(),
+        }
+    }
+
+    /// The steps that fund one maintenance call: `least`, which [`maintain_least`](Self::maintain_least) states, while the caps go by the marks and `pressed` is false, and `maintain_work` otherwise.
     pub(crate) fn maintain_steps(&self, least: usize, pressed: bool) -> usize {
         match self.maintain_by_marks && !pressed {
             true => least,
@@ -222,6 +235,7 @@ mod verification {
             maintain_work: 0,
             caller_maintains: false,
             maintain_by_marks: false,
+            maintain_ahead: false,
             put: PutConfig {
                 puts,
                 peer_puts,
@@ -1981,7 +1995,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let batch = config.batch as usize;
         let headers = batch.min(SEND_ROUND);
         let window = window_width(&config, storage);
-        let maintain_least = storage.maintain_minimum();
+        let maintain_least = config.maintain_least(storage);
         let fragments = FragmentGeometry::fragments(storage.payload_cap() as u64) as u32;
         let turn = Self::charges(&config, &bundle.volume, peers)
             .map_or(usize::MAX, |charges| charges.request_table);
@@ -3452,7 +3466,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         )
     }
 
-    /// Each turn permits at most one storage maintenance call. Its budget is `maintain_work` steps; under `maintain_by_marks` it is the storage's minimum while the last call that read the domain left the volume with room ([`OwnerConfig::need`]) and no PUT waits for room, so a volume with room pays the least for a call and one in need the most. When the call finds no more work, the owner waits [`MAINTAIN_REST_US`] microseconds before the next call. `DrainStage::Mutations` pauses expiry and headroom eviction to preserve membership until a successful [`Owner::resume`], a volume loss or [`Owner::close`]; a withdrawal keeps the pause. The pause also covers fill service, certification and slot service.
+    /// Each turn permits at most one storage maintenance call. Its budget is `maintain_work` steps; under `maintain_by_marks` it is what [`OwnerConfig::maintain_least`] states while the last call that read the domain left the volume with room ([`OwnerConfig::need`]) and no PUT waits for room, so a call of a volume in need alone is funded with the most. When the call finds no more work, the owner waits [`MAINTAIN_REST_US`] microseconds before the next call. `DrainStage::Mutations` pauses expiry and headroom eviction to preserve membership until a successful [`Owner::resume`], a volume loss or [`Owner::close`]; a withdrawal keeps the pause. The pause also covers fill service, certification and slot service.
     ///
     /// During a rest with deadline `u64::MAX`, the owner checks [`Storage::maintain_due`](crate::storage::Storage::maintain_due). On `Settled { more_work: true }`, the rest continues; on `Settled { more_work: false }`, the owner starts a rest of [`MAINTAIN_REST_US`] microseconds.
     ///
