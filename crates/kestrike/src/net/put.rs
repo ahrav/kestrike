@@ -82,6 +82,8 @@ pub struct PutConfig {
     pub publish_tries: usize,
     pub publish_work: usize,
     pub ahead: u32,
+    /// The session READY carries `ahead_large` in the high byte of `put_ahead`.
+    pub ahead_large: u32,
 }
 
 impl PutConfig {
@@ -94,6 +96,11 @@ impl PutConfig {
 
     pub(crate) fn lent_buffers(puts: u32, window: u32) -> u64 {
         u64::from(puts) * u64::from(window.max(LENT))
+    }
+
+    /// The session READY's `put_ahead` word carries `ahead` in its low byte and `ahead_large` in its high byte.
+    pub(super) fn stated_ahead(&self) -> u16 {
+        (self.ahead | self.ahead_large << 8) as u16
     }
 
     pub(crate) fn lent_packets(&self) -> u64 {
@@ -143,6 +150,7 @@ impl PutConfig {
             && self.publish_tries > 0
             && self.publish_work > 0
             && self.ahead <= 1
+            && self.ahead_large <= self.ahead
             && (self.commands > 0 || !joins)
             && (self.puts == 0
                 || self.commands > 0
@@ -1172,8 +1180,8 @@ impl<'m> PutCore<'m> {
         (waiters != 0).then_some((waiters, self.room_began_us))
     }
 
-    pub(super) fn ahead(&self) -> u32 {
-        self.config.ahead
+    pub(super) fn stated_ahead(&self) -> u16 {
+        self.config.stated_ahead()
     }
 
     pub(super) fn take_ahead(&mut self) -> Option<Place> {
