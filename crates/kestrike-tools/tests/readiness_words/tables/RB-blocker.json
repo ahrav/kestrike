@@ -2565,7 +2565,7 @@
   {"case": "a_committed_blocker_gives_an_owner_that_no_rollback_restarts_the_earlier_build_in_its_host_s_file",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "    fn flight_without("}, {"before": "\n    }\n"}],
-   "in": ["running(entry).is_some() || rolling(entry) && (past || !own)", "} else if report.entries.iter().any(rolling) {"]},
+   "in": ["running(entry).is_some() || rolling(entry) && (past || !own)", "} else if rolls {"]},
   {"case": "a_committed_blocker_gives_an_owner_that_no_rollback_restarts_the_earlier_build_in_its_host_s_file",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "5", "field": "Action"}],

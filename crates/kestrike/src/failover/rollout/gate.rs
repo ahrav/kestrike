@@ -170,7 +170,8 @@ use crate::failover::records::{
 };
 use crate::failover::report::status::positions;
 use crate::failover::report::{
-    Ended, Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, Restart, VolumeEntry,
+    Ended, Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, RecordedRole, Restart,
+    VolumeEntry,
 };
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
@@ -5298,9 +5299,13 @@ impl Gate {
                 let past = self.outlasted(entry, observation.now_us) && self.way_back().is_none();
                 running(entry).is_some() || rolling(entry) && (past || !own)
             };
-            if report.entries.iter().any(asked) {
+            let unread = |entry: &VolumeEntry| {
+                entry.roll_active.is_none() && entry.role != Some(RecordedRole::Standby)
+            };
+            let rolls = report.entries.iter().any(rolling);
+            if report.entries.iter().any(asked) || rolls && report.entries.iter().any(unread) {
                 hosts.push(fact.host);
-            } else if report.entries.iter().any(rolling) {
+            } else if rolls {
                 own.push(fact.host);
             }
             for entry in &report.entries {
