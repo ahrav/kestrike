@@ -196,7 +196,6 @@ pub(crate) struct Domain {
     /// pending marks.
     pub retired_units: u64,
     pub apart_units: u64,
-    pub swept: bool,
     /// Objects bound since the Headroom stage last read the volume as
     /// meeting its watermarks.
     pub bound_since: u32,
@@ -214,7 +213,6 @@ impl Domain {
         in_flight_units: 0,
         retired_units: 0,
         apart_units: 0,
-        swept: false,
         bound_since: 0,
     };
 }
@@ -549,7 +547,7 @@ impl<S: PolicySlot> Queue<'_, S> {
     }
 
     pub(crate) fn set_hand(&mut self, hand: u32) {
-        (self.domain.hand, self.domain.swept) = (hand, true);
+        self.domain.hand = hand;
     }
 
     pub(crate) fn domain(&self) -> &Domain {

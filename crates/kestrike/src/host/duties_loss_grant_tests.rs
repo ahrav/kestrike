@@ -18,8 +18,7 @@ use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::layout;
 use crate::storage::{
-    Encode, EngineBudget, Leftovers, LossWord, PARK_RECOVERY, QuiesceProgress, Quiesced,
-    UnitRefused,
+    Encode, EngineBudget, LossWord, PARK_RECOVERY, QuiesceProgress, Quiesced, UnitRefused,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -123,10 +122,7 @@ fn staging(call: Staging, loss: Loss) -> Result<(bool, usize), String> {
                 }
                 Staging::Discard => {
                     PARK_RECOVERY.with(|park| park.set(true));
-                    let taken = owner.discard(Leftovers {
-                        saved: Vec::new(),
-                        units: vec![Box::new([0; UNIT_LEN])],
-                    });
+                    let taken = owner.discard(vec![Box::new([0; UNIT_LEN])]);
                     let held = !owner.discarded();
                     owner.release_parked();
                     PARK_RECOVERY.with(|park| park.set(false));

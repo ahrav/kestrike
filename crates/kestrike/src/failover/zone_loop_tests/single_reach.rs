@@ -2856,3 +2856,51 @@ fn a_later_loss_behind_a_retained_single_reach_loss_stays_held_until_the_operato
         assert_eq!(last(reach, true), replaced, "{reach:?}");
     }
 }
+
+#[test]
+fn a_single_reach_shard_whose_owner_the_directory_retires_reads_owner_retired_in_the_warm_up_and_outside_it()
+ {
+    let retired_at = Blocker::OwnerRetired.position();
+    let owner = host(owner_host());
+    let rows = [
+        (1, ShardState::Protected, ShardState::LossUnconfirmed),
+        (0, ShardState::Initial, ShardState::LossUnconfirmed),
+    ];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for (attempts, warm, settled) in rows {
+            let mut cell = cut_off(reach, attempts, (InstanceState::Running, StatusCheck::Ok));
+            cell.list(owner, DirectoryState::Retired);
+            let mut sides = (0, 0);
+            for tick in 0..TICKS {
+                let ran = super::slot_host::part_tick(&mut cell);
+                cell.actuate(&ran.survey);
+                cell.after_actuate();
+                let context = format!("{reach:?} attempts {attempts} tick {tick}");
+                let warming = ran.survey.plan().holds.warm_up;
+                let state = if warming { warm } else { settled };
+                let row = super::survey::state_of(ran.survey.plan(), 1);
+                assert_eq!(row, (state, Some(Blocker::OwnerRetired)), "{context}");
+                assert_eq!(ran.part.blockers[retired_at], 1, "{context}");
+                assert_eq!(ran.part.flags.warm_up, warming, "{context}");
+                sides = (sides.0 + u32::from(warming), sides.1 + u32::from(!warming));
+            }
+            assert!(sides.0 > 0 && sides.1 > 0, "{reach:?}: {sides:?}");
+            cell.silent.clear();
+            let answering = run(&mut cell).0.pop().unwrap();
+            let row = super::survey::state_of(answering.plan(), 1);
+            let context = format!("a retired owner that answers, {reach:?} attempts {attempts}");
+            assert_eq!(row, (warm, Some(Blocker::OwnerRetired)), "{context}");
+            cell.clean();
+        }
+    }
+    let mut cell = cut_off(Reach::Shared, 1, (InstanceState::Running, StatusCheck::Ok));
+    cell.list(owner, DirectoryState::Retired);
+    for tick in 0..TICKS {
+        let ran = super::slot_host::part_tick(&mut cell);
+        cell.actuate(&ran.survey);
+        cell.after_actuate();
+        let row = super::survey::state_of(ran.survey.plan(), 1);
+        assert_ne!(row.1, Some(Blocker::OwnerRetired), "shared, tick {tick}");
+        assert_eq!(ran.part.blockers[retired_at], 0, "shared, tick {tick}");
+    }
+}

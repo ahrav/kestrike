@@ -247,8 +247,12 @@ fn a_record_the_reader_refuses_is_one_line_and_no_further_read() {
     fs::write(&record, &text).expect("the record is restored");
     fs::set_permissions(&record, Permissions::from_mode(0o664)).expect("the mode is widened");
     let widened = lines(&fixture, &whole, unread);
-    assert_eq!(widened.len(), 1, "{widened:?}");
-    assert!(widened[0].starts_with("record: unread: Io("), "{widened:?}");
+    let refused = format!(
+        "record: unread: Io(Custom {{ kind: InvalidData, error: Unruled {{ path: \"{}\", owner: {}, mode: 0664 }} }})",
+        record.display(),
+        super::fixture::euid()
+    );
+    assert_eq!(widened, [refused]);
     fs::remove_file(&record).expect("the record is removed");
     assert_eq!(
         lines(&fixture, &whole, unread),

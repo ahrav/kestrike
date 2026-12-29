@@ -6,12 +6,13 @@
 //!   caller's bytes while that caller holds its entry's lock.
 //! - ENTRY-HELD: an owner holds an exclusive lock on its entry's open file while its [`OwnerBudgets`] lives.
 //!   The kernel ends that lock when the owner's process ends. `enter` counts each locked entry.
-//! - WHAT-STANDS-COUNTS: `enter` counts the bytes of an unlocked entry while a start's directory under the
-//!   held directory named in the file beside the entry contains a file. `enter` treats the unlocked entry's
+//! - WHAT-STANDS-COUNTS: `enter` counts the bytes of an unlocked entry while the start's directory named in
+//!   the file beside the entry contains an entry. `enter` treats the unlocked entry's
 //!   processor as free. `enter` also counts the unlocked entry's bytes when the file beside it contains
 //!   a malformed held-directory record.
-//! - HELD-BESIDE: an entry is one line. [`names_held`] writes the owner's held directory into a file of its
+//! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
+//!   An entry names one start's directory, and `names_held` returns `InvalidInput` for a second.
 //!   The owner holds the file's lock as long as its entry's. `enter` reads a locked file beside a locked
 //!   entry as one line and removes a file whose lock it takes beside a locked entry, since that file's
 //!   writer ended and the entry is a later owner's.
@@ -64,6 +65,10 @@ const HELD_SUFFIX: &str = ".held";
 /// The maximum length of an entry's line in bytes.
 const ENTRY_BYTES: u64 = 4096;
 
+/// HELD-BESIDE: the maximum length in bytes of the line of a file beside an entry. `escape_ascii` writes one
+/// byte of a path as four bytes at most, and the native library takes a path shorter than 4,096 bytes.
+const HELD_BYTES: u64 = 4 * 4096;
+
 /// BUDGETS-SUMMED: the longest wait for [`TABLE_LOCK`].
 const TABLE_WAIT: Duration = Duration::from_secs(10);
 
@@ -104,21 +109,48 @@ impl Drop for OwnerBudgets {
     }
 }
 
+/// `named_under` returns the highest start number that the [`HELD_SUFFIX`] files of the thread's table record
+/// directly under `owner`.
+pub(super) fn named_under(owner: &Path) -> io::Result<Option<u64>> {
+    ENTERED.with_borrow(|entered| {
+        let Some(entered) = entered else {
+            return Ok(None);
+        };
+        let beside = |name: &[u8]| name.ends_with(HELD_SUFFIX.as_bytes());
+        let mut highest = None;
+        for name in entered.table.names_where(beside)? {
+            let text = match entered.table.regular(&name, false) {
+                Ok(file) => match Host::fitting(&file, HELD_BYTES) {
+                    // The scan counts an entry containing invalid UTF-8 as an entry without a held-directory reference.
+                    Err(other) if other.kind() == io::ErrorKind::InvalidData => None,
+                    read => read?,
+                },
+                Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let dir = text.and_then(|text| read_held(&text));
+            let dir = dir.filter(|dir| dir.parent() == Some(owner));
+            let number = dir.as_deref().and_then(Path::file_name);
+            highest = highest.max(number.and_then(|name| super::canonical_number(name.as_bytes())));
+        }
+        Ok(highest)
+    })
+}
+
 pub(super) fn names_held(dir: &Path) -> io::Result<()> {
     ENTERED.with_borrow_mut(|entered| {
-        let Some(entered) = entered
-            .as_mut()
-            .filter(|entered| entered.held.get().is_none())
-        else {
+        let Some(entered) = entered.as_mut() else {
             return Ok(());
         };
         let line = format!("{}\n", dir.as_os_str().as_bytes().escape_ascii());
-        let fits = u64::try_from(line.len()).is_ok_and(|line| line <= ENTRY_BYTES);
+        let fits = u64::try_from(line.len()).is_ok_and(|line| line <= HELD_BYTES);
         let found = entered.table.link_metadata(OsStr::new(&entered.name))?;
-        if found.ino() != entered.inode || !fits || !dir.is_absolute() {
+        let named = entered.held.get().is_some();
+        if found.ino() != entered.inode || named || !fits || !dir.is_absolute() {
             let refused = format!(
-                "the entry {} takes no held directory: it is another file than this owner's, the \
-                 directory's line exceeds {ENTRY_BYTES} bytes, or the directory's path is relative",
+                "the entry {} takes no held directory: it is another file than this owner's, it names a \
+                 start's directory already, the directory's line exceeds {HELD_BYTES} bytes, or the \
+                 directory's path is relative",
                 entered.name
             );
             return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
@@ -179,10 +211,12 @@ impl Seat {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Running {
+pub struct Counted {
     pub name: String,
     pub bytes: u64,
     pub processor: Option<u32>,
+    /// WHAT-STANDS-COUNTS: the owner's process ended and its start's directory holds an entry.
+    pub ended: bool,
 }
 
 /// [`OwnerBudgets::enter`] returns a `BudgetsRefusal` when it refuses a start.
@@ -324,7 +358,7 @@ impl OwnerBudgets {
         &self.seat
     }
 
-    pub fn running(locks: &Path) -> Result<Vec<Running>, BudgetsRefusal> {
+    pub fn counted(locks: &Path) -> Result<Vec<Counted>, BudgetsRefusal> {
         match open_directory(locks) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             _ => {}
@@ -336,14 +370,14 @@ impl OwnerBudgets {
             processors,
             ended,
             ..
-        } = standing(&table).map_err(at)?;
-        let running = owners.into_iter().zip(processors).zip(ended);
-        Ok(running
-            .filter(|(_, ended)| !ended)
-            .map(|(((name, bytes), processor), _)| Running {
+        } = standing(&table, "").map_err(at)?;
+        let counted = owners.into_iter().zip(processors).zip(ended);
+        Ok(counted
+            .map(|(((name, bytes), processor), ended)| Counted {
                 name,
                 bytes,
                 processor,
+                ended,
             })
             .collect())
     }
@@ -378,11 +412,15 @@ impl OwnerBudgets {
             processors,
             taken,
             ended,
-        } = standing(&table).map_err(&at)?;
-        if summed(&standing, bytes) > u128::from(total) {
+            own,
+        } = standing(&table, &name).map_err(&at)?;
+        // WHAT-STANDS-COUNTS: an ended entry under this start's own name counts against every other start.
+        let counted = standing.iter().zip(&own).filter(|(_, own)| !**own);
+        let counted: Vec<(String, u64)> = counted.map(|(held, _)| held.clone()).collect();
+        if summed(&counted, bytes) > u128::from(total) {
             return Err(BudgetsRefusal::Over {
                 host: total,
-                standing,
+                standing: counted,
                 start: (name, bytes),
             });
         }
@@ -735,26 +773,21 @@ fn unescaped(line: &str) -> Option<Vec<u8>> {
     (bytes.escape_ascii().to_string() == line).then_some(bytes)
 }
 
-/// `stands` treats `NotFound` when opening `dir` as empty and every other read error as evidence of an entry.
+/// `stands` treats `NotFound` when opening a directory as empty and every other read error as evidence of an
+/// entry. When `owner_named` matches the final component of `dir`, `stands` tests the immediate children and
+/// returns `true` on the first entry error or child for which `holds` returns `true`.
 fn stands(dir: &Path) -> bool {
-    let starts = match fs::read_dir(dir) {
-        Ok(starts) => starts,
-        Err(error) => return error.kind() != io::ErrorKind::NotFound,
+    let holds = |dir: &Path| match fs::read_dir(dir) {
+        Ok(mut files) => files.next().is_some(),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
     };
-    for start in starts {
-        let Ok(start) = start else {
-            return true;
-        };
-        match fs::read_dir(start.path()) {
-            Ok(mut files) => {
-                if files.next().is_some() {
-                    return true;
-                }
-            }
-            Err(_) => return true,
-        }
+    if !dir.file_name().is_some_and(super::held_memory::owner_named) {
+        return holds(dir);
     }
-    false
+    match fs::read_dir(dir) {
+        Ok(mut starts) => starts.any(|start| start.map_or(true, |start| holds(&start.path()))),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 struct Standing {
@@ -762,9 +795,12 @@ struct Standing {
     processors: Vec<Option<u32>>,
     taken: Vec<u32>,
     ended: Vec<bool>,
+    /// Whether the entry is an ended one under the name `standing` was given.
+    own: Vec<bool>,
 }
 
-fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
+fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
+    let named = std::cell::Cell::new(false);
     let mut numbers = Vec::new();
     let mut beside = Vec::new();
     let listed = table.names_where(|name| {
@@ -783,8 +819,9 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
         }
     }
     let (mut owners, mut processors, mut taken) = (Vec::new(), Vec::new(), Vec::new());
-    let mut ended = Vec::new();
+    let (mut ended, mut own) = (Vec::new(), Vec::new());
     for at in numbers {
+        named.set(false);
         let name = format!("{ENTRY_PREFIX}{at}");
         let held = format!("{name}{HELD_SUFFIX}");
         let judged = || -> io::Result<Option<(Stated, bool)>> {
@@ -794,30 +831,34 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
                 Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
             };
+            let ended = |stated: Option<Stated>, beside: Option<&File>| {
+                let stated = stated.zip(beside);
+                let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
+                    named.set(owner == start);
+                    let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
+                    let owner = match text.and_then(|text| read_held(&text)) {
+                        Some(dir) if stands(&dir) => {
+                            format!("{owner} (ended, its files stand under {})", dir.display())
+                        }
+                        Some(_) => return None,
+                        None => format!(
+                            "{owner} (ended, the file {held} beside its entry reads as no held directory)"
+                        ),
+                    };
+                    Some((((owner, bytes), processor), true))
+                });
+                if stood.is_none() {
+                    if beside.is_some() {
+                        table.unlink(OsStr::new(&held))?;
+                    }
+                    table.unlink(OsStr::new(&name))?;
+                }
+                Ok(stood)
+            };
             match entry.try_lock() {
                 Ok(()) => {
                     let text = Host::fitting(&entry, ENTRY_BYTES).ok().flatten();
-                    let stated = text.and_then(|text| read(&text)).zip(beside.as_ref());
-                    let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
-                        let text = Host::fitting(beside, ENTRY_BYTES).ok().flatten();
-                        let owner = match text.and_then(|text| read_held(&text)) {
-                            Some(dir) if stands(&dir) => {
-                                format!("{owner} (ended, its files stand under {})", dir.display())
-                            }
-                            Some(_) => return None,
-                            None => format!(
-                                "{owner} (ended, the file {held} beside its entry reads as no held directory)"
-                            ),
-                        };
-                        Some((((owner, bytes), processor), true))
-                    });
-                    if stood.is_none() {
-                        if beside.is_some() {
-                            table.unlink(OsStr::new(&held))?;
-                        }
-                        table.unlink(OsStr::new(&name))?;
-                    }
-                    Ok(stood)
+                    ended(text.and_then(|text| read(&text)), beside.as_ref())
                 }
                 Err(TryLockError::WouldBlock) => {
                     let line = Host::fitting(&entry, ENTRY_BYTES)?.and_then(|text| read(&text));
@@ -825,8 +866,15 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
                     let malformed = io::Error::new(io::ErrorKind::InvalidData, malformed);
                     let stated = line.ok_or(malformed)?;
                     if let Some(beside) = &beside {
+                        #[cfg(test)]
+                        super::replay_control::act_ahead_of("heldBeside");
                         match beside.try_lock() {
-                            Ok(()) => table.unlink(OsStr::new(&held))?,
+                            // Retrying `entry.try_lock()` detects a release between attempts so `ended` can inspect `beside` before cleanup.
+                            Ok(()) => match entry.try_lock() {
+                                Ok(()) => return ended(Some(stated), Some(beside)),
+                                Err(TryLockError::WouldBlock) => table.unlink(OsStr::new(&held))?,
+                                Err(TryLockError::Error(error)) => return Err(error),
+                            },
                             Err(TryLockError::WouldBlock) => {
                                 let at = |unread: io::Error| {
                                     let line = format!(
@@ -834,7 +882,7 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
                                     );
                                     io::Error::new(unread.kind(), line)
                                 };
-                                let text = Host::fitting(beside, ENTRY_BYTES).map_err(at)?;
+                                let text = Host::fitting(beside, HELD_BYTES).map_err(at)?;
                                 if text.and_then(|text| read_held(&text)).is_none() {
                                     let short = format!(
                                         "the file {held} beside the locked entry holds another text than \
@@ -856,6 +904,7 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
                 owners.push(owner);
                 processors.push(processor);
                 ended.push(gone);
+                own.push(gone && named.get());
                 taken.push(at);
             }
             Ok(None) => {}
@@ -867,6 +916,7 @@ fn standing(table: &HeldDirectory) -> Result<Standing, Failed> {
         processors,
         taken,
         ended,
+        own,
     })
 }
 
