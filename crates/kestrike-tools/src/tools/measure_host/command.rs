@@ -83,8 +83,8 @@ Exit 0: the record and every line are whole; with standard output closed the com
 prints no line and exits 0. Exit 1: a refusal, with its record and no HOST line. Exit 2:
 a usage fault, another system than Linux on x86-64 or aarch64, a time namespace other than the host's or
 not read, SIGXFSZ not caught, an entry at FILE, or a workload file, clock or boot not read; no record. Exit
-3: FILE or the lines are not written whole, and FILE may stand. A line that standard error refuses leaves
-the exit as it is.
+3: the publication of FILE or the write of the lines failed, and FILE may stand: a sync that fails behind a
+whole FILE ends 3 as well. A line that standard error refuses leaves the exit as it is.
 ";
 
 pub(super) type Call = (Asked, Workload, Host);
