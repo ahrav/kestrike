@@ -33,7 +33,7 @@ use crate::native::{
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
-    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, parking_reserved,
+    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, or_hold, parking_reserved,
     teardown_watchdog, unregistered,
 };
 use crate::storage::device::{DeviceClaim, Spdk};
@@ -532,6 +532,8 @@ pub(super) fn reported(
 /// a stop worker that cannot start is a refusal: the step unregisters under the teardown's worker and returns
 /// `Judged::Refused` with the worker's error as its print result.
 ///
+/// If the step unwinds, [`or_hold`] parks the thread: the controller may stand attached and enabled.
+///
 /// # Errors
 ///
 /// The teardown's worker cannot start: the error returns ahead of every native call and print of the step, with
@@ -551,53 +553,55 @@ pub(super) fn step<N: Native>(
     out: &mut dyn Sink,
     reserve: impl Fn(Deadline) -> Result<Reserved, String>,
 ) -> Result<Stepped, Unjudged> {
-    let teardown = reserve(Deadline::Teardown)?;
-    let teardown = move || Ok(teardown.begin());
-    if Serving::requested() {
-        return refused(registration, Err(stopped()), teardown);
-    }
-    let phases =
-        reserve(Deadline::Attach).and_then(|attaching| Ok((attaching, reserve(Deadline::Stop)?)));
-    let (attaching, stopping) = match phases {
-        Ok(phases) => phases,
-        Err(error) => return refused(registration, Err(Unjudged::Error(error)), teardown),
-    };
-    let attaching = attaching.begin();
-    let mut share = None;
-    let within = Within {
-        deadline: &attaching,
-        claim: &mut share,
-    };
-    let attached = attach::<N>(
-        host,
-        lock,
-        &mut registration,
-        provenance,
-        device.entry(),
-        limits,
-        (within, claim),
-    );
-    inside(attaching, "attach", &mut share)?;
-    if attached.is_err() {
-        share = None;
-    }
-    let (judged, printed) = if Serving::requested() {
-        (Judged::Refused, Err(stopped()))
-    } else {
-        let attached = attached.as_ref().map(|disk| disk.acceptance());
-        reported(out, provenance, device, attached)
-    };
-    let Ok(disk) = attached else {
-        return refused(registration, printed, teardown);
-    };
-    let stopping = stopping.begin();
-    let stopped = disk.stop(registration, SMOKE.patience, &stopping, teardown);
-    inside(stopping, "stop", &mut share).map_err(|error| joined(&printed, error))?;
-    let watchdog = stopped.map_err(|error| joined(&printed, error))?;
-    Ok(Stepped {
-        judged,
-        watchdog,
-        printed,
+    or_hold("step", || {
+        let teardown = reserve(Deadline::Teardown)?;
+        let teardown = move || Ok(teardown.begin());
+        if Serving::requested() {
+            return refused(registration, Err(stopped()), teardown);
+        }
+        let phases = reserve(Deadline::Attach)
+            .and_then(|attaching| Ok((attaching, reserve(Deadline::Stop)?)));
+        let (attaching, stopping) = match phases {
+            Ok(phases) => phases,
+            Err(error) => return refused(registration, Err(Unjudged::Error(error)), teardown),
+        };
+        let attaching = attaching.begin();
+        let mut share = None;
+        let within = Within {
+            deadline: &attaching,
+            claim: &mut share,
+        };
+        let attached = attach::<N>(
+            host,
+            lock,
+            &mut registration,
+            provenance,
+            device.entry(),
+            limits,
+            (within, claim),
+        );
+        inside(attaching, "attach", &mut share)?;
+        if attached.is_err() {
+            share = None;
+        }
+        let (judged, printed) = if Serving::requested() {
+            (Judged::Refused, Err(stopped()))
+        } else {
+            let attached = attached.as_ref().map(|disk| disk.acceptance());
+            reported(out, provenance, device, attached)
+        };
+        let Ok(disk) = attached else {
+            return refused(registration, printed, teardown);
+        };
+        let stopping = stopping.begin();
+        let stopped = disk.stop(registration, SMOKE.patience, &stopping, teardown);
+        inside(stopping, "stop", &mut share).map_err(|error| joined(&printed, error))?;
+        let watchdog = stopped.map_err(|error| joined(&printed, error))?;
+        Ok(Stepped {
+            judged,
+            watchdog,
+            printed,
+        })
     })
 }
 
