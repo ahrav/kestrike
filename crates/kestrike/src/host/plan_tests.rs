@@ -5244,7 +5244,7 @@ fn classed(of: Classed, keys_max: u64) -> (Classed, Config, Plan, Volume) {
     let config = Config {
         keys_max,
         endpoint: OWNER.endpoint,
-        volume_iops: (of == Classed::EbsRated).then_some(16_000),
+        volume_iops: (of == Classed::EbsRated).then_some(64_000),
         ..configured()
     };
     let planned = match of {

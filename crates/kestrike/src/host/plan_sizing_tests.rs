@@ -1247,7 +1247,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     let (few, rated) = (
         shared(1024, None).shaped(),
-        shared(1024, Some(16_000)).shaped(),
+        shared(1024, Some(64_000)).shaped(),
     );
     let most = crate::storage::PUTS_ALL - few.puts;
     let fewer = largest(
