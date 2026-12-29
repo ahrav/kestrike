@@ -54,6 +54,8 @@ pub(super) struct Load {
     pub(super) passes_ahead: u32,
     /// The fills of the load that the owner refused, each time that it was sent.
     pub(super) fills_refused: u64,
+    /// The time from the load's begin to the end of its last fill, through the serving owner.
+    pub(super) load_us: u64,
 }
 
 /// One span as it ended.
@@ -63,6 +65,8 @@ pub(super) struct Spanned {
     pub(super) row: &'static str,
     /// The span's share, or why its reads bound none.
     pub(super) flight: Result<Flight, String>,
+    /// What the reads show of the span, for the record of one that has no bound. None where no span opened.
+    pub(super) part: Option<Flight>,
     /// The span's requests by their ends.
     pub(super) counts: Counted,
     /// What ended the span ahead of its last request's end.
@@ -143,10 +147,23 @@ impl Spanned {
         Ok([line, beside])
     }
 
+    /// The two lines that stand ahead of the judge's where the row is printed: the length of the load through the serving
+    /// owner, and of the longest pass that the span saw. Each is null where it was not read.
+    pub(super) fn lengths(&self, kind: &str) -> [String; 2] {
+        let id = id(kind, self.row);
+        let load_us = self.load.map(|load| load.load_us);
+        let shown = self.flight.as_ref().ok().and_then(|flight| flight.shown);
+        let pass_us = shown.map(|shown| shown.pass_us);
+        [("LOAD", "load_us", load_us), ("PASS", "pass_us", pass_us)].map(|(tag, name, length)| {
+            let length = length.map_or_else(|| "null".to_owned(), |length| length.to_string());
+            format!("{tag} {{\"target\": \"{id}\", \"{name}\": {length}}}")
+        })
+    }
+
     /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, the digest of
     /// its samples file with the phase that holds the span, the digest of the judge's whole output, the judge's name of the
-    /// measure whose line was relayed with that line, its share with what bounds it, its requests by their ends, and the
-    /// owner's report at both of its ends. It holds no line under the judge's own id, which is a sealed row's. `judged` is
+    /// measure whose line was relayed with that line, its share with what bounds it, its requests by their ends, the load
+    /// ahead of it, and the owner's report at both of its ends. A span with no bound states what its reads show, and no share. It holds no line under the judge's own id, which is a sealed row's. `judged` is
     /// what the judge's run gave, its lines or the text of its refusal, where it ran. The counts stand here whatever kept
     /// the row back.
     ///
@@ -171,7 +188,8 @@ impl Spanned {
         let why = (self.cut.as_ref().map(|cut| &cut.what))
             .or(self.flight.as_ref().err())
             .or(refusal);
-        let flight = self.flight.as_ref().ok();
+        let bound = self.flight.as_ref().ok();
+        let flight = bound.or(self.part.as_ref());
         // A text of two decimals reads as the double whose shortest form it is.
         let number = |percent: &str| percent.parse::<f64>().ok();
         json!({
@@ -186,9 +204,9 @@ impl Spanned {
             "relayed": printed.as_ref().ok().map(|[line, _]| line),
             "flight": flight.map(|flight| json!({
                 "length_us": flight.length_us,
-                "in_flight_us": flight.in_flight_us(),
-                "in_flight_percent": flight.percents().0.as_deref().and_then(number),
-                "premise": flight.gaps_kept().map(|kept| if kept { "kept" } else { "broke" }),
+                "in_flight_us": bound.and_then(Flight::in_flight_us),
+                "in_flight_percent": bound.and_then(|bound| bound.percents().0).as_deref().and_then(number),
+                "premise": bound.and_then(Flight::gaps_kept).map(|kept| if kept { "kept" } else { "broke" }),
                 "gaps": flight.gaps(),
                 "gap_us": GAP_US,
                 "late_us": flight.late_us,
@@ -199,6 +217,7 @@ impl Spanned {
                 "seen_us": flight.shown.map(|shown| shown.flown_us),
                 "seen_percent": flight.percents().1.as_deref().and_then(number),
                 "longest_unseen_us": flight.shown.map(|shown| shown.unseen_us),
+                "pass_us": flight.shown.map(|shown| shown.pass_us),
                 "asked": flight.shown.map(|shown| shown.asked),
                 "asked_held": flight.shown.map(|shown| shown.held),
             })),
@@ -212,6 +231,7 @@ impl Spanned {
                 "policy_turn": load.policy_turn,
                 "passes_ahead": load.passes_ahead,
                 "fills_refused": load.fills_refused,
+                "load_us": load.load_us,
             })),
             "reported": {"opening": self.reported[0], "end": self.reported[1]},
         })

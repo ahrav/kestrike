@@ -331,7 +331,8 @@ fn stated() -> Stated {
 /// The end of the clock that a run's end reads, far behind the case.
 const LATE_US: u64 = u64::MAX;
 
-/// A run whose span the module played over the simulated rig ends with exit 0, its two lines and its `RECORD`. The judge
+/// A run whose span the module played over the simulated rig ends with exit 0, its two lines and its `RECORD`. Ahead of the
+/// two stand the load's length, which is the samples file's, and the longest pass, which its paced writes take. The judge
 /// runs once, over the workload file and the bytes that the run published as its samples, and is handed no targets file
 /// in a candidate's run. The row's line holds the judge's figures under the row's own id, and no other line of the judge
 /// is printed. `RECORD` states the samples' digest, the passes planned and used, and the pace.
@@ -360,7 +361,7 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     let exit = finished_held(inputs, ended.clone(), true, &mut printed, || ());
     let printed = String::from_utf8(printed).unwrap();
     let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty()).collect();
-    let [row, beside, record] = lines[..] else {
+    let [load, pass, row, beside, record] = lines[..] else {
         panic!("{printed}");
     };
     let line = r#"MEASURE {"target": "io2.hit-latency-p99-duties-capture", "value": 0.713, "low": 0.700, "high": 0.730, "members": "#;
@@ -369,10 +370,34 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     assert!(beside.starts_with(span), "{beside}");
     let record: Value = serde_json::from_str(record.strip_prefix("RECORD ").unwrap()).unwrap();
     assert_eq!((exit, &record["exit"]), (0, &json!(0)));
+    let length = |line: &str, tag: &str, name: &str| {
+        let text = line.strip_prefix(tag).unwrap_or_else(|| panic!("{line}"));
+        serde_json::from_str::<Value>(text).unwrap()[name]
+            .as_u64()
+            .unwrap()
+    };
+    let load_us = length(load, "LOAD ", "load_us");
+    let edges = ["begin_us", "end_us"].map(|edge| {
+        let lines = samples.lines().map(serde_json::from_str::<Value>);
+        let mut held = lines
+            .map_while(Result::ok)
+            .filter(|line| line["phase"] == "load");
+        held.find_map(|line| line[edge].as_u64()).unwrap()
+    });
+    assert_eq!(load_us, edges[1] - edges[0]);
+    // The checkpoint of 130 objects takes one unit and four of 41 entries, and a pace stands ahead of each but the first.
+    let paced_us = 4 * PACE_NS / 1_000;
+    let pass_us = length(pass, "PASS ", "pass_us");
+    assert!(
+        (paced_us..paced_us + 1_000_000).contains(&pass_us),
+        "{pass_us} of {paced_us}"
+    );
     let published: Value = serde_json::from_str(&stand.read(RECORD).unwrap()).unwrap();
     assert_eq!(published, record);
     let spanned = &record["duties"]["spans"][0];
     assert_eq!(spanned["printed"], true);
+    assert_eq!(spanned["load"]["load_us"], load_us);
+    assert_eq!(spanned["flight"]["pass_us"], pass_us);
     assert_eq!(spanned["samples_sha256"], sha256_of(samples.as_bytes()));
     let working = &record["duties"]["working"];
     assert_eq!(working["passes_planned"], plan.layout.slots);

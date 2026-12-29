@@ -16,6 +16,8 @@ use crate::storage::CaptureError;
 ///   apart.
 /// - Behind a pass that ended the next question is of the next capture, which is superseded until it starts. A pass that
 ///   the storage abandoned is seen no longer.
+/// - The longest time from the first to the last answer of one capture is stated apart, across a held question too: the
+///   length of a pass, by which no row stands.
 ///
 /// An answer that the storage gives behind its captures' end is handed back, and shows nothing.
 #[test]
@@ -50,11 +52,16 @@ fn a_witness_sees_in_flight_the_time_from_a_pass_s_first_answer_to_the_one_ahead
         (205, Ok(()), 32, 54, 3),
         (206, Ok(()), 33, 54, 3),
     ];
+    // The longest time between two answers of one capture, from the row at which it grew.
+    let lengths = [(40, 5), (60, 25), (62, 27), (66, 31), (155, 35)];
     for (asked, (at_us, answer, flown_us, unseen_us, held)) in (1..).zip(answers) {
         assert_eq!(witness.read(at_us, answer), Ok(()), "at {at_us} us");
         let expected = Shown {
             flown_us,
             unseen_us,
+            pass_us: (lengths.iter().rev())
+                .find(|(from_us, _)| *from_us <= at_us)
+                .map_or(0, |(_, pass_us)| *pass_us),
             asked,
             held,
         };

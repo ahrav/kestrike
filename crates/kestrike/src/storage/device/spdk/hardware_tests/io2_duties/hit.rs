@@ -72,8 +72,10 @@ pub(super) struct HitSpan<'r> {
     /// The serving turns so far, and the first of them that read a capture policy of the duties.
     turns: u64,
     policed: Option<u64>,
-    /// The passes that started ahead of the load's end, and the load's refused fills.
-    loaded: Option<(u32, u64)>,
+    /// The instant of the load's begin.
+    load_from: u64,
+    /// The passes that started ahead of the load's end, the load's refused fills and its length.
+    loaded: Option<(u32, u64, u64)>,
     /// The owner's report as [`Spanned::reported`] holds it.
     reported: [Value; 2],
     cut: Option<Cut>,
@@ -112,6 +114,7 @@ impl<'r> HitSpan<'r> {
             waits: None,
             turns: 0,
             policed: None,
+            load_from: 0,
             loaded: None,
             cut: None,
             reported: [Value::Null, Value::Null],
@@ -153,6 +156,7 @@ impl<'r> HitSpan<'r> {
         if self.stage == Stage::Loads && self.samples.whole() {
             let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
             self.samples.begin("load", at_us, None)?;
+            self.load_from = at_us;
         }
         let samples = &mut self.samples;
         let mut take = |sample: Sample| match sample.outcome {
@@ -184,7 +188,8 @@ impl<'r> HitSpan<'r> {
             Stage::Loads if ended => match started(turn.storage) {
                 None => Stage::Loads,
                 Some(passes) => {
-                    self.loaded = Some((passes, self.front.counts().fills_refused));
+                    let load_us = at_us.saturating_sub(self.load_from);
+                    self.loaded = Some((passes, self.front.counts().fills_refused, load_us));
                     turn.passes.set(true);
                     self.samples.end(at_us)?;
                     Stage::Loaded
@@ -249,11 +254,15 @@ impl<'r> HitSpan<'r> {
                 counts: self.counts,
                 cut,
                 reported: self.reported,
-                load: self.loaded.map(|(passes_ahead, fills_refused)| Load {
-                    policy_turn: self.policed,
-                    passes_ahead,
-                    fills_refused,
-                }),
+                part: self.passes.part(),
+                load: self
+                    .loaded
+                    .map(|(passes_ahead, fills_refused, load_us)| Load {
+                        policy_turn: self.policed,
+                        passes_ahead,
+                        fills_refused,
+                        load_us,
+                    }),
             },
             samples: self.samples,
             used: self.passes.named(),

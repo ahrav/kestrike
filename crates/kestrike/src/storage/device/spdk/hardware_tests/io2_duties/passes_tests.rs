@@ -194,6 +194,8 @@ fn over(readings: &[Reading], close_ms: u64) -> (Passes, Vec<bool>) {
 /// - A capture that the report skips, whose own gap no naming shows, and all three in one span, each with its count.
 /// - A tenure with no capture policy, and one whose report names a single capture.
 ///
+/// What such a span's reads show stands beside the text: its length, the captures named in it and the duties' counts.
+///
 /// The watch owes a pass at each naming and at each move of a count, and at no other reading.
 #[test]
 fn reads_that_show_no_line_of_named_passes_bound_no_share() {
@@ -202,27 +204,27 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
     let after = |rest: &[Reading]| {
         let readings: Vec<Reading> = begun.iter().chain(rest).copied().collect();
         let (passes, owed) = over(&readings, 16);
-        let flight = passes.flight();
-        (
-            flight.map(|flight| (flight.adopted, flight.refused, flight.abandoned)),
-            owed,
-        )
+        let counted = |flight: Flight| (flight.adopted, flight.refused, flight.abandoned);
+        let part = passes.part().unwrap();
+        assert_eq!(part.length_us, 8 * MS);
+        (passes.flight().map(counted), counted(part), owed)
     };
     let owes = |rest: &[bool]| [&[false, true, true], rest].concat();
-    let (flight, owed) = after(&[
+    let (flight, part, owed) = after(&[
         (12, Some(3), none),
         (16, Some(3), none),
         (20, Some(4), none),
     ]);
-    assert_eq!((flight, owed), (Ok((1, 3, 1)), owes(&[true, false, true])));
-    for (rest, named, owed) in [
+    assert_eq!((flight, part), (Ok((1, 3, 1)), (1, 3, 1)));
+    assert_eq!(owed, owes(&[true, false, true]));
+    for (rest, (named, counted), owed) in [
         (
             [
                 (12, Some(3), none),
                 (16, Some(3), none),
                 (90_000, Some(3), none),
             ],
-            "behind the span's close",
+            ("behind the span's close", (1, 3, 1)),
             [true, false, false],
         ),
         (
@@ -231,7 +233,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(3), Some((4, 1))),
                 (20, Some(4), Some((4, 1))),
             ],
-            "1 refused, 0 abandoned, 0 skipped by the report",
+            ("1 refused, 0 abandoned, 0 skipped by the report", (1, 4, 1)),
             [true, true, true],
         ),
         (
@@ -240,7 +242,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(3), none),
                 (20, Some(4), Some((3, 2))),
             ],
-            "0 refused, 1 abandoned, 0 skipped by the report",
+            ("0 refused, 1 abandoned, 0 skipped by the report", (1, 3, 2)),
             [true, false, true],
         ),
         (
@@ -249,7 +251,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(4), none),
                 (20, Some(5), none),
             ],
-            "0 refused, 0 abandoned, 1 skipped by the report",
+            ("0 refused, 0 abandoned, 1 skipped by the report", (1, 3, 1)),
             [true, false, true],
         ),
         (
@@ -258,11 +260,12 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
                 (16, Some(5), Some((5, 3))),
                 (20, Some(6), Some((5, 3))),
             ],
-            "2 refused, 2 abandoned, 2 skipped by the report",
+            ("2 refused, 2 abandoned, 2 skipped by the report", (1, 5, 3)),
             [true, true, true],
         ),
     ] {
-        let (flight, read) = after(&rest);
+        let (flight, part, read) = after(&rest);
+        assert_eq!(part, counted, "{named}");
         let why = flight.expect_err(named);
         assert!(why.contains(named), "{why}");
         assert_eq!(read, owes(&owed), "{named}");

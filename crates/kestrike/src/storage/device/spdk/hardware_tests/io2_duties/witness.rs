@@ -48,6 +48,9 @@ pub(super) struct Shown {
     pub(super) flown_us: u64,
     /// The longest stretch in which no pass was seen in flight.
     pub(super) unseen_us: u64,
+    /// The longest time from the first to the last answer that shows one capture, whatever the questions between them found:
+    /// the length of a whole pass, with its encode, its writes and its Publish. No row stands by it.
+    pub(super) pass_us: u64,
     /// The questions asked, and those of them whose try found the capture mutex held.
     pub(super) asked: u64,
     pub(super) held: u64,
@@ -63,6 +66,8 @@ pub(super) struct Witness {
     seen_us: u64,
     /// The instant of the last answer that showed the capture flying.
     last_us: u64,
+    /// The capture that an answer showed last, and the instant of its first answer.
+    first: Option<(u32, u64)>,
     shown: Shown,
 }
 
@@ -99,6 +104,16 @@ impl Witness {
         answer: Result<(), CaptureError>,
     ) -> Result<(), CaptureError> {
         self.shown.asked += 1;
+        if answer.is_ok() {
+            let (capture, first_us) = self.first.unwrap_or((self.capture, at_us));
+            let first_us = if capture == self.capture {
+                first_us
+            } else {
+                at_us
+            };
+            self.first = Some((self.capture, first_us));
+            self.shown.pass_us = self.shown.pass_us.max(at_us.saturating_sub(first_us));
+        }
         match answer {
             Ok(()) if self.flying == Some(self.capture) => {
                 let ahead_us = std::mem::replace(&mut self.last_us, at_us);

@@ -327,19 +327,32 @@ impl Passes {
         if let Some(why) = span.unbound() {
             return Err(why);
         }
-        let end_us = span.end_us.ok_or("the span did not close")?;
-        let (refused, abandoned) = self.counts.unwrap_or_default();
+        if span.end_us.is_none() {
+            return Err("the span did not close".to_owned());
+        }
         match span.named {
             false => Err("no capture was named behind the span's close".to_owned()),
-            true => Ok(Flight {
-                length_us: end_us.saturating_sub(span.begin_us),
-                adopted: span.adopted,
-                late_us: span.late_us,
-                longest_us: span.longest_us,
-                refused,
-                abandoned,
-                shown: span.shown,
-            }),
+            true => Ok(self.reads(span)),
+        }
+    }
+
+    /// What the reads show of the span up to its close, or up to the last reading where it stands open, whatever holds over
+    /// it. None where no span opened.
+    pub(super) fn part(&self) -> Option<Flight> {
+        self.span.as_ref().map(|span| self.reads(span))
+    }
+
+    fn reads(&self, span: &Open) -> Flight {
+        let (refused, abandoned) = self.counts.unwrap_or_default();
+        let open = || (span.witness.as_ref()).map(|witness| witness.shown(self.at_us));
+        Flight {
+            length_us: (span.end_us.unwrap_or(self.at_us)).saturating_sub(span.begin_us),
+            adopted: span.adopted,
+            late_us: span.late_us,
+            longest_us: span.longest_us,
+            refused,
+            abandoned,
+            shown: span.shown.or_else(open),
         }
     }
 }

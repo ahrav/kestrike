@@ -82,7 +82,8 @@ It takes that text's variables with these differences:
   KESTRIKE_CELL_CLASS takes every class of that text but characterization, which is the raw volume's.
 A run zeroes the volume's metadata, loads the workload's population through the owner's own datagram path, and times
 the tape's steady gets of loaded keys against an owner whose duties run capture passes back to back. It prints one
-line of a measure, io2.hit-latency-p99-duties-capture, and one line SPAN beside it, or neither. The rule file
+line of a measure, io2.hit-latency-p99-duties-capture, with the lines LOAD and PASS ahead of it, which state the length
+of the load and of the longest pass, and one line SPAN behind it, or none of the four. The rule file
 value-rules-io2-duties.md states what the row holds. The samples file is cell-samples, with the span as its phase
 steady. An admitted run removes cell-record and cell-samples of an earlier run ahead of the bind.
 The volume stays reserved behind a run, to the pair that every run of the kind's cell issues as.";
@@ -326,6 +327,7 @@ impl End<'_> {
         let install_run = warm_cycle::install_run();
         let exit = i32::from(printed.is_none());
         let sha256 = copy.as_ref().map(Pinned::sha256);
+        let lengths = (ran.as_ref()).map(|(left, _)| left.span.lengths(self.kind));
         let duties = ran.map(|(left, plan)| {
             let span = left.span.json(self.kind, sha256, judged.as_ref());
             let built = Built {
@@ -369,7 +371,8 @@ impl End<'_> {
             "exit": exit,
         });
         let measures = printed.map_or(Vec::new(), |[row, beside]| {
-            vec![membered(&row, install_run), beside]
+            let [load, pass] = lengths.unwrap_or_default();
+            vec![load, pass, membered(&row, install_run), beside]
         });
         Ended {
             exit,

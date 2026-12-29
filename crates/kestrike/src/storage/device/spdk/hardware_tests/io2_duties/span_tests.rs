@@ -61,10 +61,12 @@ pub(super) fn spanned() -> Spanned {
             shown: Some(Shown {
                 flown_us: 7_900_000,
                 unseen_us: 100_000,
+                pass_us: 1_500_000,
                 asked: 4_000,
                 held: 2,
             }),
         }),
+        part: None,
         counts: Counted {
             completed: 9,
             hits: 9,
@@ -76,6 +78,7 @@ pub(super) fn spanned() -> Spanned {
             policy_turn: Some(900),
             passes_ahead: 0,
             fills_refused: 0,
+            load_us: 171_000_000,
         }),
     }
 }
@@ -132,6 +135,47 @@ fn a_hit_span_stands_by_its_witness_and_states_its_bound_where_the_premise_held(
         flight.shown.as_mut().unwrap().flown_us -= 1;
         assert_eq!(span.lines("io2", &judged), Err("witness"), "{span:?}");
     }
+}
+
+/// A span whose reads bound no share states in `RECORD` what they show: its adoptions, the duties' counts and the witness's
+/// figures. It states no share and no word on a premise, and prints no row. A record that drops the reads, or that computes
+/// a share from them, fails here.
+#[test]
+fn a_span_with_no_bound_states_what_its_reads_show_and_no_share() {
+    let judged = [JUDGED.to_owned()];
+    let mut span = spanned();
+    span.part = span.flight.clone().ok();
+    let whole = span.json("io2", None, None);
+    let why = "captures of the span: 1 refused, 0 abandoned, 0 skipped by the report";
+    span.flight = Err(why.to_owned());
+    assert_eq!(span.lines("io2", &judged), Err("passes"));
+    let stated = span.json("io2", None, None);
+    let mut expected = whole["flight"].clone();
+    for member in ["in_flight_us", "in_flight_percent", "premise"] {
+        assert!(!expected[member].is_null(), "{member}");
+        expected[member] = json!(null);
+    }
+    assert_eq!(
+        (&stated["flight"], &stated["why"]),
+        (&expected, &json!(why))
+    );
+}
+
+/// The two lines ahead of the judge's hold the load's length and the longest pass, each under the row's id, and null where
+/// the run read none.
+#[test]
+fn the_lines_ahead_of_the_row_state_the_load_s_length_and_the_longest_pass() {
+    let lines = |load: &str, pass: &str| {
+        [("LOAD", "load_us", load), ("PASS", "pass_us", pass)].map(|(tag, name, length)| {
+            format!(
+                r#"{tag} {{"target": "io2.hit-latency-p99-duties-capture", "{name}": {length}}}"#
+            )
+        })
+    };
+    let mut span = spanned();
+    assert_eq!(span.lengths("io2"), lines("171000000", "1500000"));
+    (span.load, span.flight) = (None, Err("the span did not close".to_owned()));
+    assert_eq!(span.lengths("io2"), lines("null", "null"));
 }
 
 /// The readings of a watch over a span of fills of 12 s, which asks the storage nothing, a turn of 5 ms each but for one.
@@ -317,6 +361,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
                 "seen_us": 7_900_000,
                 "seen_percent": 98.75,
                 "longest_unseen_us": 100_000,
+                "pass_us": 1_500_000,
                 "asked": 4_000,
                 "asked_held": 2,
             },
@@ -326,7 +371,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
             "failed": 0,
             "fills_refused": 0,
             "fills_failed": 0,
-            "load": {"policy_turn": 900, "passes_ahead": 0, "fills_refused": 0},
+            "load": {"policy_turn": 900, "passes_ahead": 0, "fills_refused": 0, "load_us": 171_000_000},
             "reported": {"opening": {"refused_class": 4}, "end": {"refused_class": 4}},
         }],
         "working": {
