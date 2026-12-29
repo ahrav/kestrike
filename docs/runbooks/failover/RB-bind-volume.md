@@ -3243,7 +3243,10 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   pages there. Two lines can follow a run whose controller was shown stopped, and its result and exit status
   stand beside them. `kestrike-soak: the start's files stay in <directory>: <error>` says that the run's pages stay
   taken until the host restarts. A line that opens `kestrike-soak: cell-unstopped:` says that the mark could not be
-  lifted: where the entry stands, the directory's next start in that boot is refused, so restart the host.
+  lifted: where the entry stands, the directory's next soak, bind and release in that boot are refused. Start the
+  owner whose configuration names the state directory once: its proofs lift the mark, and its line ends
+  `the next start goes on`. Restart the host only where no owner's configuration names the directory or that start
+  is refused.
   `kestrike-soak: owner lock: operation would block` names none: a run, a bind, a release or an owner holds
   the directory's lock, so wait for its end and run again.
   `kestrike-soak: owner lock: No such file or directory (os error 2)` is followed by
@@ -3501,7 +3504,7 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   controller whose stop stays unproven or gives no proof, a refused attach that keeps its controller, a run
   that panics between its attach and its proven stop, and a
   teardown that outlasts its watchdog. At the release's parks and the driver's, a run that ended on an error
-  names that error in the failure's place, and the line of the release is such an error. The panic's text stands ahead of that park's notice, and its notice reads
+  names that error in the failure's place, and the line of the release is such an error. Behind a panic, the panic's text stands ahead of the park's notice, and that notice reads
   `kestrike: the run unwound with its controller's stop unproven; custody stays held until the host is contained`,
   or, in the device acceptance mode, which prints no failure ahead of it, and the act alone where its device memory
   stands in files,
