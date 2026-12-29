@@ -24,6 +24,7 @@ use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod abandoned;
+mod bad_build;
 mod baseline;
 mod changed;
 mod complete;
