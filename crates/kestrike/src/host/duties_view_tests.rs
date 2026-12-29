@@ -1086,6 +1086,56 @@ fn a_listing_adopted_behind_a_pause_past_its_deadline_counts_as_unread() {
     });
 }
 
+/// A read listing is stamped with the clock at its adoption, the reading its age was judged on, and its age at
+/// a later view's submission counts from that stamp. The turn here that adopts a listing's completion pauses for
+/// half the listing deadline between its sample and its steps, so the adoption stands inside the deadline: the
+/// listing counts as read, and its stamp reads that turn's sample plus the pause. An owner that judges the age
+/// on the adoption's reading and stamps the turn's sample would date the listing early by the pause, and a view
+/// would drop it that much short of a listing period behind its adoption.
+#[test]
+fn a_listing_adopted_behind_a_pause_is_stamped_at_its_adoption() {
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let pause_us = duties.periods.listing_deadline_us / 2;
+        let mut prompt = false;
+        let mut sent = false;
+        let mut adopted = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if adopted.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                if !prompt {
+                    let exit = duties.turn(owner, now);
+                    if duties.open == Open::Opened && duties.plane.is_some() {
+                        assert!(duties.listed.is_some(), "a prompt listing is read");
+                        (prompt, duties.listed, duties.listing_at) = (true, None, now);
+                    }
+                    return exit;
+                }
+                let paused_us = if sent { pause_us } else { 0 };
+                let (exit, _) = turn_behind_a_pause(&mut duties, owner, now, paused_us);
+                if !sent {
+                    sent = duties.plane.is_none();
+                } else if duties.plane.is_some() {
+                    let stamp = duties.listed.as_ref().map(|(_, at, _)| *at);
+                    adopted = Some((stamp, now + pause_us));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (stamp, paused_to) = adopted.expect("the listing's completion was adopted");
+        assert_eq!(
+            stamp,
+            Some(paused_to),
+            "the adopted listing's stamp, and the adopting turn's sample plus its pause"
+        );
+    });
+}
+
 /// The listing deadline counts from the listing's submission. The turn here that submits a listing pauses for
 /// the whole deadline between its sample and its steps, the next turn samples the clock behind that pause, one
 /// round behind the submission, and adopts the completion: the listing counts as read. Counting the deadline
