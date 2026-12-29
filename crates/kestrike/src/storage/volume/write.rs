@@ -1176,6 +1176,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &mut self,
         token: Option<crate::failover::serving::Token>,
     ) -> Option<(Ending, Refusal)> {
+        let fill = crate::failover::serving::Operation::Fill;
+        self.ending_unless(|volume| volume.admit_authority(fill, token).is_ok())
+    }
+
+    fn ending_at_sample(
+        &mut self,
+        token: Option<crate::failover::serving::Token>,
+    ) -> Option<(Ending, Refusal)> {
+        let fill = crate::failover::serving::Operation::Fill;
+        self.ending_unless(|volume| volume.admit_authority_at_sample(fill, token).is_ok())
+    }
+
+    #[inline(always)]
+    fn ending_unless(&mut self, admitted: impl FnOnce(&Self) -> bool) -> Option<(Ending, Refusal)> {
         const LOST: (Ending, Refusal) = (Ending::Failed, Refusal::DeviceLost);
         if self.observe_recorded_loss() {
             Some(LOST)
@@ -1186,9 +1200,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 super::super::readiness::State::Withheld | super::super::readiness::State::Closed
             )
             || !self.metadata.is_open()
-            || self
-                .admit_authority(crate::failover::serving::Operation::Fill, token)
-                .is_err()
+            || !admitted(self)
         {
             Some(if self.flush_reads_loss() {
                 LOST
@@ -1373,7 +1385,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let mut at = 0;
         while let Some(&index) = self.open_runs.get(at) {
             let token = self.runs[index as usize].token;
-            if let Some((ending, refusal)) = self.ending_before_submit(token) {
+            if let Some((ending, refusal)) = self.ending_at_sample(token) {
                 self.open_runs.remove(at);
                 self.refuse_members(index, refusal);
                 self.end_run(index, ending);
@@ -1403,6 +1415,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             // JOIN-HOLD: the kept run is last in `open_runs`, so the pass ends here and the run stays open for later segments.
             if held == Some(index) {
                 return (submitted, false);
+            }
+            if let Some((ending, refusal)) = self.ending_before_submit(token) {
+                self.open_runs.pop_front();
+                self.refuse_members(index, refusal);
+                self.end_run(index, ending);
+                continue;
             }
             let run = &mut self.runs[index as usize];
             let Some(buffer) = run.buffer.take() else {
