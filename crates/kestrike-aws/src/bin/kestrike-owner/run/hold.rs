@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::sync::mpsc;
 
+use kestrike::bind::supervise::CUSTODY;
 use kestrike::native::{
     Drained, Ended, Handoff, LEFT, ReleaseStage, Stage, StartError, Supervisor,
 };
@@ -58,7 +59,11 @@ impl Unproven {
         let panicked = panicked.unwrap_or_default();
         let head = format!("kestrike-owner: run: {why}{panicked}");
         let Self::Ends(lines) = self else {
-            let _ = writeln!(std::io::stderr().lock(), "{head}; {KEPT}");
+            let line = format!("{head}; {KEPT}");
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+            let _ = std::io::stdout()
+                .lock()
+                .write_all(format!("{CUSTODY}{line}\n").as_bytes());
             loop {
                 std::thread::park();
             }
