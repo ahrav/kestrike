@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::super::share::{Climbed, Doc, Load, Metric, climb};
+use super::super::share::{Climbed, Doc, Metric, climb};
 use super::super::start;
 use super::call::Call;
 use super::plan::{Asked, Ceiling, Plan};
@@ -146,11 +146,6 @@ impl Admitted {
         if !KINDS.contains(&kind.kind()) {
             let own = kind.kind();
             return Err(format!("no owner of this command attaches the kind {own}"));
-        }
-        if drives > 1 && (call.metric, call.load) == (Metric::Fill, Load::Saturation) {
-            let why = "fill at saturation takes one drive: over several, the raw side leaves out each \
-                       drive's own part of the burst's bytes and the cache the host's first ones";
-            return Err(why.to_owned());
         }
         let (_, shape) = document(&call.shape)?;
         let image = input::file(&call.measure, IMAGE_MAX_BYTES);

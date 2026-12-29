@@ -201,6 +201,28 @@ impl Series {
         }
     }
 
+    fn behind_the_burst(&self, record: &Doc, phase: &str) -> Result<(), String> {
+        let settled = format!("{phase}.settled");
+        let Value::Integer(burst) = record.at(&format!("{settled}.burst_bytes"))? else {
+            return Ok(());
+        };
+        let drives = self.sweeps.len();
+        let part = burst.div_ceil(drives as u64);
+        for at in 0..drives {
+            let bytes = |of: &str| record.number(&format!("{of}.owners.{at}.bytes"));
+            let left_out = bytes(phase)?.saturating_sub(bytes(&settled)?);
+            if left_out < part {
+                let serial = record.text(&format!("{settled}.owners.{at}.serial"))?;
+                return Err(format!(
+                    "{} leaves {left_out} bytes of {serial} out of its settled count, and that \
+                     drive's own part of the burst is {part}",
+                    record.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn served_fault(&self, record: &Doc, raw_ran: bool) -> Result<Option<Fault>, String> {
         let (phase, _) = self.phase();
         let number = |name: &str| record.number(&format!("{phase}.{name}"));
@@ -224,6 +246,7 @@ impl Series {
                     let why = format!("{} counts {span} us behind the burst", record.name);
                     return Ok(Some(fault("short", why, raw_ran)));
                 }
+                self.behind_the_burst(record, phase)?;
                 ("settled.owners", number("settled.bytes_per_s")?)
             }
             (_, Metric::Hit) => ("owners", number("latency.hits.count")?),
@@ -436,15 +459,6 @@ impl Series {
                  {PAIRS_LEAST} are the least"
             );
             return Err(refusal("count", why));
-        }
-        let drives = self.sweeps.len();
-        if (self.metric, self.load) == (Metric::Fill, Load::Saturation) && drives > 1 {
-            let why = format!(
-                "a fill at saturation over {drives} drives: the raw side leaves out each drive's \
-                 own part of the burst's bytes and the cache side the first bytes of all owners \
-                 together, so an owner that lags is counted inside its own drive's burst"
-            );
-            return Err(refusal("unlike", why));
         }
         self.ordered()?;
         self.distinct()?;

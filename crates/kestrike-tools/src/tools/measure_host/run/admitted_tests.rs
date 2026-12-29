@@ -139,8 +139,10 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
             "attaches the kind io2",
         ),
         (
-            two.replace("4-5", "4-7").replace(half, fill),
-            "fill at saturation takes one drive",
+            two.replace("4-5", "4-7")
+                .replace(half, fill)
+                .replace("--burst-s 5", "--burst-s 90"),
+            "the phase that the row reads holds",
         ),
         (
             line.replace(&format!("{own}/run"), &format!("{own}/open/run")),

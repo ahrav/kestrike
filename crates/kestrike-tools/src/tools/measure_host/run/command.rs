@@ -29,7 +29,7 @@ usage: measure-host run --kind KIND --drive DEVICE=SERIAL@CPUS --ceiling FILE [-
                         --shape PATH --dir DIR
 run measures the raw drives and the cache on them in N pairs, writes the series and judges it with
 measure-host share. THE DATA OF EACH NAMED DRIVE IS LOST. Run it as root, with nothing else at work on them.
-KIND names a workload file of the kind ebs, nvme or hdd. A fill at saturation takes one drive.
+KIND names a workload file of the kind ebs, nvme or hdd.
 Each --ceiling is the record of measure-raw sweep for the --drive of its serial, made with --workload
 verification/measurement/targets/workload-KIND.json and a --span of whole GiB. That span is the owner's volume.
 Several drives, a sweep of an earlier boot and one whose held rung stands fewer seconds into its load than

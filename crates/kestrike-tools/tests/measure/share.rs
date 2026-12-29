@@ -165,12 +165,16 @@ impl Made {
         )
     }
 
-    fn settled(&self, bytes_per_s: u64) -> String {
+    fn burst_bytes(&self) -> u64 {
         let share = self.point_share.unwrap_or(1.0);
-        let ceiling = (CEILING as f64 * share).round() as u64 * self.drives;
+        20 * (CEILING as f64 * share).round() as u64
+    }
+
+    fn settled(&self, bytes_per_s: u64) -> String {
         let burst = match (self.metric, self.load) {
             ("fill", "saturation") => {
-                format!("\"burst_s\": null, \"burst_bytes\": {}", 20 * ceiling)
+                let bytes = self.burst_bytes() * self.drives;
+                format!("\"burst_s\": null, \"burst_bytes\": {bytes}")
             }
             _ => "\"burst_s\": 20, \"burst_bytes\": null".to_owned(),
         };
@@ -279,8 +283,12 @@ impl Made {
                 (_, _, "steady") => total,
                 _ => total / 3,
             };
-            let shares = (0..self.drives)
-                .map(|at| format!("{{\"serial\": \"DRIVE{at}\", \"bytes_per_s\": {total}}}"));
+            let bytes = total * 10 + self.burst_bytes();
+            let shares = (0..self.drives).map(|at| {
+                format!(
+                    "{{\"serial\": \"DRIVE{at}\", \"bytes\": {bytes}, \"bytes_per_s\": {total}}}"
+                )
+            });
             let shares = shares.collect::<Vec<_>>().join(", ");
             format!(
                 "{{\"phase\": \"{name}\", \"begin_us\": {begin}, \"end_us\": {end}, {more}\
@@ -358,6 +366,11 @@ impl Case {
             let point = made.point_share.map(|share| {
                 let began = format!("\"fio_start_us\": {}, \"length\"", start(0) + 60_000_900);
                 let record = swapped(made.point(share, &sizes, false), "\"length\"", &began);
+                let bytes = made.burst_bytes() * made.drives;
+                let record = record.replace(
+                    &format!("\"burst_s\": null, \"burst_bytes\": {bytes}"),
+                    "\"burst_s\": 20, \"burst_bytes\": null",
+                );
                 let record = file("ceiling-point", record).1;
                 side(0, record, file("ceiling-state", state(0)).1, "")
             });
@@ -920,7 +933,8 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
                     .expect("two owners");
                 let (_, behind) = behind.split_once("}}").expect("the owner's end");
                 let text = format!("{ahead}{behind}");
-                let phase = ", {\"serial\": \"DRIVE1\", \"bytes_per_s\": 6553600000}";
+                let phase = ", {\"serial\": \"DRIVE1\", \"bytes\": 196608000000, \
+                             \"bytes_per_s\": 6553600000}";
                 let settled = ", {\"serial\": \"DRIVE1\", \"bytes\": 65536000000, \
                                \"bytes_per_s\": 6553600000}";
                 swapped(swapped(text, phase, ""), settled, "")
@@ -1685,8 +1699,8 @@ fn a_phase_under_another_name_or_without_an_owner_and_a_rung_of_another_drive_ar
     let owner: Edit = |name, text| match name {
         "cache-3" => swapped(
             text,
-            "\"owners\": [{\"serial\": \"DRIVE0\", \"bytes_per_s\"",
-            "\"owners\": [{\"serial\": \"DRIVE9\", \"bytes_per_s\"",
+            "\"owners\": [{\"serial\": \"DRIVE0\", \"bytes\": 196608000000",
+            "\"owners\": [{\"serial\": \"DRIVE9\", \"bytes\": 196608000000",
         ),
         _ => text,
     };
@@ -1985,8 +1999,8 @@ fn a_drive_that_worked_in_the_burst_alone_voids_its_pair_and_an_early_imbalance_
     let early: Edit = |name, text| match name {
         "cache-3" => swapped(
             text,
-            "{\"serial\": \"DRIVE0\", \"bytes_per_s\": 6553600000}",
-            "{\"serial\": \"DRIVE0\", \"bytes_per_s\": 1000}",
+            "{\"serial\": \"DRIVE0\", \"bytes\": 196608000000, \"bytes_per_s\": 6553600000}",
+            "{\"serial\": \"DRIVE0\", \"bytes\": 196608000000, \"bytes_per_s\": 1000}",
         ),
         _ => text,
     };
@@ -2241,30 +2255,27 @@ fn a_host_whose_steady_had_no_get_due_gives_no_figure_and_no_share() {
 }
 
 #[test]
-fn a_settled_count_of_fills_over_several_drives_is_refused_by_name() {
-    let seconds: Edit = |name, text| match name {
-        "ceiling-point" => {
-            let bytes = format!("\"burst_s\": null, \"burst_bytes\": {}", 40 * CEILING);
-            swapped(text, &bytes, "\"burst_s\": 20, \"burst_bytes\": null")
-        }
+fn fills_at_saturation_over_two_drives_leave_each_owner_s_own_part_of_the_burst_out() {
+    let (_, record) = judged(&two("fill", "saturation", same));
+    let row = [
+        ("rows.0.row", "fill.saturation.rate"),
+        ("rows.0.builds.0.pairs", "10"),
+        ("rows.0.builds.0.ratio", "1.000000"),
+    ];
+    stated(&record, &row);
+    let lagging: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "\"serial\": \"DRIVE1\", \"bytes\": 196608000000",
+            "\"serial\": \"DRIVE1\", \"bytes\": 196607999999",
+        ),
         _ => text,
     };
-    let over = |metric, load, edit| {
-        [Made {
-            drives: 2,
-            point_share: Some(1.0),
-            edit,
-            ..made(metric, load)
-        }]
-    };
     let reasons = [
-        "over 2 drives",
-        "leaves out each drive's own part of the burst's bytes",
-        "the first bytes of all owners together",
+        "cache-3 leaves 131071999999 bytes of DRIVE1 out of its settled count",
+        "that drive's own part of the burst is 131072000000",
     ];
-    refused("unlike", &reasons, &over("fill", "saturation", seconds));
-    judged(&over("hit", "saturation", same));
-    judged(&[made("fill", "saturation")]);
+    refused("unread", &reasons, &two("fill", "saturation", lagging));
 }
 
 #[test]
@@ -3564,8 +3575,8 @@ fn a_settled_part_that_leaves_out_an_owner_is_unread() {
     let renamed: Edit = |name, text| match name {
         "cache-3" => swapped(
             text,
-            "{\"serial\": \"DRIVE1\", \"bytes\": ",
-            "{\"serial\": \"DRIVE9\", \"bytes\": ",
+            "{\"serial\": \"DRIVE1\", \"bytes\": 65536000000",
+            "{\"serial\": \"DRIVE9\", \"bytes\": 65536000000",
         ),
         _ => text,
     };

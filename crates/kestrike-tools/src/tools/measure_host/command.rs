@@ -44,10 +44,10 @@ SHA256, the executable's digest as measure-symbols prints it, is held beside it.
 generator share, of saturation alone, 1 to 1000000 and 250000 where unset. No RUN begins with --.
 A drive can serve a burst to the first load that asks for more than it holds. Beside each phase's own rate
 the record states under settled the rate behind the burst: behind --burst-s seconds of the shared window, 5
-to 86400 and 20 where unset, or for load behind the microsecond by which --burst-bytes bytes, one sum over
-all owners, had ended in it, where given. A completion at settled.begin_us itself counts behind seconds and
-is left out behind bytes. It is null where fewer than five seconds stand behind them, and where the bytes
-never come together. For saturation it
+to 86400 and 20 where unset, or for load behind the microsecond by which each owner had ended its own part
+of --burst-bytes in it, an equal one, where given. A completion at settled.begin_us itself counts behind
+seconds and is left out behind bytes. It is null where fewer than five seconds stand behind them, and where
+an owner never ends its part. For saturation it
 counts the hits alone.
 steady-delivered-ppm is of the time in which steady offered load to every owner, from the shared window's
 begin to the least of the owners' last intended sends of a get: the share of the gets due in it, by their

@@ -5329,11 +5329,13 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
   refusal.
 - `settled` under a phase is its rate behind a drive's burst, the rate above the held one that a drive can serve
   to the first load that asks for more, with each owner's part under `owners`. It leaves out `--burst-s` seconds of
-  the shared window, or for `load` the bytes that ended up to and in the microsecond that brought `--burst-bytes`
-  together, which is one sum over all owners. Give bytes to compare a load with a raw run of another speed: a slower side takes less of the burst in
+  the shared window, or for `load` the bytes that ended up to and in the microsecond by which each owner had ended
+  its own part of `--burst-bytes`, the bytes over the count of owners, rounded up. So no owner is counted inside
+  its own drive's burst, and the bytes of all owners together have ended by then as well. Give bytes to compare a
+  load with a raw run of another speed: a slower side takes less of the burst in
   the same seconds. A completion at `settled.begin_us` itself counts where seconds are left out, and is left out where bytes
   are. For `saturation` it counts the hits alone, so a miss lowers it. It is null where under five seconds stand
-  behind `settled.begin_us`, and where the owners' bytes never come together to `--burst-bytes`.
+  behind `settled.begin_us`, and where an owner never ends its part of `--burst-bytes`.
 - Compare two records only where `instance_type`, the drives, `workload_sha256`, `shape`, `compare`, `clock`,
   `fills_in_flight` and `journal` agree and `instance_type` is not null, and two `settled` parts only where `burst_s`
   and `burst_bytes` agree too. `edges` and `whole` do different work on the owner's thread.
@@ -5363,8 +5365,8 @@ data of each drive it names.
   refused ahead of the first write, with the count of objects that fit. Several drives, a sweep of another boot, and
   one whose held rung stands fewer seconds into its load than `--burst-s` plan again from the raw point, so there
   the same refusal can stand behind the condition and that point.
-- A fill at saturation takes one drive. The raw side leaves out each drive's own part of the burst's bytes, and the
-  cache's side the first bytes of the host, and the two part where drives differ.
+- A fill at saturation takes several drives as well. Both sides leave out each drive's own part of the burst's
+  bytes, and each counts once the last drive has ended its part.
 - Where the command ends with no proof that an owner gave its drive back, reboot the host before you name the drive
   again: [`start`](#owners-in-step) states the rule. A drive that is not back within 60 seconds has no such proof.
 
@@ -5463,9 +5465,10 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - Several drives, and a sweep of an earlier boot, take the ceiling from a raw point over all drives at once: unpaced,
   behind a condition record of its own, with the series' `burst_s` left out and no drive under half of an even
   share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.
-- A series of fills at `saturation` takes one drive. Over several the cache side leaves out the first bytes of all
-  owners together and the raw side each drive's own part, so an owner that lags would be counted inside its own
-  drive's burst: such a series is refused as `unlike`.
+- A series of fills at `saturation` takes several drives. The cache's side counts once each owner has ended its own
+  part of the burst's bytes, as the raw side does for each drive. `share` holds the record to that: an owner whose
+  bytes ahead of its settled count are under its part is refused as `unread`, a record of a `judge` that counted
+  behind the first bytes of all owners together among them.
 - `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, and the mix at
   `saturation` to 1.10 of it beside an unpaced raw side. A raw side of `half` or `ninety` that left out a burst
   of its own is refused as `unlike`: the cache side counts its whole phase. The burst is read from `settled` and,
