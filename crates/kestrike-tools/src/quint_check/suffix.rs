@@ -344,6 +344,9 @@ const SUFFIX_REPLAYED: &str = concat!(
 );
 
 #[rustfmt::skip]
+const CERTIFIED_BEHIND_STOP: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", "extend", COMPLETE,
+    "stopFills", "publish", EVICT_X, "seal", "stopMutations", COMPLETE, "certify"];
+#[rustfmt::skip]
 const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
     ("handoffCutExact", &[DRAINED, &["transfer", "recover"]],
      r#"ev == "handoffRecover" and recovered == prior._1 and recovered.size() == 1 and recovered.forall(r => r.key == 2) and not(damage) and excludedIds == Set(1)"#),
@@ -353,8 +356,7 @@ const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.key == 1)"#),
     ("handoffResumeAdmitsFill", &[&["stopFills", "resumeDrain", FILL_X]],
      r#"ev == "fill" and phase == "serving" and open.length() == 1"#),
-    ("handoffSealed", &[&[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", "extend", COMPLETE, "stopFills",
-                          "publish", EVICT_X, "seal", "stopMutations", COMPLETE, "certify", "transfer"]],
+    ("handoffSealed", &[CERTIFIED_BEHIND_STOP, &["transfer"]],
      concat!(r#"phase == "transferred" and cut == 2 and certified == 3 and base.map(r => r.id) == Set(1, 2) "#,
              "and live.map(r => r.id) == Set(2)")),
     ("handoffOnEarlierPublish", &[&[FILL_X, "seal", COMPLETE, "certify", "publish", FILL_Y, "seal", COMPLETE,
@@ -388,11 +390,11 @@ const STOPPED: &[&str] = &["stopFills", "stopMutations"];
 
 /// The line of `transfer` that keeps the record, which stands once in the first module.
 const KEEPS_RECORD: &str = "      sameRecord, sameLive,";
-/// That line written out with one chain, one cut and one checkpoint in place of the record's own.
-macro_rules! transfer_writes {
+/// The writes of `sameRecord` with one chain, one cut and one checkpoint in place of the record's own.
+macro_rules! record_writes {
     ($chain:literal, $cut:literal, $base:literal) => {
         concat!(
-            "      chain' = ",
+            "chain' = ",
             $chain,
             ", owed' = owed, applied' = applied, departed' = departed, cut' = ",
             $cut,
@@ -401,8 +403,14 @@ macro_rules! transfer_writes {
             ", passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage, ",
             "conflict' = conflict, excludedIds' = excludedIds, supersededIds' = supersededIds, ",
             "droppedIds' = droppedIds, session' = session, named' = named, ",
-            "drainPublished' = drainPublished, sameLive,"
+            "drainPublished' = drainPublished"
         )
+    };
+}
+/// The line of `KEEPS_RECORD` with those writes.
+macro_rules! transfer_writes {
+    ($chain:literal, $cut:literal, $base:literal) => {
+        concat!("      ", record_writes!($chain, $cut, $base), ", sameLive,")
     };
 }
 const MOVES_CUT: Pairs = &[(KEEPS_RECORD, transfer_writes!("chain", "lsnHead", "base"))];
@@ -418,6 +426,18 @@ const LOWERS_STANDING_CUT: Pairs = &[(
 )];
 /// The dropped suffix ends at or below the cut, so a recovery would skip it even if kept and load the same membership.
 const DROPS_CHAIN: Pairs = &[(KEEPS_RECORD, transfer_writes!("[]", "cut", "base"))];
+const CERTIFY_MOVES_SEALED_CUT: Pairs = &[(
+    r#"tick("certify"), phase' = phase, sameLog, sameRecord,"#,
+    concat!(
+        r#"tick("certify"), phase' = phase, sameLog, "#,
+        record_writes!(
+            "chain",
+            r#"if (phase == "sealed") lsnHead else cut"#,
+            "base"
+        ),
+        ","
+    ),
+)];
 
 #[rustfmt::skip]
 const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
@@ -455,6 +475,7 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      LOWERS_STANDING_CUT),
     ("transfer-drops-chain", "TransferKeepsRecord",
      &[DRAIN_ROOT, &["fill(2, 2, true)", "seal", "publish", "lose", "recover"], STOPPED, &["transfer"]], DROPS_CHAIN),
+    ("certify-moves-sealed-cut", "TransferKeepsRecord", &[CERTIFIED_BEHIND_STOP], CERTIFY_MOVES_SEALED_CUT),
 ];
 
 const CHAIN: &str = "suffix-chain-";

@@ -7,6 +7,6 @@
     "place": "model",
     "model": "quint/suffix.qnt",
     "reference": "TransferKeepsRecord",
-    "reason": "Three searches check it within safety. Six mutants of transfer control it: four break it at the transfer, one of them with an emptied chain, and two break HandoffCutIsExact at the recovery."
+    "reason": "Three searches check it within safety. Six mutants of transfer control it: four break it at the transfer, one of them with an emptied chain, and two break HandoffCutIsExact at the recovery. One mutant of certify breaks it in the phase sealed."
   }
 }

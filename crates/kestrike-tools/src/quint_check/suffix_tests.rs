@@ -305,35 +305,51 @@ const ATTEMPT_CASES: &[Further] = &[
     ),
 ];
 
-/// The handoff mutants whose `transfer` writes the record otherwise. The last member of a row is the one assignment that
-/// departs from the kept record.
-const TRANSFER_CASES: &[Further] = &[
-    ("moves-cut", "HandoffCutIsExact", 16, &["cut' = lsnHead"]),
+/// The handoff mutants that write the record out where an action keeps it. The last member of a row is the one
+/// assignment that departs from the kept record.
+const KEPT_RECORD_CASES: &[Further] = &[
     (
-        "moves-cut-at-transfer",
+        "transfer-moves-cut",
+        "HandoffCutIsExact",
+        16,
+        &["cut' = lsnHead"],
+    ),
+    (
+        "transfer-moves-cut-at-transfer",
         "TransferKeepsRecord",
         15,
         &["cut' = lsnHead"],
     ),
     (
-        "drops-checkpoint",
+        "transfer-drops-checkpoint",
         "HandoffCutIsExact",
         16,
         &["base' = Set()"],
     ),
     (
-        "drops-checkpoint-at-transfer",
+        "transfer-drops-checkpoint-at-transfer",
         "TransferKeepsRecord",
         15,
         &["base' = Set()"],
     ),
     (
-        "lowers-standing-cut",
+        "transfer-lowers-standing-cut",
         "TransferKeepsRecord",
         11,
         &["cut' = if (origin > 0 and not(drainPublished)) start else cut"],
     ),
-    ("drops-chain", "TransferKeepsRecord", 13, &["chain' = []"]),
+    (
+        "transfer-drops-chain",
+        "TransferKeepsRecord",
+        13,
+        &["chain' = []"],
+    ),
+    (
+        "certify-moves-sealed-cut",
+        "TransferKeepsRecord",
+        16,
+        &["cut' = if (phase == \"sealed\") lsnHead else cut"],
+    ),
 ];
 
 fn changed(tree: &str, copy: &str) -> Vec<String> {
@@ -462,11 +478,30 @@ fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case
 }
 
 #[test]
-fn each_transfer_case_writes_one_member_of_the_record_otherwise_and_keeps_every_other() {
+fn each_kept_record_case_writes_one_member_of_the_record_otherwise_and_keeps_every_other() {
     let whole = standing();
-    let found = further("suffix-mutant-transfer-");
+    let body = |head: &str| {
+        let (_, rest) = whole.split_once(head).expect(head);
+        rest.split_once('}').expect(head).0.trim().to_owned()
+    };
+    // The writes of `sameRecord` in the model, with those of `sameStore` in the place of its name.
+    let store = body("  action sameStore = all {");
+    let record = body("  action sameRecord = all {").replacen("sameStore,", &store, 1);
+    let kept: Vec<&str> = record.split(',').map(str::trim).collect();
     let listed = cases(None).unwrap();
+    let edits: Vec<&Case> = listed
+        .iter()
+        .filter(|case| {
+            let mut mutations = case.fields().mutations.iter();
+            mutations.any(|(old, new)| old.contains("sameRecord") && !new.contains("sameRecord"))
+        })
+        .collect();
+    let names: Vec<&str> = edits.iter().map(|case| &*case.fields().name).collect();
+    let rows = KEPT_RECORD_CASES.iter();
+    let rows: Vec<String> = rows.map(|row| format!("suffix-mutant-{}", row.0)).collect();
+    assert_eq!(names, rows);
     let drained = &named(&listed, "suffix-run-handoffCutExact").recipe;
+    let sealed = &named(&listed, "suffix-run-handoffSealed").recipe;
     let completed = "nondet b = pending.oneOf() complete(b)";
     let standing_road = [
         "lose",
@@ -495,29 +530,54 @@ fn each_transfer_case_writes_one_member_of_the_record_otherwise_and_keeps_every_
         "stopMutations",
         "transfer",
     ];
-    for &(name, invariant, count, departs) in TRANSFER_CASES {
-        let own = format!("suffix-mutant-transfer-{name}");
-        let (f, texts, argv, states) = found.iter().find(|case| case.0.name == own).expect(name);
+    for (case, &(name, invariant, count, departs)) in edits.into_iter().zip(KEPT_RECORD_CASES) {
+        let f = case.fields();
         assert_eq!(f.invariant.as_deref(), Some(invariant), "{name}");
-        assert_eq!(*states, count, "{name}");
-        assert_eq!(*argv, searched(f), "{name}");
+        assert_eq!(f.trace, Some(Integer::from(count)), "{name}");
+        assert_eq!(argv(case).unwrap().join(" "), searched(f), "{name}");
         match name {
-            "lowers-standing-cut" => assert_eq!(f.recipe, standing_road),
-            "drops-chain" => assert_eq!(f.recipe, chained),
+            "transfer-lowers-standing-cut" => assert_eq!(f.recipe, standing_road),
+            "transfer-drops-chain" => assert_eq!(f.recipe, chained),
+            "certify-moves-sealed-cut" => assert_eq!(f.recipe, sealed[..count - 1]),
             _ => assert_eq!(f.recipe, drained[..count - 1], "{name}"),
         }
-        let lines = changed(&whole, &texts[0].1);
-        let [line] = &lines[..] else {
-            panic!("{name}: one line of the model changes")
+        let texts = inputs(case, &source()).unwrap();
+        let [(model, text), (file, frame)] = &texts[..] else {
+            panic!("{name}: two texts")
         };
-        let written = line.strip_suffix(", sameLive,").expect(name).split(", ");
-        let written: Vec<&str> = written
-            .filter(|write| {
-                let (variable, value) = write.split_once("' = ").expect(name);
-                variable != value
-            })
-            .collect();
-        assert_eq!(written, departs, "{name}");
+        assert_eq!((&**model, &**file), ("suffix.qnt", "case.qnt"), "{name}");
+        let bound = count - 1;
+        let opening = format!(
+            "module suffixCase {{\n  import suffix(BOUND = {bound}, UNCERTIFIED = 4).* from \"./suffix\"\n  \
+             action recipe = any {{\n"
+        );
+        let scheduled = frame.strip_prefix(&opening).expect(name);
+        let scheduled = scheduled.strip_suffix("  }\n}\n").expect(name);
+        let mut turns = vec![""; bound];
+        for line in scheduled.lines() {
+            let line = line.strip_prefix("    all { Set(").expect(name);
+            let line = line.strip_suffix(" },").expect(name);
+            let (at, action) = line.split_once(").contains(turn), ").expect(name);
+            for turn in at.split(", ") {
+                let turn = &mut turns[turn.parse::<usize>().unwrap()];
+                assert_eq!(std::mem::replace(turn, action), "", "{name}");
+            }
+        }
+        assert_eq!(f.recipe, turns, "{name}");
+        let ([(old, _)], [write]) = (&f.mutations[..], departs) else {
+            panic!("{name}: one write of one edit departs")
+        };
+        let (variable, _) = write.split_once("' = ").expect(name);
+        let own = format!("{variable}' = {variable}");
+        let mut written = kept.clone();
+        let at = written.iter().position(|kept| *kept == own).expect(name);
+        written[at] = write;
+        let line = whole
+            .lines()
+            .find(|line| line.contains(&**old))
+            .expect(name);
+        let line = line.trim().replacen("sameRecord", &written.join(", "), 1);
+        assert_eq!(changed(&whole, text), [line], "{name}");
     }
 }
 
