@@ -211,6 +211,27 @@ pub struct ProbeReply {
     pub reading: Reading,
 }
 
+/// The asked host reports its own observation of the suspect named in the ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hearing {
+    /// A verified heartbeat of the suspect arrived at most `h + jitter` ago.
+    Heard,
+    /// The last verified heartbeat of the suspect arrived `D` windows ago or earlier.
+    Silent,
+    /// The host lacks a heartbeat from the suspect, has one aged more than `h + jitter` but less than `D` windows,
+    /// distrusts its clock, or hears the suspect return.
+    Cannot,
+}
+
+/// A placed host's answer to an ask of [`Watch::asks`]. The caller authenticates it and binds it to an ask this
+/// `Watch` issued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heard {
+    pub request: ProbeRequest,
+    pub prober: Host,
+    pub hearing: Hearing,
+}
+
 /// A nomination of `shard`'s record `(g, owner, E)`, decided under the owner's observation `generation`. The caller
 /// keeps it and passes it to [`Watch::revalidate`], which mints a [`Revalidated`] witness only while it accepts the
 /// nomination; `failover::takeover::Takeover::nominated` builds the standby's takeover from that witness until the
@@ -299,6 +320,7 @@ struct Watched {
     nominated_at: Option<u64>,
     returned_at: Option<u64>,
     returned: bool,
+    rest: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -383,6 +405,17 @@ struct StandbyTarget {
     listed: bool,
 }
 
+#[cfg(test)]
+pub(crate) const HOLD: u8 = 1;
+#[cfg(test)]
+pub(crate) const WAIT: u8 = 2;
+#[cfg(test)]
+pub(crate) const BOTH: u8 = HOLD | WAIT;
+#[cfg(test)]
+pub(crate) const ISSUED: u8 = 4;
+#[cfg(test)]
+pub(crate) const CAPPED: u8 = 8;
+
 /// The observer's host detector.
 pub struct Watch {
     own: Host,
@@ -411,6 +444,8 @@ pub struct Watch {
     /// The nominations the observer published since it started, saturating at `u64::MAX`; nothing reads it but
     /// [`Watch::census`].
     nominations: u64,
+    #[cfg(test)]
+    form: u8,
 }
 
 /// What a [`Watch`] holds about its peers, for the host report's detector fields: the tracked peers, the peers
@@ -499,7 +534,59 @@ impl Watch {
             peer_read_at: None,
             suspect_until: None,
             nominations: 0,
+            #[cfg(test)]
+            form: BOTH,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn form(&mut self, form: u8) {
+        self.form = form;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state(&self, host: Host, now: u64) -> String {
+        let Some(p) = self.peers.iter().find(|p| p.host == host) else {
+            return "untracked".to_owned();
+        };
+        let votes: Vec<String> = (0..p.count)
+            .map(|at| {
+                let prober = p.probers[at].map_or(0, Host::get);
+                let reading = match p.votes[at].reading {
+                    Liveness::Dead(_) => "dead",
+                    Liveness::Unknown => "unknown",
+                    Liveness::Alive => "alive",
+                };
+                let counts = p.issued[at].saturating_add(self.reach()) >= now;
+                format!("{prober}:{reading}:{counts}")
+            })
+            .collect();
+        let phase = match p.phase {
+            Phase::Idle => "idle".to_owned(),
+            Phase::Open(r) => format!("open {r}"),
+            Phase::Held(r) => format!("held {r}"),
+            Phase::Vetoed(r) => format!("vetoed {r}"),
+        };
+        let target = self.targets.iter().any(|t| t.target.owner == host);
+        let reads = match self.evidence(p) {
+            Liveness::Dead(s) => format!("{:?}", s.failure),
+            other => format!("{other:?}"),
+        };
+        format!(
+            "{reads} {phase} cycle {} target {target} rests {} votes {votes:?}",
+            p.cycle,
+            now < p.rest
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rest(&self, host: Host) -> Option<u64> {
+        self.peers.iter().find(|p| p.host == host).map(|p| p.rest)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has(&self, half: u8) -> bool {
+        self.form & half != 0
     }
 
     fn next(&mut self) -> ObservationGeneration {
@@ -744,6 +831,7 @@ impl Watch {
                 nominated_at: None,
                 returned_at: None,
                 returned: false,
+                rest: 0,
             });
         }
         for i in 0..self.peers.len() {
@@ -1104,11 +1192,64 @@ impl Watch {
         Ok(())
     }
 
+    pub fn hear(&mut self, heard: Heard, now: u64) -> Result<(), WatchRefusal> {
+        let reach = self.reach();
+        let rest = now.saturating_add(reach);
+        let suspect = heard.request.suspect;
+        let tracked = self.peers.iter().position(|p| p.host == suspect);
+        let p = &mut self.peers[tracked.ok_or(WatchRefusal::Stale)?];
+        if heard.request.generation != peer_of(&self.detector, p.slot).generation() {
+            return Err(WatchRefusal::Stale);
+        }
+        let partition = partition_of(&self.placement, heard.prober).ok_or(WatchRefusal::Prober)?;
+        if heard.prober == self.own || partition == p.partition {
+            return Err(WatchRefusal::Prober);
+        }
+        let holds = heard.hearing == Hearing::Heard;
+        #[cfg(test)]
+        let holds = holds && self.form & HOLD != 0;
+        #[cfg(test)]
+        let late = heard
+            .request
+            .issued
+            .saturating_add(self.bounds.detect.h + self.bounds.detect.jitter);
+        #[cfg(test)]
+        let rest = match self.form & (ISSUED | CAPPED) {
+            0 => rest,
+            ISSUED => p.rest.max(heard.request.issued.saturating_add(reach)),
+            _ => p.rest.max(now.min(late).saturating_add(reach)),
+        };
+        if holds {
+            p.rest = rest;
+        }
+        Ok(())
+    }
+
     /// How long a DEAD vote counts after its request was issued: the probe rounds plus the tick jitter.
     /// `WatchBounds::validate` keeps the sum representable.
     pub(crate) fn reach(&self) -> u64 {
         let (d, a) = (&self.bounds.detect, &self.bounds.arbiter);
         d.h * u64::from(a.rounds) + d.jitter
+    }
+
+    pub(crate) fn hearing(
+        &self,
+        suspect: Host,
+        age: Option<u64>,
+        now: u64,
+        clock: Clock,
+    ) -> Hearing {
+        let b = &self.bounds.detect;
+        let heard = match self.liveness(suspect) {
+            Some(read) => read == Liveness::Alive && self.hears(suspect, now),
+            None => age.is_some_and(|age| age <= b.h + b.jitter),
+        };
+        let silent = |age| age >= u64::from(b.d) * b.h && !self.returning(suspect, now);
+        match age {
+            _ if heard => Hearing::Heard,
+            Some(age) if silent(age) && self.trusts(now, clock) => Hearing::Silent,
+            _ => Hearing::Cannot,
+        }
     }
 
     pub(crate) fn quorum(&self) -> usize {
@@ -1370,7 +1511,16 @@ impl Watch {
         if let Phase::Open(r) = p.phase {
             let quorum = self.nomination(p, first.target, at);
             let Ok(_) = quorum else { return };
+            let waits = r == 1 && self.asks_about(p);
+            #[cfg(test)]
+            let waits = waits && self.has(WAIT);
+            if waits {
+                return;
+            }
             self.peers[i].phase = Phase::Held(r);
+        }
+        if at.now < self.peers[i].rest {
+            return;
         }
         let generation = peer_of(&self.detector, self.peers[i].slot).generation();
         for j in 0..self.targets.len() {
@@ -1468,16 +1618,35 @@ impl Watch {
     /// The probes the caller sends for this window: one per suspect with an open round, issued at its last window
     /// close.
     pub fn probes(&self) -> impl Iterator<Item = ProbeRequest> + '_ {
-        let rounds = self.bounds.arbiter.rounds;
-        self.peers.iter().filter_map(move |p| {
-            Some(ProbeRequest {
-                round: p.open_round(rounds)?,
-                suspect: p.host,
-                partition: p.partition,
-                generation: peer_of(&self.detector, p.slot).generation(),
-                cycle: p.cycle,
-                issued: peer_of(&self.detector, p.slot).window_at(),
-            })
+        self.peers.iter().filter_map(|p| self.request(p))
+    }
+
+    /// Yields the requests of [`Watch::probes`] about suspects that read silent and own a shard this observer
+    /// stands by for. The caller sends each to every placed host outside the suspect's partition as an ask.
+    pub fn asks(&self) -> impl Iterator<Item = ProbeRequest> + '_ {
+        let asked = self.peers.iter().filter(|p| self.asks_about(p));
+        asked.filter_map(|p| self.request(p))
+    }
+
+    fn asks_about(&self, p: &Watched) -> bool {
+        #[cfg(test)]
+        if self.form == 0 {
+            return false;
+        }
+        let suspicion = peer_of(&self.detector, p.slot).suspicion();
+        suspicion.is_some_and(|s| s.failure == Failure::Silent)
+            && self.targets.iter().any(|t| t.target.owner == p.host)
+    }
+
+    fn request(&self, p: &Watched) -> Option<ProbeRequest> {
+        let peer = peer_of(&self.detector, p.slot);
+        Some(ProbeRequest {
+            round: p.open_round(self.bounds.arbiter.rounds)?,
+            suspect: p.host,
+            partition: p.partition,
+            generation: peer.generation(),
+            cycle: p.cycle,
+            issued: peer.window_at(),
         })
     }
 
@@ -1536,6 +1705,7 @@ impl Watch {
         let publishes = |p: &&Watched| {
             p.host == target.owner
                 && matches!(p.phase, Phase::Held(_))
+                && now >= p.rest
                 && self.targets.iter().any(|t| {
                     t.shard == n.shard
                         && t.target == target

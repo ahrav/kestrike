@@ -175,9 +175,13 @@ pub use serve::{
 };
 
 #[cfg(test)]
+mod agent_ask_judge_tests;
+#[cfg(test)]
 mod agent_composed_tests;
 #[cfg(test)]
 mod agent_hosts_tests;
+#[cfg(test)]
+mod agent_partition_oracle_tests;
 #[cfg(test)]
 mod agent_restart_tests;
 #[cfg(test)]
