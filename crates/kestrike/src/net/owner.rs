@@ -6712,6 +6712,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.hits_apart
     }
 
+    #[cfg(test)]
+    pub(super) fn body_verdicts(&self) -> u32 {
+        self.checks.taken()
+    }
+
     pub fn check_bodies_on(
         &mut self,
         cpus: &[usize],
