@@ -357,7 +357,9 @@ form, under the owner lock and ahead of its tenure record. A start that was give
 owner refuses one that stands. The record names its start by the SHA-256 of that start's record. A `start` behind
 a start that entered a tenure under another form, or under none, exits 2 ahead of its launch, whatever became of
 that start's open, and an owner exits 2 ahead of its first custody step. A change of form takes a wipe. An entry
-at that name shows no entered tenure, so no reader of owner records counts it. Three limits:
+at that name shows no entered tenure, so no reader of owner records counts it. The cell's own `check` exits 2 over
+a cycle in which a start left that record, with no `RESULT` and no report, and so does this module's `check`, which
+runs it, but for a replacement in the arm `event`: the crash exercise's `check` judges such a cycle. Three limits:
 
 - `start` reads the history that stands ahead of its launch. Where another start enters between that read and the
   launch, the owner's own read refuses, and the start has bound the device and launched a unit by then.
