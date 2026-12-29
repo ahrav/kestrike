@@ -230,7 +230,12 @@
 //!   mark is: it refuses the start the same way unless it is stale, and
 //!   a stale one stays where it stands. A listing of the mappings'
 //!   directory that fails behind the lock refuses the start as well, by
-//!   a line that names the listing and no reboot. No word of the
+//!   a line that names the listing and no reboot, and so does an entry
+//!   at the mark's name or at a process's name that is no regular file,
+//!   does not read or is not held by the directory's mount (it stands on
+//!   another mount, the kernel gives no mount ID for it, or its mount
+//!   does not read), by a line that names the entry's read and no
+//!   reboot. No word of the
 //!   program lifts a mark of the running boot: the reboot is the
 //!   operator's act. The start's
 //!   polling thread reads the mark again and lays the start's own ahead
