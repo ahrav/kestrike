@@ -44,6 +44,12 @@
 //! that cut captured, which may be nothing. A cut record is no capture: it
 //! names no entry, so a cold start after cut records alone replaces no
 //! retained cut.
+//! A harness that judges a history by groups of keys marks in each group the
+//! place of a tenure's first restore from its cut where another group holds
+//! the restored key, by a cut record that carries the tenure behind its
+//! activation ([`marks_first_restore`]). The mark tells an early eviction
+//! from a late one as the restore does in the whole history. It captures
+//! and restores no entry.
 //! After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record, even when every later lookup misses. Whole-volume damage recorded at or below the activation's tenure, after the latest capture before the activation and before the first lookup the activation's tenure answers, admits either case. For an activation that names no cut, [`behind_drop`] can also admit the cold start.
 //! Each judged
 //! required entry activates the restart obligation. A row whose outcome
@@ -195,9 +201,6 @@
 //!   place an effect beside.
 //! - Each omitted entry of a key is classed by a search of its own, and no
 //!   one legal order need join two omissions.
-//! - The tenure's first restore is read from the rows of the judged history.
-//!   A harness that judges a history by groups of keys can place it later
-//!   than the whole history does, or miss it.
 //! - The key search holds no capture row, so a publication of the activated
 //!   tenure can explain a use of a label that the cut already holds.
 //! - A search that stops at its bound leaves the entry neither required nor
@@ -1135,6 +1138,37 @@ fn recorded_before(rows: &[&Row], activation: &Activation, cut: CutId) -> bool {
             && row.cut == Some(cut)
             && row.responded < Some(activation.at)
     })
+}
+
+/// Whether `row` marks the place of the first restore from its cut by
+/// `activation`'s tenure, in a history that leaves out the restored key: a
+/// cut record behind the activation that carries the activated tenure and
+/// names the activated cut.
+fn marks_first_restore(row: &Row, activation: &Activation) -> bool {
+    row.kind == ActionKind::CutRecorded
+        && row.records_event()
+        && row.tenure == Some(activation.tenure)
+        && row.cut.is_some()
+        && row.cut == activation.cut
+        && row.responded > Some(activation.at)
+}
+
+/// The response ordinal of the first restore of any key from the activated
+/// cut by `activation`'s tenure, or `None` where it restores nothing from
+/// it. A history that holds some of the keys names a restore of another one
+/// by its mark ([`marks_first_restore`]). The mark is a row of that history,
+/// so one ordering places it among the evictions, and it restores no entry.
+fn first_restore(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Option<Ordinal> {
+    let restores = |row: &Row| {
+        row.kind == ActionKind::Restore
+            && row.records_event()
+            && log.tag(row) == activation.tenure
+            && row.cut == activation.cut
+    };
+    (rows.iter())
+        .filter(|row| restores(row) || marks_first_restore(row, activation))
+        .filter_map(|row| row.responded)
+        .min()
 }
 
 /// Whether `row` stands behind `activation` and ahead of the next activation.
@@ -2859,7 +2893,7 @@ fn judge_cut(
     let restores: Vec<&Row> = in_tenure(ActionKind::Restore)
         .filter(|row| row.cut == activation.cut)
         .collect();
-    let first_restore = restores.iter().filter_map(|row| row.responded).min();
+    let first_restore = first_restore(rows, log, activation);
     let refused = refusals(rows, log, activation);
     for entry in of_class(Owed::Restore) {
         let named = |row: &&Row| row.key() == entry.key() && row.label == entry.label;
@@ -2897,12 +2931,15 @@ fn judge_cut(
         .copied()
         .filter(|row| !row.evidence.is_recovery())
         .collect();
-    judge_live_only(&live, log, activation, owed, &restores, search, bound)
+    let restores = (&restores[..], first_restore);
+    judge_live_only(&live, log, activation, owed, restores, search, bound)
 }
 
 /// Fails the first row that shows a live-only entry of `activation`'s cut,
 /// among the entries of `owed`: a restore of one among `restores`, the
 /// tenure's restores from the cut, then a use of one in the tenure.
+/// `first_restore` places the tenure's first restore of any key from the cut
+/// ([`first_restore`]).
 ///
 /// A use of an entry's key and label shows that the tenure held the entry: a
 /// hit, an expired lookup, a recorded expiry, a visibility end, or a logical
@@ -2932,7 +2969,7 @@ fn judge_live_only(
     log: &ActivationLog,
     activation: &Activation,
     owed: &[(&Row, Owed)],
-    restores: &[&Row],
+    (restores, first_restore): (&[&Row], Option<Ordinal>),
     search: KeySearch<'_>,
     bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Result<(), Violation> {
@@ -2956,7 +2993,6 @@ fn judge_live_only(
     if let Some(restore) = restores.iter().find(restored) {
         return Err(shown(restore));
     }
-    let first_restore = restores.iter().filter_map(|row| row.responded).min();
     let refusal = |row: &Row| refuses_at_recovery(row, first_restore);
     let covers = |invalidation: &Row, end: &Row, entry: &Row| {
         (publications(live, log, entry).into_iter())

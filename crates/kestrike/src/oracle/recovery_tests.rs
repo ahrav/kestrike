@@ -2111,6 +2111,43 @@ fn an_eviction_across_the_first_restore_is_the_recoverys_refusal() {
     }
 }
 
+/// The history of A's key alone, in which a cut record that carries T1
+/// behind its activation from the cut marks the place of T1's first restore,
+/// of a key that the history leaves out. The mark times an eviction of the
+/// live-only A as the restore itself would. A record that carries no tenure
+/// and one of another cut mark nothing. The mark restores no entry: A,
+/// where it is owed, is still lost.
+#[test]
+fn a_marked_first_restore_times_an_eviction_and_restores_nothing() {
+    use super::tenure_golden::{CUT, T1};
+    let mark = |s: &mut Script, tenure: Option<Tenure>, cut: CutId| {
+        s.in_tenure(tenure);
+        s.cut_recorded(RECOVERED, cut);
+        s.in_tenure(None);
+    };
+    let other = CutId(CUT.0 + 1);
+    let late = Due::LiveOnly(ActionKind::Evict);
+    for (case, tenure, cut, due) in [
+        ("a mark", Some(T1), CUT, late),
+        ("no tenure", None, CUT, Due::Passes),
+        ("another cut", Some(T1), other, Due::Passes),
+    ] {
+        let behind = witnessed_beside(&[], OMITS, |s| {
+            mark(s, tenure, cut);
+            s.evict(K, A);
+        });
+        judges(&format!("evicted behind {case}"), &behind, due);
+    }
+    let ahead = witnessed_beside(&[], OMITS, |s| {
+        s.evict(K, A);
+        mark(s, Some(T1), CUT);
+    });
+    judges("evicted ahead of the mark", &ahead, Due::Passes);
+    let plain = |s: &mut Script| attempt(s, 1, None);
+    let owed = around_the_capture(plain, OMITS, |s| mark(s, Some(T1), CUT));
+    judges("owed beside a mark", &owed, Due::Lost);
+}
+
 /// A visibility end by collision collateral or by the end of a grace, read
 /// for each cause alike.
 ///
