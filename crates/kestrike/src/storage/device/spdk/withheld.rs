@@ -68,8 +68,8 @@
 //! - INSTALL-KEEPS-WITHHELD: an installed driver still refuses reads and writes until a gate pass for its own
 //!   pair (`Disk::admit_medium`), as an attach under an authority does. A refused install hands the driver back
 //!   with no authority, no pair and the medium withheld.
-//! - HAND-BACK: an end of the stage holds the controller as a [`Handed`]: the handle of a connect that never
-//!   ran, the driver a connect took, or a fencer's table that still owns a command. [`Handed::stop`] quiesces
+//! - HAND-BACK: an end of the stage holds the controller as a [`Handed`]: the handle that no connect
+//!   took, the driver a connect took, or a fencer's table that still owns a command. [`Handed::stop`] quiesces
 //!   it to `Stopped` within its patience and takes the stop proof; [`Stopped::detach`] takes the proof of the
 //!   registration's undo. A stop that stays unproven parks nothing and returns what it held ([`Unproven`]):
 //!   the caller keeps it, and the buffers of an outstanding table with it, for the process's life, since the
@@ -289,8 +289,8 @@ impl<'l, N: Native> Pending<'l, N> {
 /// What an end of the owner's stage holds of its controller, for the stage's stop (HAND-BACK).
 #[must_use = "a controller that was handed back ends through its stop"]
 pub enum Handed<'a, 'l, N: Native = Spdk> {
-    /// The connect never ran: the sequence refused ahead of its first device call, the role waits, or the
-    /// process was asked to stop.
+    /// No connect took the handle: the sequence refused ahead of its first device call, the role waits, the
+    /// process was asked to stop, or the connect ended ahead of its take of the handle.
     Pending(Pending<'l, N>),
     /// The driver a connect took: an installed one that a sequence, a volume or a teardown gave back with every
     /// command ended, or the one a refused install handed back.
