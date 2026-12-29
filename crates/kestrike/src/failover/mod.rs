@@ -58,6 +58,8 @@ pub mod reconcile;
 pub mod record;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod records;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod release;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod report;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
