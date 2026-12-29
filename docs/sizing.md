@@ -948,8 +948,10 @@ a volume of 15 GiB or more holds the units whole: 1,860 fewer objects of 253,888
 bytes rest on it. Its plan of 200,000 keys holds small places, so its
 free-slot mark is 7,211, the share of 195 and 7,016 slots. A plan with no
 stated rate keeps what 83,886,080 bytes a second fill in 80 ms, 1,638 units
-and 98 objects, under the same bound of one part in 32. A mapped `ebs` volume
-takes the same rest where its file states its bytes. Where the file states
+and 98 objects, under the same bound of one part in 32. A stated rate
+raises what an owner keeps free with none stated and never lowers it, units and
+slots each. A mapped `ebs` volume therefore keeps its 78,125 units under every
+rate below 2,666,666,667 bytes a second. Where its file states
 none, the volume can be of any speed, and its owner keeps what 4,000,000,000
 bytes a second retire in 80 ms: 78,125 units and 4,678 objects, at most one
 part in 16, and with small places up to 7,016 slots.
