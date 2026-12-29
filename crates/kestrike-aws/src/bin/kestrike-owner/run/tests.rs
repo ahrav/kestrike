@@ -1319,6 +1319,8 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     let other = format!(
         "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
          storage's {slots} slots\n\
+         kestrike-owner: run: places of the payload that take new records at once: 1, and 8 from a payload of \
+         48 GiB\n\
          kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
                   kestrike-owner: run: the clock source this start loaded: fixture\n\
          kestrike-owner: run: the mappings record another device entry under the owner lock than the plan \

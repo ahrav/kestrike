@@ -896,6 +896,9 @@ impl Start<'_> {
         if let Some(line) = plan.region_line() {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         }
+        if let Some(places) = plan.write_places() {
+            let _ = writeln!(self.err, "kestrike-owner: run: {places}");
+        }
         let checks = (seated.checks.as_slice(), seated.shares.as_deref());
         let plan = match plan.seated(seated.recovery, checks, seated.node) {
             Ok(plan) => plan,
