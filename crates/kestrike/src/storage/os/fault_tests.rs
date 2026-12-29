@@ -395,8 +395,11 @@ fn thp(case: &str) {
 /// and a refusal comes back as the kernel's code. The script holds one answer more, an absent
 /// page-size control path: a binding that took the page-size advice's road would ask for it
 /// behind the `EINVAL` and accept the refusal, and the census requires that answer unconsumed.
+/// The range is a whole number of base pages and one base page longer than a 2 MiB hugepage, so a
+/// binding that cuts the length at a hugepage, or rounds it, gives the script another length.
 fn dont_fork(case: &str) {
-    let base = LinuxPlatform.map_inaccessible(8192).unwrap();
+    let len = (2 << 20) + LinuxPlatform.page_size().unwrap();
+    let base = LinuxPlatform.map_inaccessible(len).unwrap();
     for (name, errno, expected) in [
         ("success", 0, Ok(())),
         ("refused", libc::EINVAL, Err(OsCode(libc::EINVAL))),
@@ -405,7 +408,7 @@ fn dont_fork(case: &str) {
             continue;
         }
         let begun = Instant::now();
-        let advice = Call::Advice(base.as_ptr() as usize, 8192, libc::MADV_DONTFORK);
+        let advice = Call::Advice(base.as_ptr() as usize, len, libc::MADV_DONTFORK);
         let _installed = install(vec![
             (
                 advice.clone(),
@@ -417,14 +420,14 @@ fn dont_fork(case: &str) {
             ),
         ]);
         // SAFETY: base names the live mapping's original base and extent.
-        let observed = unsafe { LinuxPlatform.advise_dont_fork(base, 8192) };
+        let observed = unsafe { LinuxPlatform.advise_dont_fork(base, len) };
         assert_eq!(observed, expected, "{name}: the kernel's own answer");
         census(&[advice], &[], 1);
         assert!(begun.elapsed() < DEADLINE);
     }
     // SAFETY: every reference into this owned mapping has ended.
     unsafe {
-        LinuxPlatform.unmap(base, 8192).unwrap();
+        LinuxPlatform.unmap(base, len).unwrap();
     }
 }
 #[test]
