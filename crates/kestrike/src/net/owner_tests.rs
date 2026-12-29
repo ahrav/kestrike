@@ -2346,7 +2346,7 @@ fn an_unreported_allowance_count_is_read_once_per_control_interval() {
     assert!(shutdown.transport.egress_reads >= 4);
 }
 
-/// An owner whose device reports a count that holds reads it 20 ms apart in its first second and once at the end of each of the next two: 52 reads in three seconds, where a read each 20 ms makes 150.
+/// While a new shaper stays unshaped and the device's `exceeded` count stays constant, the owner reads the count 50 times in the first second and once per second thereafter.
 #[test]
 fn a_held_allowance_count_is_read_once_a_second() {
     let storage = storage(8);
