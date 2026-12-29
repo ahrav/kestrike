@@ -253,7 +253,7 @@ pub unsafe trait Native {
     ) -> i32;
 
     /// `list_segments` returns `spdk_nvme_ctrlr_get_max_sges` for a controller whose `spdk_nvme_ctrlr_get_flags` hold
-    /// `SPDK_NVME_CTRLR_SGL_SUPPORTED`, and zero for every other controller.
+    /// `SPDK_NVME_CTRLR_SGL_SUPPORTED`.
     ///
     /// # Safety
     ///
@@ -604,7 +604,7 @@ unsafe impl Native for Spdk {
         // SAFETY: The caller meets the requirements of `spdk_nvme_ctrlr_get_flags` and `spdk_nvme_ctrlr_get_max_sges`.
         unsafe {
             match sys::spdk_nvme_ctrlr_get_flags(ctrlr) & sys::SPDK_NVME_CTRLR_SGL_SUPPORTED {
-                0 => 0,
+                0 => u16::MAX,
                 _ => sys::spdk_nvme_ctrlr_get_max_sges(ctrlr),
             }
         }
