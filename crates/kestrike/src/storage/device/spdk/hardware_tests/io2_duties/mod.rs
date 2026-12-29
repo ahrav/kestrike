@@ -32,6 +32,8 @@ mod client;
 mod client_tests;
 mod front;
 mod front_tests;
+mod gaps;
+mod gaps_tests;
 mod hit;
 mod hit_tests;
 mod host_form;
