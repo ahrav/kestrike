@@ -59,8 +59,8 @@ const INTERVAL: Duration = Duration::from_millis(10);
 
 /// The steps of the proof, by their numbers in the module's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Function = 1,
+pub(super) enum Step {
+    Function,
     Shape,
     DeviceFile,
     Command,
@@ -72,6 +72,21 @@ enum Step {
 }
 
 impl Step {
+    /// The step's number in its table.
+    fn number(self) -> u8 {
+        match self {
+            Self::Function => 1,
+            Self::Shape => 2,
+            Self::DeviceFile => 3,
+            Self::Command => 4,
+            Self::Registers => 5,
+            Self::Disable => 6,
+            Self::Certificate => 7,
+            Self::Close => 8,
+            Self::Mark => 9,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Function => "the function's open by its config",
@@ -95,7 +110,7 @@ pub(crate) struct Refusal {
 }
 
 impl Refusal {
-    fn at(step: Step, why: impl fmt::Display) -> Self {
+    pub(super) fn at(step: Step, why: impl fmt::Display) -> Self {
         let why = why.to_string();
         Self { step, why }
     }
@@ -104,7 +119,7 @@ impl Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { step, why } = self;
-        write!(f, "step {} ({}): {why}", *step as u8, step.name())
+        write!(f, "step {} ({}): {why}", step.number(), step.name())
     }
 }
 
@@ -184,11 +199,38 @@ pub(crate) fn admitted<C: Controller>(
     mut pause: impl FnMut(Duration),
     lift: impl FnOnce(Certificate) -> io::Result<()>,
 ) -> Result<(), Refusal> {
-    let config = (controller.config()).map_err(|error| Refusal::at(Step::Function, error))?;
+    walked(
+        || controller.config(),
+        false,
+        || controller.registers(),
+        |config, registers| certified(config, registers, &mut pause),
+        Registers::close,
+        lift,
+    )
+}
+
+/// Steps 1 to 3, 8 and 9 of the proof around `certified`, which is steps 4 to 7 of the table its caller walks, over the open function. `reset_shown` is the shape that table's step 2 asks of the function: whether its function-level-reset bit reads set. `close` closes every descriptor of the registers' handle.
+///
+/// # Errors
+///
+/// [`Refusal`] at the first step that does not pass: step 1 for `config`'s error, step 2 for a shape that reads otherwise than `reset_shown` or does not read, step 3 for `registers`' error, `certified`'s own refusal, step 8 for a close that failed, with both closes made, and step 9 for `lift`'s error. `lift` is called behind every other step and nowhere else.
+pub(super) fn walked<C: Config, R, T>(
+    config: impl FnOnce() -> io::Result<C>,
+    reset_shown: bool,
+    registers: impl FnOnce() -> Result<R, Unopened>,
+    certified: impl FnOnce(&C, &R) -> Result<T, Refusal>,
+    close: impl FnOnce(R) -> io::Result<()>,
+    lift: impl FnOnce(T) -> io::Result<()>,
+) -> Result<(), Refusal> {
+    let config = config().map_err(|error| Refusal::at(Step::Function, error))?;
     match config.flr() {
-        Ok(false) => {}
+        Ok(shown) if shown == reset_shown => {}
         Ok(true) => {
             let why = "the function-level-reset bit reads set";
+            return Err(Refusal::at(Step::Shape, why));
+        }
+        Ok(false) => {
+            let why = "the function-level-reset bit reads clear";
             return Err(Refusal::at(Step::Shape, why));
         }
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -197,10 +239,9 @@ pub(crate) fn admitted<C: Controller>(
         }
         Err(error) => return Err(Refusal::at(Step::Shape, error)),
     }
-    let registers =
-        (controller.registers()).map_err(|error| Refusal::at(Step::DeviceFile, error))?;
-    let certificate = certified(&config, &registers, &mut pause)?;
-    let closes = [registers.close(), config.close()];
+    let registers = registers().map_err(|error| Refusal::at(Step::DeviceFile, error))?;
+    let certificate = certified(&config, &registers)?;
+    let closes = [close(registers), config.close()];
     (closes.into_iter().collect::<io::Result<()>>())
         .map_err(|error| Refusal::at(Step::Close, error))?;
     lift(certificate).map_err(|error| Refusal::at(Step::Mark, error))
@@ -268,15 +309,7 @@ fn certified(
         return Err(Refusal::at(Step::Certificate, why));
     }
     let command = quiet_command(config).map_err(|why| Refusal::at(Step::Certificate, why))?;
-    config.no_request_pending().map_err(|error| {
-        let why = match error.kind() {
-            io::ErrorKind::TimedOut => {
-                "Transactions Pending stayed set through its wait".to_owned()
-            }
-            _ => format!("Transactions Pending: {error}"),
-        };
-        Refusal::at(Step::Certificate, why)
-    })?;
+    requests_settled(config).map_err(|why| Refusal::at(Step::Certificate, why))?;
     Ok(Certificate {
         configuration,
         status,
@@ -285,7 +318,7 @@ fn certified(
 }
 
 /// The command register of a function that decodes its registers and cannot write memory: a valid read with memory decoding set and bus mastering clear.
-fn quiet_command(config: &impl Config) -> Result<u16, String> {
+pub(super) fn quiet_command(config: &impl Config) -> Result<u16, String> {
     let command = match config.command() {
         Ok(command) => command,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -303,6 +336,18 @@ fn quiet_command(config: &impl Config) -> Result<u16, String> {
         return Ok(command);
     };
     Err(why.to_owned())
+}
+
+/// The function's Transactions Pending read clear inside its wait, as a certificate asks it behind its read of the command register.
+pub(super) fn requests_settled(config: &impl Config) -> Result<(), String> {
+    config
+        .no_request_pending()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::TimedOut => {
+                "Transactions Pending stayed set through its wait".to_owned()
+            }
+            _ => format!("Transactions Pending: {error}"),
+        })
 }
 
 /// The reads one wait takes: [`READS`], or as many as fit the controller's own timeout where that is shorter.
