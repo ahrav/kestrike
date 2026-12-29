@@ -30970,42 +30970,7 @@
           "violation": "violation TransferNamesOwnCheckpoint"
         }
       ],
-      "reference": "quint/suffix.qnt stopFills, publish and publishPass from fillsStopped, stopMutations, transfer, resumeDrain, recover from transferred and drainStep, with the recipes, the three roots and their constants in crates/kestrike-tools/src/quint_check/suffix.rs; the free scheduler and the joins reach none of the drain phases, where the ghost drainPublished stays false, so their cases keep their outcomes; the model's publish is atomic and its blocks hold one record each, so the drain's own capture pass with fills stopped and the publish skipped for a roll with no free slot are Rust test boundaries (U42, U44); the recovery after the transfer is one recovery, the target's or the outgoing owner's same-host restart, since both replay the same medium; the property states END and does not establish it, as the preservation model does; damage below the certified end is reported, not excluded; the recovery reads the record's checkpoint, cut and suffix chain as the drain left them, since the tenure model's transfer write keeps them (tenure-planned-transfer-model), a premise that suffix-transfer-keeps-record-model checks for the suffix model's transfer alone and the transfer writer's Rust tests carry; HandoffCutIsExact, TransferAtCertifiedHead, TransferFollowsPublish and TransferNamesOwnCheckpoint have no single-property case and are checked within safety under drainStep and by the eighteen handoff mutants; the searches take every action of drainStep and reach no transfer with a capture pass in flight and no recovery after a transfer that replays an earlier tenure's suffix; the model reads a standing checkpoint by its cut at the tenure's start or above, where the code reads its session, so it also admits a predecessor's checkpoint cut at that tenure's reserved end, over which the code runs a pass; it leaves out the bound of half the region between the cut and the head, and the agreement of the view with the duties' own read; three hand runs of a changed model text, ten turns each behind a prefix of its own, held HandoffCutIsExact with an earlier tenure's checkpoint admitted, with a pass left under way whose publish lands behind the stop or the transfer, and with fills admitted until all mutations stop, so within those bounds the membership rests on the sealed block and the certify through the head; crates/kestrike-tools/src/quint_check/suffix.rs takes the root's instance text from prefixed in crates/kestrike-tools/src/quint_check/tenure/reclaim_cases.rs, the tenure cases' builder of a prefix-rooted search; one tenure chain, two keys and two units; nothing about Rust"
-    },
-    {
-      "id": "suffix-transfer-keeps-record-model",
-      "property": "fp-hand-06-end-fp-model-07-d21-d22-retained; TransferKeepsRecord",
-      "transition": "a planned exit of the suffix's tenure from the stop of all mutations to the recovery behind the transfer: the certify and the transfer's write, over a checkpoint taken by each of the three roads (the exit's own publish at the head, the publish of a pass under way at the stop of fills, a checkpoint that stood before that stop), in the suffix model under drainStep and as recipes",
-      "invariant": "the premise of the handoff's cut on the stored record (HandoffCutIsExact), under END, DURABLE and NEW-EXCLUSION as assumptions. the record that the recovery after a planned transfer reads is the one that stood when all mutations stopped: in the phases sealed and transferred the record's cut, checkpoint, chain of earlier suffixes and checkpoint name equal the ghost sealedRecord, which stopMutations alone sets, so neither the certify behind that stop nor the transfer's write changes one of the four (TransferKeepsRecord); transfer-moves-cut-at-transfer, whose transfer writes the head as the cut, transfer-drops-checkpoint-at-transfer, whose transfer empties the checkpoint under its name, and transfer-lowers-standing-cut, whose transfer writes the tenure's start as the cut of a standing checkpoint behind a recovery, break it at the transfer; transfer-moves-cut and transfer-drops-checkpoint run the first two writes to the recovery and break HandoffCutIsExact there, the first with X loaded past its REMOVE and the second with Y lost",
-      "job": "quint",
-      "tests": [
-        "suffix-handoff-safety",
-        "suffix-standing-safety",
-        "suffix-pass-safety"
-      ],
-      "controls": [
-        {
-          "test": "suffix-mutant-transfer-moves-cut",
-          "violation": "violation HandoffCutIsExact"
-        },
-        {
-          "test": "suffix-mutant-transfer-moves-cut-at-transfer",
-          "violation": "violation TransferKeepsRecord"
-        },
-        {
-          "test": "suffix-mutant-transfer-drops-checkpoint",
-          "violation": "violation HandoffCutIsExact"
-        },
-        {
-          "test": "suffix-mutant-transfer-drops-checkpoint-at-transfer",
-          "violation": "violation TransferKeepsRecord"
-        },
-        {
-          "test": "suffix-mutant-transfer-lowers-standing-cut",
-          "violation": "violation TransferKeepsRecord"
-        }
-      ],
-      "reference": "class: bounded check, three exhaustive searches of the suffix model; no schedule outside their bounds is claimed. quint/suffix.qnt sealedRecord, tick, stopMutations, transfer and TransferKeepsRecord, a conjunct of safety, with the recipes, the three roots and their constants in crates/kestrike-tools/src/quint_check/suffix.rs. The bound is a root of four, six and six actions with ten turns of drainStep behind each, over one tenure chain, two keys, two units and a region of four blocks. The property leaves out the tenure's own suffix, its session, start, certified end and reserved end: a certify raises that certified end behind the stop, and HandoffCutIsExact judges the suffix by the recovery alone. The witness witnessHandoffSuffixReplayed shows a transfer over a nonempty suffix of the tenure. Behind each root a transfer happens over a chain that holds a predecessor's suffix, where the exit hands over that predecessor's checkpoint, cut at its reserved end; the property compares the chain at such a transfer with the chain at the stop of mutations, and no control of this record alters the chain, whose keeping by the code's writer stands in tenure-writers-advance-verified. drainStep holds neither sendPass nor landAsked, whose landing in the phase sealed would change the cut, the checkpoint and the chain, so nothing is stated of an exit with a Publish unanswered. HandoffCutIsExact rejects the first two writes one step behind this property, and no other conjunct of safety rejects transfer-lowers-standing-cut inside the three bounds. That write is wrong on the road of a standing checkpoint and behind a recovery alone; on the road of the exit's own publish TransferFollowsPublish rejects a lowered cut. planned-handoff-and-suffix-manifest-trace-correspondence compares the code's stored record with the model's along three committed traces that hold a transfer, handoffSealed, handoffOnEarlierPublish and handoffPassUnderWay. The model states END, DURABLE and NEW-EXCLUSION and establishes none of them; nothing about Rust"
+      "reference": "quint/suffix.qnt stopFills, publish and publishPass from fillsStopped, stopMutations, transfer, resumeDrain, recover from transferred and drainStep, with the recipes, the three roots and their constants in crates/kestrike-tools/src/quint_check/suffix.rs; the free scheduler and the joins reach none of the drain phases, where the ghost drainPublished stays false, so their cases keep their outcomes; the model's publish is atomic and its blocks hold one record each, so the drain's own capture pass with fills stopped and the publish skipped for a roll with no free slot are Rust test boundaries (U42, U44); the recovery after the transfer is one recovery, the target's or the outgoing owner's same-host restart, since both replay the same medium; the property states END and does not establish it, as the preservation model does; damage below the certified end is reported, not excluded; the recovery reads the record's checkpoint, cut and suffix chain as the drain left them, since the tenure model's transfer write keeps them (tenure-planned-transfer-model), a premise that suffix-transfer-keeps-record-model checks for the suffix model's transfer alone and the transfer writer's Rust tests carry; HandoffCutIsExact, TransferAtCertifiedHead, TransferFollowsPublish and TransferNamesOwnCheckpoint have no single-property case and are checked within safety under drainStep and by the nineteen handoff mutants; the searches take every action of drainStep and reach no transfer with a capture pass in flight and no recovery after a transfer that replays an earlier tenure's suffix; the model reads a standing checkpoint by its cut at the tenure's start or above, where the code reads its session, so it also admits a predecessor's checkpoint cut at that tenure's reserved end, over which the code runs a pass; it leaves out the bound of half the region between the cut and the head, and the agreement of the view with the duties' own read; three hand runs of a changed model text, ten turns each behind a prefix of its own, held HandoffCutIsExact with an earlier tenure's checkpoint admitted, with a pass left under way whose publish lands behind the stop or the transfer, and with fills admitted until all mutations stop, so within those bounds the membership rests on the sealed block and the certify through the head; crates/kestrike-tools/src/quint_check/suffix.rs takes the root's instance text from prefixed in crates/kestrike-tools/src/quint_check/tenure/reclaim_cases.rs, the tenure cases' builder of a prefix-rooted search; one tenure chain, two keys and two units; nothing about Rust"
     },
     {
       "id": "suffix-journal-command-model",
@@ -31337,6 +31302,45 @@
       "controls": [],
       "no_control": "A regeneration has no failing form of its own: it fails when a regenerated trace differs from its committed fixture or a replay step disagrees, and the planted disagreements that fail the replay are the controls of suffix-trace-correspondence.",
       "reference": "bash scripts/tool.sh suffix_fixtures at the model digest each fixture records; the native Quint runner checks each fixture against the suffix declaration (names, digest, recipe, steps, uncertified limit) ahead of the replay, so a trace of another model text fails the case there; quint_check::suffix::tests::the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration of crates/kestrike-tools holds the committed directory to the declaration and a missing, extra, cut, off-recipe or stale trace to its refusal, and quint_check::suffix::tests::the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them holds the declared driven steps to the committed traces and the replay's report to them; fixture_writers::each_committed_trace_is_written_byte_for_byte holds the writer to the 40 committed files over a stand-in Quint; the traces are the 36 of suffix-trace-correspondence and the four suffix traces of planned-handoff-and-suffix-manifest-trace-correspondence, and no other schedule. The case's result and receipt state under trace_bounds, by the name of each trace, the BOUND and the UNCERTIFIED it ran under and, apart from them, the steps driven of it, in the place of the family's defaults, which describe two of the 40 traces alone, logFull and midRegion. The case stands in crates/kestrike-tools/src/quint_check/added_cases.json: the cases of crates/kestrike-tools/tests/judge_quint_words/ judge written evidence that holds a result of it, at the registry's outcome and the declared traces and driven steps, and show nothing of a model run"
+    },
+    {
+      "id": "suffix-transfer-keeps-record-model",
+      "property": "fp-hand-06-end-fp-model-07-d21-d22-retained; TransferKeepsRecord",
+      "transition": "a planned exit of the suffix's tenure from the stop of all mutations to the recovery behind the transfer: the certify and the transfer's write, over a checkpoint taken by each of the three roads (the exit's own publish at the head, the publish of a pass under way at the stop of fills, a checkpoint that stood before that stop), in the suffix model under drainStep and as recipes",
+      "invariant": "the premise of the handoff's cut on the stored record (HandoffCutIsExact), under END, DURABLE and NEW-EXCLUSION as assumptions. the record that the recovery after a planned transfer reads is the one that stood when all mutations stopped: in the phases sealed and transferred the record's cut, checkpoint, chain of earlier suffixes and checkpoint name equal the ghost sealedRecord, which stopMutations alone sets, so neither the certify behind that stop nor the transfer's write changes one of the four (TransferKeepsRecord); transfer-moves-cut-at-transfer, whose transfer writes the head as the cut, transfer-drops-checkpoint-at-transfer, whose transfer empties the checkpoint under its name, transfer-lowers-standing-cut, whose transfer writes the tenure's start as the cut of a standing checkpoint behind a recovery, and transfer-drops-chain, whose transfer empties the chain over a predecessor's checkpoint, break it at the transfer; transfer-moves-cut and transfer-drops-checkpoint run the first two writes to the recovery and break HandoffCutIsExact there, the first with X loaded past its REMOVE and the second with Y lost",
+      "job": "quint",
+      "tests": [
+        "suffix-handoff-safety",
+        "suffix-standing-safety",
+        "suffix-pass-safety"
+      ],
+      "controls": [
+        {
+          "test": "suffix-mutant-transfer-moves-cut",
+          "violation": "violation HandoffCutIsExact"
+        },
+        {
+          "test": "suffix-mutant-transfer-moves-cut-at-transfer",
+          "violation": "violation TransferKeepsRecord"
+        },
+        {
+          "test": "suffix-mutant-transfer-drops-checkpoint",
+          "violation": "violation HandoffCutIsExact"
+        },
+        {
+          "test": "suffix-mutant-transfer-drops-checkpoint-at-transfer",
+          "violation": "violation TransferKeepsRecord"
+        },
+        {
+          "test": "suffix-mutant-transfer-lowers-standing-cut",
+          "violation": "violation TransferKeepsRecord"
+        },
+        {
+          "test": "suffix-mutant-transfer-drops-chain",
+          "violation": "violation TransferKeepsRecord"
+        }
+      ],
+      "reference": "class: bounded check, three exhaustive searches of the suffix model; no schedule outside their bounds is claimed. quint/suffix.qnt sealedRecord, tick, stopMutations, transfer and TransferKeepsRecord, a conjunct of safety, with the recipes, the three roots and their constants in crates/kestrike-tools/src/quint_check/suffix.rs. The bound is a root of four, six and six actions with ten turns of drainStep behind each, over one tenure chain, two keys, two units and a region of four blocks. No pass is under way in the phases sealed and transferred in any of the three. The property leaves out the tenure's own suffix, its session, start, certified end and reserved end: a certify raises that certified end behind the stop, and HandoffCutIsExact judges the suffix by the recovery alone. The witness witnessHandoffSuffixReplayed shows a transfer over a nonempty suffix of the tenure. Behind each root a transfer happens over a chain of one earlier suffix; the shortest such traces have 12, 14 and 15 actions, the root's among them. The exit then hands over the predecessor's checkpoint, cut at that tenure's reserved end, so the suffix ends at or below the cut and the recovery reads no block of it. The property compares that chain with the chain at the stop of mutations, and transfer-drops-chain is its control: it shows that the ghost and the property hold the chain, and the write costs the model's recovery no membership. That the code's writer keeps the chain stands in tenure-writers-advance-verified. drainStep holds neither sendPass nor landAsked, whose landing in the phase sealed would change the cut, the checkpoint and the chain, so nothing is stated of an exit with a Publish unanswered. HandoffCutIsExact rejects the first two writes one step behind this property, and no other conjunct of safety rejects transfer-lowers-standing-cut inside the three bounds. That write is wrong on the road of a standing checkpoint and behind a recovery alone; on the road of the exit's own publish TransferFollowsPublish rejects a lowered cut. planned-handoff-and-suffix-manifest-trace-correspondence compares the code's stored record with the model's along three committed traces that hold a transfer, handoffSealed, handoffOnEarlierPublish and handoffPassUnderWay. The model states END, DURABLE and NEW-EXCLUSION and establishes none of them; nothing about Rust"
     },
     {
       "id": "summary-join-split-equal-the-interpreted-bitmap",

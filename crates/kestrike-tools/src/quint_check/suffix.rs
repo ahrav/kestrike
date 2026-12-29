@@ -388,11 +388,13 @@ const STOPPED: &[&str] = &["stopFills", "stopMutations"];
 
 /// The line of `transfer` that keeps the record, which stands once in the first module.
 const KEEPS_RECORD: &str = "      sameRecord, sameLive,";
-/// That line written out with one cut and one checkpoint in place of the record's own.
+/// That line written out with one chain, one cut and one checkpoint in place of the record's own.
 macro_rules! transfer_writes {
-    ($cut:literal, $base:literal) => {
+    ($chain:literal, $cut:literal, $base:literal) => {
         concat!(
-            "      chain' = chain, owed' = owed, applied' = applied, departed' = departed, cut' = ",
+            "      chain' = ",
+            $chain,
+            ", owed' = owed, applied' = applied, departed' = departed, cut' = ",
             $cut,
             ", base' = ",
             $base,
@@ -403,16 +405,19 @@ macro_rules! transfer_writes {
         )
     };
 }
-const MOVES_CUT: Pairs = &[(KEEPS_RECORD, transfer_writes!("lsnHead", "base"))];
-const DROPS_CHECKPOINT: Pairs = &[(KEEPS_RECORD, transfer_writes!("cut", "Set()"))];
+const MOVES_CUT: Pairs = &[(KEEPS_RECORD, transfer_writes!("chain", "lsnHead", "base"))];
+const DROPS_CHECKPOINT: Pairs = &[(KEEPS_RECORD, transfer_writes!("chain", "cut", "Set()"))];
 /// Wrong on the road of a standing checkpoint alone, and there only behind a recovery.
 const LOWERS_STANDING_CUT: Pairs = &[(
     KEEPS_RECORD,
     transfer_writes!(
+        "chain",
         "if (origin > 0 and not(drainPublished)) start else cut",
         "base"
     ),
 )];
+/// The dropped suffix ends at or below the cut, so the recovery behind the transfer reads no block of it.
+const DROPS_CHAIN: Pairs = &[(KEEPS_RECORD, transfer_writes!("[]", "cut", "base"))];
 
 #[rustfmt::skip]
 const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
@@ -448,6 +453,8 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("transfer-lowers-standing-cut", "TransferKeepsRecord",
      &[&["lose", "recover", FILL_X, "seal", COMPLETE, "certify", "publish"], STOPPED, &["transfer"]],
      LOWERS_STANDING_CUT),
+    ("transfer-drops-chain", "TransferKeepsRecord",
+     &[DRAIN_ROOT, &["fill(2, 2, true)", "seal", "publish", "lose", "recover"], STOPPED, &["transfer"]], DROPS_CHAIN),
 ];
 
 const CHAIN: &str = "suffix-chain-";

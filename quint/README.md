@@ -4726,9 +4726,9 @@ it is damage whatever stands behind it.
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (failover-completion FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | Where the exit published its checkpoint at the head after fills stopped (the ghost `drainPublished`), every block on the medium from the cut on holds REMOVE records alone at the planned transfer: that checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `fill-after-stop`, whose fill is admitted after that publish, leaves X's INSERT above the cut and breaks it at the transfer. |
 | `TransferNamesOwnCheckpoint` | At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut. `transfer-before-publish`, a second tenure that hands over its predecessor's checkpoint with none of its own, and `standing-leaves-pass`, whose pass is still under way over an earlier checkpoint, break it at the transfer. |
-| `TransferKeepsRecord` | From the stop of all mutations to the recovery behind the transfer, the record's cut, checkpoint, chain and name are the ones of that stop, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end rises in that interval, is no part of it. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer` and `transfer-lowers-standing-cut` break it at the transfer. |
+| `TransferKeepsRecord` | From the stop of all mutations to the recovery behind the transfer, the record's cut, checkpoint, chain and name are the ones of that stop, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end rises in that interval, is no part of it. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer`, `transfer-lowers-standing-cut` and `transfer-drops-chain` break it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 245 cases, twelve of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 246 cases, twelve of them
 over the second module, `suffixClosed`, and seventeen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
@@ -4742,7 +4742,7 @@ alone and the six witnesses run as well.
 `HandoffCutIsExact`, `TransferAtCertifiedHead`, `TransferFollowsPublish`,
 `TransferNamesOwnCheckpoint` and `TransferKeepsRecord` have no case of their own: `handoff-safety`,
 `standing-safety` and `pass-safety` check them within `safety` under
-`drainStep`, and the eighteen handoff mutants break them. The NO-SKIP and cross-level
+`drainStep`, and the nineteen handoff mutants break them. The NO-SKIP and cross-level
 supersession hazards need 13 and 14 transitions, so the directed runs and
 mutants below cover them, each checked with `safety` over its whole recipe. Each run is a recipe checked with
 `safety` and its outcome, with `BOUND` the recipe length, beside a reach case
@@ -4915,6 +4915,7 @@ alone and the transfer writer's Rust tests carry.
 | `mutant-transfer-drops-checkpoint` | Breaks `HandoffCutIsExact`: the transfer empties the checkpoint under its name, and the recovery loses Y. |
 | `mutant-transfer-drops-checkpoint-at-transfer` | Breaks `TransferKeepsRecord` at that transfer, one step before the recovery. |
 | `mutant-transfer-lowers-standing-cut` | Breaks `TransferKeepsRecord`: a second tenure hands over its standing checkpoint and the transfer writes the tenure's start as the cut. The recovery then reads X's INSERT again, which the checkpoint holds, and a fault on that block refuses the load. Every other conjunct of `safety` passes this write. |
+| `mutant-transfer-drops-chain` | Breaks `TransferKeepsRecord`: a second tenure hands over its predecessor's checkpoint, cut at that tenure's reserved end, and the transfer empties the chain, which holds the predecessor's suffix. That suffix ends at the cut, so the recovery reads no block of it and loses nothing. |
 
 The model states and does not establish END, DURABLE and NEW-EXCLUSION, as
 the preservation model does. The model's atomic publish captures and

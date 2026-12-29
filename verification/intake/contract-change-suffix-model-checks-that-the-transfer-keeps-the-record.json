@@ -7,6 +7,6 @@
     "place": "model",
     "model": "quint/suffix.qnt",
     "reference": "TransferKeepsRecord",
-    "reason": "Three searches check it within safety, and five mutants of transfer break it or HandoffCutIsExact, one of them a write that every other conjunct of safety passes."
+    "reason": "Three searches check it within safety. Six mutants of transfer control it: five break it at the transfer or HandoffCutIsExact at the recovery, among them a write that every other conjunct of safety passes, and one, which empties the chain, shows that the comparison holds the chain."
   }
 }

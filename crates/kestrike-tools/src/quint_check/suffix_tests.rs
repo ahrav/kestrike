@@ -333,6 +333,7 @@ const TRANSFER_CASES: &[Further] = &[
         11,
         &["cut' = if (origin > 0 and not(drainPublished)) start else cut"],
     ),
+    ("drops-chain", "TransferKeepsRecord", 13, &["chain' = []"]),
 ];
 
 fn changed(tree: &str, copy: &str) -> Vec<String> {
@@ -466,31 +467,45 @@ fn each_transfer_case_writes_one_member_of_the_record_otherwise_and_keeps_every_
     let found = further("suffix-mutant-transfer-");
     let listed = cases(None).unwrap();
     let drained = &named(&listed, "suffix-run-handoffCutExact").recipe;
+    let completed = "nondet b = pending.oneOf() complete(b)";
     let standing_road = [
         "lose",
         "recover",
         "fill(1, 1, false)",
         "seal",
-        "nondet b = pending.oneOf() complete(b)",
+        completed,
         "certify",
         "publish",
         "stopFills",
         "stopMutations",
         "transfer",
-    ]
-    .map(String::from);
+    ];
+    // The split record of Y ends at the reserved end, so the first tenure's cut stands there and the second hands it over.
+    let chained = [
+        "fill(1, 1, false)",
+        "seal",
+        completed,
+        "certify",
+        "fill(2, 2, true)",
+        "seal",
+        "publish",
+        "lose",
+        "recover",
+        "stopFills",
+        "stopMutations",
+        "transfer",
+    ];
     for &(name, invariant, count, departs) in TRANSFER_CASES {
         let own = format!("suffix-mutant-transfer-{name}");
         let (f, texts, argv, states) = found.iter().find(|case| case.0.name == own).expect(name);
         assert_eq!(f.invariant.as_deref(), Some(invariant), "{name}");
         assert_eq!(*states, count, "{name}");
         assert_eq!(*argv, searched(f), "{name}");
-        let recipe = if name == "lowers-standing-cut" {
-            &standing_road[..]
-        } else {
-            &drained[..count - 1]
-        };
-        assert_eq!(f.recipe, recipe, "{name}");
+        match name {
+            "lowers-standing-cut" => assert_eq!(f.recipe, standing_road),
+            "drops-chain" => assert_eq!(f.recipe, chained),
+            _ => assert_eq!(f.recipe, drained[..count - 1], "{name}"),
+        }
         let lines = changed(&whole, &texts[0].1);
         let [line] = &lines[..] else {
             panic!("{name}: one line of the model changes")
