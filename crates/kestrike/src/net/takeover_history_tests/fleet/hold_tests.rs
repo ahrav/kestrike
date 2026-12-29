@@ -208,7 +208,7 @@ fn a_wave_admits_no_restart_under_the_operator_s_hold_and_runs_to_done_once_it_c
     for zone in [1, 2] {
         assert_eq!(
             last_state(&held, zone),
-            Some((State::Done, None)),
+            Some((State::Done, Some("HitsUnread"))),
             "zone {zone}"
         );
     }

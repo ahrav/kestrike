@@ -1639,7 +1639,7 @@ fn a_delivery_withheld_beside_a_standing_move_holds_a_settled_wave_store_until_t
     assert_eq!(ended.decisions, [Decision::Accepted]);
     assert_eq!(
         (ended.state, ended.reason, ended.hold_alarm),
-        (State::Done, None, false)
+        (State::Done, Some(Reason::HitsUnread), false)
     );
     assert_eq!(gate.deliverable(transfer.id, &world.observation()), Ok(()));
     assert_eq!(gate.unreleased().count(), 1);
