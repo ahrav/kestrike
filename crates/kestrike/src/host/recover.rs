@@ -458,8 +458,10 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// driver or table otherwise: their caller hands them a fencer whose connect has not run, and
 /// `incarnation::begin` hands this function no waiting role: it ends one whose record's reach or whose device
 /// parts it does not serve on a fault, with the connect uncalled, and runs every other one's wait through
-/// [`stand_by`]. For a fencer whose connect had already returned an attach error the call returns
-/// [`Recovery::Waits`] and drops the [`Release::Refused`] it released. A role or refusal that reaches no device
+/// [`stand_by`]. For a fencer whose connect had already returned an attach error, the call returns
+/// [`Recovery::Waits`] and drops the [`Release::Refused`] it released where the time namespace's check passed;
+/// where that check refused, the call ends ahead of the role's match, [`Rerun::TimeNamespace`] with the refusal
+/// as its cause, and the end carries that [`Release::Refused`]. A role or refusal that reaches no device
 /// step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
 /// success. An end whose sequence took no clock drops it inside an unwind boundary, behind the sequence's mapping
