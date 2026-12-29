@@ -4,21 +4,21 @@
 //!
 //! - CHECK-BEFORE-APPLY: a block applies only after its identity, crc, content and continuation checks, and a record
 //!   only when whole; any failed check is a hole.
-//! - FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a record that decoded whole of any suffix
-//!   excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one
-//!   incarnation.
-//! - NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it, each in a whole record
-//!   that passes its own checks, are named as dropped. A hole below the certified end, in a block that passed its
-//!   identity and crc checks, or followed by such a block of its suffix, which the one-outstanding writer wrote only
-//!   after it, is damage; any other hole is the tail.
+//! - FRONTIER: In any suffix, each REMOVE, including the REMOVE half of a REPLACE, in a record that decodes whole
+//!   excludes its identity before the suffix's first hole and behind a damage hole. An identity names one
+//!   incarnation. A tail hole ends its suffix's exclusions.
+//! - NO-SKIP: An INSERT applies only before its suffix's first hole. A hole is damage below the certified end, in a
+//!   block that passed its identity and crc checks, or where a later block of the suffix passed them and names a
+//!   command that starts above the hole (BLOCK-NAMES-COMMAND of `delta`, COMMAND-START of `suffix`). Every other
+//!   hole is the tail. Replay names the inserts it drops behind damage and drops the records behind a tail. A block
+//!   that passed its identity and crc checks and fails its content check names its own LSN.
 //! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in
 //!   the earlier suffix's range at or above its certified end. The stop is that suffix's first hole when no earlier
 //!   hole stands, and it is a tail: the report stays installable. Replay reads the ancestry's last suffix, and a
 //!   suffix followed by suffixes of its own session alone, over its whole range.
 //! - ONE-OWNER: the checkpoint is level 0 and suffix `k` level `k + 1`. A later entry of a key supersedes earlier
 //!   ones; an entry sharing a payload unit or a slot with an entry of a later level, superseded or not, is
-//!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner; two
-//!   entries of one level sharing a unit or slot, neither superseded, are both withheld. Loss stays local to the
+//!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner. Loss stays local to the
 //!   entries a fault names; [`SuffixReport::installable`] states the replay's own condition for installing, and the
 //!   warm install also refuses a load that withheld any entry.
 //!   An entry that a record excluded neither supersedes another entry nor counts as superseded itself.
@@ -41,7 +41,7 @@ use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    blocks, identity_of, open, room, span, verifies,
+    blocks, command, identity_of, open, room, span, verifies,
 };
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
@@ -97,7 +97,7 @@ pub struct SuffixReport {
     /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
     pub missed: u64,
     pub first_missed: Option<u64>,
-    /// `wide` counts whole INSERTs that pass the reader's check and carry more than [`LoadLimits::extents`] extents.
+    /// `wide` counts otherwise live INSERTs that exceed [`LoadLimits::extents`].
     pub wide: u64,
 }
 
@@ -552,26 +552,15 @@ pub fn replay(
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<SuffixLoad, LoadRefusal> {
-    replay_runs(1, reader, bounds, entries, cut, ancestry, read)
-}
-
-#[cfg(test)]
-pub fn replay_runs(
-    run: u64,
-    reader: (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
-    mut entries: Vec<CaptureEntry>,
-    cut: u64,
-    ancestry: &[Suffix],
-    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
-) -> Result<SuffixLoad, LoadRefusal> {
+    let (layout, limits) = bounds;
+    let mut entries = entries;
     let ranged = ranged(limits, reader.2)?;
     let unfit = entries.extract_if(.., |entry| {
         !(super::delta::shaped(entry) && ranged(entry).is_ok())
     });
     let unfit: Vec<Identity> = unfit.map(|entry| identity_of(&entry)).collect();
     let (entries, levels, mut report, _, wide) = records(
-        (BlockWrite::Atomic, run),
+        BlockWrite::Atomic,
         reader,
         (layout, limits),
         entries,
@@ -592,7 +581,7 @@ pub fn replay_runs(
 ///
 /// `Limits` when `limits` are invalid.
 pub fn patch(
-    write: (BlockWrite, u64),
+    write: BlockWrite,
     reader: (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     cut: u64,
@@ -704,7 +693,7 @@ type Records = (
 ///
 /// `Limits` when `limits` are invalid.
 fn records(
-    (write, run): (BlockWrite, u64),
+    write: BlockWrite,
     (crc, shard, reader): (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     mut entries: Vec<CaptureEntry>,
@@ -745,7 +734,9 @@ fn records(
             };
             let below = lsn < suffix.certified;
             let mut crossed = false;
-            let decoded = if read(lsn, &mut unit) {
+            let arrived = read(lsn, &mut unit);
+            let named = command(lsn, &unit[..]);
+            let decoded = if arrived {
                 match open(crc, write, block, reader, &mut unit[..], spare) {
                     Err(hole @ BlockHole::Header(HeaderMismatch::Key))
                         if !below || first.is_none() =>
@@ -777,8 +768,8 @@ fn records(
             if let (Some(first), true) = (first.as_mut(), passed) {
                 first.behind = first.behind.saturating_add(1);
             }
-            let apart = |first: FirstHole| lsn.saturating_sub(first.hole.lsn);
-            let classes = passed && first.is_some_and(|first| apart(first) >= run.max(1));
+            let start = if opened { named } else { lsn };
+            let classes = passed && first.is_some_and(|first| start > first.hole.lsn);
             if let (Some(first), true) = (first.as_mut(), classes) {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
                     debug_assert!(
@@ -819,7 +810,6 @@ fn records(
                     continue;
                 }
                 let wide = |entry: &CaptureEntry| entry.extents.len() > limits.extents;
-                load.wide += u64::from(inserted.as_ref().is_some_and(wide));
                 #[cfg(test)]
                 let first = first.filter(|_| !planted(Plant::SkipHoles));
                 #[cfg(test)]
@@ -1071,7 +1061,9 @@ fn resolve(
     load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
     let (mut fates, mut at) = (fate.iter(), 0);
     entries.retain(|entry| {
-        let live = fates.next() == Some(&0) && wide.binary_search(&at).is_err();
+        let (kept, narrow) = (fates.next() == Some(&0), wide.binary_search(&at).is_err());
+        load.wide += u64::from(kept && !narrow);
+        let live = kept && narrow;
         if !live && at >= levels[0] {
             load.paired += u64::from(!absent((entry.deadline_ns, entry.lifetime_ms)));
         }

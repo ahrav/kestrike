@@ -120,7 +120,7 @@ use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
 use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
-use super::super::device::{AttachShape, Disk, PoolKind};
+use super::super::device::{Disk, PoolKind};
 use super::super::extent::ExtentLocator;
 use super::super::gate::GateError;
 use super::super::layout::record_len;
@@ -134,7 +134,9 @@ use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
-use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
+use super::super::recovery::checkpoint::{
+    Chunk, Damage, Loaded, ReadEnd, SlotLoad, mark as mark_units,
+};
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
@@ -147,7 +149,7 @@ use super::metadata::{Command, Phase, Target};
 use super::report::RecoveryPhase;
 
 /// What a tenure's acknowledged shard record names for its warm bootstrap. Its expiry pairs convert under the shard's
-/// configured clock contract, which the writer must have shared: no record carries the writer's scale, and attach
+/// configured clock contract. A RESET root carries its writer's clock contract. For a checkpoint, attach
 /// checks the clock against the local configuration alone (ONE-CONTRACT). The source names the checkpoint, its cut and the ancestry's
 /// suffixes, the records layout of the volume, the reader session, which admits the predecessor sessions of the
 /// tenure's generation below its own, and a copy of the tenure's fenced coverage, which every restored entry is checked
@@ -163,7 +165,8 @@ pub struct WarmSource {
     layout: Layout,
     reader: u64,
     coverage: Arc<Coverage>,
-    captures: bool,
+    /// `captures_until` is `Some` when the tenure runs capture passes and holds the deadline passed to `SlotReader::reading_units`.
+    captures_until: Option<u64>,
 }
 
 impl WarmSource {
@@ -185,12 +188,12 @@ impl WarmSource {
             layout,
             reader: session.get(),
             coverage: Arc::clone(coverage),
-            captures: false,
+            captures_until: None,
         })
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
-        self.captures = captures;
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
+        self.captures_until = until;
     }
 
     /// The records layout the source reads.
@@ -361,10 +364,13 @@ pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
     1 << room.ilog2()
 }
 
+/// How a warm bootstrap's read of slot units or suffix blocks ended: with its bytes, or without them by the
+/// `ReadEnd` that its terminal or its final submit refusal gave. `Unreadable` carries the end where it is the status
+/// Unrecovered Read Error.
 pub(super) enum SlotEnd<'b> {
     Read(&'b [u8]),
-    Failed,
-    Unreadable,
+    Failed(ReadEnd),
+    Unreadable(ReadEnd),
 }
 
 /// [`convert`] calls `payload_of` only when `units <= job.max_units`.
@@ -1400,7 +1406,6 @@ pub(super) struct Warm {
     /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
     replacing: bool,
-    hand: Option<u32>,
 }
 
 impl Warm {
@@ -1645,7 +1650,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             installed: 0,
             certified,
             replacing,
-            hand: load.hand,
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -1723,14 +1727,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
-        let mut reader = reader;
-        let kind = self.table.attach_facts().map(|facts| facts.kind);
-        reader
-            .decode()
-            .runs(kind.map_or(1, AttachShape::suffix_run));
-        let reader = match source.captures {
-            true => reader.reading_units(self.metadata.retries),
-            false => reader,
+        let reader = match source.captures_until {
+            Some(until) => reader.reading_units(self.metadata.retries, until),
+            None => reader,
         };
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
@@ -1775,6 +1774,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             helpers.dispatch(guard, Job::Slot(work));
         }
         let window = reading.window;
+        reading.reader.expire(self.recovery.now());
         resume_windows(&mut reading.reader, helpers, window);
         for cell in self
             .metadata
@@ -1822,10 +1822,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
+        reading.reader.expire(self.recovery.now());
         let bytes = match &end {
             SlotEnd::Read(bytes) => Some(*bytes),
-            SlotEnd::Unreadable | SlotEnd::Failed => None,
+            SlotEnd::Unreadable(_) | SlotEnd::Failed(_) => None,
         };
+        let failed = bytes.is_none();
         let stated = bytes.and_then(|bytes| reading.reader.stated_in(range, bytes));
         match stated.map(|pair| self.storage.rekey_index(pair)) {
             None | Some(Rekey::Installed) => {}
@@ -1840,9 +1842,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let work = match end {
             SlotEnd::Read(bytes) => reading.reader.completed_copy(range, bytes),
-            SlotEnd::Unreadable => reading.reader.unreadable(range),
-            SlotEnd::Failed => reading.reader.failed(range),
+            SlotEnd::Unreadable(end) => reading.reader.unreadable(range, end),
+            SlotEnd::Failed(end) => reading.reader.failed(range, end),
         };
+        let failed = failed && !matches!(work, Taken::Replay);
         match work {
             Taken::Job(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
             Taken::Parked | Taken::Split | Taken::Replay => {
@@ -1850,6 +1853,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         resume_windows(&mut reading.reader, helpers, reading.window);
+        let alone = reading.reader.read_alone();
+        self.recovery.warm_failed_reads(failed, alone);
     }
 
     /// `poll_helpers` adopts this attempt's terminals, at most the adoption bound a tick: a slot job's terminal lands in
@@ -2278,14 +2283,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             places.push((bound, taken.collect::<Vec<_>>()));
         }
         let installed: usize = folds.iter().map(|fold| fold.installed).sum();
-        let turn = spent.then_some(super::super::tables::Turn {
-            writer,
-            hand: warm.hand,
-        });
         // A panic in the fold found the tables malformed, and the fold's unwind poisons the capture, also in a tick
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
-        let folded = tables.fold_lanes(pool, walk.0, folds, turn);
+        let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
         walk.returned();
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
@@ -2456,3 +2457,6 @@ mod suffix_sim_tests;
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "two_ranges_sim_tests.rs"]
+mod two_ranges_sim_tests;
