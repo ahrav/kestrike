@@ -665,13 +665,20 @@ Pull requests and pushes to `main` run, in dependency order:
    and in such a cgroup, on four test threads and from the built test
    binaries of the first of the two runs of that day, the lane's suite
    command took 5,453 seconds outside the lane, and the watchdog holds
-   1.35 times that run. In
-   that frame a profile of the `tools` executable read 0.13 percent of
+   1.35 times that run. On 2026-12-28, at `main`'s commit `499f1ac11c`,
+   on an aarch64 host of 64 CPUs with other work beside it, in the
+   frame of 18 GiB and on four test threads, it took 6,625 seconds,
+   `net_unit` 1,115 of them. One case there builds the tools twice from
+   an empty directory, and since the tools crate builds at optimization
+   level 2 each build takes about 330 seconds at two Cargo jobs. The
+   two builds ran one behind the other; they now run beside each other, and
+   `net_unit` took 791 seconds in that frame, whose processes held
+   11,587 MiB of anonymous memory at the most. In the frame of
+   2026-12-19 a profile of the `tools` executable read 0.13 percent of
    its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
    in the tools' own binary, which its cases start on fixtures, so its
-   time is that binary's work and its cases' waits and no build. The lane's
-   deadlines, the
-   60 seconds of the run of the mount cases, the 30 seconds of the probe
+   time is that binary's work and its cases' waits and no build. The
+   lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
    `same_features` among them, sum to 361 minutes, 58 minutes above the
    workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
