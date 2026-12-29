@@ -301,10 +301,11 @@ fn control_an_end_the_store_did_not_commit_moves_no_end_of_the_log() {
 /// certifies the durable prefix and extends nothing. The capture mutex is taken once the store committed that
 /// write and held until the submitting turn returned: the store holds the certified end and the log the end
 /// below it, with room left for a PUT's record and no bound near, so the log shows no need. With `held`, the
-/// case holds the mutex across the turn that adopts the step as well. Returns what the case read, the rise of
-/// the pool's count of lost tries across the adopting turn and across the turn behind it, and the lane's counts
-/// behind the last turn.
-fn certification_lost(held: bool) -> (Seen, [usize; 2], LostTries) {
+/// case holds the mutex across the turn that adopts the step as well, and with `dropped` it then drops the end
+/// the duties owe the log, as duties that try once and drop the result would. Returns what the case read, the
+/// rise of the pool's count of lost tries across the adopting turn and across the turn behind it, and the lane's
+/// counts behind the last turn.
+fn certification_lost(held: bool, dropped: bool) -> (Seen, [usize; 2], LostTries) {
     let mut seen = Seen {
         held,
         ..Seen::default()
@@ -337,6 +338,9 @@ fn certification_lost(held: bool) -> (Seen, [usize; 2], LostTries) {
                 };
                 if let Some(turned) = lost.get_mut(behind.wrapping_sub(1) as usize) {
                     *turned = storage.capture_lost() - before;
+                }
+                if dropped && behind == 1 {
+                    duties.owed = None;
                 }
                 lane = owner.report().lane_lost;
                 SUFFIX_BUSY.set(0);
@@ -380,7 +384,7 @@ fn certification_lost(held: bool) -> (Seen, [usize; 2], LostTries) {
 #[test]
 fn a_step_whose_certification_lost_the_capture_mutex_lands_the_certified_end_on_the_turn_that_adopts_it()
  {
-    let (seen, lost, _) = certification_lost(false);
+    let (seen, lost, _) = certification_lost(false, false);
     landed(&seen, |store, log| log.0 < store.0 && log.1 == store.1);
     assert_eq!(
         lost[0], 0,
@@ -395,7 +399,7 @@ fn a_step_whose_certification_lost_the_capture_mutex_lands_the_certified_end_on_
 #[test]
 fn a_certified_end_whose_apply_and_whose_repeat_lost_the_capture_mutex_lands_on_the_turn_behind_the_repeat()
  {
-    let (seen, lost, lane) = certification_lost(true);
+    let (seen, lost, lane) = certification_lost(true, false);
     landed(&seen, |store, log| log.0 < store.0 && log.1 == store.1);
     assert_eq!(
         (lost, lane),
@@ -403,6 +407,15 @@ fn a_certified_end_whose_apply_and_whose_repeat_lost_the_capture_mutex_lands_on_
         "the repeat on the held turn counts one lost try in the pool's count, the landed one counts nothing, \
          and the lane's counts stand as the step left them"
     );
+}
+
+/// The control: duties that drop the owed end once the repeat lost its try, as one try whose result is dropped
+/// does, leave the log's certified end below the store's on the next turn, and the check fails.
+#[test]
+#[should_panic(expected = "the log's certified and reserved ends stand at the store's")]
+fn negative_control_duties_that_drop_an_owed_end_at_a_lost_repeat_fail_the_check() {
+    let (seen, ..) = certification_lost(true, true);
+    landed(&seen, |store, log| log.0 < store.0 && log.1 == store.1);
 }
 
 /// Bounds under which a certification alone makes an extension due: an allowance of 12 uncertified blocks under

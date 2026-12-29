@@ -1427,13 +1427,15 @@ struct Sampled {
 /// The sample and each apply behind a commit are one try of the capture mutex apiece, and the step takes no
 /// second try. A try that finds the mutex held is counted in `lost` under its kind: a lost sample returns `read`
 /// with `None` for the signals, and behind a lost apply the step goes on and returns as it does behind a landed
-/// one. A committed end whose apply lost its try misses the log until a later step's apply lands. The log's ends
-/// then stand at or below the store's, so no path admits past what the store records: a stale end costs a fill or
-/// a logical removal refused that the store's record would take, a publication's signal at least one step late,
-/// and a later step's write to the store again. A later step works from its own sample: it writes to the store the
-/// ends that sample makes due, which repeat or pass the stale ones, and its apply raises the log's certified end no
-/// further than the log's durable prefix, so behind a lost continuation that end stays below the cut the store
-/// holds until the cut's blocks are written. No time bounds the wait, since each later try is again one try.
+/// one. A committed end whose apply lost its try misses the log until a later apply lands: a later step's, or one
+/// that the step's caller makes from the read this step returns. The log's ends then stand at or below the
+/// store's, so no path admits past what the store records: a stale end costs a fill or a logical removal refused
+/// that the store's record would take, a publication's signal at least one step late, and a later step's write to
+/// the store again. A later step works from its own sample: it writes to the store the ends that sample makes due,
+/// which repeat or pass the stale ones, and its apply raises the log's certified end no further than the log's
+/// durable prefix, so behind a lost continuation that end stays below the cut the store holds until the cut's
+/// blocks are written. The step takes no second try, and each later try is again one try, so no time bounds a run
+/// of lost tries.
 ///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
