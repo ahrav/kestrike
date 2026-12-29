@@ -870,6 +870,19 @@ impl AttachShape {
         }
     }
 
+    /// The bytes of writes a second from which on a volume of `kind` and `capacity` bytes is near its full rate:
+    /// three quarters of it. An `st1` volume carries 40 MiB a second for each TiB, and 500 MiB at the most.
+    pub(crate) const fn near_full_rate(kind: DeviceKind, capacity: u64) -> Option<u64> {
+        match kind {
+            DeviceKind::Hdd => {
+                let steady = ((capacity as u128 * (40 << 20)) >> 40) as u64;
+                let most = 500 << 20;
+                Some(if steady < most { steady } else { most } / 4 * 3)
+            }
+            DeviceKind::Nvme | DeviceKind::Ebs => None,
+        }
+    }
+
     pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
         match kind {
             DeviceKind::Nvme => (36 << 20, 8 << 20),
