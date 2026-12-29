@@ -12,7 +12,7 @@
 //!
 //! `hit` plays the timed span of hits from that watch: the load, the span between two namings of a capture, and the
 //! naming behind its close. `passes` bounds from below the share of a timed span for which a pass of the duties stood in
-//! flight, and `witness` asks the storage for the pass itself, which can keep a row back and can print none. `rows` holds
+//! flight, and `witness` asks the storage for the pass itself, by whose answers a hit span prints its row or none. `rows` holds
 //! the ids of the measure's rows and splits a targets file for the judge, `span` cuts the tape's rows for a span and
 //! holds the rule by which a span prints its row, and `record` states the working values of a run.
 //!

@@ -351,8 +351,8 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
 
 /// A span of a second prints no line, each time for another cause, and its end keeps the counts:
 ///
-/// - The bound takes 100 ms for each of two gaps at least, so a span under four seconds reads under 95 percent whatever
-///   its passes do.
+/// - Under the plan's own pace a pass lasts about a millisecond and the next one waits for the report of it, so no pass
+///   stands in flight for most of the span.
 /// - A get that names another version of its key ends as other bytes, which counts as failed.
 /// - A get of a key that the load did not fill misses. It cuts the span there, with no fill sent.
 /// - Over the tenure of a plan that times no span the helpers' pools wait for a running job at a poll, so none opens.
@@ -366,7 +366,7 @@ fn a_span_under_the_share_or_with_a_request_that_did_not_hit_prints_no_line() {
     let missed = "steady: the get of key 130 missed, and the hit span sends no fill";
     let waits = "steady: a helpers' pool waits for its running job";
     for (rows, (timed, flights), word, ends, cut) in [
-        (tape(), (true, 8), "share", (100, 100, 0), None),
+        (tape(), (true, 8), "witness", (100, 100, 0), None),
         (other, (true, 8), "requests", (100, 99, 1), None),
         (absent, (true, 1), "cut", (61, 60, 0), Some(missed)),
         (tape(), (false, 8), "cut", (0, 0, 0), Some(waits)),

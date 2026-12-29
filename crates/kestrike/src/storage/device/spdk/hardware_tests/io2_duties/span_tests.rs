@@ -98,27 +98,31 @@ fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
     );
 }
 
-/// A stretch with no pass seen in flight, or a turn, that is a microsecond longer than the bound takes for a gap breaks the
-/// bound's premise. The span then states no bound, in its line and in `RECORD`, and its row stands by the witness alone: at
-/// a time seen of 95 percent it prints, also where its gaps would put the bound under the share, and a microsecond under
-/// it prints none. A row printed with the bound's figure rests on a broken premise.
+/// A hit span stands by the time that the storage showed in flight, whatever its bound reads: at 95 percent it prints, and
+/// a microsecond under it prints none. Eleven gaps of 100 ms leave 8 s a bound of 86.25 percent, which its line and
+/// `RECORD` state. A stretch with no pass seen, or a turn, that is a microsecond longer than the bound takes for a gap
+/// breaks the bound's premise, and both then state no bound.
 #[test]
-fn a_span_whose_premise_broke_states_no_bound_and_stands_by_its_witness() {
+fn a_hit_span_stands_by_its_witness_and_states_its_bound_where_the_premise_held() {
     let judged = [JUDGED.to_owned()];
+    let kept: fn(&mut Flight) = |flight| flight.adopted = 9;
     let unseen: fn(&mut Flight) = |flight| flight.shown.as_mut().unwrap().unseen_us = 100_001;
     let turn: fn(&mut Flight) = |flight| flight.longest_us = 100_001;
-    for (breaks, adopted) in [(unseen, 2), (turn, 2), (unseen, 9)] {
+    for (change, percent, bound) in [
+        (kept, "86.25", json!(["kept", 6_900_000, 86.25])),
+        (unseen, "null", json!(["broke", null, null])),
+        (turn, "null", json!(["broke", null, null])),
+    ] {
         let mut span = spanned();
         let flight = span.flight.as_mut().unwrap();
-        breaks(flight);
-        flight.adopted = adopted;
+        change(flight);
         flight.shown.as_mut().unwrap().flown_us = 7_600_000;
         let [_, beside] = span.lines("io2", &judged).unwrap();
-        let told = r#""in_flight_percent": null, "seen_percent": 95.00, "gaps_kept": false, "#;
-        assert!(beside.contains(told), "{beside}");
+        let told = format!("\"in_flight_percent\": {percent}, \"seen_percent\": 95.00, ");
+        assert!(beside.contains(&told), "{beside}");
         let stated = &span.json("io2", None, Some(&Ok(judged.to_vec())))["flight"];
-        let bound = ["premise", "in_flight_us", "in_flight_percent"].map(|member| &stated[member]);
-        assert_eq!(json!(bound), json!(["broke", null, null]));
+        let read = ["premise", "in_flight_us", "in_flight_percent"].map(|member| &stated[member]);
+        assert_eq!(json!(read), bound);
         let flight = span.flight.as_mut().unwrap();
         flight.shown.as_mut().unwrap().flown_us -= 1;
         assert_eq!(span.lines("io2", &judged), Err("witness"), "{span:?}");
@@ -168,7 +172,6 @@ fn a_span_of_fills_states_no_bound_and_prints_no_row() {
 /// - a request that was refused or that failed, a get and a fill alike;
 /// - a report that counts one more fill refused for its class at the end of the span than at its opening;
 /// - reads that bound no share, whose reason `RECORD` states;
-/// - a bound a microsecond of the span under 95 percent;
 /// - a storage that showed a pass in flight for a microsecond less than 95 percent of the span;
 /// - a judge that printed no line of the row, or two.
 #[test]
@@ -180,7 +183,6 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
     };
     let one = [JUDGED.to_owned()];
     let two = [one[0].clone(), one[0].clone()];
-    let short: fn(&mut Spanned) = |span| span.flight.as_mut().unwrap().length_us -= 1;
     let unseen: fn(&mut Spanned) = |span| {
         let shown = &mut span.flight.as_mut().unwrap().shown;
         shown.as_mut().unwrap().flown_us = 7_599_999;
@@ -226,7 +228,6 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
             "passes",
             Some("the span did not close"),
         ),
-        (ended(short), &one, "share", None),
         (ended(unseen), &one, "witness", None),
         (spanned(), &[], "judge", None),
         (spanned(), &two, "judge", None),

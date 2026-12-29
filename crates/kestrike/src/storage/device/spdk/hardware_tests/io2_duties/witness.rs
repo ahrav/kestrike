@@ -1,5 +1,5 @@
-//! The storage's own word on the pass in flight, a second witness of a span's share beside the bound of
-//! [`passes`](super::passes).
+//! The storage's own word on the pass in flight, by which a hit span prints its row. The bound of
+//! [`passes`](super::passes) stands beside it.
 //!
 //! The bound rests on a deadline of the lane's store calls that the file store does not enforce, and no naming shows a
 //! call that outlasts it. The storage tells for one capture whether its pass is in flight, by
@@ -17,8 +17,9 @@
 //!   that both trees hold shows the adoption, so that rest stays.
 //! - NO-GUESS: the question is one try of the capture mutex. A try that finds the mutex held shows nothing. It is counted
 //!   apart, and what it costs shows in the time seen.
-//! - WITHHOLDS-ALONE: a span whose time seen in flight falls under the share prints no row, and no span prints one on the
-//!   witness's word.
+//! - CARRIES-THE-ROW: a hit span whose time seen in flight reads the share or more prints its row whatever its bound reads,
+//!   and one whose time seen falls under the share prints none. So no time is counted here that a pass may not have flown,
+//!   but for the rest that ONE-STRETCH names.
 //! - ASKED-IN-SPAN: the witness asks in no other turn. A thread that tries the capture mutex and finds it held by the
 //!   question gives up its try. Beside the owner's thread, which asks, the lane alone tries it, in the job that opens the
 //!   log and in a suffix step. The log stands open ahead of a span, and a step that loses its try leaves its work to the
