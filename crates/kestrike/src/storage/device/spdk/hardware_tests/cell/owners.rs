@@ -105,7 +105,12 @@ fn sum(parts: &[Part], of: impl Fn(&Served) -> u64) -> u64 {
     (parts.iter()).fold(0, |sum, part| sum.saturating_add(of(&part.served)))
 }
 
-pub(super) fn record(over: Over, shared_medium: &str, parts: &[Part]) -> Result<Value, String> {
+pub(super) fn record(
+    over: Over,
+    shared_medium: &str,
+    parts: &[Part],
+    (seats, phases): (Option<&Value>, &[Value]),
+) -> Result<Value, String> {
     let mut owners = Vec::with_capacity(parts.len());
     for part in parts {
         let lives: Result<Vec<Value>, _> = part.lives.iter().map(serde_json::to_value).collect();
@@ -133,6 +138,8 @@ pub(super) fn record(over: Over, shared_medium: &str, parts: &[Part]) -> Result<
         "owners_count": parts.len(),
         "over": format!("{over:?}"),
         "shared_medium": shared_medium,
+        "seats": seats,
+        "phases": phases,
         "selected": parts.iter().all(selected),
         "closed_cleanly": parts.iter().all(clean),
         "owners": owners,
