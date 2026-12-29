@@ -10809,7 +10809,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     const RESIDENTS: u64 = 5_200;
     const MARGIN: u64 = 1_024;
     const CHANGES: u64 = 16_387 - MARGIN;
-    const SLOW: u64 = 34_000;
+    const SLOW: u64 = 51_000;
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: 5_400,
@@ -10824,7 +10824,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     );
     let cap_us = serving.roll.map(|(cap, _)| cap.cap_us());
     assert_eq!(cap_us, Some(10_000_000));
-    assert_eq!(3 * SLOW * ROUND_US, 10_200_000);
+    assert_eq!(2 * SLOW * ROUND_US, 10_200_000);
     assert_eq!(plan.suffix.margin, MARGIN);
     assert_eq!(delta_blocks(&plan.layout()) - MARGIN, CHANGES);
     let volume = Volume::fresh(&plan, config.volume_bytes);
