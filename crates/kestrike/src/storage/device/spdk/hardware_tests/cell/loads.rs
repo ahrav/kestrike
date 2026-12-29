@@ -1070,20 +1070,24 @@ impl Stated {
     }
 
     /// The sign by which a flood shows that the device was its limit. `all sends`: they waited, whatever their size.
+    /// `one kind`: the gets of a mix waited, whose fills have places of their own, or fills as many as its gets did.
     /// `carrying class`: the sends of the class that carries more than half of the planned bytes waited, and the
-    /// phase outlasted its tape by a tenth. The second serves an owner that keeps apart its places for large and
-    /// for small uploads, where a flood makes the large ones wait alone.
+    /// phase outlasted its tape by a tenth. The last serves an owner that keeps apart its places for large and for
+    /// small uploads, where a flood makes the large ones wait alone.
     fn flood_sign(&self) -> Option<&'static str> {
-        let bound = |&(late, judged): &(u64, u64)| {
+        let bound = |(late, judged): (u64, u64)| {
             judged > 0 && late.saturating_mul(100) >= judged.saturating_mul(FLOOD_IN_100)
         };
         let [gets, fills] = self.flood;
-        if bound(&gets) || fills.1 >= gets.1 && bound(&fills) {
+        if bound((gets.0 + fills.0, gets.1 + fills.1)) {
             return Some("all sends");
+        }
+        if bound(gets) || fills.1 >= gets.1 && bound(fills) {
+            return Some("one kind");
         }
         let (class, tape) = self.carries?;
         let outlasts = self.lasted().saturating_mul(100) >= tape.saturating_mul(FLOOD_LASTS);
-        (outlasts && bound(&self.flood_by[class])).then_some("carrying class")
+        (outlasts && bound(self.flood_by[class])).then_some("carrying class")
     }
 
     pub(super) fn judge(&mut self) {
