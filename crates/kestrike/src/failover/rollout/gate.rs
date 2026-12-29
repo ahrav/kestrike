@@ -1648,6 +1648,7 @@ pub struct Gate {
     /// A tick refused at the bound graded a takeover on a row of `omitted`. The first fitting tick latches
     /// [`Reason::Takeover`] for it and clears the flag.
     ended_taken: bool,
+    outran: BTreeSet<Shard>,
     last_read: BTreeMap<Shard, Host>,
     /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
     /// [`Gate::latch`] raises `Takeover` and clears `changed`. A `Rollback` that installs clears `changed`.
@@ -1871,6 +1872,7 @@ impl Gate {
             unsupplied: false,
             omitted: BTreeSet::new(),
             ended_taken: false,
+            outran: BTreeSet::new(),
             last_read: BTreeMap::new(),
             changed: false,
         }
@@ -2501,6 +2503,12 @@ impl Gate {
         self.unreleased().chain(self.abandoned())
     }
 
+    /// The hosts with a restart in the flight, whose build the gate has not verified on them.
+    pub fn unproven(&self) -> impl Iterator<Item = Host> + '_ {
+        let restarts = |action: &&Action| action.release().is_some();
+        self.in_flight().filter(restarts).map(|action| action.host)
+    }
+
     fn cancels(&self, operation: ExitOperation, host: Host, entry: &VolumeEntry) -> bool {
         (self.actions.iter()).any(|admitted| {
             let (shard, generation, attempts) = admitted.action.shard;
@@ -2596,7 +2604,9 @@ impl Gate {
         }
         self.follow(observation);
         let (state, reason) = self.advance(observation, &mut admitted);
-        self.began.stepped |= admitted.iter().any(|action| action.release().is_some());
+        for action in admitted.iter().filter(|action| action.release().is_some()) {
+            self.began.stepped |= !self.outran.remove(&action.shard.0);
+        }
         if self.rebuilt && self.halt.is_none() && self.hold(observation).is_none() {
             let earlier = |row: &&mut Admitted| {
                 row.progress == Progress::Unverified
@@ -3369,6 +3379,7 @@ impl Gate {
                     past: true,
                     spent: true,
                 };
+                self.outran.insert(row.action.shard.0);
             }
         }
     }

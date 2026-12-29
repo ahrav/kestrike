@@ -1703,11 +1703,13 @@ pub(crate) fn stepped(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Optio
     var("KESTRIKE_CELL_STEP").map(|_| "KESTRIKE_CELL_STEP: this entry takes no step gate")
 }
 
+const SERIAL_VARIABLE: &str = "KESTRIKE_CELL_ADMITTED_SERIAL";
+
 /// The serial that the run's caller admitted for the volume, as `KESTRIKE_CELL_ADMITTED_SERIAL` names it: `None` where the variable is unset, and the refusal of a value of another form by the variable's name, in the words of this tree's cell. Both entries read it here once, ahead of the cell's input check and so of the state directory, and hand it to `cell_form::device`. The start commit's cell knows no such variable, so over it nothing else reads or refuses one.
 pub(crate) fn serial_named(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Option<String>, String> {
-    let Some(value) = var("KESTRIKE_CELL_ADMITTED_SERIAL") else {
+    let Some(value) = var(SERIAL_VARIABLE) else {
         return Ok(None);
     };
     let refused = |value: &str, rule: &str| Err(cell_form::refused("ADMITTED_SERIAL", value, rule));
@@ -1718,6 +1720,18 @@ pub(crate) fn serial_named(
             refused(&serial, rule)
         }
         Err(value) => refused(&value.to_string_lossy(), "a value in UTF-8"),
+    }
+}
+
+/// Serve the captured serial, including its absence, to the shared input check.
+/// Other variables still come from the caller.
+pub(super) fn serial_reader<'a>(
+    var: &'a dyn Fn(&str) -> Option<std::ffi::OsString>,
+    serial: Option<&'a str>,
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+    move |name| match name {
+        SERIAL_VARIABLE => serial.map(std::ffi::OsString::from),
+        _ => var(name),
     }
 }
 
@@ -1732,6 +1746,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         Ok(serial) => serial,
         Err(reason) => return usage(&reason),
     };
+    let var = &serial_reader(var, serial.as_deref());
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let checked = match checked(var) {
         Ok(checked) => checked,

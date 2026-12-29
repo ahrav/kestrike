@@ -58,8 +58,9 @@
 // the library's test target: they reach the tree's `unit_test!`, which is
 // the one in scope there. The architecture lanes, the hardware lane, the
 // plant runner, the Quint replay and the tag comparison scan run tests of
-// these modules in the library's target by name. `client` and `owner`
-// keep their tests in that target too, each by a `unit_test!` of its own.
+// these modules in the library's target by name. `client`, `owner` and
+// `takeover_history_tests::preserve_replay` keep their tests in that
+// target too, each by a `unit_test!` of its own.
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
@@ -381,11 +382,15 @@ mod put_command_quota_tests;
 #[cfg(test)]
 mod put_conflict_tests;
 #[cfg(test)]
+mod put_ebs_checks_tests;
+#[cfg(test)]
 mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
 #[cfg(test)]
 mod put_header_tag_tests;
+#[cfg(test)]
+mod put_held_answer_tests;
 #[cfg(test)]
 mod put_lend_tests;
 #[cfg(test)]
@@ -629,6 +634,8 @@ pub use packet::{
 };
 pub use parked::{FollowConfig, ParkedReport};
 pub(crate) use permit::PutPermits;
+#[cfg(test)]
+pub(crate) use put::{OFFERS, Offers};
 pub use put::{PutConfig, PutReport, SMALL_FRAGMENTS};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,

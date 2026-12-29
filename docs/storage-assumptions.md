@@ -410,13 +410,13 @@ A second use of a payload place inside a tenure rests on none of these premises.
 written again once no right is left on it and its removal lies below the acknowledged certified end
 (EXCLUSION-BEFORE-REUSE of `crates/kestrike/src/storage/mod.rs`). The read carries it: it compares the key, the allocation, the session and
 the version of the header with the entry's exactly, and each chunk with its checksum in the current header. A
-place whose write ended with an error that the device posted is held out of the free set to the end of the attach,
-under four checks: fewer than 64 held entries, the held units, a floor of free units and a floor of placeable
-units. Past any of them it goes back at once, so a full volume can give one back early (`ExtentAllocator::hold` of
-`crates/kestrike/src/storage/extent/allocator.rs`). The first write can still be open there: an error status ends
-no attempt of a write (COMPLETED-LANDS-NO-LATER), and no stop of the device stands between the give-back and the
-next write of the place. A first write that lands behind the next one costs the entry at the place, and
-the read then depends on the check of each chunk.
+place whose write ended with an error that the device posted, or short of its length, stays out of the free set to the
+end of the attach. The hold set takes it under four checks: at most 64 entries, the held units, a floor of free units
+and a floor of placeable units (`ExtentAllocator::hold` of `crates/kestrike/src/storage/extent/allocator.rs`). Past
+any of them the pool counts the units of the place, keeps them taken and stops the fills of the attach
+(FAILED-PLACE-KEPT of `crates/kestrike/src/storage/reserve.rs`). The first write can still be open there: an error
+status ends no attempt of a write (COMPLETED-LANDS-NO-LATER). The next attach uses the place again, on the ground
+that the table above states for its road.
 
 The repository records four open items on these rows. Of the
 three premises, `quint/README.md` says that "The model states these premises and establishes none of them". Of

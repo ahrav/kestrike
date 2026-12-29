@@ -432,6 +432,7 @@ mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
+mod mark_guard;
 #[cfg(test)]
 mod marked_directory_tests;
 mod metadata;
@@ -597,7 +598,9 @@ pub(crate) use held_directory::{
 pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use held_memory::ScratchStart;
-pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing, apart};
+pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
+#[cfg(test)]
+pub(crate) use held_memory::{KILLED_AT, step as removal_step};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -633,6 +636,7 @@ pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
+pub use mark_guard::{Custody, Unguarded, guarded};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
 #[cfg(any(test, feature = "measure"))]

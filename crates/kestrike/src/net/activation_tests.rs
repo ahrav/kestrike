@@ -283,7 +283,6 @@ fn each_part_lands_in_its_own_category() {
         wire_slots: 10,
         serve: 11,
         put: 12,
-        hit_checks: 0,
     };
     let envelope = Envelope::new(charges, &config, 6, owner);
     let expected = [1, 2, 3, 4, config.charge(), 6, 7, 8, 9, 10, 11, 12];
@@ -308,7 +307,6 @@ fn negative_control_a_resident_only_subtotal_misses_the_fill_rows() {
         wire_slots: 0,
         serve: 0,
         put: 0,
-        hit_checks: 0,
     };
     let planted = Envelope::new(resident, &config, 0, none);
     let funded = resident.total().unwrap();
