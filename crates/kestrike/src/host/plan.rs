@@ -208,9 +208,9 @@ use crate::storage::{
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
     HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, KindFacts, LoadLimits, NextStart, NodeMask,
     PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig,
-    RecoveryLimits, ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock,
-    ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
-    ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
+    RecoveryLimits, ReportShare, ReservationLimits, Rest, SHARE_UNITS, SMALL_EXTENT, SMALL_UNITS,
+    ServingClock, ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig,
+    TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -1698,6 +1698,21 @@ impl Plan {
     pub fn kept_tails(&self) -> Option<(usize, usize)> {
         let volume = self.storage.volume();
         self.keeps.then_some((volume.kept_tails, volume.slot_count))
+    }
+
+    /// The line in which a start names the places of the payload that take new records at once and, where the kind asks for more than this payload takes, the least payload of that count. `None` for a kind that writes in one place at every size.
+    pub fn write_places(&self) -> Option<String> {
+        let most = u64::from(self.storage.volume().payload_parts);
+        let places = self.storage.payload_parts();
+        let line = format!("places of the payload that take new records at once: {places}");
+        match places {
+            _ if most == 1 => None,
+            _ if places == most => Some(line),
+            _ => {
+                let least = (most * SHARE_UNITS * IO_UNIT as u64) >> 30;
+                Some(format!("{line}, and {most} from a payload of {least} GiB"))
+            }
+        }
     }
 
     /// `backing` returns the backing length in bytes of the plan's validated arena configuration.
