@@ -575,7 +575,7 @@ pub(super) fn uploaded(outcome: UploadOutcome) -> Outcome {
 
 /// The word the owner's reply states beside a fill it refused: the failed put's status, at every stage the put
 /// had reached, so the caller of a fill reads the cause of each refusal. A put that ended at its BEGIN, with no
-/// PREPARE taken by the client, states the status alone, as `Contended`: the owner reads a version's coverage
+/// PREPARE taken by the client, states the status alone, as `Covered`: the owner reads a version's coverage
 /// at the BEGIN, and the check of a covered fill passes that bare word alone. A put that failed behind its
 /// BEGIN, at the owner's reservation or later, states the status with a mark, as `Contended behind the BEGIN`:
 /// a reservation is refused `Contended` for other causes than coverage, a suffix log that cannot record the
