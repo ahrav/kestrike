@@ -4381,10 +4381,16 @@ fn a_mapped_attach_refuses_a_function_whose_mark_changed_behind_its_handed_claim
     use super::withheld_tests::{MARK, record_mark, stamp_mark};
     use crate::bind::{INSTANCE_MARK, InstanceMark};
     use crate::storage::device::DeviceClaim;
+    let other = format!("{}\n", MARK + 1);
     let rows = [
-        ("0000:af:0c.0", "another mark", Some(MARK + 1), true),
-        ("0000:af:0c.1", "no mark", None, true),
-        ("0000:af:0c.2", "the recorded mark", Some(MARK), false),
+        ("0000:af:0c.0", "another mark", &*other, true),
+        ("0000:af:0c.1", "an unreadable mark", "none\n", true),
+        (
+            "0000:af:0c.2",
+            "the recorded mark",
+            &*format!("{MARK}\n"),
+            false,
+        ),
     ];
     for (bdf, what, behind, refused) in rows {
         let setup = recorded_serving_attach(bdf);
@@ -4395,10 +4401,7 @@ fn a_mapped_attach_refuses_a_function_whose_mark_changed_behind_its_handed_claim
         let pair = host.pci_id(bdf);
         let stated = Some(InstanceMark::of(MARK));
         let claim = DeviceClaim::acquire_marked(&host, &session, stated).unwrap();
-        match behind {
-            Some(mark) => stamp_mark(&host, bdf, mark),
-            None => std::fs::remove_file(host.pci(bdf).join(INSTANCE_MARK)).unwrap(),
-        }
+        std::fs::write(host.pci(bdf).join(INSTANCE_MARK), behind).unwrap();
         assert_eq!(host.pci_id(bdf), pair, "{what}: the PCI pair stays");
         let locks = host.under_root(Path::new(DEVICE_LOCKS));
         let free = || DeviceLock::acquire(&locks, bdf).is_ok();
