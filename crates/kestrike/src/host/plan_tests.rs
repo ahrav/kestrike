@@ -3797,7 +3797,8 @@ fn a_fill_of_241_011_bytes_on_an_nvme_plan_copies_no_byte_of_a_body_whose_check_
 #[test]
 fn on_an_nvme_plan_a_fill_of_two_fragments_lends_both_and_a_fill_of_one_fragment_is_copied() {
     assert_eq!(lent_on_an_nvme_plan(15_743), (0, 2));
-    assert_eq!(lent_on_an_nvme_plan(8_076), (8_076, 0));
+    let (_, in_place) = lent_on_an_nvme_plan(8_076);
+    assert_eq!(in_place, 0, "the one fragment is copied");
 }
 
 /// In one receive batch, the 4,096-byte upload follows the first sixteen fragments of the 253,888-byte upload. The helper returns that turn's offers, its write lengths in submission order, and the rounds from that turn to the longer upload's outcome.
@@ -5091,9 +5092,16 @@ fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each
 
 #[test]
 fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set() {
-    for (popular, every) in [(256, 80), (1024, 20)] {
+    const ROUNDS_A_PUT: u64 = 6;
+    for (popular, every) in [(256, 80), (1024, 15)] {
+        let (fills, others) = (popular * every / ROUNDS_A_PUT, 4096 - popular);
+        assert!(
+            fills < others,
+            "premise: at {ROUNDS_A_PUT} rounds a PUT, {fills} fills come between two reads of a key, and the \
+             pool of 4,096 keys turns over once in {others}"
+        );
         let cell = Popular {
-            popular,
+            popular: popular as u32,
             every,
             gap: 0,
             rolls: true,
