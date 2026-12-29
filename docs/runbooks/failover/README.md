@@ -731,7 +731,7 @@ first publish the document of a lower format stands, so read `format` first
 and take the next tick's document for a field of `part`. From
 `"format": 13` on the document names the schema of its `part` as
 `status_schema`, and a count of `part.receipts` is read by that schema:
-under schema 11 or 12 a held receipt counts under `held` alone, and under an
+under schema 11 or a later one a held receipt counts under `held` alone, and under an
 earlier schema under its phase as well. A document of a lower format names
 no schema: record `status_schema` as unread and read the schema as
 [the reconciler guide](../../agents/reconciler.md#the-sealed-statuss-schema)

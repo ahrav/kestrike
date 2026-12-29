@@ -4756,7 +4756,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 12` for schema 12. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 13` for schema 13. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -4766,7 +4766,7 @@ the tag. The status line carries the same fields under every schema.
 writing build seals: a build of schema 7 or of a later one prints
 `part.owners_lost_unfenced` and `part.owners_lost_unfenced_replaced`, a
 build of schema 9 or of a later one prints `part.moved_unserved` as well, a build of
-schema 12 prints `part.surveys_late` and `part.blockers["owner-retired"]` beside them, and a build of
+schema 12 or of a later one prints `part.surveys_late` and `part.blockers["owner-retired"]` beside them, and a build of
 schema 6 prints none of these. A document that lacks one of them was
 written by a build of an earlier schema, between an upgrade and the new
 run's first publish or behind a rollback, so a reader takes an absent
@@ -4774,7 +4774,7 @@ member as unread and never as zero. Builds of schemas 6 and 7 wrote
 `format` 7, later builds of schema 7 write `format` 8 and `format` 9, a
 build of schema 8 writes `format` 9, a build of schema 9 writes
 `format` 10, the first builds of schema 10 write `format` 11, later
-ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and the first builds of schema 12 write `format` 13 and later ones `format` 14: the `format` of `status.json`
+ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and the first builds of schema 12 write `format` 13 and later ones `format` 14, and a build of schema 13 writes `format` 14: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
 From format 13 on the document names that schema as `status_schema`, the
 number its run prints on the `status_schema=<n>` line, on every tick, a
@@ -4783,7 +4783,7 @@ read the schema from the `status_schema=<n>` line of the run that the
 document's `run.invocation` names, and where the document names no
 invocation or that line is not read, record the document's `part.receipts`
 as counts of an unread schema. The schema
-decides what a count of `part.receipts` holds. Under schema 11 and under schema 12 each receipt
+decides what a count of `part.receipts` holds. Under schema 11 and each later one each receipt
 counts once, a held one under `held` alone and every other one under its
 phase. Under schema 10 and each earlier one a held receipt counts under its
 phase and under `held` as well. A document of format 12 is of either schema,
@@ -4848,7 +4848,7 @@ and holds no start. The reader comes with the alarm catalog of the same
 build, which pins that build's status contract by path, schema and SHA-256
 (`contracts.status` of `crates/kestrike/src/failover/report/alarms.json`):
 a catalog's rows read the fields of the contract it pins. 
-An equal schema waives no check for an executable whose service opens a deploy phase: a gate reason appended to `labels.gate.reason` at an unchanged schema (`operator-hold`, `own-build`, `owner-ended`) stands in no earlier contract of that schema, a reader built from such a contract refuses each status that carries the reason, and the reader is confirmed by the SHA-256 of the status contract that the executable's build pins.
+An equal schema waives no check for an executable whose service opens a deploy phase: a gate reason appended to `labels.gate.reason` at an unchanged schema (`operator-hold`, `own-build`, `owner-ended`) stands in no earlier contract of that schema, a reader built from such a contract refuses each status that carries the reason, and the reader is confirmed by the SHA-256 of the status contract that the executable's build pins. From schema 13 on a label joins a table of the status under a new schema alone.
 A waived check
 covers the reader alone: it reads no alarm catalog at an equal schema, and
 two builds of one schema can carry two catalogs.

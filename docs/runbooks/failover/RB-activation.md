@@ -1518,8 +1518,8 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   `kestrike-reconciler: the version text:` among them: standard output refused the text, and the format lines can be
   absent or cut short. A file that answers `unknown command` at exit 2 is of a build earlier than `--version`: its schema
   is the one that its running-file record names (the entry below), and without that record it is unread. The status
-  contract of a checkout is no read of the schema an executable seals. A build of this revision seals schema 12, so the
-  evaluator takes its reader for 12 ahead of the first reconciler that seals it. A passing comparison of format sets, a
+  contract of a checkout is no read of the schema an executable seals. A build of this revision seals schema 13, so the
+  evaluator takes its reader for 13 ahead of the first reconciler that seals it. From schema 13 on a label joins a table of the status under a new schema alone. A passing comparison of format sets, a
   `status_schema=` line and a fresh status document of the unit show no reader. Beside this check the install holds the file's report read range against the report schemas the zone's hosts seal: a schema outside it leaves those hosts unread from the loop's first tick (the `report-schema` row of [RB-route-deploy](RB-route-deploy.md)). The range is a row of the executable's declared set, which the file's word `kestrike-reconciler format-set` prints, as the Action states. A build that holds the word `report` prints the same range on the line `family=Report reads=N-M` of its `--version`, and an earlier build's `--version` prints no report line. A range that is read and leaves out a schema that a zone host seals withholds the install, as a missing reader does; a range that cannot be read is recorded as unread with the install, which then rests on the reader check alone. The read of the evaluator's readers:
   `TBD - BLOCKS EXECUTION`.
   **Status reader entry:** an install puts no file at the path a unit starts whose sealed status no evaluator reads. Each install of a reconciler executable at that path takes this entry: the install of

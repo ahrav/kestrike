@@ -311,17 +311,17 @@ production build makes a `StandbyGate` on this tree (`StandbyGate::qualified` is
 `StandbyGate::lab` under the lab cfg `kestrike_lab` alone, which no shipped binary is built with), so no
 production caller reaches the create yet.
 
-A build of this revision seals the reconciler status in schema 12 (`report::status::SCHEMA`). The status is no
+A build of this revision seals the reconciler status in schema 13 (`report::status::SCHEMA`). The status is no
 family of the gate's comparison and no row of a build's format set: the reconciler seals each status whole at its
 tick, no build of the fleet reads one, and its reader is the operators' evaluator, built from the status contract
 of the build that seals it. That reader accepts its own schema alone and refuses a status of another by name. So
 a step of the status schema stops no rollback and no wave: the gate admits one, in either direction, between this
-build and a build that seals status schema 11 wherever it admits the format sets of the two, and step 1 compares
+build and a build that seals status schema 12 wherever it admits the format sets of the two, and step 1 compares
 no status. Whatever status a build seals, the gate judges its report schema and its link version by
 `rollout::compatible`. It refuses the build unless each of the two builds reads every report schema the other
 writes. For the link it asks
 one direction, by the command
-([the comparison of two builds](#the-comparison-of-two-builds)). The status schema's steps, each from one number to the next from 1 up to 12, are recorded breaks, each with no reader of both sides, and their migration is the evaluator's: before the
+([the comparison of two builds](#the-comparison-of-two-builds)). The status schema's steps, each from one number to the next from 1 up to 13, are recorded breaks, each with no reader of both sides, and their migration is the evaluator's: before the
 install of a reconciler executable at the path its unit starts, the evaluator holds a reader for the schema that executable seals, built from
 the status contract of its build, with the alarm catalog of that build, which pins that contract, beside its
 reader for the schema the running service seals, and it keeps the

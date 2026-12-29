@@ -175,7 +175,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 41] = [
+const BREAKS: [Break; 42] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -270,6 +270,14 @@ const BREAKS: [Break; 41] = [
         change: "status-late-surveys-and-retired-owner",
         migration: Migration::Telemetry {
             step: (11, 12),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-owner-ended-reason",
+        migration: Migration::Telemetry {
+            step: (12, 13),
             reader: STATUS_ROAD,
         },
     },
@@ -1058,8 +1066,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 13), &BREAKS),
-        ["Status left the table at 13 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 14), &BREAKS),
+        ["Status left the table at 14 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";
