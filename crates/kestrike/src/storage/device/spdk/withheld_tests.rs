@@ -2363,7 +2363,9 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
     ));
     assert!(!withheld.contains("prepare_authority(") && !withheld.contains(".restart_authority("));
     assert_eq!(disk.matches("Self::current_entry(host, lock, ").count(), 2);
-    assert!(disk.contains("        let binding = &Self::current_entry(host, lock, checked)?;\n"));
+    assert!(disk.contains(
+        "        let (binding, recorded) = &Self::current_entry(host, lock, checked)?;\n"
+    ));
     assert!(disk.contains("Self::current_entry(host, lock, Checked::Mapped(&authority))"));
     assert_eq!(
         disk.matches(".install_authority(authority.into_record())")

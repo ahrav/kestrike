@@ -4155,6 +4155,66 @@ fn a_mapped_attach_handed_the_held_claim_of_its_entry_attaches_and_holds_the_loc
 }
 
 #[test]
+fn a_restart_attach_holds_the_function_at_the_recorded_address_to_the_record_s_mark_ahead_of_its_connect()
+ {
+    use super::withheld_tests::{MARK, record_mark};
+    let other = format!("{}\n", MARK + 1);
+    let rows = [
+        ("0000:af:0a.0", "another volume", true, &*other, true),
+        ("0000:af:0a.1", "an unreadable mark", true, "none\n", true),
+        (
+            "0000:af:0a.2",
+            "the recorded mark",
+            true,
+            &*format!("{MARK}\n"),
+            false,
+        ),
+        (
+            "0000:af:0a.3",
+            "a record of format 4",
+            false,
+            &*other,
+            false,
+        ),
+    ];
+    for (bdf, what, marked, shown, refused) in rows {
+        let setup = recorded_serving_attach(bdf);
+        if marked {
+            record_mark(&setup.state, MARK);
+        }
+        let function = setup.host().pci(bdf);
+        std::fs::write(function.join(crate::bind::INSTANCE_MARK), shown).unwrap();
+        let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+        let free = || DeviceLock::acquire(&locks, bdf).is_ok();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let attach = SpdkDisk::<Scripted>::attach_restart(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            crate::failover::assignment_tests::record(),
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        );
+        match attach {
+            Err(error) => {
+                let instance = SpdkAttachError::Identity(IdentityPart::Instance);
+                assert_eq!((error, refused), (instance, true), "{what}");
+                assert_eq!(calls(), Vec::<Call>::new(), "{what}: the native calls");
+                assert!(!attached().contains(bdf), "{what}");
+                assert!(free(), "{what}: the refusal released the device lock");
+            }
+            Ok(disk) => {
+                assert!(!refused, "{what}: attached, {:?}", calls());
+                assert_eq!(calls(), EBS_ATTACH, "{what}");
+                assert!(!free(), "{what}: the driver holds the device lock");
+                stop(disk, registration);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_mapped_attach_of_a_reserving_kind_with_no_limits_refuses_before_any_native_call() {
     let bdf = "0000:ae:01.2";
     let setup = recorded_attach(0, Live::Recorded, bdf);
