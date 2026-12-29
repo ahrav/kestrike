@@ -86,7 +86,7 @@ pub(crate) struct Scene {
     status: u32,
     queues: [u32; 6],
     forgets: bool,
-    starts: Option<Duration>,
+    pub(crate) starts: Option<Duration>,
     pub(crate) ends: Option<Duration>,
     planted: Vec<(Register, usize, Planted)>,
     recommanded: Option<(usize, u16)>,

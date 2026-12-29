@@ -21,7 +21,9 @@ use super::super::withheld_tests::{MARK, Rig, record_mark, released, stamp_mark,
 use super::{
     Ahead, Bound, Proven, Quieted, marked_ahead, port_certificates, quiet_boot, under_mark,
 };
-use crate::bind::{DEVICE_LOCKS, DeviceLock, EniBinding, Host, InstanceMark, Mappings, OwnerLock};
+use crate::bind::{
+    Custody, DEVICE_LOCKS, DeviceLock, EniBinding, Host, InstanceMark, Mappings, OwnerLock, guarded,
+};
 use crate::native::{Unopened, registration_tests};
 
 const NAME: &str = "cell-unstopped";
@@ -842,6 +844,79 @@ fn a_start_killed_at_any_step_of_the_removal_leaves_the_mark_and_the_next_one_en
         3 + 2 + 1,
         "three files, two directories and the mark"
     );
+}
+
+/// The end of an owner on a listed host whose stop of a device was not proven, and of its process.
+fn left_unproven(place: &Place) -> PathBuf {
+    wired(place);
+    let pool = place.pool();
+    let mut lock = &place.rig.setup.lock;
+    let up = |lock: &mut &OwnerLock| {
+        let files = lock.held_memory(&pool).unwrap();
+        for (name, len) in [("arena", 8192), ("library-0", 4096)] {
+            files.mapped(name, len, |_| Ok(())).unwrap();
+        }
+        Custody::Left(files.killed())
+    };
+    match guarded(&mut lock, Some(&place.boot), true, up) {
+        Ok((Custody::Left(files), None)) => files,
+        _ => panic!("an unproven stop leaves the start"),
+    }
+}
+
+fn start_over(place: &Place, function: port::Scene) -> Option<String> {
+    let double = Double::over(Scene::killed());
+    let device = port::Double::over(function);
+    let (wired, clear) = (Wired::over(&device), Ahead(Ok(false)));
+    read_wired(place, &double, Some(&wired), place.shown(), &clear).marked
+}
+
+#[test]
+fn an_owner_that_ended_with_a_stop_unproven_is_lifted_by_its_next_start_and_the_one_behind_it_serves()
+ {
+    let place = Place::new("0000:c8:1b.0");
+    let left = left_unproven(&place);
+    assert!(place.standing().is_some(), "the mark stays");
+    assert_eq!(names(&left), ["arena", "library-0"], "the files stay");
+
+    let words =
+        "; 2 files of 12288 bytes in length of this owner's earlier starts went back to the pool";
+    let lifted = LIFTED_EACH.replace("; the next start", &format!("{words}; the next start"));
+    assert_eq!(start_over(&place, port::Scene::killed()), Some(lifted));
+    assert_eq!((place.standing(), left.exists()), (None, false));
+
+    assert_eq!(start_over(&place, port::Scene::killed()), None);
+    let mut lock = &place.rig.setup.lock;
+    let served = guarded(&mut lock, Some(&place.boot), true, |_| {
+        let mut registration = registration_tests::registered(&place.rig.env, &place.rig.arena);
+        let pending = place.rig.checked(&mut registration);
+        assert!(place.standing().is_some(), "the start serves under a mark");
+        released(Handed::Pending(pending), registration);
+        Custody::Released(calls().contains(&Call::Connect))
+    });
+    assert!(matches!(served, Ok((Custody::Released(true), None))));
+    assert_eq!(place.standing(), None);
+}
+
+#[test]
+fn an_owner_that_ended_with_a_stop_unproven_over_a_card_that_never_answers_waits_for_the_reboot() {
+    let place = Place::new("0000:c8:1a.0");
+    let left = left_unproven(&place);
+    let mark = place.standing();
+    for start in ["the next start", "the start behind it"] {
+        let mut mute = port::Scene::killed();
+        mute.starts = None;
+        let line = start_over(&place, mute).expect("the start is refused");
+        let why = "the network function at 0000:00:06.0: step 6 (the device's reset): reset in progress stayed \
+                   clear in DEV_STS for 2s; 2 files of 12288 bytes in length stand in ";
+        assert!(line.contains(why), "{start}: {line}");
+        assert!(
+            line.ends_with("; reboot the host before the next start"),
+            "{start}: {line}"
+        );
+        assert_eq!(place.standing(), mark, "{start}: the mark stands");
+        assert_eq!(names(&left), ["arena", "library-0"], "{start}: the files");
+    }
 }
 
 #[test]
