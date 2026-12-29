@@ -448,6 +448,22 @@ fn a_drive_refuses_a_grant_below_one_pair_a_range_and_a_count_a_name_or_a_size_t
 }
 
 #[test]
+fn a_drive_refuses_a_holder_s_driver_that_serves_a_part_of_the_drive_ahead_of_its_first_read() {
+    for part in [(0, SLICE), (SLICE, SLICE), (4096, 2 * SLICE - 4096)] {
+        let (base, length) = part;
+        let (mut disk, entry) = held(&format!("part-{base}"), 4);
+        disk.serve(Slice { base, length }).unwrap();
+        let before = calls().len();
+        let refused = over(disk, CONFIG, &entry, 2).err();
+        assert_eq!(
+            (refused.map(|(refusal, _)| refusal), calls().len() - before),
+            (Some(LendRefusal::Driver), 0),
+            "the driver of {length} bytes at byte {base} reads no head and lends nothing"
+        );
+    }
+}
+
+#[test]
 fn a_planned_stop_drains_its_own_pairs_beside_a_serving_sibling_and_the_next_tenure_gets_them() {
     planned_stop(false);
 }
