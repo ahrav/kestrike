@@ -24,6 +24,14 @@
 //! - LONGEST: [`resolve`] reads a block as the copy with the most parts among the two units of its pair that
 //!   read as that block, and refuses a pair whose copies break GROWS.
 //!
+//! ALTERNATE rests on a premise of the device that the module does not hold: a write whose success the device
+//! posted changes its unit no later (COMPLETED-LANDS-NO-LATER of `docs/storage-assumptions.md`, which the duties
+//! take for a shard that only its own host reaches and for no shard of shared reach). Under it the copy that a
+//! unit held two writes ago cannot land again over the copy it holds. A write that ends with no posted success
+//! may still land (STOPPED-ENDS-LANDING of the same record), and where it lands behind a later copy at its unit
+//! the pair reads without the parts that the later copy added. No rule of the module ends a block's copies at
+//! such a write, as `SuffixLog::failed` ends a ring's second use of a unit.
+//!
 //! A copy is a delta block as `delta` encodes it under the log's block write: the block's header, identity and
 //! chunk checksum over the open payload's parts and the zeros behind them. No byte tells a copy from a block
 //! sealed once. Under `BlockWrite::Sealed` every copy of a block carries the block's one write identity in its

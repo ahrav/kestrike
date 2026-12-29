@@ -2,8 +2,9 @@
 //! spare by turns, a record that does not fit closes its block, a block that closes at its spare goes home once
 //! more ahead of the next block, a pair reads as its longer copy and a forked pair as none, a write that tears
 //! or never lands costs no record that a persisted copy held, a home that fell back to an earlier copy breaks
-//! the sequence at the next block, and the replay reads a block through its pair as it reads a block sealed
-//! once.
+//! the sequence at the next block, the replay reads a block through its pair as it reads a block sealed once,
+//! and an earlier copy that lands again over a later one, which the pair's premise excludes, costs the parts
+//! that the later copy added.
 
 use super::super::delta::{Assembler, Cause, Record, UNIT_LEN, decode, identity_of, seal_under};
 use super::super::delta_replay::{SuffixLoad, replay};
@@ -444,4 +445,27 @@ fn the_replay_reads_blocks_through_their_pairs_as_it_reads_the_same_records_in_b
     assert_eq!(spares, [1]);
     assert_eq!(paired.entries, (29..40).map(entry).collect::<Vec<_>>());
     assert_eq!(paired.report.excluded.len(), 29);
+}
+
+#[test]
+fn an_earlier_copy_that_lands_again_over_a_later_one_costs_the_parts_the_later_copy_added() {
+    // What the premise of ALTERNATE excludes. Four PUTs, a flush behind each. With three copies landed, the
+    // first copy's bytes at home again leave home one PUT and the spare two. With four landed, the second
+    // copy's bytes at the spare again leave the spare two PUTs and home three.
+    let records: Vec<Record> = (0..4).map(|slot| put(slot, 1)).collect();
+    for write in WRITES {
+        let queued = copies(write, &records, |_| true);
+        let behind = |landed: usize, again: usize| {
+            let mut region = stale(write, 3);
+            for (copy, ..) in &queued[..landed] {
+                region[copy.place as usize] = unit_of(write, copy);
+            }
+            assert_eq!(read(write, &region), records[..landed]);
+            let late = &queued[again].0;
+            region[late.place as usize] = unit_of(write, late);
+            read(write, &region)
+        };
+        assert_eq!(behind(3, 0), records[..2]);
+        assert_eq!(behind(4, 1), records[..3]);
+    }
 }
