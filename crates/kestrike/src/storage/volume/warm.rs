@@ -48,8 +48,9 @@
 //!   Publication writes only the index's shard tables, under their own gates; each publisher reads the word before
 //!   each run and stops at any state but `Loading`, and every pair it publishes names a slot whose marker refuses
 //!   grants below `Live`.
-//! - HOLD-BEFORE-INSTALL: one hold rebuilds the allocator with exactly the restored extents held, on a pristine pool,
-//!   before any slot is installed; the extents of omitted entries, and every unit no restored entry names, are free.
+//! - HOLD-BEFORE-INSTALL: one hold rebuilds the allocator on a pristine pool, before any slot is installed. The extents
+//!   of the restored and of the omitted entries are held, and every other unit is free. [`Volume::return_left`]
+//!   returns the units that omitted entries alone name.
 //! - RETAINED-OR-REFUSED: each admitted entry is retained, omitted as expired or live-only, or refused. An entry is
 //!   omitted only on evidence that it left the retained set or never joined it: a portable pair that every later
 //!   load judges expired too ([`Recovery::retained`]; a pair that this load's reading or sample alone judges expired
@@ -2222,7 +2223,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The hold that rebuilds the allocator over a pristine pool with exactly the restored extents held.
+    /// The hold that rebuilds the allocator over a pristine pool with the extents of the restored and of the omitted
+    /// entries held.
     fn hold(&mut self) {
         let Some((pool, mut access)) = self.admitted() else {
             return;
