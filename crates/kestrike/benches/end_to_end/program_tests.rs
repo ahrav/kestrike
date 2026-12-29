@@ -58,9 +58,9 @@ const DRAWS: u32 = 16;
 
 /// A directory of one case, which the call that returned it created and which is removed with
 /// the value, also where an assertion of the case fails.
-struct Scratch(PathBuf);
+struct CaseDirectory(PathBuf);
 
-impl Drop for Scratch {
+impl Drop for CaseDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -71,7 +71,7 @@ impl Drop for Scratch {
 /// a run that was killed leaves its directory, so a name of the PID alone can stand: the name
 /// holds a number drawn from the system as well, the directory is made by a call that fails
 /// on a name that stands, and a name that stands is drawn again.
-fn scratch(name: &str) -> Scratch {
+fn scratch(name: &str) -> CaseDirectory {
     let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let mut urandom = fs::File::open("/dev/urandom").expect("premise: /dev/urandom opens");
     for _ in 0..DRAWS {
@@ -81,7 +81,7 @@ fn scratch(name: &str) -> Scratch {
         let (pid, drawn) = (std::process::id(), u64::from_ne_bytes(drawn));
         let dir = base.join(format!("kestrike-end-to-end-{name}-{pid}-{drawn:016x}"));
         match DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => return Scratch(dir),
+            Ok(()) => return CaseDirectory(dir),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => panic!("premise: a fresh directory of this case: {error}"),
         }
