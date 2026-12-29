@@ -160,6 +160,8 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         requests: owner.request_slots,
         rates: Some(asked.rates),
         write_join: Some(plan.shaped().shape.write_join),
+        poll: plan.tick(),
+        open_writes: Some(plan.shaped().open_writes),
         shape: Shape {
             record,
             ..shape.clone()
@@ -353,9 +355,10 @@ mod deployed_tests {
         assert!(why.starts_with("body checks: "), "{why}");
     }
 
-    /// The endpoint that a tenure starts is the host's own, member by member, and so is each value that its plan states,
-    /// at two sizings: the small rig's, which has no small place, and the kind's workload, which has some. The case takes
-    /// each value from the host's plan and states none, so a form that states one of them itself fails here.
+    /// The endpoint that a tenure starts is the host's own, member by member, and so is each value that its plan states: at
+    /// the small rig's sizes at two pairs of rates, whose tables and places differ, and at the sizes of the kind's workload,
+    /// which alone has small places. The case takes each value from the host's plan and states none, so a form that states
+    /// one of them itself fails here.
     #[test]
     fn a_plan_s_endpoint_is_the_host_s_own_at_the_small_rig_and_at_the_workload_s_sizes() {
         let (small, few) = mixed(24);
@@ -365,33 +368,48 @@ mod deployed_tests {
             ..small.clone()
         };
         let many = vec![150_000; 4];
-        for (shape, residents, classed) in [(small, few, false), (workload, many, true)] {
-            let host = super::deployed::plan(&shape, &asked()).unwrap();
+        let slow = Asked {
+            rates: (6_000, 1_500 << 20),
+            ..asked()
+        };
+        let mut depths = Vec::new();
+        for ((shape, residents), asked, classed) in [
+            ((small.clone(), few.clone()), slow, false),
+            ((small, few), asked(), false),
+            ((workload, many), asked(), true),
+        ] {
+            let host = super::deployed::plan(&shape, &asked).unwrap();
             let storage = host.storage(TestPlatform::heap(4096)).unwrap();
             let owner = host.owner(&storage).unwrap();
-            let plan = Plan::new(&shape, &residents, shape.keys, 8).unwrap();
+            let plan = Plan::over(&shape, &residents, shape.keys, 8, &asked).unwrap();
             assert_eq!(plan.host.owner, owner);
             assert!(host.lends(), "the plan's pool backs its lending");
             let (data, shaped, stated) = (host.dataplane(), host.shaped(), plan.stated());
             let mut pools = data.arena.pools.iter();
             let packets = pools.find(|pool| pool.kind == PoolKind::PacketReceive);
-            assert_eq!(stated.rates, Some(asked().rates));
+            assert_eq!(stated.rates, Some(asked.rates));
             assert_eq!(stated.load, shape.concurrency);
             assert_eq!(stated.windows, (owner.caps.window, owner.put.window));
             assert_eq!(stated.pool, (packets.unwrap().count, data.reserve));
             assert_eq!(stated.write_join, Some(shaped.shape.write_join));
             assert_eq!(stated.batch, owner.batch);
             assert_eq!(stated.copy_bytes, owner.put.copy_bytes);
+            assert_eq!(stated.poll, host.tick());
+            assert_eq!(stated.open_writes, Some(shaped.open_writes));
+            assert_eq!(stated.depth, host.depth());
+            depths.push(stated.depth);
             let places = stated.places;
             assert_eq!(
                 (places.large, places.small),
                 (shaped.puts, shaped.small_puts)
             );
             assert_eq!(places.small > 0, classed, "{places:?}");
-            let share = places.client_large + places.client_small;
-            assert_eq!(share, owner.put.peer_puts);
-            assert!(places.client_large >= shape.concurrency, "{places:?}");
+            let client = (places.client_large, places.client_small);
+            let put = owner.put;
+            let share = (put.peer_puts - put.peer_small_puts, put.peer_small_puts);
+            assert_eq!(client, share);
         }
+        assert_ne!(depths[0], depths[1], "premise: the rates move the table");
     }
 }
 

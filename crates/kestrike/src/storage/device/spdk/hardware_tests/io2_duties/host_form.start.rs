@@ -23,6 +23,7 @@ use crate::net::{
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
+use crate::storage::volume_fixture::TICK;
 use crate::storage::{
     BufferConfig, CpuSet, HostShare, IO_UNIT, NodeMask, PhysicalClock, PoolKind, PoolSpec,
     RecordConfig, RecoveryLimits, Storage, TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig,
@@ -47,7 +48,8 @@ where
 
 /// The host's side of a plan for `shape`: the shape under its own record, the pools of that record beside a packet pool of a
 /// window for each PUT and a batch, which this owner copies out of the packets, and an endpoint. This tree has no owner that
-/// starts, so nothing here plans from a rate, and `asked` is unused.
+/// starts, so nothing here plans from a rate, and `asked` is unused. The poll is the cell's rig's, and no bound holds the
+/// writes that stand open.
 ///
 /// The endpoint is the fixture's for one client with a place for each request that the shape keeps in flight, a GET or a
 /// PUT. Every request slot is backed by a read's record and buffers, which this owner asks of all its slots, and the slots
@@ -111,6 +113,8 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         requests: puts,
         rates: None,
         write_join: None,
+        poll: TICK,
+        open_writes: None,
         shape: shape.clone(),
         arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
     })
@@ -265,9 +269,13 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 }
 
 mod endpoint_tests {
+    use super::super::super::cell::owner::CellRig;
+    use super::super::super::cell::sim::Sim;
     use super::super::sizing::{Places, Plan, RECORD, Stated};
     use super::super::sizing_tests::{asked, small};
     use crate::net::{MAX_REQUEST_SLOTS, OwnerConfig};
+    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::volume_fixture::TICK;
 
     /// The endpoint of a shape under `RECORD` with `members` in the place of its own.
     fn endpoint(members: &[(&str, u32)]) -> Result<OwnerConfig, String> {
@@ -320,8 +328,9 @@ mod endpoint_tests {
         assert_eq!(why, named);
     }
 
-    /// What a plan states on this tree: the fixture's values, no rate and no join. The pool holds a window of 4 for each of
-    /// the 8 PUTs and a batch of 8, and a turn copies 8 fragments of 8,192 bytes.
+    /// What a plan states on this tree: the fixture's values, no rate, no join and no bound on open writes. The pool holds a
+    /// window of 4 for each of the 8 PUTs and a batch of 8, and a turn copies 8 fragments of 8,192 bytes. The poll and the
+    /// depth are those of the cell's rig over the plan's shape.
     #[test]
     fn a_plan_states_the_fixture_s_values_with_no_rate_and_no_join() {
         let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
@@ -341,7 +350,13 @@ mod endpoint_tests {
             write_join: None,
             batch: 8,
             copy_bytes: 65_536,
+            poll: TICK,
+            open_writes: None,
+            depth: 16,
         };
         assert_eq!(plan.stated(), stated);
+        let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+        let planner = Sim::shaped(&arena, plan.shape()).planner();
+        assert_eq!((planner.tick, planner.table_depth), (TICK, 16));
     }
 }

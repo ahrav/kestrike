@@ -32,7 +32,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT,
     PlacementConfig, PoolKind, RecordConfig, ReservationLimits, ServingAuthority, Storage,
-    StorageConfig, ValidatedBufferConfig, Volume,
+    StorageConfig, TickConfig, ValidatedBufferConfig, Volume,
 };
 
 /// The shape record of a tenure at a concurrency of 8, in working values, which a plan runs in the start commit's tree. In
@@ -136,6 +136,12 @@ pub(super) struct Stated {
     pub(super) batch: u32,
     /// The bytes that one turn copies out of packets at most.
     pub(super) copy_bytes: usize,
+    /// The commands that one poll of the storage submits, the ends that it applies and the bytes that it checks, at most.
+    pub(super) poll: TickConfig,
+    /// The writes that stand open at the device at once at most.
+    pub(super) open_writes: Option<u32>,
+    /// The commands that the command table holds.
+    pub(super) depth: u16,
 }
 
 /// The host's side of a plan: what the owner that the module's tree deploys for the kind gives a shape.
@@ -157,6 +163,9 @@ pub(super) struct Host {
     /// The rates that this side of the plan was made from, and the join of its attach.
     pub(super) rates: Option<(u64, u64)>,
     pub(super) write_join: Option<u32>,
+    /// The storage poll of the attach, and its bound on the writes that stand open.
+    pub(super) poll: TickConfig,
+    pub(super) open_writes: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -275,6 +284,9 @@ impl Plan {
             write_join: host.write_join,
             batch: owner.batch,
             copy_bytes: owner.put.copy_bytes,
+            poll: host.poll,
+            open_writes: host.open_writes,
+            depth: host.shape.values().table_depth,
         }
     }
 
