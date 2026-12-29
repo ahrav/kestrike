@@ -1634,14 +1634,6 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         self.kernel.start(program, args)
     }
 
-    fn start_settled_listing<'k>(
-        &'k self,
-        program: &str,
-        args: &[&str],
-    ) -> io::Result<Box<dyn Started + 'k>> {
-        self.kernel.start_settled_listing(program, args)
-    }
-
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.kernel.solicit(netdev, hop)
     }
@@ -2163,6 +2155,44 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     None
 }
 
+/// The cell's device directory, held by one descriptor. [`DeviceDir::open`] opens the entry at the directory's name itself (`O_NOFOLLOW`), and [`DeviceDir::path`] stays anchored to the held directory even if its original name refers to another entry.
+#[derive(Debug)]
+pub(crate) struct DeviceDir(File);
+
+impl DeviceDir {
+    /// `open` returns `Ok(None)` on `NotFound` and propagates all other errors, including errors for a symlink or other non-directory entry at `dir`.
+    pub(crate) fn open(dir: &Path) -> io::Result<Option<Self>> {
+        let name = dir.file_name();
+        if !name.is_some_and(|name| dir.as_os_str().as_bytes().ends_with(name.as_bytes())) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        match (OpenOptions::new().read(true).custom_flags(flags)).open(dir) {
+            Ok(held) => Ok(Some(Self(held))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> io::Result<fs::Metadata> {
+        self.0.metadata()
+    }
+
+    /// The returned path resolves to the held directory while `self` lives.
+    pub(crate) fn path(&self) -> PathBuf {
+        descriptor_path(&self.0)
+    }
+}
+
+pub(crate) const FORMAT_IDS: bool = false;
+
+pub(crate) fn format_id<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u128> {
+    let _ = volume;
+    None
+}
+
 /// `start-form` labels both the install and commit patch sets.
 pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
     (Some("start-form"), "start-form")
@@ -2170,6 +2200,125 @@ pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
 
 pub(crate) fn attach_budget(_kind: &str) -> usize {
     super::owner::ENGINE_BUDGET
+}
+
+pub(crate) const CLOCK: crate::storage::ClockContract = crate::storage::ClockContract {
+    scale: crate::storage::ClockScale::UtcSmeared,
+    max_uncertainty_ns: 10_000_000,
+    rate_error_ppb: 200_000,
+    provenance: 1,
+};
+pub(crate) const CLOCK_WORDS: &str = "scripted";
+
+pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
+    match word {
+        None | Some("scripted") => Some(false),
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn segment(
+    _stopped: &dyn Fn() -> bool,
+) -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+    Err("the start form opens no shipped clock provider".to_owned())
+}
+
+pub(crate) fn clock_said(_report: &crate::storage::ClockReport) -> Result<(), String> {
+    Err("unread".to_owned())
+}
+
+pub(crate) fn warm_clock<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<String> {
+    None
+}
+
+pub(crate) fn label(_records: Option<&Records>) -> &'static str {
+    "shared"
+}
+
+/// A type with no value: the start commit's crate plans no start, so no start-form run states a rate.
+pub(crate) enum Rated {}
+
+pub(crate) const RATES: &str = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC";
+
+pub(crate) fn granted(
+    _kind: &str,
+    rates: Option<(u64, u64)>,
+    _limits: ReservationLimits,
+) -> Result<Option<Rated>, String> {
+    match rates {
+        None => Ok(None),
+        Some(_) => Err(format!(
+            "{RATES}: the start commit's crate plans no start from a rate"
+        )),
+    }
+}
+
+pub(crate) fn selected(
+    _kind: &str,
+    _rated: Option<&Rated>,
+) -> Result<Option<serde_json::Value>, String> {
+    Ok(None)
+}
+
+pub(crate) fn node_of(_processor: u32) -> Option<u32> {
+    None
+}
+
+pub(crate) fn platform_on(_node: Option<u32>) -> TestPlatform {
+    TestPlatform::heap(4096)
+}
+
+pub(crate) fn tick(
+    _kind: &str,
+    _rated: Option<&Rated>,
+) -> Result<crate::storage::TickConfig, String> {
+    Ok(super::super::TICK)
+}
+
+pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {
+    Ok(None)
+}
+
+pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    Ok(None)
+}
+
+pub(crate) fn events<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> usize {
+    16
+}
+
+pub(crate) fn bounded<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    _rated: Option<&Rated>,
+) {
+}
+
+pub(crate) fn rebounded<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    _rated: &Rated,
+) {
+}
+
+pub(crate) fn compared<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    _arena: &crate::storage::BufferArena<TestPlatform>,
+    _rated: Option<&Rated>,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    None
+}
+
+pub(crate) fn shape_admitted<D: crate::storage::Disk>(
+    _storage: &Storage<TestPlatform>,
+    _arena: &crate::storage::BufferArena<TestPlatform>,
+    _disk: &D,
+    _depth: u16,
+    _rated: Option<&Rated>,
+) -> Option<bool> {
+    None
 }
 
 pub(crate) fn gated_returned(_code: &str) -> bool {
@@ -2257,6 +2406,24 @@ impl HeldLog {
     }
 
     pub(crate) fn aside() {}
+}
+
+/// The start form's measure command draws the fixture authority, whose clock stays at 0 inside a window of `u64::MAX` microseconds, under the fixture's limits. `window_ended` and `serving_member` return `None`.
+pub(crate) use draw as draw_bounded;
+
+pub(crate) fn bounded_limits() -> ReservationLimits {
+    ReservationLimits::new(2, 2, 10, 10)
+        .expect("two registrants, two commands and deadlines above zero")
+}
+
+pub(crate) fn window_ended<P: crate::storage::Platform, D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) -> Option<&'static str> {
+    None
+}
+
+pub(crate) fn serving_member() -> Option<serde_json::Value> {
+    None
 }
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {

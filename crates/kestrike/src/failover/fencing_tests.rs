@@ -25,20 +25,25 @@
 use core::num::{NonZeroU16, NonZeroU32};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use super::fresh::tests::{
     Card, Log, fresh_of, holder, plane, records, shard_record, volume_record,
 };
 use super::fresh::{Check, FENCE_ROUNDS, Refusals};
 use super::records::{CodecError, Namespace, ShardRecord};
+use crate::host::agent::RESTART_GRACE_US;
+use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US};
 use crate::storage::page_coverage::{
-    FENCE_CALL_US, FENCE_SPAN_US, FENCE_WAIT_US, FenceRefused, Fencing, Progress, Withdraw,
-    fence_calls, fence_fits,
+    FENCE_CALL_US, FENCE_LIMIT_US, FENCE_SPAN_US, FENCE_WAIT_US, FenceRefused, Fencing, Progress,
+    Withdraw, fence_calls, fence_fits,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::session_at;
 use crate::storage::store::sim::{Arm, Counting, MemLog, Requests, Shared};
-use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
+use crate::storage::store::{
+    Client, Item, Key, Outcome, Store, StoreError, Unavailable, Watch, Write,
+};
 use crate::storage::store_tests::{client, record, shard};
 
 /// The intervals of one key the fencing keeps on a page; only the census test plants an interval, through the store.
@@ -654,6 +659,12 @@ struct Metered {
     writes: Sizes,
     throttled: Rc<Cell<usize>>,
     waits: Sizes,
+    dry_at: u64,
+}
+
+fn refilled(units: u64, (held, since): (u64, u64), at: u64, cost: u64) -> (u64, bool) {
+    let held = (held + units * (at - since)).min(units * 1_000_000);
+    (held, cost <= held)
 }
 
 impl Metered {
@@ -671,6 +682,7 @@ impl Metered {
             writes: Sizes::default(),
             throttled: Rc::default(),
             waits: Sizes::default(),
+            dry_at: u64::MAX,
         }
     }
 
@@ -689,10 +701,9 @@ impl Metered {
         }
         let (asked, at) = (self.asked.get(), self.now.get());
         self.asked.set(asked + 1);
-        let (held, since) = self.reserve.get();
-        let held = (held + self.units * (at - since)).min(self.units * 1_000_000);
         let cost = self.page * 1_000_000;
-        if asked >= self.most || cost > held {
+        let (held, covered) = refilled(self.units, self.reserve.get(), at, cost);
+        if asked >= self.most || at >= self.dry_at || !covered {
             self.reserve.set((held, at));
             self.throttled.set(self.throttled.get() + 1);
             return Outcome::Throttled;
@@ -748,10 +759,23 @@ struct Start {
 }
 
 fn started_at(pages: u16, table: (u64, u64), call_us: u64, starts: u32) -> Vec<Start> {
+    started_dry(pages, table, call_us, starts, u64::MAX)
+}
+
+fn started_dry(
+    pages: u16,
+    table: (u64, u64),
+    call_us: u64,
+    starts: u32,
+    dry_at: u64,
+) -> Vec<Start> {
     const GAP_US: u64 = 60_000_000;
     let record = record_of(pages);
     let store = seeded_with(record);
-    let metered = Metered::over(&store, table, call_us);
+    let metered = Metered {
+        dry_at,
+        ..Metered::over(&store, table, call_us)
+    };
     let sent = |metered: &Metered| metered.writes.borrow().iter().sum::<usize>();
     let started = |start| {
         let session = session_at(record.generation.get(), start);
@@ -790,15 +814,51 @@ fn a_fence_of_1024_pages_of_400_kb_ends_on_its_first_start_at_a_table_of_40000_w
 }
 
 #[test]
-fn a_fence_of_1024_pages_of_400_kb_at_a_table_of_4000_write_units_is_refused_at_its_span_on_each_start()
+fn a_fence_of_1024_pages_of_400_kb_at_a_table_of_4000_write_units_ends_fenced_past_its_span_on_each_start()
  {
+    let units = 1_024 * 400 - 4_000;
+    let least = units * 1_000_000 / 4_000;
+    assert_eq!(least, 101_400_000);
     for start in started_at(1_024, (4_000, 400), 10_000, 2) {
-        assert!(!start.ended, "{start:?}");
-        let span = FENCE_SPAN_US..FENCE_SPAN_US + 1_000_000;
-        assert!(span.contains(&start.elapsed_us), "{start:?}");
-        assert!((250..=311).contains(&start.fenced), "{start:?}");
-        assert!(start.throttled <= 1_024 + 2 * start.fenced, "{start:?}");
+        assert!(start.ended && start.fenced == 1_024, "{start:?}");
+        let within = least..least + 2_000_000;
+        assert!(within.contains(&start.elapsed_us), "{start:?}");
     }
+}
+
+#[test]
+fn a_fence_whose_table_admits_no_write_from_50_s_on_is_refused_one_span_behind_its_last_fenced_page()
+ {
+    const DRY_US: u64 = 50_000_000;
+    let start = started_dry(1_024, (4_000, 400), 10_000, 1, DRY_US)[0];
+    assert!(!start.ended, "{start:?}");
+    let reads_us = 1_024 / 16 * 10_000;
+    let admitted = (4_000 * 1_000_000 + 4_000 * (DRY_US - reads_us)) / (400 * 1_000_000);
+    assert_eq!(admitted, 503);
+    assert!(
+        (admitted - 2..=admitted).contains(&(start.fenced as u64)),
+        "{start:?}"
+    );
+    let last = DRY_US - 500_000..=DRY_US;
+    let ends = last.start() + FENCE_SPAN_US..=last.end() + FENCE_SPAN_US + 500_000;
+    assert!(ends.contains(&start.elapsed_us), "{start:?}");
+}
+
+#[test]
+fn a_fence_that_fences_five_pages_in_each_two_seconds_is_refused_at_600_s_with_2400_pages_to_fence()
+{
+    assert_eq!(FENCE_LIMIT_US, 600_000_000);
+    let start = started_at(2_400, (1_000, 400), 10_000, 1)[0];
+    assert!(!start.ended, "{start:?}");
+    let reads_us = 2_400 / 16 * 10_000;
+    let admitted = (1_000 * 1_000_000 + 1_000 * (FENCE_LIMIT_US - reads_us)) / (400 * 1_000_000);
+    assert_eq!(admitted, 1_498);
+    assert!(
+        (admitted - 2..=admitted).contains(&(start.fenced as u64)),
+        "{start:?}"
+    );
+    let ends = FENCE_LIMIT_US..FENCE_LIMIT_US + 500_000;
+    assert!(ends.contains(&start.elapsed_us), "{start:?}");
 }
 
 #[test]
@@ -1340,4 +1400,438 @@ fn a_fence_reaches_a_store_class_that_states_the_bytes_of_a_call_in_calls_of_the
         assert_eq!((&run.reads, &run.writes), (&calls, &calls), "{row}");
         assert_eq!(commits(&store, 64), vec![2; 64], "{row}");
     }
+}
+
+struct Table {
+    units: u64,
+    reserve: (u64, u64),
+    asks: Vec<Option<u64>>,
+    granted: Vec<bool>,
+    left: Vec<bool>,
+    running: usize,
+}
+
+struct Zone {
+    table: Mutex<Table>,
+    turns: Vec<Condvar>,
+}
+
+impl Zone {
+    fn new(shards: usize, units: u64) -> Arc<Self> {
+        Arc::new(Self {
+            table: Mutex::new(Table {
+                units,
+                reserve: (units * 1_000_000, 0),
+                asks: vec![None; shards],
+                granted: vec![false; shards],
+                left: vec![false; shards],
+                running: shards,
+            }),
+            turns: (0..shards).map(|_| Condvar::new()).collect(),
+        })
+    }
+
+    fn grant(&self, table: &mut Table) {
+        if table.running != 0 {
+            return;
+        }
+        let asking = (0..table.asks.len()).filter_map(|shard| Some((table.asks[shard]?, shard)));
+        if let Some((_, shard)) = asking.min() {
+            table.asks[shard] = None;
+            table.granted[shard] = true;
+            table.running = 1;
+            self.turns[shard].notify_one();
+        }
+    }
+
+    fn take(&self, shard: usize, at: u64, costs: &[u64]) -> Vec<bool> {
+        let mut table = self.table.lock().unwrap();
+        table.asks[shard] = Some(at);
+        table.running -= 1;
+        self.grant(&mut table);
+        while !table.granted[shard] {
+            table = self.turns[shard].wait(table).unwrap();
+        }
+        table.granted[shard] = false;
+        let at = at.max(table.reserve.1);
+        let mut admitted = Vec::with_capacity(costs.len());
+        for &cost in costs {
+            let cost = cost * 1_000_000;
+            let (held, covered) = refilled(table.units, table.reserve, at, cost);
+            table.reserve = (held - if covered { cost } else { 0 }, at);
+            admitted.push(covered);
+        }
+        admitted
+    }
+
+    fn leave(&self, shard: usize) {
+        let mut table = self.table.lock().unwrap();
+        if !std::mem::replace(&mut table.left[shard], true) {
+            table.running -= 1;
+            self.grant(&mut table);
+        }
+    }
+}
+
+struct Seat(Arc<Zone>, usize);
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.0.leave(self.1);
+    }
+}
+
+struct Zoned {
+    store: Shared,
+    zone: Arc<Zone>,
+    shard: usize,
+    now: Rc<Cell<u64>>,
+    page: u64,
+}
+
+impl Zoned {
+    fn called(&self) {
+        self.now.set(self.now.get() + 10_000);
+    }
+}
+
+impl Store for Zoned {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.called();
+        self.store.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.called();
+        keys.iter().map(|key| self.store.read(key)).collect()
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.write_all(&[(*key, write.clone())]).remove(0)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.called();
+        let cost = |key: &Key| match key {
+            Key::Page(..) => self.page,
+            _ => 0,
+        };
+        let costs: Vec<u64> = writes.iter().map(|(key, _)| cost(key)).collect();
+        let admitted = self.zone.take(self.shard, self.now.get(), &costs);
+        let written = writes
+            .iter()
+            .zip(admitted)
+            .map(|((key, write), admitted)| match admitted {
+                true => self.store.write(key, write),
+                false => Outcome::Throttled,
+            });
+        written.collect()
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.now.set(self.now.get() + us);
+        Some(self.now.get())
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Roll {
+    owners: usize,
+    units: u64,
+    seed: u64,
+    together: usize,
+    together_us: u64,
+    horizon_us: u64,
+}
+
+const TENURE_US: u64 = 303_000_000;
+
+fn rolled(zone: &Arc<Zone>, shard: usize, roll: Roll, phase: u64) -> Vec<(u64, bool)> {
+    let _seat = Seat(Arc::clone(zone), shard);
+    let record = record_of(430);
+    let store = seeded_with(record);
+    let now = Rc::new(Cell::new(phase));
+    let mut starts = Vec::new();
+    let mut refused = 0_u32;
+    for start in 0_u32.. {
+        let begun = now.get();
+        if begun >= roll.horizon_us {
+            break;
+        }
+        let zoned = Zoned {
+            store: store.clone(),
+            zone: Arc::clone(zone),
+            shard,
+            now: Rc::clone(&now),
+            page: 400,
+        };
+        let mut client = Client::open(zoned, MemLog::default()).unwrap();
+        let session = session_at(record.generation.get(), start);
+        let ended =
+            Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
+        let end = now.get();
+        starts.push((end - begun, ended));
+        if ended {
+            refused = 0;
+            let cut = roll.together_us;
+            let rolls = shard < roll.together && end < cut && end + TENURE_US > cut;
+            now.set(if rolls { cut } else { end + TENURE_US });
+        } else {
+            refused += 1;
+            now.set(end + (BACKOFF_US << (refused - 1).min(16)).min(BACKOFF_CAP_US));
+        }
+    }
+    starts
+}
+
+fn zone_starts(roll: Roll) -> Vec<(u64, bool)> {
+    let zone = Zone::new(roll.owners, roll.units);
+    let mut draws = SplitMix64::new(roll.seed);
+    let phases: Vec<u64> = (0..roll.owners).map(|_| draws.below(TENURE_US)).collect();
+    let threads: Vec<_> = (phases.into_iter().enumerate())
+        .map(|(shard, phase)| {
+            let zone = Arc::clone(&zone);
+            std::thread::spawn(move || rolled(&zone, shard, roll, phase))
+        })
+        .collect();
+    let starts = threads
+        .into_iter()
+        .flat_map(|thread| thread.join().unwrap());
+    starts.collect()
+}
+
+fn lost(starts: &[(u64, bool)]) -> usize {
+    starts.iter().filter(|(_, ended)| !ended).count()
+}
+
+fn longest(starts: &[(u64, bool)]) -> u64 {
+    starts.iter().map(|&(us, _)| us).max().unwrap_or(0)
+}
+
+#[test]
+fn four_owners_whose_starts_overlap_on_a_table_of_the_rule_for_one_start_end_every_start() {
+    assert_eq!((430 * 400_u64).div_ceil(30) * 11 / 10, 6_307);
+    let roll = Roll {
+        owners: 4,
+        units: 6_307,
+        seed: 2,
+        together: 0,
+        together_us: 0,
+        horizon_us: 3_030_000_000,
+    };
+    let starts = zone_starts(roll);
+    assert_eq!(lost(&starts), 0, "of {} starts", starts.len());
+    let alone = 430 * 400 * 1_000_000 / 6_307;
+    assert!(longest(&starts) > FENCE_SPAN_US, "no two starts overlapped");
+    assert!(longest(&starts) < 4 * alone + FENCE_SPAN_US, "{starts:?}");
+    let cycles = (
+        roll.horizon_us / (TENURE_US + 4 * alone),
+        roll.horizon_us / TENURE_US + 1,
+    );
+    let most = 4 * cycles.1 as usize;
+    assert!(
+        (4 * cycles.0 as usize..=most).contains(&starts.len()),
+        "{starts:?}"
+    );
+}
+
+#[test]
+fn forty_eight_owners_on_twice_their_rent_end_every_start_behind_ten_shards_that_restart_together()
+{
+    let rent = 48 * 430 * 400 * 1_000_000 / TENURE_US;
+    assert_eq!((rent, 2 * rent), (27_247, 54_494));
+    let roll = Roll {
+        owners: 48,
+        units: 54_494,
+        seed: 5,
+        together: 10,
+        together_us: 1_000_000_000,
+        horizon_us: 1_600_000_000,
+    };
+    let starts = zone_starts(roll);
+    assert_eq!(lost(&starts), 0, "of {} starts", starts.len());
+    assert!(longest(&starts) > FENCE_SPAN_US, "no start passed the span");
+    assert!(
+        longest(&starts) < 2 * RESTART_GRACE_US,
+        "{}",
+        longest(&starts)
+    );
+}
+
+struct Beside {
+    table: Metered,
+    newer: Rc<RefCell<(Fencing, Client<Metered, MemLog>)>>,
+    from_us: u64,
+    calls: usize,
+}
+
+impl Beside {
+    fn step(&self) {
+        if self.table.now.get() < self.from_us {
+            return;
+        }
+        let (fencing, client) = &mut *self.newer.borrow_mut();
+        let unfenced = (0..fencing.pages().get()).filter(|&page| fencing.known(page).is_none());
+        for page in unfenced.take(3).collect::<Vec<u16>>() {
+            fencing
+                .fence(client, page)
+                .expect("the newer start is not withdrawn");
+        }
+    }
+}
+
+impl Store for Beside {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.table.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.table.read_all(keys)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.write_all(&[(*key, write.clone())]).remove(0)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.calls += 1;
+        let ahead = !self.calls.is_multiple_of(4);
+        if ahead {
+            self.step();
+        }
+        let written = self.table.write_all(writes);
+        if !ahead {
+            self.step();
+        }
+        written
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.table.pause(us)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.table.namespace()
+    }
+}
+
+#[test]
+fn a_start_deposed_while_its_fence_gains_past_its_span_ends_at_the_newer_fence_and_every_page_reads_the_newer_session()
+ {
+    const FROM_US: u64 = 40_000_000;
+    let record = record_of(1_024);
+    let store = seeded_with(record);
+    let table = Metered::over(&store, (4_000, 400), 10_000);
+    let (older, newer) = (
+        session_at(record.generation.get(), 0),
+        session_at(record.generation.get(), 1),
+    );
+    assert!(older.get() < newer.get());
+    let beside = Rc::new(RefCell::new((
+        Fencing::new(&record, &newer, INTERVALS).unwrap(),
+        Client::open(table.clone(), MemLog::default()).unwrap(),
+    )));
+    let deposed = Beside {
+        table: table.clone(),
+        newer: Rc::clone(&beside),
+        from_us: FROM_US,
+        calls: 0,
+    };
+    let mut client = Client::open(deposed, MemLog::default()).unwrap();
+    let ended = Fencing::fenced(&mut client, &record, &older, INTERVALS, FENCE_ROUNDS);
+    let ended_us = table.now.get();
+    let under = |session: u64| {
+        let fence = |page: &u16| crate::storage::store_tests::page(&store, *page).fence;
+        (0..1_024).filter(|page| fence(page) == session).count()
+    };
+    let (left, taken) = (under(older.get()), under(newer.get()));
+    let (fencing, client) = &mut *beside.borrow_mut();
+    while !fencing.complete() {
+        fencing
+            .fence_all(client)
+            .expect("the newer start is not withdrawn");
+        table.now.set(table.now.get() + FENCE_WAIT_US);
+    }
+    assert!(
+        matches!(
+            ended,
+            Err(FenceRefused::Fence(Withdraw::NewerFence { fence, .. })) if fence == newer.get()
+        ),
+        "{:?}",
+        ended.map(|fencing| held(&fencing))
+    );
+    assert!(ended_us > FROM_US, "deposed at {ended_us}");
+    assert!(
+        left > 0 && taken > 0,
+        "{left} pages of the older, {taken} of the newer"
+    );
+    assert_eq!(
+        under(newer.get()),
+        1_024,
+        "{} under the older",
+        under(older.get())
+    );
+    assert_eq!(held(fencing), all_fenced(newer.get(), 1_024));
+}
+
+fn told_of<S: Store>(
+    client: &mut Client<S, MemLog>,
+    record: &ShardRecord,
+) -> (bool, Vec<(u64, u64)>) {
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let tells = Arc::clone(&told);
+    client.watch(Some(Box::new(move |begun, at| {
+        tells.lock().unwrap().push((begun, at));
+    })));
+    let session = session_at(record.generation.get(), 0);
+    let ended = Fencing::fenced(client, record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
+    let told = told.lock().unwrap().clone();
+    (ended, told)
+}
+
+#[test]
+fn a_fence_tells_its_client_s_watch_of_a_fenced_page_within_each_second_at_a_store_class_with_a_clock_and_of_none_at_one_with_none()
+ {
+    const BEGUN_US: u64 = 7_000_000;
+    let record = record_of(1_024);
+    let store = seeded_with(record);
+    let metered = Metered::over(&store, (4_000, 400), 10_000);
+    metered.now.set(BEGUN_US);
+    let mut clocked = Client::open(metered.clone(), MemLog::default()).unwrap();
+    let (ended, told) = told_of(&mut clocked, &record);
+    let end = metered.now.get();
+    assert!(
+        ended && end > BEGUN_US + 3 * FENCE_SPAN_US,
+        "ended at {end}"
+    );
+    assert!(told.iter().all(|&(begun, _)| begun == BEGUN_US), "{told:?}");
+    let first_pass = 2 * (1_024 / 16) * 10_000;
+    assert_eq!(told[0].1, BEGUN_US + first_pass, "{:?}", told[0]);
+    let gaps = told.windows(2).map(|pair| pair[1].1 - pair[0].1);
+    assert!(gaps.clone().all(|gap| gap > 0), "{told:?}");
+    assert!(gaps.max().unwrap() < 1_000_000, "{told:?}");
+    assert!(end - told[told.len() - 1].1 < 1_000_000, "{told:?}");
+
+    let record = record_of(2);
+    let store = seeded_with(record);
+    schedule(&store, &[Arm::Pass, Arm::Unavailable]);
+    let (ended, told) = told_of(&mut client(&store), &record);
+    assert!(ended);
+    assert_eq!(commits(&store, 2), [2, 2]);
+    assert_eq!(told, []);
+}
+
+pub(crate) fn watched_start(pages: u16, table: (u64, u64), watch: Watch) -> (bool, u64) {
+    let record = record_of(pages);
+    let store = seeded_with(record);
+    let metered = Metered::over(&store, table, 10_000);
+    let mut client = Client::open(metered.clone(), MemLog::default()).unwrap();
+    client.watch(Some(watch));
+    let session = session_at(record.generation.get(), 0);
+    let ended = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
+    (ended, metered.now.get())
 }

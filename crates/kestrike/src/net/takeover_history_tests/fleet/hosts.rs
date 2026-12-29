@@ -2402,6 +2402,7 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             false => versions.get(read),
                         });
                         read.is_some_and(|read| {
+                            let look = (read.active, look);
                             let read = std::slice::from_ref(read);
                             if left && conflict {
                                 super::oracles::marked_at(&report.evidence, read, *tenure, look)
@@ -4498,6 +4499,7 @@ impl<'c> Fleet<'c> {
         };
         let inputs = AgentInputs {
             statuses: &statuses,
+            other_version_statuses: 0,
             heartbeats: &heartbeat_bytes,
             probes: &probe_bytes,
             sync,

@@ -292,6 +292,7 @@ impl Made {
              \"seed\": 6, \"bytes\": {SPAN}, \"commit\": \"{}\", \"executable_sha256\": \"{}\", \
              \"workload_sha256\": \"{digest}\", \"shape\": {{\"read_ops\": 64}}, \
              \"compare\": \"edges\", \"clock\": \"trusted\", \"journal\": \"closed\", \
+             \"fills_in_flight\": 8, \
              \"run_phases\": [\"load\", \"steady\", \"saturation\"], \
              \"owners\": [{}], \"phases\": [{}], \"latency\": {{\"count\": {}}}, \
              \"extent\": {{\"begin_us\": {}, \"end_us\": {}}}, \"refusal\": null, \"exit\": 0}}",
@@ -348,7 +349,9 @@ impl Case {
                 )
             };
             let point = made.point_share.map(|share| {
-                let record = file("ceiling-point", made.point(share, &sizes, false)).1;
+                let began = format!("\"fio_start_us\": {}, \"length\"", start(0) + 60_000_900);
+                let record = swapped(made.point(share, &sizes, false), "\"length\"", &began);
+                let record = file("ceiling-point", record).1;
                 side(0, record, file("ceiling-state", state(0)).1, "")
             });
             let paced = made.load != "saturation";
@@ -679,6 +682,7 @@ fn the_slowest_drive_s_climb_gives_the_shape_and_the_rate_on_one_queue() {
     let shape: Edit = |name, text| match name {
         "sweep-1" => {
             let text = text.replace("6553600000", "6553500000");
+            let text = swapped(text, "4500000000", "6553500000");
             text.replace("\"held_rung\": 2", "\"held_rung\": 1")
         }
         _ => text,
@@ -688,6 +692,7 @@ fn the_slowest_drive_s_climb_gives_the_shape_and_the_rate_on_one_queue() {
     let faster: Edit = |name, text| match name {
         "sweep-1" => {
             let text = text.replace("6553600000", "6553700000");
+            let text = swapped(text, "4500000000", "6553700000");
             text.replace("\"held_rung\": 2", "\"held_rung\": 1")
         }
         _ => text,
@@ -883,7 +888,11 @@ fn each_unequal_setting_of_a_pair_is_refused_with_both_sides_printed() {
         "raw-3" => swapped(text, "\"queues\": 2", "\"queues\": 4"),
         _ => text,
     });
-    let reasons = ["rung", "depth 32 on 2 queues", "depth 32 on 4 queues"];
+    let reasons = [
+        "the settings differ in rung: ",
+        "depth 32 on 2 queues",
+        "depth 32 on 4 queues",
+    ];
     refused("unlike", &reasons, &shape);
 }
 
@@ -964,6 +973,10 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
         }),
         ("journal", |name, text| match name {
             "cache-3" => swapped(text, "\"closed\"", "\"open\""),
+            _ => text,
+        }),
+        ("fills in flight", |name, text| match name {
+            "cache-3" => swapped(text, "\"fills_in_flight\": 8", "\"fills_in_flight\": 4"),
             _ => text,
         }),
         ("phases", |name, text| match name {
@@ -1176,11 +1189,18 @@ fn each_planted_fault_of_a_run_voids_its_pair_by_name() {
             _ => text,
         }),
         ("band", |name, text| match name {
-            "raw-3" => swapped(
-                text,
-                "\"payload_bytes_per_s\": 13107200000",
-                "\"payload_bytes_per_s\": 15204352000",
-            ),
+            "raw-3" => {
+                let text = swapped(
+                    text,
+                    "\"payload_bytes_per_s\": 13107200000",
+                    "\"payload_bytes_per_s\": 15204352000",
+                );
+                swapped(
+                    text,
+                    "\"payload_bytes_per_s\": 6553600000",
+                    "\"payload_bytes_per_s\": 7602176000",
+                )
+            }
             _ => text,
         }),
         ("late", |name, text| match name {
@@ -1269,6 +1289,23 @@ fn a_raw_side_at_saturation_whose_rungs_hold_the_burst_too_is_unread() {
 }
 
 #[test]
+fn a_raw_side_at_saturation_whose_payload_rate_its_rungs_do_not_sum_to_is_unread() {
+    let apart: Edit = |name, text| match name {
+        "raw-3" => swapped(
+            text,
+            "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\"",
+            "\"payload_bytes_per_s\": 7602176000, \"bytes_per_s\"",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "raw-3 gives 6553600000 payload bytes a second over its rungs",
+        "7602176000 settled",
+    ];
+    refused("unread", &reasons, &edited("hit", "saturation", apart));
+}
+
+#[test]
 fn a_fill_leaves_out_the_bytes_that_the_ceiling_moves_in_the_burst_s_seconds() {
     judged(&[made("fill", "saturation")]);
     let less: Edit = |name, text| match name {
@@ -1307,6 +1344,7 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
         ("series.0.shape", "(read_ops 64)"),
         ("series.0.compare", "edges"),
         ("series.0.journal", "closed"),
+        ("series.0.fills_in_flight", "8"),
         ("series.0.queue_pairs", "2"),
         ("series.0.shape_selected", "true"),
         ("series.0.run_phases", "[load, steady, saturation]"),
@@ -1314,6 +1352,14 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
     ] {
         assert_eq!(said(&record, path), text, "{path}");
     }
+    let unstated: Edit = |_, text| {
+        text.replace(
+            "\"fills_in_flight\": 8",
+            "\"fills_in_flight\": \"unstated\"",
+        )
+    };
+    let record = judged(&edited("mixed", "ninety", unstated)).1;
+    stated(&record, &[("series.0.fills_in_flight", "unstated")]);
     refused("doubled", &["load and build"], &[next.clone(), next]);
     let third = Made {
         commit: "0000000000000000000000000000000000000000",
@@ -1476,6 +1522,29 @@ fn a_first_request_up_to_ten_seconds_behind_its_release_leaves_the_side_whole() 
     };
     let (_, record) = judged(&edited("hit", "saturation", slow));
     stated(&record, &[("series.0.voids.0.word", "late")]);
+}
+
+#[test]
+fn a_run_cut_early_with_no_clock_leaves_the_untrusted_sides_builds_compared() {
+    let clocks: Edit = |name, text| match name.split_once('-') {
+        Some(("cache", "3")) => {
+            let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
+            let own = "\"refusal\": {\"word\": \"apart\", \"reason\": \"made\"}";
+            let text = swapped(text, "\"refusal\": null", own);
+            swapped(text, "\"clock\": \"trusted\"", "\"clock\": null")
+        }
+        Some(("cache", at)) if !at.starts_with("state") => {
+            let own = "\"clock\": \"segment-untrusted\"";
+            let text = swapped(text, "\"clock\": \"trusted\"", own);
+            match at {
+                "5" => swapped(text, "\"pairs\": 2", "\"pairs\": 1"),
+                _ => text,
+            }
+        }
+        _ => text,
+    };
+    let reasons = ["the settings differ in queue pairs: "];
+    refused("unlike", &reasons, &edited("hit", "half", clocks));
 }
 
 #[test]
@@ -1986,6 +2055,49 @@ fn a_whole_pair_that_lacks_a_figure_is_unread_beside_another_pair_s_void_too() {
 }
 
 #[test]
+fn a_ceiling_s_point_is_held_to_the_start_that_its_own_record_states() {
+    let began: Edit = |name, text| match name {
+        "ceiling-point" => swapped(
+            text,
+            "\"fio_start_us\": 61000900",
+            "\"fio_start_us\": 71000000",
+        ),
+        _ => text,
+    };
+    judged(&two("hit", "half", began));
+    let ahead: Edit = |name, text| match name {
+        "ceiling-point" => swapped(
+            text,
+            "\"fio_start_us\": 61000900",
+            "\"fio_start_us\": 60999999",
+        ),
+        _ => text,
+    };
+    let behind: Edit = |name, text| match name {
+        "ceiling-point" => swapped(
+            text,
+            "\"fio_start_us\": 61000900",
+            "\"fio_start_us\": 71000001",
+        ),
+        _ => text,
+    };
+    for (began, edit) in [(60_999_999, ahead), (71_000_001, behind)] {
+        let why = format!("its raw point: it began at {began} by its record");
+        refused(
+            "ceiling",
+            &[&why, "stands at 61000000"],
+            &two("hit", "half", edit),
+        );
+    }
+    let unstated: Edit = |name, text| match name {
+        "ceiling-point" => swapped(text, "\"fio_start_us\": 61000900, ", ""),
+        _ => text,
+    };
+    let reasons = ["ceiling-point lacks the member fio_start_us"];
+    refused("unread", &reasons, &two("hit", "half", unstated));
+}
+
+#[test]
 fn a_mix_at_saturation_is_offered_its_rate_beside_an_unpaced_raw_side() {
     judged(&[made("mixed", "saturation")]);
     let paced: Edit = |name, text| match name.split_once('-') {
@@ -2162,13 +2274,26 @@ fn a_faulty_share_call_exits_2_by_its_reason_and_writes_no_record() {
 #[test]
 fn a_ceiling_from_a_sweep_alone_stands_behind_the_burst_that_the_pairs_leave_out() {
     let early: Edit = |name, text| match name {
-        "sweep-0" => text.replace("\"load_ahead_s\": 20", "\"load_ahead_s\": 19"),
+        "sweep-0" => swapped(
+            text,
+            "\"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2,",
+            "\"load_ahead_s\": 19, \"depth\": 32, \"queues\": 2,",
+        ),
+        _ => text,
+    };
+    let another: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"load_ahead_s\": 20, \"depth\": 32, \"queues\": 1,",
+            "\"load_ahead_s\": 19, \"depth\": 32, \"queues\": 1,",
+        ),
         _ => text,
     };
     for load in ["saturation", "half"] {
         judged(&[made("hit", load)]);
         let reasons = ["stands 19 seconds into the load", "under the 20"];
         refused("ceiling", &reasons, &edited("hit", load, early));
+        judged(&edited("hit", load, another));
         judged(&two("hit", load, |name, text| match name {
             "sweep-0" | "sweep-1" => text.replace("\"load_ahead_s\": 20", "\"load_ahead_s\": 19"),
             _ => text,
@@ -2230,6 +2355,40 @@ fn a_length_or_a_cutoff_of_two_forms_and_rungs_that_count_other_seconds_are_unre
             &two("hit", load, whole),
         );
     }
+}
+
+#[test]
+fn a_ceiling_point_s_payload_rate_that_its_rungs_do_not_sum_to_is_unread() {
+    let point: Edit = |name, text| match name {
+        "ceiling-point" => swapped(
+            text,
+            "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\"",
+            "\"payload_bytes_per_s\": 26214400000, \"bytes_per_s\"",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "ceiling-point gives 13107200000 payload bytes a second over its rungs",
+        "26214400000 settled",
+    ];
+    refused("unread", &reasons, &two("hit", "saturation", point));
+}
+
+#[test]
+fn a_sweep_s_ceiling_that_its_held_rung_did_not_give_is_unread() {
+    let sweep: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"ceiling\": {\"payload_bytes_per_s\": 6553600000}",
+            "\"ceiling\": {\"payload_bytes_per_s\": 13107200000}",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "sweep-0: its random-read climb states a ceiling of 13107200000",
+        "its held rung gave 6553600000",
+    ];
+    refused("unread", &reasons, &edited("hit", "saturation", sweep));
 }
 
 #[test]
@@ -2467,10 +2626,11 @@ fn a_void_pair_is_the_cache_s_own_fault_where_its_side_alone_failed() {
             }),
         ),
         ("band", "saturation", false, |name, text| match name {
-            "raw-3" | "raw-4" => {
-                let own = "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\"";
-                swapped(text, own, "\"payload_bytes_per_s\": 0, \"bytes_per_s\"")
-            }
+            "raw-3" | "raw-4" => swapped(
+                text,
+                "\"payload_bytes_per_s\": 6553600000",
+                "\"payload_bytes_per_s\": 0",
+            ),
             _ => text,
         }),
         ("cut", "half", false, |name, text| match name {
@@ -2709,4 +2869,18 @@ fn a_settled_part_that_leaves_out_an_owner_is_unread() {
     };
     let reasons = ["phases.2.settled is not of each owner"];
     refused("unread", &reasons, &two("hit", "saturation", short));
+}
+
+#[test]
+fn a_side_of_another_condition_than_the_series_states_is_refused_with_both_printed() {
+    let pair: Edit = |name, text| match name {
+        "raw-state-3" | "cache-state-3" => swapped(text, "fresh", "sustained"),
+        _ => text,
+    };
+    let reasons = [
+        "the settings differ in condition: the series has condition: fresh",
+        "the raw side of pair 4 has",
+        "condition: sustained",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", pair));
 }

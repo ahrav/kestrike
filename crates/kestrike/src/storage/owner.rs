@@ -157,6 +157,7 @@ pub(super) struct Pool {
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
     pub(super) failed_writes: super::failed_writes::FailedWrites,
+    pub(super) place: super::place::PlaceLists,
 }
 
 impl Pool {
@@ -189,6 +190,11 @@ impl Pool {
     /// pool gate.
     pub(super) fn commit_warm(&self) {
         self.warm_hold.store(false, Ordering::Release);
+    }
+
+    /// `list_places` attempts to build place lists for every slot.
+    pub(super) fn list_places(&self) {
+        let _ = self.place.build_allocated(self.records());
     }
 }
 
@@ -337,6 +343,27 @@ impl<P: Platform> Storage<P> {
                 pool.image.largest.units(0),
             ),
             marks: pool.watermarks(),
+        })
+    }
+
+    /// Returns the storage limits for `encoding` with `admitted` set to `false`. `None` unless the storage is live,
+    /// each count is nonzero and the largest record's units fit 32 bits.
+    pub fn stated_limits(
+        &self,
+        encoding: super::device::BlockWrite,
+    ) -> Option<crate::failover::records::StatedLimits> {
+        use core::num::{NonZeroU32, NonZeroU64};
+        let pool = self.live_pool()?;
+        let descriptor = pool.descriptor();
+        let largest = u32::try_from(pool.image.largest.units(0)).ok()?;
+        Some(crate::failover::records::StatedLimits {
+            slots: NonZeroU64::new(descriptor.slot_count as u64)?,
+            payload_units: NonZeroU64::new(descriptor.geometry.payload_units())?,
+            reserve_units: NonZeroU64::new(pool.image.reserve_units)?,
+            chunk_len: NonZeroU32::new(self.record.chunk_len())?,
+            encoding,
+            largest_units: NonZeroU32::new(largest)?,
+            admitted: false,
         })
     }
 
@@ -669,7 +696,7 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn capture_key_pair(&self) -> Option<KeyPair> {
         let index = self.index()?;
         let keyed = super::CHECKPOINT_KEYED_VERSION;
-        let drawn = super::CHECKPOINT_WRITTEN_VERSION == keyed;
+        let drawn = super::CHECKPOINT_WRITTEN_VERSION >= keyed;
         #[cfg(test)]
         let drawn = drawn && !READER_CAPTURE.get();
         match drawn {

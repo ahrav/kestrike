@@ -20,7 +20,7 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
          \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \"sequential-write\", \
          \"size\": \"workload\", \"bound\": \"drive\", \"held_rung\": 0, \"least_in_flight\": 8, \
          \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"rungs\": [{{\"road\": \"kernel\", \
-         \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 50}}]}}]}}"
+         \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 50, \"payload_bytes_per_s\": 5}}]}}]}}"
     );
     let read = |text: &str| {
         std::fs::write(&path, text).expect("the ceiling");
@@ -91,6 +91,7 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
                      \"held_rung\": 0, \"least_in_flight\": 64, \
                      \"ceiling\": {{\"payload_bytes_per_s\": 6825550000}}, \
                      \"rungs\": [{{\"road\": \"kernel\", \"depth\": 32, \"queues\": 2, \
+                     \"payload_bytes_per_s\": 6825550000, \
                      \"load_ahead_s\": 50}}]}}"
                 )
             };

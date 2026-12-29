@@ -3,14 +3,14 @@
 use crate::measure::fio;
 use crate::measure::workload::Workload;
 
-/// `shares` holds each request size with its percent of the requests. `payload` is the fraction of
-/// the requested bytes that the workload's objects occupy.
-#[derive(Clone, Debug, PartialEq)]
+/// `shares` holds each request size with its percent of the requests. `payloads` holds, for each of
+/// those sizes, the mean object bytes in a request of that size.
+#[derive(Debug)]
 pub(super) struct Split {
     pub(super) sha256: String,
     pub(super) shares: Vec<(u64, u64)>,
     pub(super) blocks: Vec<(&'static str, String)>,
-    payload: f64,
+    payloads: Vec<f64>,
 }
 
 impl Split {
@@ -28,8 +28,7 @@ impl Split {
         if job.lines().any(|line| line == "bs_unaligned=1") {
             blocks.push(("bs_unaligned", "1".to_owned()));
         }
-        let (mut payload, mut moved) = (0.0, 0.0);
-        for &(size, percent) in &shares {
+        let payload = |&(size, _): &(u64, u64)| {
             // An object takes the smallest size that holds it.
             let below = shares
                 .iter()
@@ -42,23 +41,59 @@ impl Split {
                 let share = *share as f64;
                 (bytes + *each as f64 * share, weight + share)
             });
-            payload += percent as f64 * bytes / weight;
-            moved += percent as f64 * size as f64;
-        }
+            bytes / weight
+        };
         Ok(Split {
             sha256: workload.sha256().to_owned(),
+            payloads: shares.iter().map(payload).collect(),
             shares,
             blocks,
-            payload: payload / moved,
+        })
+    }
+
+    pub(super) fn largest(&self) -> u64 {
+        self.shares.iter().map(|share| share.0).max().unwrap_or(0)
+    }
+
+    pub(super) fn smallest(&self) -> u64 {
+        self.shares.iter().map(|share| share.0).min().unwrap_or(1)
+    }
+
+    pub(super) fn region(&self, drawn: bool) -> u64 {
+        let forced = self.largest().saturating_sub(1) / self.smallest();
+        let parts = if drawn { (100 * forced).max(1_024) } else { 1 };
+        self.largest().saturating_mul(parts)
+    }
+
+    fn mixed(&self) -> (f64, f64) {
+        let shares = self.shares.iter().zip(&self.payloads);
+        shares.fold((0.0, 0.0), |(payload, whole), (share, each)| {
+            let (size, percent) = (share.0 as f64, share.1 as f64);
+            (payload + percent * each, whole + percent * size)
         })
     }
 
     pub(super) fn moved(&self, payload: u64) -> u64 {
-        (payload as f64 / self.payload).ceil() as u64
+        let (held, whole) = self.mixed();
+        (payload as f64 * whole / held).ceil() as u64
     }
 
-    pub(super) fn payload(&self, bytes_per_s: u64) -> u64 {
-        (bytes_per_s as f64 * self.payload).round() as u64
+    /// `moved` holds one rate in bytes a second for each entry of `shares`, in that order, or the one
+    /// rate of a job that drew its sizes by `shares`.
+    pub(super) fn payload(&self, moved: &[u64]) -> u64 {
+        let shares = self.shares.iter().zip(&self.payloads);
+        let payload: f64 = match moved {
+            &[drawn] if self.shares.len() > 1 => {
+                let (payload, whole) = self.mixed();
+                drawn as f64 * payload / whole
+            }
+            each => each
+                .iter()
+                .zip(shares)
+                .map(|(moved, (share, payload))| *moved as f64 * payload / share.0 as f64)
+                .sum(),
+        };
+        payload.round() as u64
     }
 }
 

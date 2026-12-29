@@ -187,6 +187,12 @@ pub(super) fn condition(of: String, record: &Doc, kind: &str) -> Result<Settings
     Ok(Settings { of, held })
 }
 
+pub(super) fn declared(series: &Series) -> Settings {
+    let of = "the series".to_owned();
+    let held = vec![("condition", series.condition.clone())];
+    Settings { of, held }
+}
+
 pub(super) fn climbed(
     (of, record, rung): (String, &Doc, &str),
     series: &Series,
@@ -413,6 +419,7 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
         }),
         value => *value == Value::Text("unstated".to_owned()),
     };
+    let fills = |value: &Value| count(value) || *value == Value::Text(UNSTATED.to_owned());
     let shape = |value: &Value| match value {
         Value::Object(held) => held.iter().all(|(_, value)| count(value)),
         _ => false,
@@ -434,6 +441,7 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
         ("compare", stated(record, "compare", is_text)?),
         ("clock", stated(record, "clock", is_text)?),
         ("journal", stated(record, "journal", is_text)?),
+        ("fills in flight", stated(record, "fills_in_flight", fills)?),
         ("phases", stated(record, "run_phases", phases)?),
         ("shape selected", owners("shape_selected", selected)?),
         ("queue pairs asked", owners("queue.pairs_requested", count)?),

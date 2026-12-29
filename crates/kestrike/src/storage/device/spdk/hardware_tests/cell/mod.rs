@@ -17,6 +17,9 @@ mod cap_tests;
 pub(super) mod channel;
 #[cfg(test)]
 mod channel_tests;
+pub(super) mod clocked;
+#[cfg(test)]
+mod clocked_tests;
 pub(super) mod commands;
 #[cfg(test)]
 mod commands_tests;

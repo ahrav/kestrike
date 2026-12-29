@@ -408,11 +408,9 @@ pub enum SettleError {
     Unconfirmed,
 }
 
-/// The volume provider. A create under a token it has seen returns that token's volume, a volume that failed after
-/// its create included, or `Failed` when that attempt was refused and made no volume, and creates no second volume,
-/// so the receipt records every volume a token made and only `Reconciler::retire` and `Reconciler::abandon` move past
-/// it. The provider retains each token's outcome, a refusal included, while any reconciler can hold a receipt read
-/// naming that token's attempt (IDEMPOTENT-PROVISIONING).
+/// The volume provider. A create under a token whose outcome it retains returns that token's volume, a volume that
+/// failed after its create included, or `Failed` when that attempt was refused and made no volume
+/// (IDEMPOTENT-PROVISIONING).
 pub trait Provider {
     /// Creates a volume of `layout` for the create request `token`.
     ///
@@ -922,7 +920,8 @@ impl Record for Receipt {
         let ended = stepped
             && (prior.cause != Cause::Loss && self.cause == Cause::Loss)
             && self.phase == Phase::Open
-            && !(prior.held || self.held || self.released);
+            && !(prior.held || self.released)
+            && (!self.held || (prior.released && self.judged == prior.judged));
         let kept =
             self.cause == prior.cause && (self.released || !prior.released) && unheld == releases;
         if lowered || regressed || unmarked || unjudged || !(kept || ended) {
