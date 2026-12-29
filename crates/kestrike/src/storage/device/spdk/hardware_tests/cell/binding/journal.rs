@@ -154,6 +154,8 @@ impl Journal {
             Some(reach) => reach != Reach::Shared,
             None => kind.is_some_and(super::alone),
         };
+        // Every kind's journal turns, as the owner of host/duties.rs builds its set with `drained(true)`.
+        let alone = alone || kind.is_some();
         let mut store = Store::seeded(volume, (layout, alone), stored)?;
         admit()?;
         let at = now().ok_or_else(|| Cut::new("clock"))?;

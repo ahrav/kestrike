@@ -296,6 +296,7 @@ pub(super) struct Checked {
     targets: Option<Pinned>,
     workload: Pinned,
     pub(super) step: Option<Step>,
+    pub(super) rated: Option<binding::Rated>,
     limit_us: u64,
 }
 
@@ -363,12 +364,6 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
         }
     }
     patched(&inputs.class, sets)?;
-    if inputs.volume_rates.is_some() {
-        let names = binding::RATES;
-        return Err(format!(
-            "{names}: the composed measure takes no rate of its volume: its attach derives no shape from one"
-        ));
-    }
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
         return Err("KESTRIKE_CELL_STATE".to_owned());
@@ -412,13 +407,22 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    let rated = binding::granted(
+        &composed.workload.kind,
+        inputs.volume_rates,
+        binding::bounded_limits(),
+    )?;
     plan.shape.record = shaped(
         inputs.shape.as_deref(),
         &composed.workload.kind,
-        (clock, None),
+        (clock, rated.as_ref()),
     )?;
     journal_laid(journal, &mut plan, (&composed.workload.kind, end))?;
-    let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
+    let turn = turn::named_rated(
+        var,
+        (&composed.workload.kind, &inputs.class),
+        rated.as_ref(),
+    )?;
     if let Some(turn) = &turn {
         plan.shape.record = plan.shape.record.map(|record| record.filling(turn.puts));
     }
@@ -430,8 +434,8 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
             let count = asked.map(|asked: Asked| asked.count(name, planned));
             count.transpose().map(|count| count.map(Asked::Count))
         };
-        let gets = counted(gets, GETS, binding::gets(kind, None)?)?;
-        let filling = counted(filling, FILLS, binding::puts(kind, None)?)?;
+        let gets = counted(gets, GETS, binding::gets(kind, rated.as_ref())?)?;
+        let filling = counted(filling, FILLS, binding::puts(kind, rated.as_ref())?)?;
         apart(&mut plan, (gets, filling), &inputs.class, (None, None))?;
         fills_held(&plan)?;
         plan.shape = plan.storing();
@@ -496,6 +500,7 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
         targets,
         workload,
         step,
+        rated,
         limit_us,
     })
 }
@@ -800,6 +805,7 @@ fn measured(var: Var<'_>) -> i32 {
         targets,
         workload,
         mut step,
+        rated,
         limit_us,
     } = match checked(var) {
         Ok(checked) => checked,
@@ -814,7 +820,8 @@ fn measured(var: Var<'_>) -> i32 {
         return usage("measure runs as root in the host's PID namespace");
     }
     let concurrency = plan.shape.concurrency;
-    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
+    let bounds = rated.is_some();
+    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us))).rated(rated);
     let kind_word = composed.workload.kind.as_str();
     let kind = |binder| binding::by_kind(var, kind_word, binder);
     let binder = match kind_gate(var, host, &inputs.state, kind_word, &kind) {
@@ -944,6 +951,9 @@ fn measured(var: Var<'_>) -> i32 {
                         pool: pool.as_ref(),
                         clocks: Some(&clocks),
                     };
+                    if bounds {
+                        bench.bounded();
+                    }
                     let ran = run::gated(bench, &inputs.state, &given, clock_us, step.as_mut());
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
@@ -1022,7 +1032,7 @@ fn measured(var: Var<'_>) -> i32 {
         notes: clocks.notes(),
         pool_bytes,
         concurrency: Some(concurrency),
-        serving: None,
+        serving: binding::serving_member(),
         fills_in_flight: Some(concurrency),
         journal,
         bodies: (

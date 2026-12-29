@@ -2486,6 +2486,26 @@ pub(crate) fn owner_turn(kind: &str) -> Option<OwnerTurn> {
     })
 }
 
+/// The turn of the plan of `rated`'s rates for a volume of `kind`, or of no rate.
+#[cfg(test)]
+pub(crate) fn owner_turn_rated(kind: &str, rated: Option<&Rated>) -> Result<Option<OwnerTurn>, String> {
+    let Some(parsed) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    let plan = planned(parsed, rated)?;
+    let put = plan.owner.put;
+    Ok(Some(OwnerTurn {
+        maintain: plan.shaped().maintain,
+        rest_us: crate::net::MAINTAIN_REST_US,
+        puts: put.puts,
+        small_puts: put.small_puts,
+        run_waiters: put.run_waiters,
+        run_wait_us: put.run_wait_us,
+        requests: plan.owner.request_slots,
+        kind: parsed,
+    }))
+}
+
 /// A fill's claim of its run that keeps the attempt where the storage hands it back, as the owner's claim does.
 pub(crate) fn claim<'s, 'a>(
     attempt: crate::storage::FillAttempt<'s, TestPlatform>,

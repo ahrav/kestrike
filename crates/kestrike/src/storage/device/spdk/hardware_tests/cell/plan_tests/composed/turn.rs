@@ -38,17 +38,30 @@ pub(super) const RECORD_WAITS: &str = "record_waits";
 /// # Errors
 ///
 /// `named` refuses any other word, `plan` beside a `class` other than `characterization`, and `plan` when the host's plan has no row for `kind`.
+#[allow(dead_code)]
 pub(super) fn named(
     var: &dyn Fn(&str) -> Option<OsString>,
+    of: (&str, &str),
+) -> Result<Option<OwnerTurn>, String> {
+    named_rated(var, of, None)
+}
+
+/// [`named`] over the plan of the volume's stated rates.
+pub(super) fn named_rated(
+    var: &dyn Fn(&str) -> Option<OsString>,
     (kind, class): (&str, &str),
+    rated: Option<&binding::Rated>,
 ) -> Result<Option<OwnerTurn>, String> {
     match Reader(var).set(VARIABLE)?.as_deref() {
         None | Some("cell") => Ok(None),
         Some("plan") if class != "characterization" => {
             Err(Reader::refused(VARIABLE, "plan", SEALED))
         }
-        Some("plan") => (binding::owner_turn(kind).map(Some))
-            .ok_or_else(|| Reader::refused(VARIABLE, "plan", UNPLANNED)),
+        Some("plan") => {
+            let planned = binding::owner_turn_rated(kind, rated);
+            let turn = planned.map_err(|refused| Reader::refused(VARIABLE, "plan", &refused))?;
+            (turn.map(Some)).ok_or_else(|| Reader::refused(VARIABLE, "plan", UNPLANNED))
+        }
         Some(other) => Err(Reader::refused(VARIABLE, other, RULE)),
     }
 }

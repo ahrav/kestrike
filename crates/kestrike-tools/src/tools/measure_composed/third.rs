@@ -12,7 +12,7 @@ pub const REFUSED: usize = 3;
 /// A phase line of a run under the planned owner's turn holds this member beside its others: the count of its claims that found no free run.
 const WAITS: &str = "waits";
 /// `PRESSURES` lists refusal causes as named on fills phase lines. The last two are a run's under the planned owner's turn: a fill that waited the plan's run wait for a free run, and a begin that found each fill record of its shard taken until the turn's maintenance call returns one.
-pub const PRESSURES: [&str; 7] = [
+pub const PRESSURES: [&str; 11] = [
     "reserve CleanReserve",
     "reserve PayloadFull",
     "reserve ObjectSlotsFull",
@@ -20,6 +20,10 @@ pub const PRESSURES: [&str; 7] = [
     "unrepeated",
     "run wait",
     "begin FillSlotsFull",
+    "journal queue",
+    "journal certificate",
+    "journal capacity",
+    "journal unread",
 ];
 const KEYS: [&str; 14] = [
     "phase",
