@@ -48,7 +48,7 @@ use kestrike::host::{Exit, Refusal, Rerun};
 use kestrike::native::{
     Cause, DataplaneError, DmaObserved, Ended, EnvError, Held, OpenRoad, OpenRoads, PinError,
     PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
-    StartError,
+    StartError, Supervisor,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
@@ -57,7 +57,7 @@ use kestrike::storage::store::{
 use kestrike::storage::{BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, ServingClock};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
-use super::hold::{hold, in_reach};
+use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on, permits_format,
@@ -78,8 +78,9 @@ const USAGE: &str = concat!(
     "exit status:\n",
     "  0  the incarnation ended stopped, as a stop request ends a tenure or a park; a stop request inside ",
     "a bring-up ends it held, with status 4\n",
-    "  1  the start ended short behind an accepted configuration and key file, with no device left in ",
-    "reach of memory: the run's line says where\n",
+    "  1  the start ended short behind an accepted configuration and key file: the run's line says where, ",
+    "and says that the start's files and the mark of the boot stay where a device was left in reach of ",
+    "memory\n",
     "  2  the command line, the configuration, the key file or a value the start is planned from is ",
     "refused\n",
     "  3  the incarnation ended, or left its park, for a cause the next one resolves from the records\n",
@@ -103,8 +104,11 @@ const USAGE: &str = concat!(
     "disable or the network device's reset\n",
     "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
-    "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
-    "custody and waits to be contained",
+    "  13  a stop of a device was not proven on a host that may run without an IOMMU, inside the ",
+    "incarnation's stop, at a deadline or behind an unwind: the start's files and the mark of the boot ",
+    "stay, and the next start proves the devices quiet or asks for a reboot of the host\n",
+    "  behind a start or a stop that leaves a device unproven on a host with an IOMMU the process does ",
+    "not end: it keeps its custody, and its line asks for its end",
 );
 
 /// The words of `--ended`, each with the label it names, written out: `none` and the eight labels of the
@@ -127,7 +131,7 @@ const PAIRS: [(&str, Option<Label>); 11] = [
 fn the_usage_text_and_the_statuses_are_one_table() {
     assert_eq!(usage(), USAGE);
     let statuses: Vec<u8> = ENDS.iter().map(|(_, status, _)| *status).collect();
-    assert_eq!(statuses, (0..=11).collect::<Vec<u8>>());
+    assert_eq!(statuses, (0..=11).chain([13]).collect::<Vec<u8>>());
     let named = [
         End::Stopped,
         End::Failed,
@@ -141,8 +145,9 @@ fn the_usage_text_and_the_statuses_are_one_table() {
         End::Cycle,
         End::Marked,
         End::Planned,
+        End::Left,
     ];
-    let numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    let numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13];
     assert_eq!(named.map(End::status), numbers, "each end by its number");
     let listed: Vec<End> = ENDS.iter().map(|(end, ..)| *end).collect();
     assert_eq!(listed, named, "each row holds the end of its number");
@@ -1347,7 +1352,7 @@ fn a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_agai
         let mut at_bring_up = None;
         let up = |_: &mut OwnerLock| {
             at_bring_up = Some(read());
-            left(|| Ended {
+            left(true, || Ended {
                 body: Err(refused),
                 release: Ok(ReleaseReport {
                     stages: stages.to_vec(),
@@ -1356,7 +1361,7 @@ fn a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_agai
         };
         let ended = match guarded(&mut lock, Some(BOOT), true, up) {
             Ok((Custody::Released(((end, line), false)), None)) => format!("{end:?}: {line}"),
-            Ok((Custody::Kept(why), None)) => format!("kept: {why}"),
+            Ok((Custody::Left(((end, line), _)), None)) => format!("left {end:?}: {line}"),
             Ok(_) => "a held release or a lift that refused".to_owned(),
             Err((end, line)) => format!("{end:?}: {line}"),
         };
@@ -1392,7 +1397,7 @@ fn a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_agai
     assert_eq!((at_bring_up, behind), (Some(marked.clone()), None));
     let (ended, at_bring_up, behind) = ruled(page(), &[ArenaRelease]);
     assert!(
-        ended.starts_with("kept: ") && ended.ends_with("a device is left in reach of memory"),
+        ended.starts_with("left Failed: ") && ended.ends_with(LEFT_WORDS),
         "{ended}"
     );
     assert_eq!(
@@ -1735,7 +1740,7 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
     // The custody of a bring-up that returns `ended`, or that unwinds where there is none.
     let read = |ended: Option<Ended<Outcome, String>>| {
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
-        match left(|| ended.unwrap_or_else(unwinds)) {
+        match left(false, || ended.unwrap_or_else(unwinds)) {
             Custody::Kept(why) => format!("kept: {why}"),
             Custody::Left(((end, line), held)) => format!("left {end:?}, held {held}: {line}"),
             Custody::Released(((end, line), false)) => format!("released {end:?}: {line}"),
@@ -1782,8 +1787,8 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
     };
     assert_eq!(
         read(Some(unported)),
-        "left Failed, held true: the dataplane did not start: PortAttach(Port(Identity)); its release is \
-         held at PortStop behind [CallerStop]: Unported"
+        "kept: the dataplane did not start: PortAttach(Port(Identity)); its release is held at PortStop \
+         behind [CallerStop]: Unported; a device is left in reach of memory"
     );
     let claim = Ended {
         body: Err(StartError::CallerClaim("no mark".to_owned())),
@@ -2982,7 +2987,7 @@ fn panicking() {
     let (said, saying) = io::pipe().expect("a pipe");
     let kept = {
         let _said = swapped(saying.as_fd(), io::stderr().as_fd());
-        std::thread::spawn(|| -> () { hold("a stop stayed unproven") });
+        std::thread::spawn(|| -> () { Unproven::Parks.hold("a stop stayed unproven") });
         let mut line = String::new();
         let read = io::BufReader::new(&said).read_line(&mut line);
         read.expect("the kept process's line");
@@ -3001,7 +3006,7 @@ fn panicking() {
     assert!(named(said[0], "kestrike-owner: run: ", ""), "{ended}");
     assert_eq!(said[1], "kestrike-owner: run: ended rerun");
     let head = "kestrike-owner: run: a stop stayed unproven; ";
-    let tail = "; the process keeps its custody until the host is contained\n";
+    let tail = "; the process keeps its custody: the host's IOMMU contains its devices, so end the process\n";
     assert!(named(&kept, head, tail), "{kept}");
 }
 
@@ -3134,4 +3139,199 @@ fn a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_w
         End::Cycle,
         "the reset is still owed"
     );
+}
+
+const LEFT_WORDS: &str = "this process ends with its files left in the hugepage pool and the mark of this boot in \
+                          place: this owner's next start proves the devices quiet, or asks for a reboot of the host";
+
+/// Each end with no proven stop of a device, on a listed host.
+#[test]
+fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host() {
+    use ReleaseStage::{CallerStop, PayloadPool, PortStop, Undo};
+    let ended = |body, stage, cause, ran: &[ReleaseStage]| {
+        let ran = ran.to_vec();
+        Some(Ended {
+            body,
+            release: Err(Held { stage, cause, ran }),
+        })
+    };
+    let refused = || Err(StartError::CallerAttach("no controller".to_owned()));
+    let stopped = |cycle| {
+        Ok(Outcome::Ended {
+            exit: Exit::Stopped,
+            left: None,
+            cycle,
+            install: None,
+            late: None,
+        })
+    };
+    let unread = Err(StartError::Environment(EnvError::Init(-1)));
+    let words = || Cause::Caller("its controller kept".to_owned());
+    let state = || Cause::Port(PortError::State);
+    let rows = [
+        ("unwound", None, End::Left),
+        (
+            "the controller's stop",
+            ended(refused(), CallerStop, words(), &[]),
+            End::Failed,
+        ),
+        (
+            "the card's stop",
+            ended(refused(), PortStop, Cause::Unproven, &[CallerStop]),
+            End::Failed,
+        ),
+        (
+            "the probe",
+            ended(refused(), PortStop, Cause::Unported, &[CallerStop]),
+            End::Failed,
+        ),
+        (
+            "the environment's initialization",
+            ended(unread, PortStop, Cause::Unproven, &[]),
+            End::Failed,
+        ),
+        (
+            "the undo",
+            ended(
+                stopped(Cycle::Whole),
+                Undo,
+                state(),
+                &[CallerStop, PortStop],
+            ),
+            End::Stopped,
+        ),
+        (
+            "a pool behind a lost cycle",
+            ended(
+                stopped(Cycle::Unproven),
+                PayloadPool,
+                state(),
+                &[CallerStop, PortStop],
+            ),
+            End::Cycle,
+        ),
+    ];
+    for (what, bring_up, end) in rows {
+        let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
+        match left(true, || bring_up.unwrap_or_else(unwinds)) {
+            Custody::Left(((ended, line), _)) => {
+                assert_eq!(ended, end, "{what}: {line}");
+                assert!(line.ends_with(LEFT_WORDS), "{what}: {line}");
+            }
+            _ => panic!("{what}: no end that leaves its files"),
+        }
+    }
+    let lines = patient(io::sink(), io::sink()).expect("the handoffs");
+    for files in [true, false] {
+        let supervisor = Parked(Unproven::of(files, &lines.err));
+        assert_eq!(
+            supervisor.leaves(),
+            files,
+            "the library's line names the end"
+        );
+    }
+}
+
+const LEFT_CASE: &str = "run::tests::a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host";
+
+/// A sink whose reader takes each line behind a wait.
+struct Slow(std::fs::File);
+
+impl Write for Slow {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        std::thread::sleep(Duration::from_millis(300));
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// An owner's start on a listed host whose stop, named by `LEFT_ROW`, is not proven.
+fn leaving() {
+    one_case_child();
+    let path = |name| PathBuf::from(std::env::var_os(name).expect("the case's directory"));
+    let row = std::env::var("LEFT_ROW").expect("the case's row");
+    let (state, pool) = (path("LEFT_STATE"), path("LEFT_POOL"));
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let err = io::stderr()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("standard error");
+    let lines = Lines::over(io::sink(), Slow(std::fs::File::from(err))).expect("the handoffs");
+    let stop = LabStop::install().expect("the stop guard");
+    let up = |lock: &mut OwnerLock| -> Custody<()> {
+        let files = lock.held_memory(&pool).expect("the start's directory");
+        std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
+        let unproven = Unproven::of(true, &lines.err);
+        if row == "unread" {
+            let (unread, full) = io::pipe().expect("a pipe");
+            filled(&full);
+            std::mem::forget((unread, swapped(full.as_fd(), io::stderr().as_fd())));
+        }
+        lines.say("the library's line");
+        // SAFETY: raises one signal on the calling thread of this one-case child, whose guard stands.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        assert!(
+            stop.flag().load(Ordering::Acquire),
+            "the stop request stands"
+        );
+        match row.as_str() {
+            "controller" => unproven.hold("the controller's stop stayed unproven"),
+            "twice" => {
+                let second = unproven.clone();
+                std::thread::spawn(move || Parked(second).contain());
+                Parked(unproven).contain();
+            }
+            _ => Parked(unproven).contain(),
+        }
+        unreachable!("the process has ended")
+    };
+    let _ = guarded(&mut lock, Some(BOOT), true, up);
+}
+
+/// The card's stop, by the supervisor's containment, and the controller's stop, by the tenure's own hold, on a listed host.
+#[test]
+fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host() {
+    if child::is_child(LEFT_CASE) {
+        return leaving();
+    }
+    let card = "a stop of the dataplane stayed unproven or passed its deadline";
+    let rows = [
+        ("card", Some(card)),
+        ("twice", Some(card)),
+        ("controller", Some("the controller's stop stayed unproven")),
+        ("unread", None),
+    ];
+    for (row, why) in rows {
+        let (files, state, _) = lab_host(&format!("run-left-{row}"), None);
+        let env = [
+            ("LEFT_ROW", std::ffi::OsStr::new(row)),
+            ("LEFT_STATE", state.as_os_str()),
+            ("LEFT_POOL", files.as_os_str()),
+        ];
+        let started = ExactChild::spawn_through(alone, LEFT_CASE, &env).expect("the child");
+        let outcome = started.finish(Instant::now() + Duration::from_secs(60));
+        let child::Outcome::Failed { status, stderr, .. } = &outcome else {
+            panic!("{row}: {outcome:?}");
+        };
+        assert_eq!(status.code(), Some(13), "{row}: {outcome:?}");
+        if let Some(why) = why {
+            let last = [
+                "kestrike-owner: run: the library's line".to_owned(),
+                format!("kestrike-owner: run: {why}; {LEFT_WORDS}"),
+            ];
+            let first = stderr.windows(2).any(|lines| lines == last);
+            assert!(first, "{row}: {stderr:#?}");
+        }
+        let _locks = locking();
+        let lock = OwnerLock::acquire(&state).expect("the ended owner's lock");
+        let mark = std::fs::read_to_string(state.join(MARK)).ok();
+        assert_eq!(mark.as_deref(), Some(BOOT), "{row}: the mark stands");
+        let standing = lock.held_standing(&files).expect("the owner's files");
+        assert_eq!(standing.held.files, 1, "{row}: {standing}");
+        drop(lock);
+        removed([files, state]);
+    }
 }

@@ -33,7 +33,7 @@ const LINES: usize = 16;
 /// The longest line a handoff takes, in bytes: a pipe takes a line of this length whole or not at all.
 const LINE_BYTES: usize = 4096;
 /// How long a run's end waits for the two drain threads to write what they hold.
-const DRAIN: Duration = Duration::from_secs(2);
+pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 
 /// The two handoffs of one run.
 pub(crate) struct Lines {
