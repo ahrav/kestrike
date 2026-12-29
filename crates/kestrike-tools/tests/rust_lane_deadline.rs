@@ -946,6 +946,14 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
     assert!(!mark.exists(), "the command ran");
 }
 
+/// The line that the command of the grace case writes to its standard error when the tool's
+/// `TERM` reaches it.
+const TERMED: &str = "the command took its TERM";
+
+/// The command's `TERM` trap writes [`TERMED`] to the pipe the case reads, so that line shows
+/// that the tool passed the limit and that the grace has begun. The tool gives the write of its
+/// limit line one second and goes on to its stop, so the lines ahead of [`TERMED`] hold that
+/// line or no line of the tool's.
 #[test]
 fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_the_lane() {
     if crate::rust_lane::tool::host().is_none() {
@@ -954,7 +962,8 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
     let lane = Lane::new();
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     let text = format!(
-        "{}deadline 1 bash -c 'trap \"sleep 3; exit 0\" TERM; while :; do sleep 0.1; done'\n",
+        "{}deadline 1 bash -c 'trap \"echo {TERMED} >&2; sleep 3; exit 0\" TERM; \
+         while :; do sleep 0.1; done'\n",
         prelude(&lane, &bodies)
     );
     let mut command = bash(&lane, &text);
@@ -966,10 +975,25 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
         .take()
         .expect("the shell's standard error is a pipe");
     let mut lines = io::BufReader::new(stderr).lines();
-    let first = lines.next().expect("the shell wrote a line");
-    assert_eq!(
-        first.expect("the line reads"),
-        "deadline: bash passed 1; stopping it"
+    let mut ahead = Vec::new();
+    loop {
+        let line = lines
+            .next()
+            .unwrap_or_else(|| panic!("the command wrote no line at its TERM: {ahead:?}"));
+        let line = line.expect("the line reads");
+        if line == TERMED {
+            break;
+        }
+        ahead.push(line);
+    }
+    let said: Vec<&str> = ahead
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("deadline: "))
+        .collect();
+    assert!(
+        said.is_empty() || said == ["deadline: bash passed 1; stopping it"],
+        "{ahead:?}"
     );
     thread::sleep(Duration::from_millis(500));
     signal(shell.0.id(), libc::SIGTERM);
@@ -1033,6 +1057,33 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
 }
 
 #[test]
+fn a_stop_unlinks_a_fifo_or_a_linked_file_at_exit_txt_and_writes_143_to_a_file_of_its_own() {
+    let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
+    let rows = [
+        ("a FIFO", "mkfifo \"$EVIDENCE/exit.txt\"\n", None),
+        (
+            "a regular file",
+            "echo 0 > \"$EVIDENCE/exit.txt\"\nln \"$EVIDENCE/exit.txt\" \"$EVIDENCE/second\"\n",
+            Some("0\n"),
+        ),
+    ];
+    for (name, planted, second) in rows {
+        let lane = Lane::new();
+        let text = format!(
+            "{}{planted}builtin kill -TERM $$\nsleep 60\n",
+            prelude(&lane, &bodies)
+        );
+        let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
+        assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""), "{name}");
+        let record = fs::symlink_metadata(lane.path("exit.txt")).expect("the exit record stands");
+        assert!(record.file_type().is_file(), "{name}");
+        assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
+        let linked = fs::read_to_string(lane.path("second")).ok();
+        assert_eq!(linked.as_deref(), second, "{name}: the entry's second name");
+    }
+}
+
+#[test]
 fn a_stop_names_the_tool_and_the_copier_to_a_signal_by_their_jobs() {
     own_proc();
     let script = lane_script();
@@ -1084,6 +1135,119 @@ fn a_stop_names_the_tool_and_the_copier_to_a_signal_by_their_jobs() {
             calls.push(call.to_owned());
         }
         assert_eq!(lines_of(&lane.read("kills")), calls, "{name}");
+        await_untracked(&lane, 0);
+        assert_eq!(tracked(&lane), Vec::new(), "{name}");
+    }
+}
+
+#[test]
+fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
+    own_proc();
+    let script = lane_script();
+    let (head, _) = script
+        .split_once("\nset -Eeuo pipefail\n")
+        .expect("the lane script sets its options");
+    let bodies = cut(&script, &["on_signal", "deadline"]);
+    let lane = Lane::new();
+    let (launcher, startup) = (lane.path("launcher.sh"), lane.path("startup.sh"));
+    let (ready, termed) = (lane.path("ready"), lane.path("termed"));
+    let (struck, release) = (lane.path("struck"), lane.path("release"));
+    let standing = format!(
+        "exec > /dev/null 2>&1\ntrap ': > {}; exit 143' TERM\n: > {}\n\
+         while :; do sleep 0.05; [ -d \"$EVIDENCE\" ] || exit; done\n",
+        quoted_path(&termed),
+        quoted_path(&ready)
+    );
+    fs::write(&launcher, standing).expect("the stand-in launcher is written");
+    let left = format!(
+        "disown() {{ return 0; }}\n\
+         ( : lane-supervise COPY; exec > /dev/null 2>&1; trap ': > {}; exit' TERM\n\
+         echo \"$BASHPID\" > {}; until [ -e {} ]; do sleep 0.05; done ) &\n",
+        quoted_path(&struck),
+        quoted_path(&lane.path("left")),
+        quoted_path(&release)
+    );
+    fs::write(&startup, left).expect("the startup file is written");
+    let text = format!(
+        "{head}\nset -Eeuo pipefail\nexport EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}\
+         kill() {{ printf '%s\\n' \"$*\" >> \"$EVIDENCE/kills\"; builtin kill \"$@\"; }}\n\
+         trap on_signal TERM INT\ncoproc COPY {{ exec cat > /dev/null; }}\n\
+         deadline 600 sleep 600\n",
+        quoted_path(lane.dir()),
+        quoted_path(&launcher)
+    );
+    let mut command = bash(&lane, &text);
+    command.env("BASH_ENV", &startup);
+    let ran = stopped(command, &ready, "a job of the startup file");
+    assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""));
+    assert!(termed.exists(), "the tool got no TERM");
+    assert_eq!(
+        lines_of(&lane.read("kills")),
+        ["-TERM %?lane-supervise", "-KILL %?COPY"]
+    );
+    let other = lane.read("left");
+    assert!(
+        Path::new("/proc").join(other.trim()).exists() && !struck.exists(),
+        "the stop reached the startup file's job"
+    );
+    File::create_new(&release).expect("the startup file's job is released");
+    await_untracked(&lane, 0);
+    assert_eq!(tracked(&lane), Vec::new());
+}
+
+#[test]
+fn judge_names_the_copier_to_a_signal_by_its_job_and_waits_only_behind_a_signal_it_sent() {
+    let script = lane_script();
+    let body = cut(&script, &["judge"]);
+    let short = body.replace("read -r -t 30 -u", "read -r -t 1 -u");
+    assert_ne!(short, body, "judge waits 30 seconds for the copier");
+    let held = "judge: a process holds the suite's output open 30 seconds after the suite ended; \
+                run.txt holds what the suite printed until now\n";
+    for (name, sends) in [
+        ("a signal that is sent", true),
+        ("a signal that fails", false),
+    ] {
+        let lane = Lane::new();
+        let signal = if sends {
+            "builtin kill \"$@\""
+        } else {
+            "return 1"
+        };
+        let text = format!(
+            "set -Eeuo pipefail\nexport EVIDENCE={}\n{short}{RUNS}\ncommit_check() {{ :; }}\n\
+             fail() {{ echo \"fail: $1\" >&2; exit 1; }}\n\
+             bash() {{ if [ \"$1\" = scripts/tool.sh ]; then echo judged; else command bash \"$@\"; fi; }}\n\
+             kill() {{ printf '%s %s\\n' \"${{COPY_PID-}}\" \"$*\" >> \"$EVIDENCE/kills\"; {signal}; }}\n\
+             wait() {{ printf '%s\\n' \"$*\" >> \"$EVIDENCE/waits\"; builtin wait \"$@\"; }}\n\
+             RUN=(bash -c 'echo printed; {{ exec 2>&1; until [ -e \"$EVIDENCE/report.json\" ]; \
+             do sleep 0.05; done; }} &')\njudge 600\n",
+            quoted_path(lane.dir())
+        );
+        let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
+        let kills = lane.read("kills");
+        let copier = kills
+            .strip_suffix(" -KILL %?COPY\n")
+            .unwrap_or_else(|| panic!("{name}: judge's one signal names the job: {kills:?}"));
+        assert!(digits(copier), "{name}: {kills:?}");
+        let (said, waits) = if sends {
+            (held.to_owned(), format!("{copier}\n"))
+        } else {
+            let failed = format!(
+                "{held}judge: the signal KILL to the job %?COPY, which the shell holds under \
+                 the ID {copier}, failed: the lane waits for no end of that job\n"
+            );
+            (failed, String::new())
+        };
+        assert_eq!((ran.code, ran.stderr), (Some(0), said), "{name}");
+        let waited = match fs::read_to_string(lane.path("waits")) {
+            Ok(words) => words,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("{name}: waits: {error}"),
+        };
+        assert_eq!(waited, waits, "{name}");
+        assert_eq!(lane.read("run.txt"), "printed\n", "{name}");
+        assert_eq!(lane.read("exit.txt"), "0\n", "{name}");
+        assert_eq!(lane.read("report.json"), "judged\n", "{name}");
         await_untracked(&lane, 0);
         assert_eq!(tracked(&lane), Vec::new(), "{name}");
     }
@@ -1494,9 +1658,13 @@ fn a_limit_counts_on_no_clock_of_the_shell() {
         prelude(&lane, &bodies)
     );
     let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, "deadline");
-    assert_eq!(
-        (ran.code, ran.stderr.as_str()),
-        (Some(124), "deadline: sleep passed 1; stopping it\n")
+    // The tool gives the write of its limit line one second and goes on to its stop, so the
+    // shell's standard error holds that line or nothing. The shell's exit status holds the stop.
+    assert_eq!(ran.code, Some(124), "{}", ran.stderr);
+    assert!(
+        ["", "deadline: sleep passed 1; stopping it\n"].contains(&ran.stderr.as_str()),
+        "{}",
+        ran.stderr
     );
     let stamps: Vec<f64> = ran
         .stdout
@@ -1793,8 +1961,8 @@ fn a_suite_called_in_an_or_list_ends_the_lane_at_a_record_it_cannot_unlink() {
     command.current_dir(top());
     let ran = waited(command, Streams::Piped, STEPS, "the suite's shell");
     assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
-    let refusal = "::error::the lane could not unlink run.txt, exit.txt or report.json in the \
-                   evidence and starts no suite\n";
+    let refusal = "::error::the lane could not unlink run.txt, exit.txt, report.json or an outcome \
+                   record in the evidence and starts no suite\n";
     assert_eq!(ran.stdout, refusal, "{}", ran.stderr);
     assert!(!lane.path("evidence/run.txt").exists(), "the suite started");
 }

@@ -30,8 +30,11 @@
  *
  * Behind an answer for which the header's table "When the process may end"
  * reads "stays alive" the program keeps itself alive: a first or a second
- * start so answered and a stop that left a stage held with no outcome. It
- * keeps itself alive as well behind a second start that came up beside the
+ * start so answered. Beyond that table it keeps itself alive behind a start
+ * refused at a stage from the environment's through the port's attach, where
+ * the table reads "may end": the stage's number alone shows the program no
+ * proven stop. It keeps itself alive as well behind a stop whose report
+ * reads the contained outcome, behind a second start that came up beside the
  * first, which leaves two runtimes, and behind a stop that did not return
  * KESTRIKE_OK. It prints its line ahead of the hold, but for a first start so
  * answered, which holds with no line. The program reads the state
@@ -104,11 +107,16 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	/*
-	 * The two signals a write can raise whose default action ends the
-	 * process, and the two a manager and a terminal send, are ignored ahead
-	 * of the start: the program ends by itself, behind its stop.
+	 * The three signals a write can raise, and the two a manager and a
+	 * terminal send, are ignored ahead of the start: the program ends by
+	 * itself, behind its stop. The default action of SIGPIPE and of SIGXFSZ
+	 * ends the process. That of SIGTTOU stops it: it answers a line written
+	 * from the background of a terminal that has `TOSTOP` set, as the
+	 * `RELOAD` line of a run started with `&` is, which the program writes
+	 * ahead of its hold.
 	 */
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR || signal(SIGXFSZ, SIG_IGN) == SIG_ERR ||
+	    signal(SIGTTOU, SIG_IGN) == SIG_ERR ||
 	    signal(SIGTERM, SIG_IGN) == SIG_ERR || signal(SIGINT, SIG_IGN) == SIG_ERR)
 		return 1;
 	library = loaded(&before);
@@ -133,8 +141,7 @@ int main(int argc, char **argv)
 		kestrike_runtime_token up = first == KESTRIKE_OK ? result.runtime : again.runtime;
 
 		stopped = (reloaded ? behind : before).stop(up, &report);
-		holds = stopped != KESTRIKE_OK || (report.held_present == KESTRIKE_PRESENT &&
-						   report.outcome_present == KESTRIKE_ABSENT);
+		holds = stopped != KESTRIKE_OK || report.outcome == KESTRIKE_OUTCOME_CONTAINED;
 		if (report.held_present == KESTRIKE_PRESENT)
 			held = (int32_t)report.held;
 	}

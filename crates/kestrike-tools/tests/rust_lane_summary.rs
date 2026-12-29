@@ -1292,8 +1292,8 @@ fn a_failure_txt_past_the_reason_s_limit_prints_its_reason_cut_at_the_limit_with
     holds(&step.stdout, &format!("\n- reason: {reason}\n"));
     let mark = |held: usize| {
         format!(
-            " [the reason is cut here: failure.txt holds {held} bytes, and the summary prints its \
-             first 65536]"
+            " [the reason is cut here: failure.txt holds {held} bytes, and the summary prints at most \
+             its first 65536]"
         )
     };
     for (row, written, shown) in [

@@ -47,6 +47,7 @@ pub(crate) struct Limits {
     pub(crate) transfer: u32,
     /// Commands the driver keeps accepted at once.
     pub(crate) depth: u32,
+    pub(crate) commands: u32,
     pub(crate) io_queue_size: u32,
     pub(crate) io_queue_requests: u32,
 }
@@ -69,6 +70,67 @@ pub enum LimitsError {
     Transfer(u32),
     /// The qpair cannot hold one command's trackers, or the requested depth is zero.
     Depth,
+    /// A slice's base and length must be multiples of 4 KiB, and its length must be positive.
+    SliceUnits,
+    /// A slice must end at or below the capacity.
+    SliceEnd,
+    /// For a nonzero `base`, `on` returns `SliceBase(grain)` when `off_grain(base)` reports misalignment with
+    /// `Some(grain)`.
+    SliceBase(u64),
+}
+
+/// The part of its namespace a driver serves: `length` bytes from namespace byte `base`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slice {
+    pub base: u64,
+    pub length: u64,
+}
+
+impl Slice {
+    pub(crate) fn whole(capacity: u64) -> Self {
+        Self {
+            base: 0,
+            length: capacity,
+        }
+    }
+
+    /// After the unit and capacity checks pass, `on` calls `off_grain(base)` only for a nonzero `base`.
+    ///
+    /// # Errors
+    ///
+    /// In this order: `SliceUnits`, `SliceEnd`, `SliceBase`.
+    pub(crate) fn on(
+        self,
+        capacity: u64,
+        off_grain: impl FnOnce(u64) -> Option<u64>,
+    ) -> Result<Self, LimitsError> {
+        let unit = IO_UNIT as u64;
+        let Self { base, length } = self;
+        if length == 0 || !base.is_multiple_of(unit) || !length.is_multiple_of(unit) {
+            return Err(LimitsError::SliceUnits);
+        }
+        if base.checked_add(length).is_none_or(|end| end > capacity) {
+            return Err(LimitsError::SliceEnd);
+        }
+        match (base != 0).then(|| off_grain(base)).flatten() {
+            Some(grain) => Err(LimitsError::SliceBase(grain)),
+            None => Ok(self),
+        }
+    }
+
+    /// For the slice-relative byte range `start..end`, `place` returns the namespace offset `Some(base + start)`
+    /// when `start <= end <= length` and `base + length` fits in `u64`; otherwise, `place` returns `None`.
+    #[cfg(test)]
+    pub(crate) fn place(self, start: u64, end: u64) -> Option<u64> {
+        super::place::place(self.base, self.length, start, end)
+    }
+}
+
+impl Limits {
+    pub(crate) fn over(mut self, requested: u32, pairs: u32) -> Self {
+        self.depth = requested.min(self.commands.saturating_mul(pairs));
+        self
+    }
 }
 
 impl NamespaceFacts {
@@ -125,7 +187,8 @@ impl NamespaceFacts {
             };
         let trackers =
             self.max_queue_size - completion_cap(self.max_queue_size).min(self.max_queue_size);
-        let depth = requested.min(trackers / trackers_per);
+        let commands = trackers / trackers_per;
+        let depth = requested.min(commands);
         if depth == 0 {
             return Err(LimitsError::Depth);
         }
@@ -135,6 +198,7 @@ impl NamespaceFacts {
             capacity: capacity / u64::from(unit) * u64::from(unit),
             transfer,
             depth,
+            commands,
             io_queue_size: self.max_queue_size,
             io_queue_requests: depth.saturating_mul(requests_per),
         })

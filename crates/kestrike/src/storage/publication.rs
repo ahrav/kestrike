@@ -52,6 +52,7 @@ pub enum FillPublishError {
     /// The platform gave no sample inside the bracket.
     ClockUnavailable,
     /// The attempt was revoked, its record, pool or shard no longer describes it, or the candidate's count was not idle.
+    /// An installation-state mismatch (`index.hasher.installed() != record.installed`) supersedes the attempt.
     Superseded,
     /// The shard is terminal or about to exhaust its sequence; the reservation's place is refunded.
     IndexFull,
@@ -129,6 +130,8 @@ impl From<FillReserveError> for FillPublishError {
             FillReserveError::Contended | FillReserveError::Bootstrapping => Self::Contended,
             FillReserveError::Corrupt => Self::Corrupt,
             FillReserveError::IndexFull => Self::IndexFull,
+            // The suffix log's answers to a PUT's reservation: a publication's own refusal by the log is `History`.
+            FillReserveError::HistoryUnready | FillReserveError::HistoryFull => Self::History,
             FillReserveError::TornDown
             | FillReserveError::Layout(_)
             | FillReserveError::ObjectSlotsFull
@@ -392,6 +395,9 @@ fn install<'s, P: Platform>(
     if storage.closed().load(Ordering::Relaxed) {
         return Err(refuse(FillPublishError::Closed));
     }
+    if index.hasher.installed() != record.installed {
+        return Err(refuse(FillPublishError::Superseded));
+    }
     let route = index
         .hasher
         .reroute_prefetching(
@@ -552,7 +558,7 @@ fn install<'s, P: Platform>(
         let replaced = if recording {
             let mut tables = access.tables();
             let copied = pool.capture_entry_into(&mut tables, id.slot_index(), &mut walk.0.scratch);
-            copied.map(|()| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
+            copied.map(|_| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
         } else {
             Ok(None)
         };

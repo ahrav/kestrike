@@ -387,7 +387,8 @@ fn an_accepted_buffer_stays_storage_owned_even_when_the_table_drops() {
             (PoolKind::Maintenance, 1),
             (PoolKind::PacketReceive, 0),
             (PoolKind::PacketHeader, 0),
-            (PoolKind::Reservation, 0)
+            (PoolKind::Reservation, 0),
+            (PoolKind::ReceiveSmall, 0)
         ]
     );
     assert!(log.calls(Op::Unmap).is_empty());
@@ -2158,6 +2159,7 @@ fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick
         let mut table = CommandTable::new(disk, &arena, 8, &mut EngineBudget::new(usize::MAX))
             .map_err(|(error, _)| error)
             .unwrap();
+        table.admit_medium(&crate::storage::Fenced::assumed_for(gate_fixture::own()));
         let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
         let read = table
             .submit_read(buffer, DeviceRange::new(0, 4096).unwrap())

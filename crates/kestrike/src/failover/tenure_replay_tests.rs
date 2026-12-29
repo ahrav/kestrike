@@ -63,14 +63,14 @@ use crate::failover::takeover::tests as takeover_tests;
 use crate::failover::takeover::{self};
 use crate::host::HostGate;
 use crate::host::fencer::{Fencer, KEEPS_COMMAND, Release};
-use crate::host::fencer_tests::Driving;
+use crate::host::fencer_tests::{Driving, LOOK_READS};
 use crate::storage::activation::RECORD_LEN;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::gate_fixture::{
     Control, arena, bounds_of, cross, deliver, encode_report, limits, registry, reserving_as,
 };
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
-use crate::storage::store::{Client, Key, Outcome, Store, Write};
+use crate::storage::store::{Client, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{BUFFER, device_with};
 use crate::storage::{
@@ -86,11 +86,13 @@ macro_rules! fixtures {
 }
 
 /// The replay consumes traces that `tenure_fixtures` regenerates.
-const FIXTURES: [(&str, &str); 21] = fixtures![
+const FIXTURES: [(&str, &str); 23] = fixtures![
     "arm_preempt_fails",
     "arm_register_fails",
     "fresh_activates",
     "fresh_reply_lost",
+    "fresh_settles_ahead_of_the_late_copy",
+    "fresh_settles_behind_the_late_copy",
     "fresh_timeout_then_commit",
     "restart_preempt_fails_then_rerun",
     "restart_reaches_fb",
@@ -111,12 +113,13 @@ const FIXTURES: [(&str, &str); 21] = fixtures![
 ];
 
 /// Action vocabulary for recipes from `tenure_fixtures`.
-const ACTIONS: [&str; 26] = [
+const ACTIONS: [&str; 27] = [
     "start",
     "decideAny",
     "decideOf",
     "reply",
     "timeout",
+    "settle",
     "command",
     "observe",
     "freshReport",
@@ -142,13 +145,14 @@ const ACTIONS: [&str; 26] = [
 
 /// The events the committed traces must reach, by the name the model's `ev.act` gives each: every event a recipe
 /// action records.
-const EVENTS: [&str; 26] = [
+const EVENTS: [&str; 27] = [
     "start",
     "nameStandby",
     "restartLineagePreemptFailed",
     "decide",
     "reply",
     "timeout",
+    "settle",
     "command",
     "observe",
     "freshReport",
@@ -561,13 +565,22 @@ impl<F: fresh::Device> fresh::Device for Parked<'_, F> {
         self.told(report)
     }
 
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, Failed> {
+        self.wait("write")?;
+        self.fencer.look(fenced, units, session)
+    }
+
     fn write(
         &mut self,
         fenced: &Fenced,
         unit: u64,
         bytes: &[u8; RECORD_LEN],
     ) -> Result<(), Failed> {
-        self.wait("write")?;
         let written = self.fencer.write(fenced, unit, bytes);
         self.told(written)
     }
@@ -1077,7 +1090,37 @@ impl Replay {
         op.write_of(&Key::Shard(shard()))?;
         attempt.replied = true;
         op.answer(Reply::Write(outcome))?;
+        let silent = lost && attempt.kind == Kind::Fresh && self.stored()?.attempts == 0;
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let op = attempt.op.as_mut().ok_or("the sequence ended")?;
+        while silent && matches!(op.pending(), Message::Read(_)) {
+            op.answer(Reply::Read(Err(Unavailable)))?;
+        }
         self.settle(id)
+    }
+
+    /// Attempt `id` receives `Outcome::Unknown` while its bump write remains pending at the store. The settling read
+    /// returns the stored record, and the sequence continues as attempt `next` at its second bump.
+    fn settle_bump(&mut self, id: u64, next: u64) -> Result<(), String> {
+        let key = Key::Shard(shard());
+        let read = self.store.clone().read(&key);
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let mut op = attempt.op.take().ok_or("the sequence ended")?;
+        op.write_of(&key)?;
+        op.answer(Reply::Write(Outcome::Unknown))?;
+        let Message::Read(volume @ Key::Volume(_)) = op.pending() else {
+            return Err("the settlement opens with no volume read".into());
+        };
+        let held = self.store.clone().read(volume);
+        op.answer(Reply::Read(held))?;
+        op.read_of(&key)?;
+        op.answer(Reply::Read(read))?;
+        let fb = std::mem::replace(&mut attempt.fb, channel().1);
+        attempt.ended = Some(("refused".into(), "unconnected"));
+        let mut resumed = Attempt::new(attempt.kind, attempt.host, Some(op), fb);
+        resumed.read.clone_from(&attempt.read);
+        self.attempts.insert(next, resumed);
+        self.submit(next)
     }
 
     /// Answers attempt `id`'s wait before the device call `call` with the table of `st`, or the table its driver
@@ -1131,6 +1174,10 @@ impl Replay {
             }
             "reply" => self.reply(id, false),
             "timeout" => self.reply(id, true),
+            "settle" => {
+                let next = procs(after)?.keys().max().copied();
+                self.settle_bump(id, next.ok_or("the model holds no process")?)
+            }
             "restartBump" => self.submit(id),
             "restartReady" => self.device(id, "start", None, false, &one("connect".into())),
             "restartReport1" => {
@@ -1197,11 +1244,10 @@ impl Replay {
                 self.device(id, "report", Some(after), false, &one("report".into()))
             }
             "freshWrite" if stands(self).as_deref() == Some("write") => {
-                let leaves = [
-                    "admit after 3 commands".to_owned(),
-                    "admit after 3 commands and a medium command".to_owned(),
-                    "medium 2".to_owned(),
-                ];
+                let admitted = "admit after 3 commands and a medium command".to_owned();
+                let mut leaves = vec!["admit after 3 commands".to_owned()];
+                leaves.extend(std::iter::repeat_n(admitted, LOOK_READS + 1));
+                leaves.push(format!("medium {}", LOOK_READS + 2));
                 self.device(id, "write", None, false, &leaves)
             }
             "freshWrite" | "command" => self.effect(id),

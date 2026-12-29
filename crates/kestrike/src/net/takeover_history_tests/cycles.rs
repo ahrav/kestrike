@@ -753,10 +753,17 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         requested: 0,
         settle: SETTLE_US,
     };
-    let released =
-        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        });
+    let released = reconciler.release_attach(
+        &gate,
+        &tenure,
+        tenure.standby,
+        &witness,
+        &settled,
+        window,
+        &[],
+        &[],
+        || Err(crate::failover::attachments::Unlisted),
+    );
     released.expect("the fenced entry is recorded gone");
     let unbound: Vec<Peer> = (held.live_hosts())
         .filter(|live| {
@@ -1550,8 +1557,6 @@ fn rewrite_volume(world: &World, edit: impl FnOnce(&mut VolumeRecord)) {
 
 /// `make_room` removes one gone entry for an attach of `host` when `record` is full.
 /// A record of [`MAX_EVENTS`] entries loses the gone entry `record_standby` removes before the same append.
-/// Among candidates whose instances `listed` omits, [`VolumeRecord::preferred_shed`] sheds an entry behind another
-/// host's mark only when shedding any candidate would close a host.
 /// Panics when a full record holds no such entry.
 ///
 /// [`MAX_EVENTS`]: crate::failover::records::MAX_EVENTS
@@ -1879,6 +1884,7 @@ fn released(
         let refused = reconciler.release_attach(
             &gate,
             &tenure,
+            tenure.standby,
             &witness,
             &settled(&shown),
             window,
@@ -1909,6 +1915,7 @@ fn released(
                 let released = reconciler.release_attach(
                     &gate,
                     &tenure,
+                    tenure.standby,
                     &witness,
                     &early,
                     window,
@@ -1932,6 +1939,7 @@ fn released(
     let released = reconciler.release_attach(
         &gate,
         &tenure,
+        tenure.standby,
         &witness,
         &settled(&listed),
         window,
@@ -2363,7 +2371,10 @@ fn tenure(
         fail(&mut run.safety, rule, at(&entry));
     }
     let restored = resident.len() as u64;
-    let suffix = serving.open_suffix(&world.records);
+    let suffix = match run.planted(Plant::SwappedClass) {
+        true => serving.open_suffix_of_a_planted_cold_start(&world.records),
+        false => serving.open_suffix(&world.records),
+    };
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;
@@ -3483,9 +3494,10 @@ pub(crate) fn volume_loss_control(recorded: bool) -> ([Verdict; 2], [usize; 2]) 
 fn owned(world: &World) -> Verdict {
     match world.ownership() {
         Ok(()) => Verdict::Pass,
-        Err(Judged::Violation(violation)) => {
-            Verdict::Fail(violation.rule, format!("ownership step {}", violation.op.0))
-        }
+        Err(Judged::Violation(violation)) => Verdict::Fail(
+            violation.rule.text(),
+            format!("ownership step {}", violation.op.0),
+        ),
         Err(_) => Verdict::Inconclusive("the ownership judgment was inconclusive"),
     }
 }

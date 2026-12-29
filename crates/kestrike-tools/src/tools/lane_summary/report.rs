@@ -367,8 +367,8 @@ fn failure(evidence: &Path) -> Result<Option<Text>, Stop> {
         return Ok(Some(reason));
     }
     let mark = format!(
-        " [the reason is cut here: failure.txt holds {held} bytes, and the summary prints its \
-         first {REASON_LIMIT}]"
+        " [the reason is cut here: failure.txt holds {held} bytes, and the summary prints at most \
+         its first {REASON_LIMIT}]"
     );
     Ok(Some(text!(reason, mark.as_str())))
 }

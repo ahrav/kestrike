@@ -16,9 +16,13 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::Object;
 
 use super::support::{
-    Outcome, Tree, document, found, items_of, object, replayed, string, text_of,
-    unruled as adapted, with_exit, with_text,
+    Outcome, Part, Tree, document, found, items_of, object, replayed, string, text_of, uncompared,
+    with_exit, with_text,
 };
+
+fn adapted(row: &Object, part: Part<'_>, recorded: String, _: &[u8]) -> Result<String, String> {
+    Ok(uncompared(row, part, recorded))
+}
 
 /// The entry uses `PROGRAM` in its usage text, so the replay supplies the recorded script name.
 const PROGRAM: &str = "validate_contract.py";

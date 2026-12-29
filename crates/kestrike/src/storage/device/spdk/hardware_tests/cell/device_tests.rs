@@ -11,18 +11,19 @@ use super::binding::{
 use super::commands::within;
 use super::commands_tests::{euid, listed};
 use super::device::{
-    Bound, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
-    held_dir_with, initialized, limits, refused_draw, started, taken_authorities, unmarked,
+    Bound, QUEUE_SHORT, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn,
+    granted, held_dir, held_dir_with, initialized, limits, queued, refused_draw, started,
+    taken_authorities, unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CLEARED, CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused,
-    Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw,
-    cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store, remove_store,
-    remove_store_with, settle_store, store_absent, zero,
+    CLEARED, CellRig, Cut, ENGINE_BUDGET, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING,
+    Refused, Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop,
+    condemned_at_draw, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
+    remove_store, remove_store_with, settle_store, store_absent, zero,
 };
 use super::owner_tests::{Scratch, own_uid, put, refreshed, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -476,13 +477,19 @@ impl BuildScratch {
             return left;
         }
         let own = (self.device, self.inode);
-        let removed = match std::fs::symlink_metadata(&self.path) {
-            Ok(named) if (named.dev(), named.ino()) == own => {
-                std::fs::remove_dir(&self.path).map_err(|error| error.to_string())
+        let holder = Self::located(&within(&self.root).join(".."));
+        let removed = holder.and_then(|holder| {
+            let name = self.path.file_name().unwrap_or_default();
+            let named = within(&holder).join(name);
+            let meta = std::fs::symlink_metadata(&named)?;
+            match (meta.dev(), meta.ino()) == own {
+                true => std::fs::remove_dir(&named),
+                false => Err(std::io::Error::other(
+                    "the name holds another entry, which stays",
+                )),
             }
-            Ok(_) => Err("the name holds another entry, which stays".to_owned()),
-            Err(error) => Err(error.to_string()),
-        };
+        });
+        let removed = removed.map_err(|error| error.to_string());
         let at = self.path.display();
         left.extend(removed.err().map(|why| format!("{at}: {why}")));
         left
@@ -669,6 +676,22 @@ fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lis
     let bound = super::binding_tests::Bound::on("nvme");
     let root = bound.state.parent().unwrap().to_owned();
     unlinked(&root, || drop(bound));
+}
+
+#[test]
+fn a_dropped_scratch_whose_parent_took_another_name_is_removed_there_and_no_entry_at_its_old_path()
+{
+    let outer = BuildScratch::new();
+    let (first, second) = (outer.path().join("first"), outer.path().join("second"));
+    std::fs::create_dir(&first).unwrap();
+    let scratch = BuildScratch::made(&first, "cell-store");
+    let old = scratch.path().to_owned();
+    std::fs::rename(&first, &second).unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    drop(scratch);
+    assert!(old.is_dir(), "the entry at the root's old path stays");
+    let none = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&second), none, "the root is removed where it stands");
 }
 
 /// Running this test alone in the child isolates its descriptor allocations from other tests.
@@ -2591,6 +2614,9 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        tick: plan.shape.tick(),
+        bounded: plan.shape.bounded(),
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -4237,7 +4263,7 @@ fn a_retry_refuses_a_file_a_link_or_a_directory_at_the_marker_s_staging_name_and
         for draw in 0..2 {
             let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
             let (refused, steps) = match staging {
-                Staging::File => ("soak-store AlreadyExists", &retirement()[..=MARKER_LINK]),
+                Staging::File => ("soak-store AlreadyExists", &[][..]),
                 _ => ("the retirement marker's staging name is no file", &[][..]),
             };
             assert_eq!(drawn, Err(Cut::new(refused)), "{staging:?} {draw}");
@@ -5183,12 +5209,12 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
     let same = |_: &Path| Ok((7, 11, 1));
     let fed = scratch.path().join("fed");
     std::os::unix::fs::symlink(&target, &fed).unwrap();
-    let admitted = admitted_device_dir(&fed, own_uid(), &same);
+    let admitted = admitted_device_dir(&fed, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(admitted, refusal("view InvalidData"), "fed views");
     let slashed = PathBuf::from(format!("{}/", fed.display()));
-    let spelled = admitted_device_dir(&slashed, own_uid(), &same);
+    let spelled = admitted_device_dir(&slashed, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(spelled, refusal("parent"), "a trailing separator");
-    let direct = admitted_device_dir(&target, own_uid(), &same);
+    let direct = admitted_device_dir(&target, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(direct.map(Path::to_owned), Ok(target.clone()));
     let rows = [
         ("dangling", scratch.path().join("missing"), "view NotFound"),
@@ -5197,7 +5223,7 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
     for (name, to, reason) in rows {
         let link = scratch.path().join(name);
         std::os::unix::fs::symlink(&to, &link).unwrap();
-        let admitted = admitted_device_dir(&link, own_uid(), &viewed);
+        let admitted = admitted_device_dir(&link, own_uid(), &viewed).map(|(dir, _)| dir);
         assert_eq!(admitted, refusal(reason), "{name}");
         assert_eq!(std::fs::read_link(&link).unwrap(), to, "{name}");
     }
@@ -5205,23 +5231,22 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
     let device = scratch.path().join("device");
     made(&device);
     std::fs::write(device.join("entry"), b"kept\n").unwrap();
-    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
     std::os::unix::fs::symlink(&target, device.join("linked")).unwrap();
-    let holding = admitted_device_dir(&device, own_uid(), &same);
+    let holding = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(holding.map(Path::to_owned), Ok(device.clone()), "a link");
     made(&device.join("inner"));
-    let held = admitted_device_dir(&device, own_uid(), &same);
+    let held = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(held, refusal("entry directory"));
     assert!(device.join("inner").is_dir());
     std::fs::remove_dir(device.join("inner")).unwrap();
-    if own_uid() != 0 {
-        std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o300)).unwrap();
-        let unlisted = admitted_device_dir(&device, own_uid(), &same);
-        assert_eq!(unlisted, refusal("view PermissionDenied"));
-        std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let unlisted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
+    let reason = format!("owner {} mode 300", own_uid());
+    assert_eq!(unlisted, refusal(&reason));
+    std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
     assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"kept\n");
 }
@@ -5242,7 +5267,7 @@ fn a_device_directory_with_no_absolute_parent_or_no_name_is_refused_ahead_of_any
         "/parent//device",
     ];
     for dir in spellings {
-        let admitted = admitted_device_dir(Path::new(dir), own_uid(), &unread);
+        let admitted = admitted_device_dir(Path::new(dir), own_uid(), &unread).map(|(dir, _)| dir);
         assert_eq!(admitted, refusal("parent"), "{dir}");
     }
 }
@@ -5274,12 +5299,12 @@ fn a_write_bit_for_group_or_others_above_the_device_directory_refuses_it_by_the_
             made(&device);
         }
         for shared in [&parent, &above] {
-            let private = admitted_device_dir(&device, own_uid(), &same);
+            let private = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
             assert_eq!(private.map(Path::to_owned), Ok(device.clone()), "{stands}");
             for bits in [0o720, 0o702, 0o722] {
                 mode(shared, bits);
                 views.set(0);
-                let admitted = admitted_device_dir(&device, own_uid(), &same);
+                let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
                 let reason = format!("parent {}", shared.display());
                 assert_eq!(admitted, refusal(&reason), "{bits:o} {stands}");
                 assert_eq!(views.get(), 0, "{bits:o} {stands}: no view is read");
@@ -5288,7 +5313,7 @@ fn a_write_bit_for_group_or_others_above_the_device_directory_refuses_it_by_the_
         }
         assert_eq!(device.is_dir(), stands, "the admission makes no directory");
     }
-    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
     assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
 }
 
@@ -5385,17 +5410,82 @@ fn a_view_of_process_one_that_differs_from_the_caller_s_or_cannot_be_read_refuse
         if !stands && device.is_dir() {
             std::fs::remove_dir(&device).unwrap();
         }
-        let viewed = |path: &Path| match path == changed {
-            true => read.map_err(std::io::Error::from),
-            false => agreed(path, stands).map_err(std::io::Error::from),
+        let viewed = |path: &Path| {
+            let held = path.starts_with("/proc/thread-self/fd");
+            let path = if held { device.as_path() } else { path };
+            match path == changed {
+                true => read.map_err(std::io::Error::from),
+                false => agreed(path, stands).map_err(std::io::Error::from),
+            }
         };
-        let admitted = admitted_device_dir(&device, own_uid(), &viewed);
+        let admitted = admitted_device_dir(&device, own_uid(), &viewed).map(|(dir, _)| dir);
         match reason {
             Some(reason) => assert_eq!(admitted, refusal(reason), "row {row}"),
             None => assert_eq!(admitted, Ok(device.as_path()), "row {row}"),
         }
         assert_eq!(device.is_dir(), stands, "row {row}");
     }
+}
+
+#[test]
+fn the_admission_lists_and_returns_the_directory_it_held_behind_an_exchange_at_its_name() {
+    use super::device::admitted_device_dir;
+    use super::owner_tests::private as made;
+    use std::os::unix::fs::MetadataExt;
+    for inner_in_held in [true, false] {
+        let scratch = super::commands_tests::private_scratch();
+        let device = scratch.path().join("device");
+        let (aside, impostor) = (
+            scratch.path().join("aside"),
+            scratch.path().join("impostor"),
+        );
+        made(&device);
+        made(&impostor);
+        let held = std::fs::metadata(&device).unwrap().ino();
+        made(&match inner_in_held {
+            true => device.join("inner"),
+            false => impostor.join("inner"),
+        });
+        let (exchanged, named) = (Cell::new(false), Cell::new(0));
+        let viewed = |path: &Path| {
+            if path.starts_with("/proc/thread-self/fd") && !exchanged.replace(true) {
+                std::fs::rename(&device, &aside).unwrap();
+                std::fs::rename(&impostor, &device).unwrap();
+            }
+            if path == device {
+                named.set(named.get() + 1);
+            }
+            Ok((7, 11, 1))
+        };
+        let admitted = admitted_device_dir(&device, own_uid(), &viewed);
+        assert!(exchanged.get(), "premise: the exchange ran");
+        assert_eq!(named.get(), 0, "no view of the name on the caller's side");
+        match (inner_in_held, admitted) {
+            (true, Err(refused)) => assert_eq!(Err(refused), refusal("entry directory")),
+            (false, Ok((_, Some(hold)))) => assert_eq!(hold.metadata().unwrap().ino(), held),
+            (_, other) => panic!("{inner_in_held}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_differing_view_of_process_one_refuses_ahead_of_the_directory_s_owner_and_mode() {
+    use super::device::admitted_device_dir;
+    use super::owner_tests::private as made;
+    let scratch = super::commands_tests::private_scratch();
+    let device = scratch.path().join("device");
+    made(&device);
+    std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let apart = |path: &Path| match path == Path::new("/proc/1/ns/mnt") {
+        true => Ok((4, 9, 3)),
+        false => Ok((7, 11, 1)),
+    };
+    let admitted = admitted_device_dir(&device, own_uid(), &apart).map(|(dir, _)| dir);
+    assert_eq!(admitted, refusal("mount view"));
+    let same = |_: &Path| Ok((7, 11, 1));
+    let admitted = admitted_device_dir(&device, own_uid(), &same).map(|(dir, _)| dir);
+    let reason = format!("owner {} mode 755", own_uid());
+    assert_eq!(admitted, refusal(&reason));
 }
 
 /// `Spdk::device_dir` checks `/var/lib/kestrike-cell` with `admitted_device_dir`, UID 0 and `device::viewed`. The rig returns `/var/lib/kestrike-cell` when `/proc/1/ns/mnt` and `/proc/thread-self/ns/mnt` have matching link text, `mount view` when their text differs, and `host view <kind>` when reading `/proc/1/ns/mnt` fails.
@@ -5413,7 +5503,7 @@ fn the_bound_rig_holds_var_lib_kestrike_cell_to_root_s_rule_and_admits_it_where_
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
     let rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
-    let admitted = rig.device_dir();
+    let admitted = rig.device_dir().map(|(dir, _)| dir);
     let namespace = std::fs::read_link("/proc/thread-self/ns/mnt").unwrap();
     match std::fs::read_link("/proc/1/ns/mnt") {
         Ok(host) if host == namespace => assert_eq!(admitted, Ok(fixed)),
@@ -5433,11 +5523,11 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
     let rigs = [
         (
             include_str!("device.rs"),
-            "        let _ = volume.poll_storage(0, out);\n",
+            "        let _ = volume.poll_storage(now_us, out);\n",
         ),
         (
             include_str!("sim.rs"),
-            "        step(\n            volume,\n",
+            "        let control = self.control.as_ref().expect(\"an attached disk\");\n",
         ),
     ];
     for (source, poll) in rigs {
@@ -5473,7 +5563,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(start.concat(), forward, "{start:?}");
     let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
     let admitted = body(device, "\n    pub(super) fn admitted(", "\n    }\n").concat();
-    let tried = body(device, "\n    fn try_attach<'s>(", "\n    }\n").concat();
+    let tried = body(device, "\n    fn try_attach_under<'s>(", "\n    }\n").concat();
     let under = body(device, "\n    pub(super) fn start_under(", "\n    }\n").concat();
     let driven = body(device, "\n    fn driver(&mut self)", "\n    }\n").concat();
     let gate = body(
@@ -5492,8 +5582,10 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let field = ",pair:crate::storage::gate_fixture::own(),";
         assert_eq!(literal.matches(field).count(), 1, "{literal}");
     }
-    let attach = "letattached=bind(&self.host,self.lock,&mutregistration,requested(self.depth),pair,limits,);";
+    let attach = "letattached=attach_or_hold(&mutregistration,|registration|{bind(&self.host,self.lock,registration,config,pair,limits)});";
     assert_eq!(started.concat().matches(attach).count(), 1, "{started:?}");
+    let asked = "letconfig=asked(self.depth,self.lock);";
+    assert_eq!(started.concat().matches(asked).count(), 1, "{started:?}");
     assert!(!started.contains(&"gate_fixture"), "{started:?}");
     for body in [&start, &started] {
         assert_eq!(body.concat().matches("self.pair").count(), 0, "{body:?}");
@@ -5532,11 +5624,56 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let pairs = named.iter().filter(|token| **token == "pair").count();
         assert_eq!(pairs, 1, "{named:?}");
     }
-    let drawn = body(device, "\npub(crate) fn authorities(", "\n}\n").concat();
+    let drawn = body(device, "\nfn authorities_of(", "\n}\n").concat();
+    let arms =
+        "letdraw=matchbounded{true=>super::binding::draw_bounded,false=>super::binding::draw,};";
+    assert_eq!(drawn.matches(arms).count(), 1, "{drawn}");
     let draw = "letpair=crate::storage::gate_fixture::own();\
-                catch_unwind(AssertUnwindSafe(||super::binding::draw(&mutlock.0,pair)))";
+                catch_unwind(AssertUnwindSafe(||draw(&mutlock.0,pair)))";
     assert_eq!(drawn.matches(draw).count(), 1, "{drawn}");
     assert_eq!(drawn.matches("pair").count(), 2, "{drawn}");
+    let unbounded = body(device, "\npub(crate) fn authorities(", "\n}\n").concat();
+    assert!(
+        unbounded.ends_with("{authorities_of(lock,count,false)"),
+        "{unbounded}"
+    );
+}
+
+#[test]
+fn the_bound_rig_plans_under_the_budget_its_bench_holds() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    let depth = plan.shape.values().table_depth;
+    let planned = |rig: &Spdk<'_, '_>| (rig.planner().table_depth, rig.planner().budget);
+    assert_eq!(planned(&rig), (depth, ENGINE_BUDGET));
+    let wider = Spdk {
+        budget: 1 << 30,
+        ..rig
+    };
+    assert_eq!(planned(&wider), (depth, 1 << 30));
+    drop(wider);
+    let mut bench = Bound {
+        sessions: Sessions::new(&mut lock),
+        env: &env,
+        arena: &arena,
+        serial: String::new(),
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
+        bytes: plan.shape.bytes,
+        depth,
+        tick: plan.shape.tick(),
+        bounded: plan.shape.bounded(),
+        budget: ENGINE_BUDGET,
+        unstopped: false,
+        io: None,
+        started: Vec::new(),
+    };
+    assert_eq!(bench.under(1 << 30).budget, 1 << 30);
+    assert_eq!(bench.budget, 1 << 30);
 }
 
 fn registration_refused(retained: bool) -> crate::native::RegistrationError {
@@ -5572,6 +5709,9 @@ pub(crate) fn rig_under<'a, 'l>(
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        tick: plan.shape.tick(),
+        bounded: plan.shape.bounded(),
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -6048,6 +6188,131 @@ fn an_admitted_authority_s_pair_and_the_device_limits_reach_the_bind_step_throug
 }
 
 #[test]
+fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_with_no_entry() {
+    let sample = Record::sample();
+    let of_kind = [
+        ("nvme", sample.of_another_kind(), 2),
+        ("ebs", Some(sample.clone()), 1),
+        ("hdd", sample.of_one_host(), 1),
+    ];
+    let mut rows = vec![("no entry", None, 1)];
+    for (kind, record, pairs) in of_kind {
+        rows.extend(record.map(|record| (kind, Some(record), pairs)));
+    }
+    if include_str!("binding.rs") != include_str!("binding_start.rs") {
+        assert_eq!(rows.len(), 4, "the head form writes a record of each kind");
+    }
+    for (kind, record, pairs) in rows {
+        let (plan, scratch) = (plan(), BuildScratch::new());
+        if let Some(record) = &record {
+            record.write(scratch.path());
+        }
+        let lock = OwnerLock::acquire(scratch.path()).unwrap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let env = crate::native::Environment::detached();
+        let own = crate::storage::gate_fixture::own();
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        let handed = Cell::new(None);
+        let refused = rig.start_by(
+            (own, super::device::Medium::Gate),
+            |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+            |_, _, _, config, _, _| {
+                handed.set(Some((config.queue_pairs, config.queue_depth)));
+                Err(crate::storage::SpdkAttachError::Config)
+            },
+        );
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("Config"), "{kind}");
+        let depth = u32::from(rig.depth).max(10);
+        assert_eq!(
+            handed.get(),
+            Some((pairs, depth)),
+            "{kind}: the pairs and the depth the bind step is asked"
+        );
+        drop(rig);
+        let released = arena.release().map_err(|blocked| blocked.registrations);
+        assert!(released.is_ok(), "{kind}: {released:?}");
+    }
+}
+
+#[test]
+fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_asks() {
+    use crate::storage::QueueGrant;
+    use serde_json::json;
+    let grant = |pairs| QueueGrant {
+        entries: 128,
+        commands: 96,
+        pairs,
+    };
+    let rows = [
+        (2, 2, false),
+        (2, 1, true),
+        (2, 3, false),
+        (1, 1, false),
+        (1, 2, false),
+    ];
+    for (requested, pairs, short) in rows {
+        let stated = json!({
+            "table_depth": 8,
+            "queue": {"pairs_requested": requested, "pairs": pairs, "entries": 128, "commands": 96},
+        });
+        let read = queued(json!({"table_depth": 8}), Some((requested, grant(pairs))));
+        assert_eq!(read, (stated, short), "{pairs} pairs of {requested}");
+    }
+    let unstated = (json!({"table_depth": 8, "queue": null}), true);
+    assert_eq!(queued(json!({"table_depth": 8}), None), unstated);
+    let mut facts = crate::storage::volume_fixture::facts_for(1 << 22, 16_384);
+    assert_eq!(granted(Some(&facts)), None, "facts that state no grant");
+    facts.identify.grant(grant(1));
+    let of_ebs = Some((1, grant(1)));
+    assert_eq!(granted(Some(&facts)), of_ebs, "the fixture's kind is ebs");
+    assert_eq!(granted(None), None);
+    assert_eq!(QUEUE_SHORT, "queue-pairs");
+}
+
+#[test]
+fn a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller",
+        std::time::Duration::from_secs(60),
+        a_refused_bind_step_with_and_without_a_kept_controller,
+    );
+}
+
+fn a_refused_bind_step_with_and_without_a_kept_controller() {
+    let started = |kept: bool| {
+        std::thread::spawn(move || {
+            let (plan, scratch) = (plan(), BuildScratch::new());
+            let lock = OwnerLock::acquire(scratch.path()).unwrap();
+            let arena = plan.shape.arena(TestPlatform::heap(4096));
+            let env = crate::native::Environment::detached();
+            let own = crate::storage::gate_fixture::own();
+            let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+            let refused = rig.start_by(
+                (own, super::device::Medium::Canary),
+                |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+                |_, _, registration, _, _, _| {
+                    if kept {
+                        std::mem::forget(registration.device_attached());
+                    }
+                    Err(crate::storage::SpdkAttachError::Connect)
+                },
+            );
+            let code = refused.err().map(|refused| refused.code);
+            (code, rig.registration.is_none(), rig.unstopped)
+        })
+    };
+    let clean = started(false).join().expect("a clean refusal returns");
+    assert_eq!(clean, (Some("Connect".to_owned()), true, false));
+    let kept = started(true);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(
+        !kept.is_finished(),
+        "the start returned behind a bind step that kept its controller"
+    );
+}
+
+#[test]
 fn a_rig_s_own_limits_reach_the_bind_step_in_place_of_the_device_limits() {
     let (plan, scratch) = (plan(), BuildScratch::new());
     let lock = OwnerLock::acquire(scratch.path()).unwrap();
@@ -6366,7 +6631,66 @@ fn the_owner_s_stop_with_and_without_the_latch() {
     }
 }
 
-/// Each source module of `mod.rs` is `pub(super)` and each test module private, and each item a sibling owner names
+#[test]
+fn finish_ends_the_environment_ahead_of_the_arena_s_release_and_names_each_end_that_fails() {
+    use super::device::finish_by;
+    use crate::storage::PoolKind;
+    let plan = plan();
+    let unfinished = || Err("the environment stayed unfinished".to_owned());
+    let held = || Err("the arena stayed held".to_owned());
+    let rows = [
+        ("both end", Ok(()), Ok(()), true),
+        (
+            "the environment's end fails",
+            unfinished(),
+            unfinished(),
+            false,
+        ),
+        ("a buffer stays held", Ok(()), held(), false),
+        ("the kernel refuses the unmap", Ok(()), held(), true),
+    ];
+    for (row, end, finished, unmaps) in rows {
+        let platform = TestPlatform::heap(4096);
+        let log = platform.log();
+        if row == "the kernel refuses the unmap" {
+            platform.fail_at(Fail {
+                op: Op::Unmap,
+                ordinal: 1,
+                code: crate::storage::os::OsCode(libc::EBUSY),
+                region: None,
+            });
+        }
+        let arena = plan.shape.arena(platform);
+        if row == "a buffer stays held" {
+            std::mem::forget(arena.acquire(PoolKind::ReceiveWrite).unwrap());
+        }
+        let mut ends = Vec::new();
+        let pair = (crate::native::Environment::detached(), arena);
+        let found = finish_by(pair, |env| {
+            ends.push(log.calls(Op::Unmap).len());
+            drop(env);
+            end
+        });
+        let unmapped = !log.calls(Op::Unmap).is_empty();
+        assert_eq!(
+            (found, ends, unmapped),
+            (finished, vec![0], unmaps),
+            "(the finish, the unmap calls at each end of the environment, an unmap call behind it), {row}"
+        );
+    }
+    let device = include_str!("device.rs");
+    let finish = &device[device.find("pub(crate) fn finish(").unwrap()..];
+    let finish = &finish[..finish.find("\n}\n").unwrap()];
+    let body = finish.split_once(" {\n").map(|(_, body)| body);
+    assert_eq!(
+        body,
+        Some("    finish_by((env, arena), unbound)"),
+        "{finish}"
+    );
+}
+
+/// Each source module of `mod.rs` is `pub(super)` and each test module private but `measure_tests`, which is open to
+/// the parent module for the two helpers the batch's cases call, and each item a sibling owner names
 /// stands `pub(crate)` once: the rig and every field of it, `Shape` and its four sizing methods, the command entry
 /// points with `Var`, `Owner` and `Kind`, and the `measure` and `ops` items a sibling's steps call.
 #[test]
@@ -6375,7 +6699,9 @@ fn the_cell_opens_each_source_module_and_each_item_a_sibling_owner_reads() {
     let mut sources = 0;
     for line in modules.lines().filter(|line| line.contains("mod ")) {
         let name = line.rsplit(' ').next().unwrap().trim_end_matches(';');
-        if name.ends_with("_tests") {
+        if name == "measure_tests" {
+            assert_eq!(line, "pub(super) mod measure_tests;", "{line}");
+        } else if name.ends_with("_tests") {
             assert_eq!(line, format!("mod {name};"), "{line}");
         } else {
             assert_eq!(line, format!("pub(super) mod {name};"), "{line}");
@@ -8096,7 +8422,7 @@ fn a_walk_whose_directory_is_bound_at_its_vacated_name_behind_a_mount_read_is_re
     super::binding_tests::in_namespaces(id, what, bound_at_the_vacated_name);
 }
 
-fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
+pub(super) fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     let (source, over) = (path(source), path(over));
@@ -8108,7 +8434,7 @@ fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     }
 }
 
-fn unbind(over: &Path) -> std::io::Result<()> {
+pub(super) fn unbind(over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let over = std::ffi::CString::new(over.as_os_str().as_bytes()).unwrap();
     // SAFETY: `over` is NUL-terminated and outlives the call.
@@ -8118,7 +8444,7 @@ fn unbind(over: &Path) -> std::io::Result<()> {
     }
 }
 
-fn bind_admitted() -> Result<(), String> {
+pub(super) fn bind_admitted() -> Result<(), String> {
     let probe = BuildScratch::new();
     let (source, over) = (
         probe.anchored().join("source"),

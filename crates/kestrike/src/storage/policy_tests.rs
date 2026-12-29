@@ -1000,7 +1000,7 @@ fn a_volume_its_links_cannot_address_is_refused_before_any_mapping() {
 fn fill_records_whose_sum_overflows_usize_are_refused_at_the_root_layout() {
     use crate::index::{IndexConfig, Key, Ratio, ShardLimits};
     const SHARDS: usize = 65;
-    let config = config(SHARDS).validate().unwrap();
+    let config = config(1).validate().unwrap();
     let limits = [1; SHARDS];
     let fills = [isize::MAX as usize / size_of::<Key>(); SHARDS];
     assert!(

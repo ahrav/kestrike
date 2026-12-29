@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 50] = [
+const MODELS: [(&str, &[&str]); 53] = [
     (
         "allowance.qnt",
         &[
@@ -22,6 +22,7 @@ const MODELS: [(&str, &[&str]); 50] = [
             "safety",
         ],
     ),
+    ("attempt.qnt", &[]),
     (
         "binder.qnt",
         &[
@@ -98,6 +99,7 @@ const MODELS: [(&str, &[&str]); 50] = [
     (
         "detect.qnt",
         &[
+            "BrakedDeclarationNeedsSecondClass",
             "DeclaredCountFollowsWindows",
             "DeclaredNeedsOnsetCount",
             "DeclaredReadingIsFresh",
@@ -107,6 +109,9 @@ const MODELS: [(&str, &[&str]); 50] = [
             "GrayNominationHasSecondClass",
             "GrayPreserved",
             "HealthyWindowNeverDeclares",
+            "NominationNeedsHearing",
+            "NominationNeedsQuorum",
+            "NominationNeedsTrustedClock",
             "UnhealthyWindowKeepsSilentExit",
             "declaredProgress",
             "progress",
@@ -317,7 +322,15 @@ const MODELS: [(&str, &[&str]); 50] = [
     ),
     (
         "overlap.qnt",
-        &["endBounded", "lockExcludes", "noH1", "noH2", "withinBound"],
+        &[
+            "endBounded",
+            "lockExcludes",
+            "noH1",
+            "noH2",
+            "noH3",
+            "noH4",
+            "withinBound",
+        ],
     ),
     (
         "parked.qnt",
@@ -406,6 +419,10 @@ const MODELS: [(&str, &[&str]); 50] = [
             "safety",
         ],
     ),
+    (
+        "reopen.qnt",
+        &["afterCustody", "mediumAfterCustody", "ownWindow", "safety"],
+    ),
     ("replay.qnt", &[]),
     (
         "report.qnt",
@@ -454,6 +471,18 @@ const MODELS: [(&str, &[&str]); 50] = [
             "safety",
         ],
     ),
+    (
+        "siblings.qnt",
+        &[
+            "disableWaitsForEvery",
+            "lossReachesEvery",
+            "noEndWithOpenCommand",
+            "resetEndsEveryTenure",
+            "safety",
+            "tenuresLandInOrder",
+            "writesStayInRange",
+        ],
+    ),
     ("standbys.qnt", &[]),
     (
         "starting.qnt",
@@ -469,12 +498,21 @@ const MODELS: [(&str, &[&str]); 50] = [
     (
         "suffix.qnt",
         &[
+            "AttemptsApart",
+            "ClosedEndExact",
+            "ClosedReleaseUnclaimed",
+            "ClosedReturnUngranted",
+            "ClosedReturnUntaken",
             "ColdOpenIsEmpty",
+            "DamageFromFault",
             "DroppedNeverReturns",
             "HandoffCutIsExact",
             "HistoryNotReused",
             "InTenureCapacity",
+            "LandingsWithinRun",
+            "LostBlockReported",
             "NoConflict",
+            "NoLateReturn",
             "NoResurrection",
             "OneOwner",
             "RecoveredIntact",
@@ -485,6 +523,7 @@ const MODELS: [(&str, &[&str]); 50] = [
             "TransferFollowsPublish",
             "UncertifiedBounded",
             "UnnamedHoldsNothing",
+            "closedSafety",
             "safety",
         ],
     ),

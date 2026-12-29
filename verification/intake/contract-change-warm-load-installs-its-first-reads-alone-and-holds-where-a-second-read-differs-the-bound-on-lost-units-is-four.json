@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-warm-load-installs-its-first-reads-alone-and-holds-where-a-second-read-differs-the-bound-on-lost-units-is-four",
+  "kind": "contract-change",
+  "changed": "The invariant and the tests of warm-load-installs-its-first-reads-alone-and-holds-where-a-second-read-differs. Before, the clause THE LOST UNIT bounded the units a load classes lost by the units of one read window, with LOST_WINDOWS windows of storage/checkpoint.rs. The start plan's read window is now 262,144 bytes on an EBS volume and 131,072 on an NVMe device, where it was 16,384, so that bound would have risen from 4 units to 64 and 32 by the length of a read alone. Now the bound is the lesser of 4 units (LOST_UNITS) and the units of one read window, whatever length a read has. A load with 5 or more unreadable units holds on every plan, as it did under reads of 16,384 bytes. The number stays an assumed one.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "warm-load-installs-its-first-reads-alone-and-holds-where-a-second-read-differs",
+    "reason": "The record states how many units a load may lose and why it holds above that: a device that fails many units at once is no device with a bad unit. The length of a read is a setting for throughput. storage::volume::warm::read_tests::lost_unit_tests::a_load_loses_at_most_the_lesser_of_four_units_and_one_read_window_and_holds_above_that fails units of a ten-unit slot: with reads of four units two lost units load and five hold, with reads of eight units four load and five hold, and with reads of one unit two hold. host::plan::tests::a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units runs the start plan's own reads of 64 units: one and four unreadable units cost their rows, and five units of one read and 64 units of two reads each hold the start with nothing installed. The simulated device returns the planted status on every read of the unit; no storage device took part."
+  }
+}

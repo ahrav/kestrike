@@ -36,6 +36,9 @@ use super::super::placement::{check_nodes, verify_chunk};
 use super::area::DmaArea;
 use super::config::{PoolKind, ValidatedBufferConfig};
 use super::pool::{Buffer, BufferPoolReport, PoolAnchor, PoolExhausted, Pools, RxPosted};
+use crate::bind::HeldStart;
+
+pub const ARENA: &str = "arena";
 
 /// Owner of one verified hugepage mapping and the platform that made it.
 ///
@@ -155,10 +158,21 @@ impl ArenaFailure {
                 phase: InitPhase::Map,
                 code: code @ OsCode(libc::ENOMEM),
                 ..
-            } => (
-                format!("the Map of {asked} failed: {}", words(code)),
-                Some(format!("reserve {free}, and run again")),
-            ),
+            } => {
+                let limit = match config.hugepage() {
+                    HugepageSize::TwoMiB => "hugetlb.2MB.rsvd.max",
+                    HugepageSize::OneGiB => "hugetlb.1GB.rsvd.max",
+                };
+                (
+                    format!(
+                        "the Map of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its reservation limit ({limit})",
+                        words(code)
+                    ),
+                    Some(format!(
+                        "reserve {free}, or raise that limit, and run again"
+                    )),
+                )
+            }
             InitError::Os {
                 phase: InitPhase::Populate,
                 code: code @ OsCode(libc::EFAULT),
@@ -284,7 +298,7 @@ impl ArenaBacking<'_> {
 /// # Errors
 ///
 /// `charged` returns `InitError::Envelope` on the first failed charge.
-pub(crate) fn charged(
+fn charged(
     config: &ValidatedBufferConfig,
     budget: &EngineBudget,
 ) -> Result<[EngineBudget; 2], InitError> {
@@ -294,6 +308,25 @@ pub(crate) fn charged(
     let backing_charged = charged;
     charged.charge(metadata).map_err(InitError::Envelope)?;
     Ok([backing_charged, charged])
+}
+
+/// # Errors
+///
+/// `admitted` returns the first error in this order: `PageSizeUnavailable`, `TopologyUnavailable`, `Placement` for
+/// `Region::Buffers`, or the error from `charged`.
+pub(crate) fn admitted<P: Platform>(
+    config: &ValidatedBufferConfig,
+    platform: &P,
+    budget: &EngineBudget,
+) -> Result<(usize, [EngineBudget; 2]), InitError> {
+    let page_size = platform
+        .page_size()
+        .map_err(InitError::PageSizeUnavailable)?;
+    let topology = platform
+        .topology()
+        .map_err(InitError::TopologyUnavailable)?;
+    check_nodes(Region::Buffers, config.nodes(), &topology).map_err(InitError::Placement)?;
+    Ok((page_size, charged(config, budget)?))
 }
 
 impl<P: Platform> BufferArena<P> {
@@ -319,23 +352,49 @@ impl<P: Platform> BufferArena<P> {
         platform: P,
         budget: &mut EngineBudget,
     ) -> Result<Self, ArenaFailure> {
+        Self::initialize_over(config, platform, budget, |platform| {
+            platform.map_hugepages(config.backing_len(), config.hugepage())
+        })
+    }
+
+    /// The arena uses a shared mapping of [`ARENA`] in `held`.
+    pub fn initialize_held(
+        config: &ValidatedBufferConfig,
+        held: &HeldStart,
+        platform: P,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, ArenaFailure> {
+        Self::initialize_over(config, platform, budget, |platform| {
+            let (len, unit) = (config.backing_len(), config.hugepage());
+            let page = u64::try_from(unit.bytes()).ok();
+            let held = held
+                .directory()
+                .map_err(|error| OsCode(error.raw_os_error().unwrap_or(libc::EIO)))?;
+            let (Ok(bytes), true) = (u64::try_from(len), held.page_bytes() == page) else {
+                return Err(OsCode(libc::EINVAL));
+            };
+            held.mapped(ARENA, bytes, |file| {
+                (platform.map_held_hugepages(file, len, unit)).map_err(|code| code.0)
+            })
+            .map_err(OsCode)
+        })
+    }
+
+    fn initialize_over(
+        config: &ValidatedBufferConfig,
+        platform: P,
+        budget: &mut EngineBudget,
+        map: impl FnOnce(&P) -> Result<NonNull<u8>, OsCode>,
+    ) -> Result<Self, ArenaFailure> {
         let refused = |error| ArenaFailure {
             error,
             retained: None,
         };
-        let page_size = platform
-            .page_size()
-            .map_err(|code| refused(InitError::PageSizeUnavailable(code)))?;
-        let topology = platform
-            .topology()
-            .map_err(|code| refused(InitError::TopologyUnavailable(code)))?;
-        check_nodes(Region::Buffers, config.nodes(), &topology)
-            .map_err(|error| refused(InitError::Placement(error)))?;
-        let [backing_charged, charged] = charged(config, budget).map_err(refused)?;
+        let (page_size, [backing_charged, charged]) =
+            admitted(config, &platform, budget).map_err(refused)?;
         let pools = Pools::with_capacity(config);
-        let base = platform
-            .map_hugepages(config.backing_len(), config.hugepage())
-            .map_err(|code| refused(os(InitPhase::Map, Region::Buffers)(code)))?;
+        let base =
+            map(&platform).map_err(|code| refused(os(InitPhase::Map, Region::Buffers)(code)))?;
         let mut arena = Self {
             platform,
             mapping: Mapping::owned(Region::Buffers, base, config.backing_len()),
@@ -377,7 +436,7 @@ impl<P: Platform> BufferArena<P> {
             });
         }
         let nodes = *self.config.nodes();
-        // SAFETY: `base` and `len` are the original base and full extent of the live mapping this platform's `map_hugepages` returned, still owned by the arena.
+        // SAFETY: `base` and `len` are the original base and full extent of the live mapping `self.platform` returned, still owned by the arena.
         unsafe { self.platform.bind(base, len, &nodes) }
             .map_err(os(InitPhase::Placement, region))?;
         // SAFETY: as above.
@@ -545,6 +604,10 @@ impl<P: Platform> BufferArena<P> {
 
     pub fn config(&self) -> &ValidatedBufferConfig {
         &self.config
+    }
+
+    pub(crate) fn platform(&self) -> &P {
+        &self.platform
     }
 }
 

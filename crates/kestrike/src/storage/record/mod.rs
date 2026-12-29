@@ -82,12 +82,14 @@ mod window_tests;
 #[cfg(test)]
 pub(crate) use crc32c::take_zero_run_builds;
 pub use crc32c::{Crc32c, RunningCrc, ZeroRun, ZeroRuns};
+#[cfg(test)]
+pub(crate) use crc32c_tests::mechanisms;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use header::HEADER_VERSION;
 #[cfg(test)]
-pub(crate) use header::{ChunkMismatch, EncodeError, claim_header, framing};
+pub(crate) use header::{ChunkMismatch, EncodeError, claim_header};
 pub(crate) use header::{
-    ExpectedHeader, ExtentPosition, admits, check_header, encode_header, feed_header,
+    ExpectedHeader, ExtentPosition, admits, check_header, encode_header, feed_header, framing,
     put_chunk_crc, seal_header, verify_header,
 };
 pub use header::{HeaderMismatch, RecordIdentity};

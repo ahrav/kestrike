@@ -13,8 +13,8 @@ use crate::failover::report::MAX_LEN;
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, VolumeCondition};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, InstanceSource, ListedVolume,
-    LoopClock, ReportSource, RequestSink, Unreachable, VolumeSource, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, InstanceSource,
+    ListedVolume, ReportSource, RequestSink, Unreachable, VolumeSource, Witness,
 };
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
@@ -135,11 +135,14 @@ pub(crate) struct World {
     /// The replies of the next deliveries, oldest first; a delivery past the queue reads `Delivered`.
     pub(crate) deliveries: std::collections::VecDeque<Delivery>,
     pub(crate) clock: Rc<std::cell::Cell<Option<u64>>>,
+    pub(crate) cost_us: Rc<std::cell::Cell<u64>>,
 }
 
-impl LoopClock for World {
-    fn read_us(&mut self) -> Option<u64> {
-        self.clock.get()
+pub(crate) struct Standing(pub(crate) u64, pub(crate) Rc<std::cell::Cell<Option<u64>>>);
+
+impl Elapsed for Standing {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        self.1.get().map(|stood| self.0.saturating_add(stood))
     }
 }
 
@@ -166,6 +169,7 @@ impl World {
             requests: Vec::new(),
             deliveries: std::collections::VecDeque::new(),
             clock: Rc::new(std::cell::Cell::new(Some(0))),
+            cost_us: Rc::default(),
         }
     }
 

@@ -10,9 +10,9 @@ use super::super::root::{Elsewhere, ROOT_AREA, Root, beside, candidates, elsewhe
 use super::super::{FormatId, Slot};
 use super::{OTHER, OWN};
 
-const UNITS: [u32; 4] = [4096, 8192, 12_288, 16_384];
+pub(super) const UNITS: [u32; 4] = [4096, 8192, 12_288, 16_384];
 
-const PREFIX: u64 = 48;
+pub(super) const PREFIX: u64 = 48;
 
 const READ: u64 = u64::MAX;
 
@@ -35,11 +35,11 @@ fn profile(unit: u32) -> PersistenceProfile {
     PersistenceProfile::derive(&facts_sized(fields, (1 << 22) / 512)).expect("derives")
 }
 
-fn atomic_area(unit: u32) -> Area {
+pub(super) fn atomic_area(unit: u32) -> Area {
     Area::new(profile(unit), PREFIX, BlockWrite::Atomic).expect("the area admits the prefix")
 }
 
-fn sealed_area() -> Area {
+pub(super) fn sealed_area() -> Area {
     Area::new(profile(512), PREFIX, BlockWrite::Sealed).expect("the sealed area")
 }
 
@@ -59,7 +59,7 @@ fn sealed_root(format: FormatId, slot: Slot) -> Vec<u8> {
     sealed_block(format, &reset(), slot)
 }
 
-fn sealed_block(format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
+pub(super) fn sealed_block(format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
     let mut block = vec![0; 4096];
     let area = sealed_area();
     encode_in(Crc32c::detect(), &area, format, root, slot, &mut block);
@@ -143,7 +143,14 @@ fn a_verified_header_over_a_root_payload_the_decoder_refuses_reads_clear_at_anot
                     "{case}: premise, the header verifies"
                 );
                 assert_eq!(
-                    elsewhere(crc, &area, (&image(&block, Slot::B), READ), 0, [false; 2]),
+                    elsewhere(
+                        crc,
+                        &area,
+                        (&image(&block, Slot::B), READ),
+                        0,
+                        [false; 2],
+                        None
+                    ),
                     Elsewhere::Clear,
                     "{case}"
                 );
@@ -164,13 +171,13 @@ fn a_flagged_nominal_slot_whose_root_payload_the_decoder_refuses_reads_clear() {
             image(&block, Slot::B)
         };
         assert_eq!(
-            elsewhere(crc, &area, (&read(&reset()), READ), 0, [false, true]),
+            elsewhere(crc, &area, (&read(&reset()), READ), 0, [false, true], None),
             Elsewhere::Found(Slot::B, Ok(OTHER)),
             "unit {unit}: premise, a decodable root at the flagged slot"
         );
         for (payload, root) in refused_payloads() {
             assert_eq!(
-                elsewhere(crc, &area, (&read(&root), READ), 0, [false, true]),
+                elsewhere(crc, &area, (&read(&root), READ), 0, [false, true], None),
                 Elsewhere::Clear,
                 "unit {unit}, {payload}"
             );
@@ -193,7 +200,14 @@ fn a_root_payload_the_decoder_refuses_ahead_of_a_verified_root_leaves_the_later_
     let mut read = image(&early, Slot::B);
     read[8192..16_384].copy_from_slice(&atomic_root(8192, OWN, Slot::B));
     assert_eq!(
-        elsewhere(crc, &atomic_area(16_384), (&read, READ), 0, [false; 2]),
+        elsewhere(
+            crc,
+            &atomic_area(16_384),
+            (&read, READ),
+            0,
+            [false; 2],
+            None
+        ),
         Elsewhere::Found(Slot::B, Ok(OWN))
     );
 }
@@ -210,12 +224,12 @@ fn a_root_of_each_other_layout_is_found_at_its_own_slot_under_every_unit() {
                     let end = (slot.block() as usize + 1) * root.len();
                     let case = format!("unit {unit}, {layout} slot {slot:?}");
                     assert_eq!(
-                        elsewhere(crc, &area, (&read, READ), 0, [false; 2]),
+                        elsewhere(crc, &area, (&read, READ), 0, [false; 2], None),
                         Elsewhere::Found(slot, Ok(format)),
                         "{case}"
                     );
                     assert_eq!(
-                        elsewhere(crc, &area, (&read[..end - 1], READ), 0, [false; 2]),
+                        elsewhere(crc, &area, (&read[..end - 1], READ), 0, [false; 2], None),
                         Elsewhere::Clear,
                         "{case}: short of its last byte"
                     );
@@ -235,12 +249,12 @@ fn an_area_s_own_roots_and_a_blank_root_area_hold_no_other_root() {
         let b = unit as usize;
         own[b..2 * b].copy_from_slice(&atomic_root(unit, OWN, Slot::B));
         assert_eq!(
-            elsewhere(crc, &area, (&own, READ), 0, [false; 2]),
+            elsewhere(crc, &area, (&own, READ), 0, [false; 2], None),
             Elsewhere::Clear,
             "unit {unit}"
         );
         assert_eq!(
-            elsewhere(crc, &area, (&blank, READ), 0, [false; 2]),
+            elsewhere(crc, &area, (&blank, READ), 0, [false; 2], None),
             Elsewhere::Clear,
             "unit {unit}"
         );
@@ -248,7 +262,7 @@ fn an_area_s_own_roots_and_a_blank_root_area_hold_no_other_root() {
     let mut sealed = image(&sealed_root(OWN, Slot::A), Slot::A);
     sealed[4096..8192].copy_from_slice(&sealed_root(OWN, Slot::B));
     assert_eq!(
-        elsewhere(crc, &sealed_area(), (&sealed, READ), 0, [false; 2]),
+        elsewhere(crc, &sealed_area(), (&sealed, READ), 0, [false; 2], None),
         Elsewhere::Clear
     );
 }
@@ -283,11 +297,25 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
     );
     let area = atomic_area(8192);
     assert_eq!(
-        elsewhere(crc, &area, (&image(&foreign, Slot::B), READ), 0, [false; 2]),
+        elsewhere(
+            crc,
+            &area,
+            (&image(&foreign, Slot::B), READ),
+            0,
+            [false; 2],
+            None
+        ),
         Elsewhere::Found(Slot::B, Err(Undecodable::Foreign { version: 0x8003 }))
     );
     assert_eq!(
-        elsewhere(crc, &area, (&image(&foreign, Slot::A), READ), 0, [false; 2]),
+        elsewhere(
+            crc,
+            &area,
+            (&image(&foreign, Slot::A), READ),
+            0,
+            [false; 2],
+            None
+        ),
         Elsewhere::Found(Slot::A, Err(Undecodable::Foreign { version: 0x8003 })),
         "a whole root of another version at byte 0 is found at slot A"
     );
@@ -372,7 +400,14 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
         Ok((OTHER, 5, 0))
     );
     assert_eq!(
-        elsewhere(crc, &area, (&image(&torn, Slot::B), READ), 0, [false; 2]),
+        elsewhere(
+            crc,
+            &area,
+            (&image(&torn, Slot::B), READ),
+            0,
+            [false; 2],
+            None
+        ),
         Elsewhere::Clear
     );
 }
@@ -422,11 +457,11 @@ fn a_12288_byte_area_finds_a_16384_byte_slot_b_only_behind_its_third_block() {
     let area = atomic_area(12_288);
     let read = image(&atomic_root(16_384, OTHER, Slot::B), Slot::B);
     assert_eq!(
-        elsewhere(crc, &area, (&read[..24_576], READ), 0, [false; 2]),
+        elsewhere(crc, &area, (&read[..24_576], READ), 0, [false; 2], None),
         Elsewhere::Clear
     );
     assert_eq!(
-        elsewhere(crc, &area, (&read, READ), 0, [false; 2]),
+        elsewhere(crc, &area, (&read, READ), 0, [false; 2], None),
         Elsewhere::Found(Slot::B, Ok(OTHER))
     );
 }
@@ -437,15 +472,15 @@ fn a_slot_that_ends_at_or_before_the_covered_end_is_not_verified_again() {
     let area = atomic_area(12_288);
     let read = image(&atomic_root(16_384, OTHER, Slot::B), Slot::B);
     assert_eq!(
-        elsewhere(crc, &area, (&read, READ), 32_768, [false; 2]),
+        elsewhere(crc, &area, (&read, READ), 32_768, [false; 2], None),
         Elsewhere::Clear
     );
     assert_eq!(
-        elsewhere(crc, &area, (&read, READ), 32_767, [false; 2]),
+        elsewhere(crc, &area, (&read, READ), 32_767, [false; 2], None),
         Elsewhere::Found(Slot::B, Ok(OTHER))
     );
     assert_eq!(
-        elsewhere(crc, &area, (&read, READ), 24_576, [false; 2]),
+        elsewhere(crc, &area, (&read, READ), 24_576, [false; 2], None),
         Elsewhere::Found(Slot::B, Ok(OTHER))
     );
 }
@@ -459,7 +494,7 @@ fn a_root_that_records_the_other_slot_s_index_is_no_root_at_a_position() {
         for slot in [Slot::A, Slot::B] {
             for (layout, _, root) in holding(unit, OTHER, &reset(), slot.other()) {
                 assert_eq!(
-                    elsewhere(crc, &area, (&image(&root, slot), READ), 0, [false; 2]),
+                    elsewhere(crc, &area, (&image(&root, slot), READ), 0, [false; 2], None),
                     Elsewhere::Clear,
                     "unit {unit}, {layout}: slot {:?}'s root at slot {slot:?}",
                     slot.other()
@@ -475,12 +510,12 @@ fn a_verified_root_is_returned_ahead_of_an_unread_position_of_the_same_call() {
     let area = atomic_area(4096);
     let read = image(&atomic_root(8192, OTHER, Slot::B), Slot::B);
     assert_eq!(
-        elsewhere(crc, &area, (&vec![0; ROOT_AREA], !1), 0, [false; 2]),
+        elsewhere(crc, &area, (&vec![0; ROOT_AREA], !1), 0, [false; 2], None),
         Elsewhere::Unread,
         "premise: the unread piece 0 leaves a position open"
     );
     assert_eq!(
-        elsewhere(crc, &area, (&read, !1), 0, [false; 2]),
+        elsewhere(crc, &area, (&read, !1), 0, [false; 2], None),
         Elsewhere::Found(Slot::B, Ok(OTHER)),
         "the 8,192-byte layout's slot B, read whole, verifies in the same call"
     );
@@ -499,7 +534,14 @@ fn a_position_whose_framing_was_read_and_rules_it_out_leaves_no_unread_candidate
         (4096, !0b10_0000, Elsewhere::Clear),
     ] {
         assert_eq!(
-            elsewhere(crc, &atomic_area(unit), (&blank, pieces), 0, [false; 2]),
+            elsewhere(
+                crc,
+                &atomic_area(unit),
+                (&blank, pieces),
+                0,
+                [false; 2],
+                None
+            ),
             found,
             "unit {unit}, pieces {pieces:#b}"
         );
@@ -512,24 +554,24 @@ fn a_plausible_position_with_an_unread_piece_stays_unread_until_it_verifies_whol
     let area = atomic_area(16_384);
     let read = image(&atomic_root(12_288, OTHER, Slot::B), Slot::B);
     assert_eq!(
-        elsewhere(crc, &area, (&read, 0b1111), 0, [false; 2]),
+        elsewhere(crc, &area, (&read, 0b1111), 0, [false; 2], None),
         Elsewhere::Unread
     );
     assert_eq!(
-        elsewhere(crc, &area, (&read, READ), 0, [false; 2]),
+        elsewhere(crc, &area, (&read, READ), 0, [false; 2], None),
         Elsewhere::Found(Slot::B, Ok(OTHER))
     );
     let mut unfamiliar = read.clone();
     unfamiliar[12_288 + 8..12_288 + 10].copy_from_slice(&0x9000u16.to_le_bytes());
     assert_eq!(
-        elsewhere(crc, &area, (&unfamiliar, 0b1111), 0, [false; 2]),
+        elsewhere(crc, &area, (&unfamiliar, 0b1111), 0, [false; 2], None),
         Elsewhere::Unread,
         "an unfamiliar version keeps the position plausible"
     );
     let mut sectored = read;
     sectored[12_288 + 8..12_288 + 10].copy_from_slice(&0x8005u16.to_le_bytes());
     assert_eq!(
-        elsewhere(crc, &area, (&sectored, 0b1111), 0, [false; 2]),
+        elsewhere(crc, &area, (&sectored, 0b1111), 0, [false; 2], None),
         Elsewhere::Clear,
         "the sealed layout's version rules out an atomic position"
     );

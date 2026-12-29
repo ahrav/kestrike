@@ -8,22 +8,21 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{
     Host as CellHost, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
-use super::super::cell::commands::{self as cell, Owner, Var, own_euid, pinned, ruled, told};
-use super::super::cell::exercise::{in_host_time, last_start};
-use super::super::cell::inputs::Reader;
-use super::super::cell::inputs::{Placed, placed};
-use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured, clock_us};
+use super::super::cell::commands::{Owner, Var, once_each, own_euid, pinned, ruled, told};
+use super::super::cell::exercise::last_start;
+use super::super::cell::inputs::{Base, Placed, Reader, placed};
+use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured};
 use super::super::cell::owner::{Cpus, Opened, Refused};
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
-use super::super::cell::units::Systemd;
+use super::super::cell::units::{Systemd, Units};
 use super::commands::{self, Records, usage};
 use super::relay::Tap;
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
-use crate::failover::evidence::Pair;
+use crate::failover::evidence::{Pair, Registrant, ReservationType};
 use crate::failover::identity::{Exhid, Incarnation, Key as ReservationKey};
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{
@@ -35,6 +34,7 @@ use crate::failover::restart::LocalSource;
 use crate::failover::retire::Target;
 use crate::failover::standbys::{Population, Zone};
 use crate::host::incarnation::{Device, Waiting};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Inputs, Link};
 use crate::native::Environment;
 use crate::net::ownership::{Shard, session_of};
@@ -42,7 +42,9 @@ use crate::storage::device::sim::SimDisk;
 use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
-use crate::storage::{BootClock, BufferArena, ServingClock, SpdkAttachError};
+use crate::storage::{
+    BootClock, BufferArena, ReservationLimits, ServingClock, SpdkAttachError, parse_extended_report,
+};
 
 pub(crate) const FORMER_INSTANCE: &str = "FORMER_INSTANCE";
 pub(crate) const FORMER_SESSION: &str = "FORMER_SESSION";
@@ -121,28 +123,21 @@ fn listed(text: &str) -> Option<Listed> {
 }
 
 impl Words {
+    const SHORT: [&str; 5] = [
+        FORMER_INSTANCE,
+        FORMER_SESSION,
+        DETACHED_US,
+        LISTINGS[0],
+        LISTINGS[1],
+    ];
+
     pub(crate) fn names() -> Vec<String> {
-        [
-            FORMER_INSTANCE,
-            FORMER_SESSION,
-            DETACHED_US,
-            LISTINGS[0],
-            LISTINGS[1],
-        ]
-        .map(Reader::name)
-        .to_vec()
+        Self::SHORT.map(Reader::name).to_vec()
     }
 
     pub(crate) fn passed(var: Var<'_>) -> Result<Vec<(String, String)>, String> {
         let reader = Reader(var);
-        let short = [
-            FORMER_INSTANCE,
-            FORMER_SESSION,
-            DETACHED_US,
-            LISTINGS[0],
-            LISTINGS[1],
-        ];
-        (short.iter())
+        (Self::SHORT.iter())
             .map(|short| Ok((Reader::name(short), reader.text(short)?)))
             .collect()
     }
@@ -280,6 +275,10 @@ fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behin
             return Err(format!(
                 "start {before} left an open record and entered no tenure"
             ));
+        }
+        // A start with neither record is a try only where no other record of an entered owner stands for it.
+        if let Some(name) = super::hold::left(dir, before)? {
+            return Err(format!("{name} stands with no tenure record of its start"));
         }
         boot(before)?;
         tries += 1;
@@ -584,7 +583,7 @@ impl Taking {
         (lock, pair): (&crate::bind::OwnerLock, Pair),
         inputs: &Inputs,
         (client, local): (&mut Client<S, L>, &FreshRecords<'_>),
-        (arena, clock): (&BufferArena<TestPlatform>, &dyn ServingClock),
+        (arena, clock, time): (&BufferArena<TestPlatform>, &dyn ServingClock, &Source<'_>),
     ) -> Result<(), Refusal> {
         let Some(words) = &self.words else {
             return Ok(());
@@ -640,11 +639,16 @@ impl Taking {
             let ticks = crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME);
             ticks.map_or(u64::MAX, |ticks| ticks / 1_000)
         };
+        let mut plane = crate::failover::fresh::tests::plane_of(&holder);
         let waited = crate::host::incarnation::standby(
-            (&gate, &standby),
-            (&link, crate::host::link::tests::run(std::process::id())),
-            (inputs, &|_| None),
-            (client, local),
+            (&gate, &standby, time),
+            (
+                &link,
+                crate::host::link::tests::run(std::process::id()),
+                &mut crate::host::Settling::new(false),
+            ),
+            (inputs, &|_| None, &mut |_, _, _, _| Ok(())),
+            (client, &mut plane, local),
             Device {
                 connect,
                 arena,
@@ -721,6 +725,17 @@ fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
         }))
     };
     (0..count).map(row).collect()
+}
+
+fn exclusive(bytes: &[u8], limits: ReservationLimits) -> bool {
+    let row = Registrant {
+        cntlid: 0,
+        pair: pair(),
+        holder: false,
+    };
+    let mut parsed = vec![row; limits.registrants() as usize];
+    parse_extended_report(bytes, limits, 0, &mut parsed)
+        .is_ok_and(|report| report.rtype == ReservationType::ExclusiveAccess)
 }
 
 pub(crate) struct Stated<'s> {
@@ -933,6 +948,8 @@ impl Record {
         let mut held = Vec::with_capacity(reports.len());
         let keyed = |row: &Value| Some((row["host_id"].as_str()?.to_owned(), row["key"].as_u64()?));
         let host_id = |tenure: &Value| keyed(&tenure["pair"]);
+        let limits = super::owner::limits()
+            .map_err(|refused| format!("the reservation limits: {}", refused.code))?;
         for report in reports {
             let report = members(report, &["at_us", "bytes", "rows"], "a report")?;
             let bytes = report["bytes"]
@@ -952,8 +969,9 @@ impl Record {
                 return Err("a report's rows are not what its bytes hold".to_owned());
             }
             let listed = report["rows"].as_array().map_or(&[][..], Vec::as_slice);
-            let holding = (listed.iter().filter(|row| row["holder"] == true)).filter_map(keyed);
-            held.push((listed.len(), holding.collect()));
+            let holds = raw.as_deref().is_some_and(|raw| exclusive(raw, limits));
+            let holding = listed.iter().filter(|row| holds && row["holder"] == true);
+            held.push((listed.len(), holding.filter_map(keyed).collect()));
         }
         if reports.len() > REPORTS {
             return Err(format!("the record holds more than {REPORTS} reports"));
@@ -1117,16 +1135,19 @@ impl Record {
             return Err("the record of an accepted open holds no Report".to_owned());
         }
         if !self.takeover {
-            let own = self.holders.first().is_some_and(|(_, holding)| {
-                holding
-                    .iter()
-                    .any(|host| Some(host) == self.hosts.1.as_ref())
+            let held = self.holders.first().map(|(_, holding)| {
+                let own = |host: &Registered| Some(host) == self.hosts.1.as_ref();
+                (holding.iter().any(own), holding.iter().all(own))
             });
-            if !own {
-                return Err(
-                    "the restart's first Report shows the successor's pair holding nothing"
-                        .to_owned(),
-                );
+            let refused = match held {
+                Some((true, true)) => None,
+                Some((true, false)) => Some(
+                    "the restart's first Report shows another pair holding beside the successor's",
+                ),
+                _ => Some("the restart's first Report shows the successor's pair holding nothing"),
+            };
+            if let Some(why) = refused {
+                return Err(why.to_owned());
             }
             let own = (self.behind.as_ref())
                 .and_then(|behind| behind.ordinal.checked_add(behind.tries)?.checked_add(1));
@@ -1190,6 +1211,11 @@ impl Record {
             || after != one(&self.hosts.1)
         {
             return Err("the Reports show another holder than the former owner first and the successor alone last".to_owned());
+        }
+        if self.hosts.0 == self.hosts.1 {
+            return Err(
+                "the record names one pair as the former owner's and the successor's".to_owned(),
+            );
         }
         Ok(())
     }
@@ -1397,10 +1423,26 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 }
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
-    let read = taken(var, takes).and_then(|words| match words {
-        Some(_) => Words::passed(var),
-        None => Ok(Vec::new()),
-    });
+    commands::hosted(var, |var, caller, launch| {
+        let units = |base: &Base| Systemd::new(base.limit_s);
+        start_over(var, takes, caller, units, launch)
+    })
+}
+
+pub(super) fn start_over<U: Units>(
+    var: Var<'_>,
+    takes: bool,
+    caller: (u32, (u32, &CellHost)),
+    units: impl FnOnce(&Base) -> U,
+    launch: commands::Launch<'_, U>,
+) -> i32 {
+    let read = match takes {
+        true => {
+            let words: Var<'_> = &once_each(var, Words::names());
+            Words::read(words).and_then(|_| Words::passed(words))
+        }
+        false => Ok(Vec::new()),
+    };
     let passed = match read {
         Ok(passed) => passed,
         Err(why) => return usage(&why),
@@ -1409,24 +1451,15 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
         true => OWNER_CASE,
         false => RESTART_CASE,
     };
-    let var: Var<'_> = &super::instant::once(var, Reader::name("BYTES"));
-    let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
-    let clocks = (
-        clock_us(),
-        micros(libc::CLOCK_BOOTTIME),
-        micros(libc::CLOCK_REALTIME),
-    );
-    let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
-    let host = CellHost::system();
     commands::start_under(
         var,
-        (0, (own_euid(), &host)),
-        |base| Systemd::new(base.limit_s),
+        caller,
+        units,
         |exercise, held, manifest, units, binder, workload_sha256| {
             let binder = Succeeding {
                 inner: binder,
                 case,
-                passed: passed.clone(),
+                passed,
             };
             let before = match last_start(&pinned(held)) {
                 Ok(before) => before,
@@ -1434,16 +1467,7 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
                     return usage(&format!("the start history: {:?}", error.kind()));
                 }
             };
-            let launched = cell::launched(
-                var,
-                held,
-                &binder,
-                (exercise, manifest, workload_sha256),
-                units,
-                (clocks, host_time),
-                (0, &host),
-            );
-            match launched {
+            match launch(exercise, held, manifest, units, &binder, workload_sha256) {
                 0 => recorded(&pinned(held), takes, before),
                 exit => exit,
             }
