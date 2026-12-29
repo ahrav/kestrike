@@ -998,7 +998,7 @@ impl OwnerLock {
     /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
     /// non-regular, oversized or non-UTF-8 file, then the parse errors of [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
-        self.mappings_where(|_| true)
+        Mappings::ruled_in(&self.directory, &self.state_dir)
     }
 
     /// [`mappings`](Self::mappings) where `accept` admits the metadata of the file the read opened, so a rule of

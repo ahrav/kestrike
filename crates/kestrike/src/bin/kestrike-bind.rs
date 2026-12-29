@@ -434,6 +434,10 @@ fn other_state_dir_slip(refusal: &StateDirRefusal) -> Option<Slip> {
     );
     let user = "the tool takes another owner's record as that owner's word on its devices, and \
                 its user is the directory's owner";
+    let held = |fault: String| match refusal.held() {
+        Some((owner, mode)) => format!("{at} is user {owner}'s, with mode {mode:04o}"),
+        None => format!("{at} {fault}"),
+    };
     match refusal.fault() {
         StateDirFault::Untrusted(PathFault::FileSystem(kind)) => {
             Slip::of(refused_type(&at, *kind), unread)
@@ -444,15 +448,17 @@ fn other_state_dir_slip(refusal: &StateDirRefusal) -> Option<Slip> {
         ),
         StateDirFault::Untrusted(PathFault::Writable(mode)) => Slip::of(
             format!(
-                "{at} reads mode {mode:04o}, so its group or other users can write it: {user}, \
-                 so a record in a directory that another user can write is no such word"
+                "{}, so its group or other users can write it: {user}, so a record in a \
+                 directory that another user can write is no such word",
+                held(format!("reads mode {mode:04o}"))
             ),
             unowned,
         ),
         StateDirFault::Untrusted(PathFault::Overflow(owner)) => Slip::of(
             format!(
-                "the owner of {at} reads user {owner}, the kernel's overflow user ID, which each \
-                 user outside this user namespace's mapping shows: {user}"
+                "{}, and that user is the kernel's overflow user ID, which each user outside \
+                 this user namespace's mapping shows: {user}",
+                held(format!("is user {owner}'s"))
             ),
             unowned,
         ),
@@ -5496,15 +5502,18 @@ mod tests {
         let rows = [
             (
                 PathFault::Writable(0o775),
-                "the --other-state-dir /run/b reads mode 0775, so its group or other users can write it",
+                (1000, 0o775),
+                "the --other-state-dir /run/b is user 1000's, with mode 0775, so its group or other users can write it",
             ),
             (
                 PathFault::Overflow(65534),
-                "the owner of the --other-state-dir /run/b reads user 65534, the kernel's overflow user ID",
+                (65534, 0o700),
+                "the --other-state-dir /run/b is user 65534's, with mode 0700, and that user is the kernel's overflow user ID",
             ),
         ];
-        for (fault, cause) in rows {
-            let refused = refused_at("/run/b", StateDirFault::Untrusted(fault));
+        for (fault, (owner, mode), cause) in rows {
+            let refused = StateDirRefusal::new("/run/b".into(), StateDirFault::Untrusted(fault));
+            let refused = io::Error::from(refused.held_by(owner, mode));
             let refused = BindError::Mappings(MappingsError::Io(refused));
             assert_slip(
                 &bind_lines(&refused, &release_request(&other), None),
