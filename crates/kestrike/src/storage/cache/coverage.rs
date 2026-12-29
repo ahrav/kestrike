@@ -1877,7 +1877,8 @@ pub struct PageRequest {
     /// value above `page_bytes` excepted, and the reply carries back.
     index: Box<KeyIndex>,
     /// For a fencing by the shard's fence record, the record's page number and the tenure's session: a write then
-    /// carries the session as its page's fence, and [`PageRequest::run`] reads the record behind it (RECORD-ACK).
+    /// carries the session as its page's fence, and [`PageRequest::run`] reads the record behind a write that
+    /// committed (RECORD-ACK).
     record: Option<(u16, u64)>,
 }
 
