@@ -206,7 +206,8 @@ fn a_start_over_an_ended_process_s_files_ends_at_the_lift_and_the_start_behind_i
 #[test]
 fn a_build_that_keeps_no_rings_or_does_not_serve_the_drive_is_refused_ahead_of_the_drive_s_lock() {
     let world = World::new(true);
-    let changes: [(fn(&mut Site<'_>), &str); 2] = [
+    type Change = fn(&mut Site<'_>);
+    let changes: [(Change, &str); 2] = [
         (
             |site| site.rings = Err("no mark".to_owned()),
             "a process of several owners starts none: no mark",
