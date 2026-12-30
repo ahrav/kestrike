@@ -667,14 +667,14 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     }
 }
 
-/// `left` sends the pattern as the standing fill does, up to the fill of its last key, and leaves that fill and
-/// every act behind it unsent. The pattern that a fill sends is one round, also behind a former owner's or a
-/// generation change's rows, so the first fill of that key is the round's.
+/// `stopping_short` sends the pattern as the standing fill does, up to the fill of its last key, and leaves that
+/// fill and every act behind it unsent. The pattern that a fill sends is one round, also behind a former owner's or
+/// a generation change's rows, so the first fill of that key is the round's.
 ///
 /// # Errors
 ///
 /// As the standing fill: the failure of an act, and of the line `FILLED`, which counts the acts sent.
-fn left(
+fn stopping_short(
     call: &mut dyn Call,
     book: &mut Book,
     session: u64,
@@ -704,8 +704,8 @@ fn left(
 /// the record behind the acknowledgment of half of the first fills, relays it once it stands and streams behind
 /// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
 /// owed. It does the same beside an instant of the pass, which it relays none of: the pass starts behind the fill,
-/// on another command's order. Where `given` leaves the pattern's end, it sends the acts that [`left`] does and
-/// waits for those. The watcher and the settlement take a record only under the session of the last start's open
+/// on another command's order. Where `given` leaves the pattern's end, it sends the acts that [`stopping_short`] does
+/// and waits for those. The watcher and the settlement take a record only under the session of the last start's open
 /// record.
 /// Behind a pattern or a stream that it sent whole, a fill at a held instant or behind its published ask waits
 /// for the relay to its limit; a streaming fill whose ask could not be published waits for no relay and sends
@@ -970,7 +970,7 @@ pub(super) fn filling_with<C: Call>(
         let standing = match given.leaves {
             false => commands::filled(exercise, noting),
             true => commands::filled_by(exercise, noting, |call, book, (.., session), acts| {
-                left(call, book, session, acts)
+                stopping_short(call, book, session, acts)
             }),
         };
         let behind = match (standing, instant) {
@@ -1118,9 +1118,7 @@ impl Interrupted {
         }
         let ranged = record.as_ref().filter(|record| !record.ranges.is_empty());
         let passed = record.as_ref().filter(|record| record.pass.is_some());
-        let on_pass = armed
-            .as_ref()
-            .is_some_and(|armed| armed.instant.pass().is_some());
+        let on_pass = (armed.as_ref()).is_some_and(|armed| armed.instant.pass().is_some());
         if passed.is_some() && !on_pass {
             return Err(format!(
                 "{name} states a pass, and start {ordinal} holds no armed record of an instant of the pass"
@@ -2769,9 +2767,7 @@ fn judged(
     let armed = Armed::read(dir, base, last).and_then(|armed| {
         let passed = Record::read(dir, base, last).ok().flatten();
         match armed.is_none() && passed.is_some_and(|record| record.pass.is_some()) {
-            true => Err(format!(
-                "start {last} states a pass and holds no armed record"
-            )),
+            true => Err(format!("start {last} states a pass and no armed record")),
             false => Ok(armed),
         }
     });

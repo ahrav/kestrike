@@ -6,7 +6,7 @@ use super::super::commands::ended_clean;
 use super::super::commands_tests::{Clocked, asked, remote};
 use super::super::instants::{ASKED, ordering};
 use super::super::owner::{BRINGING, CAPTURE, WINDOW_US};
-use super::super::owner_tests::{shard_read, shard_record};
+use super::super::owner_tests::{shard_read, shard_record, tenured_by};
 use super::super::pass::{Loaded, Named, Order, Passing, Removal, Stage};
 use super::*;
 use crate::storage::ServingClock;
@@ -518,6 +518,7 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
         let steps: Vec<Act> = cycle.acts.steps().collect();
         let sent = KEYS as usize - 1;
         let (last, gone) = (steps[sent], steps[sent + 1]);
+        let of = |act: Act| (act.op, act.key, act.version);
         assert_eq!((last.op, last.key), (Op::Fill, KEYS - 1));
         assert_eq!(gone.op, Op::Invalidate);
         let armed = (1, &given, true);
@@ -529,13 +530,11 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
             let acked = client.hold().acked;
             assert_eq!(acked, sent as u64, "the owner acknowledged no act more");
             let mut remote = client.remote();
-            let landed = client
-                .sent(&mut remote, (last.op, last.key, last.version))
-                .unwrap();
+            let landed = client.sent(&mut remote, of(last)).unwrap();
             assert_eq!(landed.replied, Replied::Acked, "a fill lands at the hold");
             let flying = std::thread::scope(|threads| {
                 let ends = threads.spawn(|| {
-                    let reply = client.sent(&mut remote, (gone.op, gone.key, gone.version));
+                    let reply = client.sent(&mut remote, of(gone));
                     reply.map(|reply| reply.replied)
                 });
                 let flying = client.asks_until("the invalidation the owner took", |pass| {
@@ -549,9 +548,7 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
             (rows, flying)
         });
         assert_eq!(first.open, Opened::Cold, "{first:?}");
-        let expected: Vec<_> = (steps[..sent].iter())
-            .map(|act| (act.op, act.key, act.version))
-            .collect();
+        let expected: Vec<_> = steps[..sent].iter().map(|act| of(*act)).collect();
         assert_eq!(rows, expected, "the acts ahead of the last key's fill");
         let [inside, behind] = flying;
         let flight = inside.in_flight.clone().expect("the wire's flight");

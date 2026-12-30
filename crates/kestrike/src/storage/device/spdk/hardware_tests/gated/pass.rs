@@ -5,7 +5,7 @@
 //!
 //! - ONE-ORDERED-PASS: the passes of an armed tenure run as the duties start them until the duties' read names a
 //!   checkpoint of the tenure. From then on a pass starts behind a command's [`Order::Start`] alone, and one such
-//!   order is taken a tenure. Behind the hold's release, and behind an ordered pass that ended short of its
+//!   order has its effect in a tenure. Behind the hold's release, and behind an ordered pass that ended short of its
 //!   instant, published or abandoned, no pass starts. An order whose pass has nothing to capture stands: the duties
 //!   defer a pass over a journal with no record behind the current checkpoint (`CeilingNeedsChange`).
 //! - OWNER-SERVES: a hold stops the pass and no turn of the owner. The hook of the pass returns at once, and at the
@@ -172,9 +172,9 @@ enum Step {
     /// The duties' read has named no checkpoint of the tenure.
     #[default]
     First,
-    /// The duties' read named one, and no order was taken.
+    /// The duties' read named one, and no order had its effect.
     Waiting,
-    /// An order was taken, and its pass has not left `idle`.
+    /// An order had its effect, and its pass has not left `idle`.
     Ordered,
     /// The ordered pass runs, short of its instant.
     Running,
@@ -270,11 +270,11 @@ struct Sent {
 /// The last invalidation that the owner took, until an acknowledgment ends a flight of it. The pattern's sender
 /// sends no act behind one with no acknowledgment, so one stands. `end` is the journal's end at the first reading
 /// from the take on, and `Some(None)` where the record number is not known to have risen: the take appended nothing,
-/// or no reading ahead of it succeeded. Where it
-/// rose, the owner appended the removal's record in the call that took the INVALIDATE, so the record lies below that
-/// end. An append for another cause on the take's turn would read as the removal's. The pattern makes none: no
-/// object of it expires inside a cycle, a gated pool holds each of its keys, and the sender sends nothing behind an
-/// unanswered act. A wrong `true` would fail a cycle over a hit that is right, and would hide no wrong one.
+/// or no reading ahead of it succeeded. Where it rose, the owner appended the removal's record in the call that took
+/// the INVALIDATE, so the record lies below that end. An append for another cause on the take's turn would read as
+/// the removal's. The pattern makes none: no object of it expires inside a cycle, a gated pool holds each of its
+/// keys, and the sender sends nothing behind an unanswered act. A wrong `true` would fail a cycle over a hit that is
+/// right, and would hide no wrong one.
 struct Taken {
     act: (u64, u64),
     seq: Option<u64>,

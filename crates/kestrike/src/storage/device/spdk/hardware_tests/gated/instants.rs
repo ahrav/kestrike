@@ -1339,9 +1339,8 @@ impl Watch {
     /// written and synced on the owner's thread, inside the turn, so a tenure that is asked pays one publication
     /// of its record a look. The owner takes an ask's order for the pass once, whether or not its answer is
     /// published, and the order has its effect behind its published answer alone, where the tenure is not ending by
-    /// then. Where the pass cannot
-    /// take the order yet, or the turn saw the tenure ending, the ask stands with no answer; a tenure armed at no
-    /// instant of the pass answers and orders nothing.
+    /// then. Where the pass cannot take the order yet, or the turn saw the tenure ending, the ask stands with no
+    /// answer; a tenure armed at no instant of the pass answers and orders nothing.
     pub(super) fn asked(&mut self, turn: &Turn<'_>) {
         if turn.now_us.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;

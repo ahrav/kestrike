@@ -115,7 +115,7 @@ fn the_leave_word_is_mutation_and_no_start_hands_it_to_its_unit() {
     // The command reads the host, so its source holds that it takes the word.
     let source = include_str!("crash.rs");
     let from = source.find("\npub(crate) fn fill_command(").unwrap();
-    let body = &source[from..source.find("\nfn left(").unwrap()];
+    let body = &source[from..source.find("\nfn stopping_short(").unwrap()];
     assert_eq!(body.matches(".leaving(var)").count(), 1);
 }
 

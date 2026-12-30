@@ -1621,14 +1621,13 @@ accepted open of its cycle arms no hold.
 **The order.** An armed tenure captures as every tenure does until the store names a checkpoint of its session,
 which the open record waits for. From then on no pass starts until an ask orders one. An ask is the entry
 `cell-ask.<ordinal>`, and its member `order` is `start` or `release`; an ask for the record alone holds no such
-member. The owner takes one `start` a tenure, and one pass runs under it. The duties start no pass while the
+member. One `start` has its effect in a tenure, and one pass runs under it. The duties start no pass while the
 journal holds nothing behind the current checkpoint, so an order stands until a fill or an invalidation landed.
 `release` ends the hold: the pass goes on to its end. It goes behind the hold's record, and one that stood as
 the owner began that record is answered and changes nothing. An order has its effect behind the owner's
 published answer, and the answer to a release states no stage: where the answer fails, no pass starts and a hold
-stands to the tenure's end. An owner that
-is ending takes no order and leaves it unanswered. Behind the ordered pass's end, published or abandoned, no
-later pass starts. No case of this guide sends an order.
+stands to the tenure's end. An owner that is ending takes no order and leaves it unanswered. Behind the ordered
+pass's end, published or abandoned, no later pass starts. No case of this guide sends an order.
 
 **The record.** On the turn of the hold the owner publishes `cell-instant.<ordinal>` with the instant's word and
 a null `ask`, and it answers each later ask in the same record. The record of an armed tenure holds the member
