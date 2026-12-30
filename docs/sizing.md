@@ -1955,10 +1955,17 @@ tree take for each owner of one `nvme` drive:
   at nine tenths of the fills that the drive takes, three owners of 40 GiB that
   wrote at one place each had the drive stand still 33 times in 80 s, for up to
   9.6 ms each time, and every owner's fills waited; with two owners of 60 GiB at
-  eight places each it stood still once. Each is one run. The same three owners
-  at the four places that they take now were not read. At half of the drive's
+  eight places each it stood still once. Each is one run. A later reading set
+  three owners of 40 GiB at four places each beside the same owners at one, on a
+  full drive at the same share of its fills, two runs of 80 s each. The drive
+  stood still for more than 2 ms 7 and 3 times with four places, and 31 and 26
+  times with one. One run of each kind also met one long wait of the drive, of
+  2.3 s and of 1.8 s, which does not hang on the places. In the runs without it a
+  fill's 99th percentile was 69.1 us with four places and 274 us with one. Owners
+  of 12 to 24 GiB, at two places each, were not read. At half of the drive's
   fills, three owners of 40 GiB at one place each on a new drive of an
-  i9g.48xlarge met 2 such waits of 1 to 2 ms in 50 s. A lower rate was not read.
+  i9g.48xlarge had it stand still twice in 50 s, for 1 to 2 ms. A lower rate was
+  not read.
 - **Reads of the store at a start.** A first start reads the volume record of
   every other layout of the drive, one behind the other: 34 for a range of two,
   28 for a range of eight and 35 for a whole drive whose name has 14 digits. A

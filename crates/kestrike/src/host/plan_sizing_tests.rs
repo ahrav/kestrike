@@ -5341,6 +5341,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states("No volume stated between 16,000 and 256,000 operations was read with two hosts.");
     page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
+    page.states(
+        "In the runs without it a fill's 99th percentile was 69.1 us with four places and 274 us with one.",
+    );
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();
