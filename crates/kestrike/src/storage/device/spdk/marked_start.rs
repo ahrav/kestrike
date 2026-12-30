@@ -414,7 +414,7 @@ pub(crate) fn under_mark(
     if said.is_empty() {
         said = format!(
             "; no file of an earlier start stood under {}, and what one left under another mount stays \
-             until a start whose pool is that mount or the host's boot",
+             until the host boots",
             pool.display()
         );
     }

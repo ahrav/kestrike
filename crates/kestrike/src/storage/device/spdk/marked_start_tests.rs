@@ -775,8 +775,8 @@ fn a_refused_start_under_the_mark_names_the_directory_the_files_and_their_bytes_
 fn lifted_bare(line: &str, place: &Place) -> String {
     let pool = place.pool();
     let words = format!(
-        "; no file of an earlier start stood under {}, and what one left under another mount stays until a \
-         start whose pool is that mount or the host's boot; the next start",
+        "; no file of an earlier start stood under {}, and what one left under another mount stays until the \
+         host boots; the next start",
         pool.display()
     );
     line.replace("; the next start", &words)
