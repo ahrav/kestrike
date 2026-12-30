@@ -591,11 +591,8 @@ impl Start<'_> {
             rings: (self.rings)(),
             gate: (self.gate)(&mapped),
         };
-        // The road of several owners takes no memory ahead of its lock, so no lift can have removed the mark behind
-        // such memory: the lift reads the mark under the lock alone.
-        let ahead = marked_ahead(state, None);
         let ready = readied(&several, site, |lock| {
-            quiet_boot(host, lock, shown, &ahead, pool)
+            quiet_boot(host, lock, shown, &MarkAhead::Untaken, pool)
         });
         let ready = match ready {
             Ok(ready) => ready,
