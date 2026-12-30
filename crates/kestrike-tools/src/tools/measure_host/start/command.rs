@@ -260,7 +260,11 @@ pub(in crate::tools) fn host_timed(namespaces: &Path) -> Result<(), String> {
     }
 }
 
-pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
+pub(in super::super) type Namespaces = fn() -> Result<(), String>;
+
+/// `of_the_host` refuses a process whose time or PID namespace is not the host's. The command hands it
+/// to `prepared` and to `Admitted::of`, and no argument or variable takes its place.
+pub(in super::super) fn of_the_host() -> Result<(), String> {
     host_timed(Path::new("/proc/self/ns"))?;
     let host = host_pids(Path::new("/proc/self/ns"));
     if !host.map_err(|error| format!("the PID namespace is not read: {error}"))? {
@@ -268,6 +272,11 @@ pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
                    of a drive outside its own";
         return Err(why.to_owned());
     }
+    Ok(())
+}
+
+pub(in super::super) fn destination(dir: &Path, judge: Namespaces) -> Result<PathBuf, String> {
+    judge()?;
     if dir.symlink_metadata().is_ok() {
         return Err(format!("{dir:?}: an entry stands at --dir"));
     }
@@ -284,9 +293,9 @@ pub(in super::super) fn destination(dir: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn prepared(args: &[OsString], environ: Environ) -> Result<Asked, String> {
+fn prepared(args: &[OsString], environ: Environ, judge: Namespaces) -> Result<Asked, String> {
     let mut asked = arguments(args, environ).map_err(|why| format!("{why}\n{USAGE}"))?;
-    asked.dir = destination(&asked.dir)?;
+    asked.dir = destination(&asked.dir, judge)?;
     asked.pages = free_share(asked.owners.len())?;
     process::install_handlers()
         .map_err(|error| format!("the signal handlers are not installed: {error}"))?;
@@ -320,7 +329,7 @@ pub(in super::super) fn kept(asked: &Asked) -> Result<(Ran, Result<(), Fault>), 
 }
 
 pub(in super::super) fn run(args: &[OsString]) -> u8 {
-    let asked = prepared(args, std::env::vars_os().collect()).map_err(|why| (2, why));
+    let asked = prepared(args, std::env::vars_os().collect(), of_the_host).map_err(|why| (2, why));
     let ended = asked.and_then(|asked| kept(&asked));
     match ended.and_then(|(ran, written)| written.map(|()| ran)) {
         Ok(ran) => {
