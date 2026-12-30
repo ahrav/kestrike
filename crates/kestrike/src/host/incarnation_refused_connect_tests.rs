@@ -47,19 +47,17 @@ fn keeping_at(
     }
 }
 
-/// A stop hook that leaves in the returned cell whether a parked status stood in `link`'s cell as the stop
-/// ran. It looks at the cell as the agent's side would and takes nothing out of it, so it shows the cell at
-/// that moment alone.
-fn parked_at_the_stop(link: &Link) -> (Rc<Cell<Option<bool>>>, Box<dyn FnMut()>) {
-    let (parked, cell) = (Rc::new(Cell::new(None)), link.status.clone());
-    let seen = Rc::clone(&parked);
-    let hook = move || {
+/// A stop hook that leaves in `parked` whether a parked status stood in `link`'s cell as the stop ran. It
+/// looks at the cell as the agent's side would and takes nothing out of it, so it shows the cell at that
+/// moment alone.
+fn parked_at_the_stop(link: &Link, parked: &Rc<Cell<Option<bool>>>) -> Box<dyn FnMut()> {
+    let (seen, cell) = (Rc::clone(parked), link.status.clone());
+    Box::new(move || {
         let status = *cell.hold();
         seen.set(Some(
             status.is_some_and(|status| status.phase == Phase::Parked),
         ));
-    };
-    (parked, Box::new(hook))
+    })
 }
 
 /// `base` with a connect that counts one kept controller a call in `kept` and unwinds behind its count, so the
@@ -109,10 +107,9 @@ fn asked_up_to_the_bump(asked: &[Request]) {
 #[test]
 fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_says_so() {
     let (world, link, kept) = (World::fresh(), Link::default(), Rc::default());
-    let bumped = Rc::new(Cell::new(None));
-    let (parked, stopping) = parked_at_the_stop(&link);
+    let (bumped, parked) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
     let drive = Drive {
-        stopping,
+        stopping: parked_at_the_stop(&link, &parked),
         ..keeping_at(&kept, &world.store, &bumped)
     };
     let ran = incarnation(&world, &link, drive);
@@ -148,11 +145,10 @@ fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_sa
 #[test]
 fn a_stop_that_fails_for_the_custody_of_a_refused_connect_is_followed_by_no_park() {
     let (world, link, kept) = (World::fresh(), Link::default(), Rc::default());
-    let bumped = Rc::new(Cell::new(None));
-    let (parked, stopping) = parked_at_the_stop(&link);
+    let (bumped, parked) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
     let drive = Drive {
         unproven: true,
-        stopping,
+        stopping: parked_at_the_stop(&link, &parked),
         ..keeping_at(&kept, &world.store, &bumped)
     };
     let ran = incarnation(&world, &link, drive);
