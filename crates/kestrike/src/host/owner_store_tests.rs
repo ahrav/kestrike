@@ -101,8 +101,8 @@ fn read_back<'l>(
 }
 
 /// A session seeds the shard's record with the host number it is given and the volume's record with that
-/// host's first attach, bound to its instance: host 7 here, where the file store named every owner host 1,
-/// so a seed that kept that constant fails. The coverage is one page for 4 intervals of each of 1,024 keys:
+/// host's first attach, bound to its instance: host 7 here, so a seed that named every owner host 1
+/// fails. The coverage is one page for 4 intervals of each of 1,024 keys:
 /// their 4,096 entries are three quarters of 5,462, rounded up. A reopen reads the record back at its version, and it reads it under the log the first
 /// session wrote: behind a bump to version 2, a store that answers the reopened session's read with version
 /// 1 again is refused as a regression, which an open that recorded a new watermark would take as current. A
@@ -184,8 +184,9 @@ fn a_session_seeds_with_its_host_number_reads_back_across_a_reopen_and_refuses_a
 /// the word that resets, leave no entry under the log's name and send the store no request, where an open
 /// that recorded the empty watermark would take a lost log for a first start. The reset's last act writes
 /// the log's first record, and behind it a host that seeds nothing opens its session, with the store sent
-/// no request, as a standby's host does behind its reset. A second first record over the log that stands is
-/// refused and leaves the log's bytes.
+/// no request, as a standby's host does behind its reset: the count is of every request the store took, so
+/// an open that read the shard's record and dropped it fails the case. A second first record over the log
+/// that stands is refused and leaves the log's bytes.
 #[test]
 fn no_open_records_a_watermark_log_and_behind_a_reset_s_record_a_host_that_seeds_nothing_opens() {
     let (state, nvme) = host("owner-store-unseeded");
@@ -199,12 +200,16 @@ fn no_open_records_a_watermark_log_and_behind_a_reset_s_record_a_host_that_seeds
     let refused = seeded(&mut lock, &nvme, store.clone(), &seed(7));
     assert_eq!(refused, Err(absent.to_owned()));
     assert!(!fs::exists(state.path(WATERMARK_NAME)).unwrap());
-    assert_eq!(store.0.borrow().received(), 0);
+    assert_eq!(store.0.borrow().asked(), 0);
 
     assert_eq!(first_log(&mut lock), Ok(()));
     let named = opened(&mut lock, &nvme, store.clone()).map(|(_, _, (named, _))| named);
     assert_eq!(named, Ok(shard()));
-    assert_eq!(store.0.borrow().received(), 0);
+    assert_eq!(
+        store.0.borrow().asked(),
+        0,
+        "an open sends no read and no write"
+    );
     let recorded = fs::read(state.path(WATERMARK_NAME)).unwrap();
     let again = first_log(&mut lock);
     assert!(
@@ -241,7 +246,8 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
 
 /// A seed over a standing shard record is held to the volume's record, which the create does not read
 /// there. The control is the matching repeat: the second seed of host 7 over its own records returns the
-/// first one's line. A seed of host 7 under another instance, and one with another layout, are each refused
+/// first one's line, and behind a session's bump of the shard's record a third returns the line of version
+/// 2 and writes nothing, where a seed that printed a constant version would state version 1. A seed of host 7 under another instance, and one with another layout, are each refused
 /// over those records, and a seed over a store that holds the shard's record and its page and no volume
 /// record, as a table whose volume record was emptied does, is refused as well. No refusal commits a write.
 /// A seed that read no volume record behind its create would return its line in all three.
@@ -252,6 +258,17 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     let mut lock = reset(&state);
     let line = seeded(&mut lock, &nvme, store.clone(), &seed(7)).expect("the first seed");
     assert_eq!(seeded(&mut lock, &nvme, store.clone(), &seed(7)), Ok(line));
+    let (mut client, read) = read_back(&mut lock, &nvme, &store);
+    let read = read.expect("the seed's record");
+    client.bump(&read).expect("the session's bump");
+    drop(client);
+    let bumped = format!(
+        "shard 1 at version 2 names host 7 owner of volume {VOLUME}; coverage pages: 1 of 262195 bytes"
+    );
+    assert_eq!(
+        seeded(&mut lock, &nvme, store.clone(), &seed(7)),
+        Ok(bumped)
+    );
     let keys = [
         Key::Shard(shard()),
         Key::Page(shard(), 0),
@@ -286,7 +303,11 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
         seeded(&mut lock, &nvme, store.clone(), &wider),
         unfit("names another shard or layout than the seed's")
     );
-    assert_eq!(commits(&store), [1, 1, 1], "no refusal commits a write");
+    assert_eq!(
+        commits(&store),
+        [2, 1, 1],
+        "no seed behind the bump commits a write"
+    );
 
     let (bare, nvme) = host("owner-store-fit-bare");
     let mut emptied = Shared::new();
@@ -302,13 +323,58 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     assert_eq!(commits(&emptied), [1, 1, 0], "no refusal commits a write");
 }
 
+/// A seed that ended behind the volume's record and ahead of the shard's leaves a table that every later
+/// seed refuses. The first seed here is cut at its fourth request, the create of the shard's coverage page,
+/// which the store answers as unavailable: the volume's record stands at its first version and neither the
+/// page nor the shard's record does. A second seed is refused `VolumeRecorded`, and the three keys stand as
+/// the first seed left them; its act is the cell's, the emptying of the table's records of the volume and
+/// then the seed. A seed that adopted the standing volume record would go on to the page and the shard's
+/// record over a volume record it did not write.
+#[test]
+fn a_seed_cut_behind_the_volume_s_record_leaves_a_table_that_a_later_seed_refuses() {
+    let (state, nvme) = host("owner-store-cut");
+    let store = Shared::new();
+    let mut lock = reset(&state);
+    let keys = [
+        Key::Shard(shard()),
+        Key::Page(shard(), 0),
+        Key::Volume(volume()),
+    ];
+    let commits = |store: &Shared| keys.map(|key| store.0.borrow().commit_count(&key));
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unavailable] {
+        store.schedule(arm);
+    }
+    let cut = seeded(&mut lock, &nvme, store.clone(), &seed(7));
+    assert!(cut.is_err(), "{cut:?}");
+    assert_eq!(commits(&store), [0, 0, 1], "the volume's record alone");
+    let refused = seeded(&mut lock, &nvme, store.clone(), &seed(7));
+    let recorded =
+        format!("owner store: the seed of shard 1 and of volume {VOLUME}: VolumeRecorded(");
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|text| text.starts_with(&recorded)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        commits(&store),
+        [0, 0, 1],
+        "the refused seed writes nothing"
+    );
+}
+
 /// A mapping the locked directory does not record, and one of a single reach, are refused ahead of the log
-/// and of the store: no entry stands under the log's name and the store took no request.
+/// and of the store: no entry stands under the log's name, the store took no request, and an empty staging
+/// entry of the log stands behind each refused open and seed, which an open or a seed that swept the log
+/// ahead of its mapping check would remove. The recorded mapping's open then sweeps that entry, ahead of
+/// its refusal over a directory with no log.
 #[test]
 fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log_and_the_store() {
     let (state, nvme) = host("owner-store-mapping");
     let store = Shared::new();
     let mut lock = lock(&state);
+    let (recorded, staged) = (nvme.clone(), state.path("watermark.tmp"));
+    fs::write(&staged, b"").unwrap();
     let moved = NvmeBinding {
         bdf: "0000:00:1e.0".into(),
         ..nvme.clone()
@@ -336,9 +402,17 @@ fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log
                 .is_err_and(|text| text.starts_with(refusal)),
             "{refused:?}"
         );
+        assert!(fs::exists(&staged).unwrap(), "{refusal}: no sweep");
     }
     assert!(!fs::exists(state.path(WATERMARK_NAME)).unwrap());
-    assert_eq!(store.0.borrow().received(), 0);
+    assert_eq!(store.0.borrow().asked(), 0);
+    let unlogged = opened(&mut lock, &recorded, store.clone()).map(drop);
+    let absent = "owner store: the state directory holds no watermark log";
+    assert!(unlogged.is_err_and(|text| text.starts_with(absent)));
+    assert!(
+        !fs::exists(&staged).unwrap(),
+        "the recorded mapping's sweep"
+    );
 }
 
 /// The layout ahead of the plan is the one the volume's record holds: none over a store with no record, the
