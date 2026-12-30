@@ -681,7 +681,7 @@ fn literal(rest: &str, before: Option<char>) -> Option<(usize, usize, usize)> {
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
 #[test]
 fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const ROWS: [&str; 11] = [
+    const ROWS: [&str; 12] = [
         "Draw",
         "draw",
         "Tenancy",
@@ -693,8 +693,14 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "window_open",
         "head_form",
         "forward_single_reach",
+        "forward_reaping_pick",
     ];
-    const MACROS: [&str; 3] = ["head_form", "forward_single_reach", "refusal_cases"];
+    const MACROS: [&str; 4] = [
+        "head_form",
+        "forward_single_reach",
+        "forward_reaping_pick",
+        "refusal_cases",
+    ];
     let mut named = std::collections::BTreeSet::new();
     let mut head_forms = std::collections::BTreeMap::new();
     let sources = cell_sources();
@@ -1634,42 +1640,54 @@ const FORWARD_HEAD: &str = concat!(
     "    };\n",
 );
 
-/// The arm of `forward_single_reach!` in the start form.
+/// The arm of `forward_single_reach!` and of `forward_reaping_pick!` in the start form.
 const FORWARD_START: &str = "    () => {};\n";
 
-/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the start form expands to an empty token stream.
+/// The arm of `forward_reaping_pick!` in the head form.
+const REAPING_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn pick_arrived(&mut self, sink: &mut crate::storage::CompletionSink<'_>) -> usize {\n",
+    "            self.disk.pick_arrived(sink)\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// Besides `attach`, the binding forms differ in `forward_single_reach!` and in `forward_reaping_pick!` so both can share the capped driver's `Disk` impl. In the head form the first expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, and the second to one, `pick_arrived`, each of which returns the inner driver's answer; in the start form each expands to an empty token stream, since the `Disk` trait of the start commit declares none of the five.
 #[test]
-fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
-    let form = |arm: &str| {
-        format!(
-            "macro_rules! forward_single_reach {{\n{arm}}}\npub(crate) use forward_single_reach;\n"
-        )
+fn the_capped_driver_takes_its_two_forwards_from_the_binding_file_and_neither_in_the_start_form() {
+    let form = |name: &str, arm: &str| {
+        format!("macro_rules! {name} {{\n{arm}}}\npub(crate) use {name};\n")
     };
-    let (stated, absent) = (form(FORWARD_HEAD), form(FORWARD_START));
-    let forward_of = |source: &'static str| {
-        let from = source.find("macro_rules! forward_single_reach {").unwrap();
-        let end = "pub(crate) use forward_single_reach;\n";
-        let to = source[from..].find(end).unwrap() + end.len();
+    let forward_of = |source: &'static str, name: &str| {
+        let from = source.find(&format!("macro_rules! {name} {{")).unwrap();
+        let end = format!("pub(crate) use {name};\n");
+        let to = source[from..].find(&end).unwrap() + end.len();
         &source[from..from + to]
     };
-    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => &absent,
-        false => &stated,
-    };
-    assert_eq!(forward_of(include_str!("binding.rs")), expected);
-    assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
+    let one_text = include_str!("binding.rs") == include_str!("binding_start.rs");
+    let forwards = [
+        ("forward_single_reach", FORWARD_HEAD),
+        ("forward_reaping_pick", REAPING_HEAD),
+    ];
+    let cap = include_str!("cap.rs");
+    for (name, head) in forwards {
+        let (stated, absent) = (form(name, head), form(name, FORWARD_START));
+        let expected = if one_text { &absent } else { &stated };
+        assert_eq!(forward_of(include_str!("binding.rs"), name), expected);
+        assert_eq!(forward_of(include_str!("binding_start.rs"), name), absent);
+        assert!(cap.contains(&format!("\n    super::binding::{name}!();\n")));
+    }
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 3);
-        for name in ["forward_single_reach", "head_form", "refusal_cases"] {
+        assert_eq!(source.matches("macro_rules!").count(), 4);
+        let names = forwards.map(|(name, _)| name);
+        for name in names.into_iter().chain(["head_form", "refusal_cases"]) {
             assert_eq!(
                 source.matches(&format!("macro_rules! {name} {{")).count(),
                 1
             );
         }
     }
-    let cap = include_str!("cap.rs");
-    assert_eq!(cap.matches("binding::").count(), 1);
-    assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
+    assert_eq!(cap.matches("binding::").count(), 2);
 }
 
 /// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
@@ -1692,7 +1710,7 @@ fn methods(block: &str, indent: usize) -> Vec<&str> {
         .collect()
 }
 
-/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arm of `forward_single_reach!` for the others. Most of the trait's methods have a default, so a method that neither names compiles and answers with its default through the capped driver.
+/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arms of `forward_single_reach!` and of `forward_reaping_pick!` for the others. Most of the trait's methods have a default, so a method that none of the three names compiles and answers with its default through the capped driver. The impl does not name `pick_arrived` itself, a method that the start commit's trait lacks: it stands in an arm of the binding file, which is empty in the start form.
 #[test]
 fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     let sample =
@@ -1712,16 +1730,26 @@ fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     }
     let own = "\nunsafe impl<D: Disk> Disk for Capped<D> {\n";
     let own = braced(include_str!("cap.rs"), own);
-    let expanded = own.matches("\n    super::binding::forward_single_reach!();\n");
-    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
-    let arm = "\nmacro_rules! forward_single_reach {\n";
-    let arm = braced(include_str!("binding.rs"), arm);
-    let mut defined = [methods(own, 4), methods(arm, 8)].concat();
+    let mut defined = methods(own, 4);
+    for name in ["forward_single_reach", "forward_reaping_pick"] {
+        let call = format!("\n    super::binding::{name}!();\n");
+        assert_eq!(
+            own.matches(call.as_str()).count(),
+            1,
+            "premise: the impl expands {name}"
+        );
+        let arm = format!("\nmacro_rules! {name} {{\n");
+        defined.extend(methods(braced(include_str!("binding.rs"), &arm), 8));
+    }
     declared.sort_unstable();
     defined.sort_unstable();
     assert_eq!(
         defined, declared,
         "the capped driver's methods, then the trait's"
+    );
+    assert!(
+        !methods(own, 4).contains(&"pick_arrived"),
+        "the impl names the reaping pick itself, which the `Disk` trait of the start commit does not declare"
     );
 }
 
@@ -1871,8 +1899,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
-const REPLACEMENTS: [(&str, &str, &str); 85] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost`, `loss_word` and `pick_arrived` and the `mod` line of the first four's cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
+const REPLACEMENTS: [(&str, &str, &str); 87] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2249,6 +2277,12 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
         "",
     ),
     (FORWARD, FORWARD_HEAD, FORWARD_START),
+    (
+        FORWARD,
+        "/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_reaping_pick!`.\n",
+        "",
+    ),
+    (FORWARD, REAPING_HEAD, FORWARD_START),
     (FORWARD, "\n#[cfg(test)]\nmod forward_tests;\n", ""),
     (
         REFUSAL,
