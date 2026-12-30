@@ -134,8 +134,9 @@
 //! - Free slots form the `free` module's set, one bit per slot under
 //!   summary words. A claim made for a key takes the lowest free slot of
 //!   the key's placement window, the four slots whose records fill two
-//!   cache lines that the fingerprint selects, or the first free slot after
-//!   the window when it is full; a claim without a key takes the first free
+//!   cache lines that the fingerprint selects, or, when the window is full,
+//!   the slot returned last or else the first free slot after
+//!   the window; a claim without a key takes the first free
 //!   slot at or after the claim cursor, which then moves past it; a return
 //!   gives the slot back and a reservation refused after its claim gives
 //!   its slot back unchanged. A lookup that derives its own route hints its window's lines beside its

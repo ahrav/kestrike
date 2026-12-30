@@ -178,7 +178,7 @@ use super::pending::{
 use super::prefetch::hint;
 use super::probe::{self, Event, Primitive};
 use super::recovery::{LSN_SHIFT, NO_RECORD, UNSTAGED, epoch_of, reusable};
-use super::reserve::{Returned, return_extent, return_last};
+use super::reserve::{Returned, ReturnedSlots, return_extent, return_last};
 use super::slot::Record;
 use super::tables::{PoolAccess, SlotIndex, SlotState, Tables};
 use super::tail_page::sweep_tail_units;
@@ -784,6 +784,7 @@ impl<P: Platform> Storage<P> {
             owed: !closed && self.returns.unwalked.load(Ordering::Relaxed) >= UNWALKED_CALLS,
             left: false,
             stands: NO_RECORD,
+            returned: &self.returned,
         };
         let held_back = if passes.parked && parked != 0 {
             pass_decision(PARKED_PROBE) + live.visit_bound()
@@ -1145,6 +1146,7 @@ struct Walk<'w, 't> {
     left: bool,
     /// The position of the order's first slot while the walk goes ahead of the give-back, and [`NO_RECORD`] behind it.
     stands: u64,
+    returned: &'w ReturnedSlots,
 }
 
 /// One pass's funding and what the pass did. `room` is the allowance the
@@ -1572,6 +1574,7 @@ impl Walk<'_, '_> {
             }
             self.tables.journal().release(slot);
             let (entries, returned) = service_slot(self.tables, pool, slot, sighted, from);
+            self.returned.push(slot);
             self.released += entries;
             tally.reclaimed_bytes += returned.freed as usize * IO_UNIT;
             tally.fund_return(returned.visits, work);
@@ -2518,6 +2521,73 @@ mod tests {
             before,
             "every slot and unit is free again"
         );
+    }
+
+    /// The claim's placement by hand on a pool of 64 slots, all taken but those named here; the window of `KEYED` is
+    /// slots 48 to 51. A claim whose window has no free slot takes the slots in the reverse of their returns by service,
+    /// 23, 9 and 40, where the form that searches behind the window takes 9 first. Slots 5 and 6 wait for block 7: no claim takes
+    /// one ahead of the certified end, and each is taken once service returned it. Slot 49, in the window, goes ahead of
+    /// slot 10, which returned behind it.
+    #[test]
+    fn a_claim_takes_its_window_s_slot_then_the_slot_returned_last_and_none_that_waits_for_its_block()
+     {
+        const SLOTS: usize = 64;
+        const KEYED: u64 = 12 << 60;
+        let storage = storage_with(SLOTS + 8, SLOTS);
+        let live = storage.live_pool().unwrap();
+        let mut held: Vec<_> = (0..SLOTS).map(|_| Some(medium(&storage))).collect();
+        let at = |slot: usize| {
+            (held.iter())
+                .position(|owner| owner.as_ref().unwrap().id().slot_index() == slot)
+                .unwrap()
+        };
+        let places: Vec<usize> = (0..SLOTS).map(at).collect();
+        let mut retire = |slots: &[usize], block: u64| {
+            for (n, &slot) in slots.iter().enumerate() {
+                drop(held[places[slot]].take());
+                let mut access = live.lock().unwrap();
+                let mut tables = access.tables();
+                tables
+                    .journal()
+                    .retire(slot, Some(block << LSN_SHIFT), None);
+                tables.order(slot);
+                access.release();
+                assert_eq!(order_of(&storage).len(), n + 1, "premise");
+            }
+        };
+        let serviced = |certified: u64| {
+            certify_to(&storage, certified);
+            storage.service(&mut maintenance()).unwrap().serviced
+        };
+        let root = storage.live().unwrap().1;
+        let layout = super::super::layout::AllocationLayout::new(
+            Some(8),
+            Some(100),
+            root.metadata_cap,
+            root.body_cap,
+            &storage.record,
+        )
+        .unwrap();
+        let claimed = std::cell::RefCell::new(Vec::new());
+        let claim = || {
+            let owner = storage.reserve_layout(live, layout, Some(KEYED), &mut budget())?;
+            let slot = owner.id().slot_index();
+            claimed.borrow_mut().push(owner);
+            Ok(slot)
+        };
+        retire(&[40, 9, 23], 5);
+        assert_eq!(serviced(6), 3);
+        assert_eq!([claim(), claim(), claim()], [Ok(23), Ok(9), Ok(40)]);
+
+        retire(&[5, 6], 7);
+        assert_eq!(serviced(7), 0);
+        assert_eq!(claim(), Err(super::super::ReserveError::ObjectSlotsFull));
+        assert_eq!(serviced(8), 2);
+        assert_eq!([claim(), claim()], [Ok(6), Ok(5)]);
+
+        retire(&[49, 10], 8);
+        assert_eq!(serviced(9), 2);
+        assert_eq!([claim(), claim()], [Ok(49), Ok(10)]);
     }
 
     /// A lease holds a slot when the call that finds it due takes it from the order, so its return is the walk's.
