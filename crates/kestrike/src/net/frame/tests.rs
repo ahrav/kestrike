@@ -122,14 +122,14 @@ pub(in crate::net) fn seed_file(path: &std::path::Path) -> std::io::Result<Vec<u
     Ok(bytes)
 }
 
-/// Writes `bytes` as the whole content of the file at `path` through one handle, opened without following a symbolic link at the path's last component and creating the file where none stands.
+/// Writes `bytes` as the whole content of the file at `path` through one handle, opened without following a symbolic link at the path's last component and creating the file where none stands. A file that stands under a second name as well, by a hard link at the time the handle's metadata is read, is refused ahead of the truncation and keeps its content under both names.
 ///
 /// # Errors
 ///
-/// The open's error, `ELOOP` for a symbolic link among them; `InvalidData` for a handle that is no regular file or for `bytes` longer than [`SEED_FILE_MAX`], with nothing written; and the write's error.
+/// The open's error, `ELOOP` for a symbolic link among them; `InvalidData` for a handle that is no regular file, for a file of more than one link or for `bytes` longer than [`SEED_FILE_MAX`], with nothing written; and the write's error.
 pub(in crate::net) fn write_seed_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     if bytes.len() as u64 > SEED_FILE_MAX {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
@@ -138,7 +138,8 @@ pub(in crate::net) fn write_seed_file(path: &std::path::Path, bytes: &[u8]) -> s
         .create(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() > 1 {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     file.set_len(0)?;
@@ -1091,7 +1092,7 @@ fn invalidate_and_versioned_begin_vectors_hold_their_fields() {
     }
 }
 
-/// The corpus tools open a seed through one handle and follow no symbolic link at the seed's own name: the reader holds the file it opened to a regular file of the bound's length at the most, and the writer holds it to a regular file and the bytes it is given to the bound. The directories on the path to a seed are the checkout's own and resolve as usual, so a regeneration through a linked directory reads, removes and writes in that link's target. In a scratch directory the reader reads a regular file of the bound's length whole and refuses a file one byte longer, a directory and a symbolic link to the file it reads. The writer refuses that link and leaves the file behind it as it stood, replaces a regular file's whole content, and writes nothing where the bytes pass the bound. A reader that read by path would follow the link and read the longer file.
+/// The corpus tools open a seed through one handle and follow no symbolic link at the seed's own name: the reader holds the file it opened to a regular file of the bound's length at the most, and the writer holds it to a regular file under one name and the bytes it is given to the bound. The directories on the path to a seed are the checkout's own and resolve as usual, so a regeneration through a linked directory reads, removes and writes in that link's target. In a scratch directory the reader reads a regular file of the bound's length whole and refuses a file one byte longer, a directory and a symbolic link to the file it reads. The writer refuses that link and leaves the file behind it as it stood, refuses a file that stands under a second name by a hard link and leaves its content under both names, replaces a regular file's whole content, and writes nothing where the bytes pass the bound. A reader that read by path would follow the link and read the longer file, and a writer that truncated whatever regular file it opened would replace the content under its second name as well.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn the_corpus_tools_follow_no_link_at_a_seeds_name_and_refuse_a_directory_and_a_file_past_the_bound()
@@ -1131,6 +1132,23 @@ fn the_corpus_tools_follow_no_link_at_a_seeds_name_and_refuse_a_directory_and_a_
         read("whole"),
         Ok((whole.len(), true)),
         "the write that the link refused left the file behind the link as it stood"
+    );
+    std::fs::write(dir.join("first"), b"old").unwrap();
+    std::fs::hard_link(dir.join("first"), dir.join("second")).unwrap();
+    assert_eq!(
+        (
+            written("first", b"new"),
+            std::fs::read(dir.join("first")).unwrap(),
+            std::fs::read(dir.join("second")).unwrap(),
+            read("second")
+        ),
+        (
+            Err((ErrorKind::InvalidData, None)),
+            b"old".to_vec(),
+            b"old".to_vec(),
+            Ok((3, false))
+        ),
+        "the writer refuses a file that stands under two names and leaves its content under both, and the reader reads such a file"
     );
     assert_eq!(
         (written("whole", b"new"), read("whole")),
