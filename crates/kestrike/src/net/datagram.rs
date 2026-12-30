@@ -39,6 +39,8 @@
 //!
 //! Every transport implements this one contract; the in-memory test link is one implementation.
 
+use std::task::Poll;
+
 use super::geometry::FRAGMENT_LEN;
 use super::packet::{PacketLease, PacketPool};
 use crate::storage::device::RECEIVE_DATA;
@@ -211,9 +213,9 @@ pub trait Datagrams<'a> {
         false
     }
 
-    /// The count of outbound datagrams the host's bandwidth allowance has queued or dropped so far, where the transport's device reports it; the endpoint reads it at a bounded interval to shape its egress below the allowance.
-    fn egress_exceeded(&mut self) -> Option<u64> {
-        None
+    /// The count of outbound datagrams the host's bandwidth allowance has queued or dropped so far, where the transport's device reports it; the endpoint asks for it at a bounded interval to shape its egress below the allowance. `Pending` where the call asked for a read that another thread makes, or where such a read has not ended: a later call returns its answer, and the call never waits for it. `Ready(None)` where the device reports no count or the read gave none. An answer of the device ahead of a recovery is never given behind it.
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
+        Poll::Ready(None)
     }
 
     /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole from its caller. The count states custody and leaves transmission unconfirmed: the last datagram of the prefix may be one the transport's device did not send.

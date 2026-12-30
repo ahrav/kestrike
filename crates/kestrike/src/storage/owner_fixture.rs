@@ -8,6 +8,7 @@ use super::completed::Completed;
 use super::device::sim::{Capture, Captured, Event};
 use super::device::{BufferArena, CommandToken, DeviceRange, Operation};
 use super::layout::IO_UNIT;
+pub(crate) use super::lease::INTERPOSE_BEFORE_RETAIN;
 use super::owner::Storage;
 use super::publish_tests::{TRIES, budget, index_config, storage_config, storage_from};
 use super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header, framing};

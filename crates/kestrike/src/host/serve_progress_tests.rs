@@ -86,6 +86,7 @@ fn agent() -> Agent {
         shards: 16,
         per_tick: 4,
         self_suspect: 3,
+        sync: None,
     };
     Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
