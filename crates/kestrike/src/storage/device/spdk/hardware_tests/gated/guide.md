@@ -1347,7 +1347,7 @@ The gated start's record of start 1 stands whole, in the form its owner writes a
 read once: form 2 with a null `queue`, no `restart-attach` among what was played, no named checkpoint beside
 a seeded store, the seed and the key count of the check's words and no first Publish, with a turn or with
 none. And where a status record of start 1
-stands, it reads and holds no entry of the volume. The hold then stood ahead of the open, and behind a hold the wrapper passes no later
+stands, it reads, states no entry of the volume in either of its two places and counts no answered request. The hold then stood ahead of the open, and behind a hold the wrapper passes no later
 command to the device and hands on no completion, so that owner opened nothing and took no fill. Behind the
 proof the cell's check takes the ledger only where it is absent or holds its matching header alone: a
 standing ledger is read once, under the lock the check then keeps through its judgment, and an absent one is

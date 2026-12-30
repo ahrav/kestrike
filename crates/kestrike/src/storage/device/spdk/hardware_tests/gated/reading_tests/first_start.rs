@@ -848,12 +848,15 @@ const FRESH_NAMED: &str =
 /// leaves one: the took record, which the cell's owner writes behind its tenure record and ahead of the hold;
 /// the gated start's record in its form ahead of the open, which the first owner of every case wrote; and the
 /// failed end record of the interrupted unit. With the three
-/// standing the cycle is judged, also beside a status of start 1 that holds no entry. Over them each of these
+/// standing the cycle is judged, also beside a status of start 1 that holds no entry and counts no answered
+/// request. Over them each of these
 /// keeps the refusal, exit 2 with no line, one at a time: no gated record of start 1; one under another seed,
 /// under another key count, short of a member, and with a first Publish, with its turn or with none; one
 /// whose members disagree with a write ahead of the open, by a named checkpoint beside its seeded store, by a
 /// `queue` object, by the restart's word among what was played, or by form 1, which states no `queue`; an
-/// entry at the name of start 1's check report; a status of start 1 that holds an entry; and an entry at the
+/// entry at the name of start 1's check report; a status of start 1 that holds an entry, one that counts an
+/// answered request, one whose record states an entry over a status that holds none, and one that does not
+/// read; and an entry at the
 /// name of start 2's endings record. And the second open is held to what such a first start leaves: behind a
 /// first start whose record names no checkpoint, a warm second open and a cold one coded as a first
 /// acquisition's read `check:3`, exit 0; the same warm open passes behind a first start whose record names a
@@ -915,23 +918,34 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             let mut named = ahead.clone();
             named["checkpoint_named"] = json!(true);
             named["seeded"] = json!([]);
-            // The second start's status as its owner wrote it, with no entry of the volume and with one.
+            // The second start's status as its owner wrote it, with no entry of the volume and no answered
+            // request, with an entry, and with an answered request.
             let (read, _) = last(dir, &cut.base, 2).expect("a status of the second start");
             let entry = observe::entry(read.volume.as_str(), read.shard.get(), 1, 1);
-            let (unserved, served) = (
-                Status {
-                    entry: None,
-                    ..read
-                },
+            let idle = Status {
+                entry: None,
+                completions: 0,
+                ..read
+            };
+            let (unserved, served, answered) = (
+                idle,
                 Status {
                     entry: Some(entry),
-                    ..read
+                    ..idle
+                },
+                Status {
+                    completions: 1,
+                    ..idle
                 },
             );
             let stated = |status: &Status| {
                 let of = (cut.base.run.as_str(), cut.base.cycle, 1);
                 kept((status, false), of).unwrap().into_bytes()
             };
+            // The record's own member states an entry over a status that holds none.
+            let entered = String::from_utf8(stated(&unserved)).unwrap();
+            assert!(entered.contains("\"entry\":false"), "{name}: {entered}");
+            let entered = entered.replace("\"entry\":false", "\"entry\":true");
             let blank = b"{}\n".to_vec();
             let rows: Vec<Wrong<'_>> = vec![
                 (UNSERVED, status.as_str(), Some(stated(&unserved)), None),
@@ -1005,6 +1019,24 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
                     "a status of start 1 with an entry",
                     status.as_str(),
                     Some(stated(&served)),
+                    None,
+                ),
+                (
+                    "a status of start 1 that counts an answered request",
+                    status.as_str(),
+                    Some(stated(&answered)),
+                    None,
+                ),
+                (
+                    "a status of start 1 whose record states an entry over a status with none",
+                    status.as_str(),
+                    Some(entered.into_bytes()),
+                    None,
+                ),
+                (
+                    "a status of start 1 that does not read",
+                    status.as_str(),
+                    Some(blank.clone()),
                     None,
                 ),
                 (

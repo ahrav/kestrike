@@ -217,8 +217,8 @@ pub(crate) fn check_by(
 /// - the gated start's record of start 1 stands whole in the form its owner writes ahead of the open, by one
 ///   read: form 2 with a null `queue`, no `restart-attach` among what was played, no named checkpoint beside
 ///   a seeded store, the seed and the key count of the check's words and no first Publish ([`unpublished`]);
-///   and a status record of start 1, where one stands, reads as its reader takes it and holds no entry of
-///   the volume ([`status::last`]).
+///   and a status record of start 1, where one stands, reads, states no entry of the volume in either of
+///   its two places and counts no answered request ([`status::unserved`]).
 ///
 /// An endings record is written by a tenure that its start's words arm for it, at the first fill or
 /// invalidation it ends, so its absence at start 2 shows no act there only for such a tenure.
@@ -259,9 +259,8 @@ pub(crate) fn held_ahead(
         let entry = std::fs::symlink_metadata(dir.join(record_name(kind, ordinal)));
         matches!(entry, Err(error) if error.kind() == io::ErrorKind::NotFound)
     };
-    // The owner's duties can publish a status ahead of the open, which holds no entry of the volume.
-    let unserved = absent(status::STATUS, writer)
-        || matches!(status::last(dir, base, writer), Ok((status, _)) if status.entry.is_none());
+    // A status of start 1 may stand beside the cut, published ahead of the open. The proof reads it once.
+    let unserved = status::unserved(dir, base, writer);
     let proven = recorded
         && matches!(reading::tripped(dir, &replay), Ok(Some(_)))
         && ["open", "ready", "endings", "check"]
