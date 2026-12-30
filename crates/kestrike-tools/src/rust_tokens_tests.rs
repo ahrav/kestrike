@@ -1652,3 +1652,124 @@ fn a_token_behind_or_of_wide_characters_alone_keeps_its_byte_range() {
     assert_eq!(both_ways(text), Ok(1));
     assert_eq!(rows(text), vec![(IDENT, 0..12, 1, None, 0)]);
 }
+
+/// Whether `scan` reads `text`, with the walk's table where it does. A table of another text's entries,
+/// and a table for a text the walk refuses, are differences.
+fn scanned(text: &str) -> Result<bool, String> {
+    let walked = super::walked(text);
+    proc_macro2::extra::invalidate_current_thread_spans();
+    match (super::scan::scan(text), walked) {
+        (None, _) => Ok(false),
+        (Some(table), Ok(walked)) if table == walked => Ok(true),
+        (Some(table), Ok(walked)) => {
+            let (table, walked) = (table.entries(), walked.entries());
+            let at = table.iter().zip(walked).take_while(|(a, b)| a == b).count();
+            Err(format!(
+                "entry {at}: the scan gives {:?} and the walk {:?}, of {} and {} entries",
+                table.get(at),
+                walked.get(at),
+                table.len(),
+                walked.len()
+            ))
+        }
+        (Some(_), Err(refusal)) => Err(format!(
+            "the scan reads a text the walk refuses, {refusal:?}"
+        )),
+    }
+}
+
+/// `every_tracked_rust_file_reads_as_the_lexer_reads_it` holds each table `read` gives to the lexer, from
+/// either reading. A scan that left the tracked sources to the walk would pass it at the walk's cost.
+#[test]
+fn the_scan_reads_nine_in_ten_of_the_tracked_sources() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let names = tracked_rust_files(&top).unwrap_or_else(|error| panic!("{error}"));
+    let mut read = 0;
+    for name in &names {
+        let text = tracked_text(&top, name).unwrap_or_else(|error| panic!("{error}"));
+        read += usize::from(super::scan::scan(&text).is_some());
+    }
+    println!("the scan reads {read} of {} sources", names.len());
+    assert!(read * 10 >= names.len() * 9);
+}
+
+/// The lexer accepts some texts that the walk refuses, so a scan that read one of them would pass the
+/// comparison with the lexer and turn a refusal of `read` into a table.
+#[test]
+fn the_scan_gives_the_walk_s_table_for_each_text_of_the_cases_and_of_three_fragments_it_reads() {
+    let mut read = 0;
+    let texts = case_texts();
+    for text in &texts {
+        match scanned(text) {
+            Ok(scanned) => read += usize::from(scanned),
+            Err(difference) => panic!("{text:?}: {difference}"),
+        }
+    }
+    let mut text = String::new();
+    for first in FRAGMENTS {
+        for second in FRAGMENTS {
+            for third in FRAGMENTS {
+                text.clear();
+                text.extend([first, second, third]);
+                match scanned(&text) {
+                    Ok(scanned) => read += usize::from(scanned),
+                    Err(difference) => panic!("{text:?}: {difference}"),
+                }
+            }
+        }
+    }
+    println!(
+        "the scan reads {read} of {} texts",
+        texts.len() + FRAGMENTS.len().pow(3)
+    );
+    assert!(read > 0);
+}
+
+/// Each pair is a text `scan` declines and a text one or two characters apart that it reads, named
+/// by the form of the module's list that the first holds.
+const DECLINED: [(&str, &str, &str); 24] = [
+    ("a carriage return", "a\r\nb", "a\nb"),
+    ("a byte order mark", "\u{feff}a", "a"),
+    ("an interpreter line", "#!a\nb", "#![a]\nb"),
+    ("a frontmatter fence", "---\na", "--\na"),
+    ("a character outside ASCII", "\u{e9}", "e"),
+    (
+        "a character outside ASCII behind a name",
+        "a\u{e9}",
+        "a/*\u{e9}*/",
+    ),
+    ("an exponent with no digit behind its sign", "1e+a", "1e+5"),
+    ("a fraction behind a base prefix", "0b1.0", "0b1.a"),
+    ("an exponent behind a base prefix", "0b1e5", "0b1f5"),
+    ("a digit its base does not hold", "0b12", "0b11"),
+    ("a base prefix with no digit", "0x_", "0x_0"),
+    ("a suffix behind a close quote", "\"a\"b", "\"a\" b"),
+    ("an escape no string takes", "\"\\q\"", "\"\\n\""),
+    ("an escape no C string takes", "c\"\\0\"", "c\"\\n\""),
+    ("a NUL in a C string", "c\"\0\"", "c\"0\""),
+    (
+        "an escape no byte string takes",
+        "b\"\\u{61}\"",
+        "\"\\u{61}\"",
+    ),
+    (
+        "a character outside ASCII in a byte string",
+        "b\"\u{e9}\"",
+        "\"\u{e9}\"",
+    ),
+    ("an identifier before a quote", "a\"b\"", "a \"b\""),
+    ("an identifier before a pound", "a#", "a #"),
+    ("a lifetime before a quote", "'ab'", "'ab "),
+    ("a pound before a pound", "##", "# #"),
+    ("a comment that does not close", "/* a", "/* a */"),
+    ("a string that does not close", "\"a", "\"a\""),
+    ("a close bracket without its partner", "(a]", "(a)"),
+];
+
+#[test]
+fn the_scan_declines_each_form_it_names_beside_a_text_it_reads() {
+    for (form, declined, read) in DECLINED {
+        assert_eq!(scanned(declined), Ok(false), "{form}: {declined:?}");
+        assert_eq!(scanned(read), Ok(true), "{form}: {read:?}");
+    }
+}

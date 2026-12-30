@@ -3,11 +3,14 @@
 //!
 //! Entries stand in source order, each group before its contents. Each holds its byte range and line in
 //! the text as given, a leading U+FEFF counted, the index of the group that holds it and its place there.
-//! A byte range and a line come from the line and column of the token's span through `Lines`, which
-//! `read` builds from the text `proc-macro2` parses. `read` needs `proc-macro2`'s own parser. Inside a
-//! procedural macro's expansion, where the compiler's parser is active, `read` panics at entry on any
-//! text. Under `cfg(fuzzing)` that own parser gives spans no place in the text: `read` refuses a text that
-//! holds a token, or panics where the walk reaches a group.
+//! `read` takes the table of a text from `scan`, one forward pass over the text's bytes, where that pass
+//! reads the text, and from the walk over `proc-macro2`'s parse otherwise: for each text the walk refuses
+//! and each form `scan` declines. A table from `scan` is the walk's table of that text.
+//! In the walk a byte range and a line come from the line and column of the token's span through `Lines`,
+//! which the walk builds from the text `proc-macro2` parses. `read` needs `proc-macro2`'s own parser.
+//! Inside a procedural macro's expansion, where the compiler's parser is active, `read` panics at entry on
+//! any text. Under `cfg(fuzzing)` that own parser gives spans no place in the text: for a text that `scan`
+//! declines, `read` refuses a text that holds a token, or panics where the walk reaches a group.
 //! `read` clears the calling thread's source map of `proc-macro2` on every return.
 
 use std::borrow::Cow;
@@ -15,6 +18,8 @@ use std::fmt;
 use std::ops::Range;
 
 use proc_macro2::{Delimiter, LineColumn, TokenStream, TokenTree};
+
+mod scan;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tokens {
@@ -201,10 +206,19 @@ const OPERATORS: &[(&str, bool)] = &[
 
 /// `read` needs `proc-macro2`'s own parser. Inside a procedural macro's expansion, where the
 /// compiler's parser is active, `read` panics at entry on any text. Under `cfg(fuzzing)` that own
-/// parser gives spans no place in the text: `read` refuses a text that holds a token, or panics where
-/// the walk reaches a group.
+/// parser gives spans no place in the text: for a text that `scan` declines, `read` refuses a text
+/// that holds a token, or panics where the walk reaches a group.
 pub fn read(text: &str) -> Result<Tokens, Refusal> {
     let _clear = ClearSpans::new();
+    if let Some(tokens) = scan::scan(text) {
+        return Ok(tokens);
+    }
+    walked(text)
+}
+
+/// The table of `text` by a walk over `proc-macro2`'s parse, or the refusal of `text`. `scan` returns
+/// this table for each text it reads, and this function names the line and the reason of each refusal.
+fn walked(text: &str) -> Result<Tokens, Refusal> {
     if text.len() >= LIMIT {
         return Err(Refusal {
             line: 1,
