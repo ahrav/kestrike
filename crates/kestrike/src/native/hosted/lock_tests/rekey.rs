@@ -19,14 +19,14 @@ fn unclaimed(cause: Refusal) -> Rekeyed {
     }
 }
 
-/// A caller on a thread of its own, whose rekey holds the table's one place when this returns: a second rekey, whose deadline has come, reads `Expired` while the place is free and is refused `Busy` from the first one's ask on.
+/// A caller on a thread of its own, whose rekey holds the table's one place when this returns: a second rekey, whose deadline has come, reads `Expired` while the place is free and is refused `Busy` from the first one's ask on. Where the caller has returned ahead of that, its own deadline having come first, the place is free again and this returns with nothing held.
 fn asking(lock: &Lock, key_epoch: u32, wait_us: u64) -> JoinHandle<Rekeyed> {
     let caller = {
         let lock = Arc::clone(lock);
         thread::spawn(move || rekey(&lock, key_epoch, wait_us))
     };
     let began = Instant::now();
-    while rekey(lock, key_epoch, 0) == Rekeyed::Expired {
+    while !caller.is_finished() && rekey(lock, key_epoch, 0) == Rekeyed::Expired {
         assert!(
             began.elapsed() < PROMPT,
             "the caller's rekey takes its place"
