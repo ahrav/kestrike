@@ -86,7 +86,12 @@ Each step is a heading `### Step N: <name>` followed by these fields:
 
 - **Effect**: READ-ONLY, REVERSIBLE or IRREVERSIBLE, with any overlay
   (TWO-PERSON-REQUIRED, HIGH-BLAST-RADIUS, EMERGENCY-BYPASS).
-- **Precondition**: what holds before the step.
+- **Precondition**: what holds before the step. A reader whom a step of
+  another page sends enters with that step's reading in the place of an
+  entry point that has not fired: he records the page, the step and the
+  reading, and goes on where the rest of the Precondition holds. Where it
+  does not hold, he escalates to the owner that the sending step names, or
+  to `{escalation_owner}`, with that reading.
 - **Target proof**: the observation that shows the step acts on the right
   shard, volume, host or zone.
 - **Action**: the command or the observation. A command no production binary

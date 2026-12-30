@@ -1798,8 +1798,9 @@ one page together: step F1 reads every shard of the zone.
     ahead of its detach and sends none on a tick on which that read fails or its calls are spent
     (`ZoneLoop::detach` in `failover/zone_loop/reclaim.rs`). The attachment's `State` tells the two apart. It reads
     `attached`: EC2 took no detach; the loop asks again every `detach_settle_us`, so read the row again after one
-    settle period, and where it still reads `attached` go to
-    [RB-control-plane](RB-control-plane.md) for the failing call, or, where `detach-requested` and `detach-unknown`
+    settle period, and where it still reads `attached` escalate to
+    `{escalation_provider}` with the row, the attachment's `State` and both counts, and open
+    [RB-control-plane](RB-control-plane.md) beside it only where a listing fails or the service stopped, or, where `detach-requested` and `detach-unknown`
     both stood still, take it as a write that keeps failing, below. It reads `detaching` or `busy`: a detach was taken
     and
     the process that holds the device keeps it. For the owner's instance go to
