@@ -33,12 +33,6 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::restart::LocalSource;
 use crate::storage::CpuSet;
 
-#[path = "sealed.rs"]
-pub(super) mod sealed;
-#[cfg(test)]
-#[path = "sealed_tests.rs"]
-mod sealed_tests;
-
 pub(crate) const OWNER: &str = "OWNER";
 pub(crate) const PRODUCT: &str = "product";
 pub(crate) const STORE: &str = "STORE_MS";
@@ -1650,3 +1644,7 @@ fn left(
     }
 }
 }
+
+pub(super) mod sealed;
+#[cfg(test)]
+mod sealed_tests;

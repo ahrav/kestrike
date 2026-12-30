@@ -1,5 +1,6 @@
 //! A sealed run uses one volume and one boot across three owner lives.
 
+super::super::binding::head_form! {
 use serde_json::{Map, Value, json};
 
 use super::super::loads::{Ask, Load, Rows, Sealed, Tenure};
@@ -429,4 +430,5 @@ pub(in super::super) fn played(
         records,
         samples: published.ok(),
     }
+}
 }

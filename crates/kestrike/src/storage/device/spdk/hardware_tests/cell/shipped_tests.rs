@@ -1376,7 +1376,7 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
         "loads_tape.rs",
         "memory.rs",
         "peer.rs",
-        "sealed.rs",
+        "counted/sealed.rs",
         "shipped.rs",
     ];
     let found: Vec<(String, String)> = (files.iter())

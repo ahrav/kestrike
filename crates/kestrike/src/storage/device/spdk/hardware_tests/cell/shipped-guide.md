@@ -1,7 +1,7 @@
 # Measuring the shipped owner in the cell
 
 Read this before you measure a row with the product's owner on a cell, or change a file that such a run reads:
-`counted.rs`, `sealed.rs`, `shipped.rs`, `loads.rs`, `loads_tape.rs`, `memory.rs`, `peer.rs` and `ahead.rs` in this directory.
+`counted.rs`, `counted/sealed.rs`, `shipped.rs`, `loads.rs`, `loads_tape.rs`, `memory.rs`, `peer.rs` and `ahead.rs` in this directory.
 
 The run starts the owner that the owner program starts: `host::incarnate` over the bound device, with the product's
 plan, storage, checking threads, duties and store lane. Four things stand in for what a served host has outside the

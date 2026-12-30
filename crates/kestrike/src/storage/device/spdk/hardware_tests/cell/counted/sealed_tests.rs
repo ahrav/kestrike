@@ -1,3 +1,4 @@
+super::super::binding::head_form! {
 use serde_json::{Value, json};
 
 use super::super::loads::{Answer, Ask, End, Load, Planned, Rows, Sealed, Tenure};
@@ -726,8 +727,8 @@ fn the_sealed_order_runs_whole_on_a_simulated_volume_under_reservations() {
 
 #[test]
 fn the_conversion_writes_each_row_of_the_samples_file_that_the_judge_s_cases_read() {
-    let golden = include_str!("../../../../../../../kestrike-tools/tests/measure/samples.jsonl");
-    let tape = include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
+    let golden = include_str!("../../../../../../../../kestrike-tools/tests/measure/samples.jsonl");
+    let tape = include_str!("../../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
     let tape = Tape::parse(tape).expect("the golden tape");
     let ns = |value: &Value| value.as_u64().expect("microseconds") * 1_000;
     let (mut sections, mut rounds): (Vec<Section>, Vec<Round>) = (Vec::new(), Vec::new());
@@ -970,4 +971,5 @@ fn the_judge_runs_the_pinned_tools_on_the_samples_under_the_workload_that_the_ta
         ["measure-judge", "samples", "--workload", workload]
     );
     assert_eq!([ran[4], ran[6]], ["--samples", "--targets"]);
+}
 }
