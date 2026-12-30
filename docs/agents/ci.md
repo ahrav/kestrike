@@ -2493,6 +2493,10 @@ when the step's test selection or the nightly pin changes.
   eight workers one case at a time beside other searches on that host under
   the same versions, `keyops-safety-versions` 145 seconds for 5,488,898
   distinct states and `keyops-safety-versions-two-units` 137 for 5,285,418,
+  the seven coverage cases of a purge by versions, which took 679 case-seconds
+  at eight workers, five cases at a time beside a build, on that host under
+  the same versions, `coverage-safety-versions` 477 seconds for 10,930,224
+  distinct states and `coverage-safety-versions-successor` 154 for 3,388,116,
   and the 207 gate, grace, visit, extent, lookup and escrow cases, which took
   707 seconds at eight workers on an 18-core Apple silicon workstation, under
   macOS builds of Node.js v24.22.0 and the pinned JDK version. The runner has
