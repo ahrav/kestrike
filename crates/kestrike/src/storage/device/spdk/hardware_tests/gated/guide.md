@@ -361,9 +361,11 @@ records list its store, and under `refused` its disk tries each named extent onc
 owner take the two words as the gated `start` and owner take the three, for the same shape, and `successor_start` hands
 the word to its unit. They exit 2 for `self`, whose successor is the former's own host, and `successor_restart` and its
 owner exit 2 for each of the three, all ahead of the takeover's five words and of any launch. They exit 2 as well for
-`foreign` and `refused` beside a held instant, which `KESTRIKE_CELL_INSTANT` names by one of its two words
-`payload-write-outstanding` and `suffix-write-outstanding` and `KESTRIKE_CELL_POINT` by each of its words, and so does
-`successor`: no command here runs a takeover from a former that ended at such an instant.
+`foreign` and `refused` beside a held instant, and so does `successor`: no command here runs a takeover from a former
+that ended at such an instant. `KESTRIKE_CELL_INSTANT` names one by `payload-write-outstanding`, by
+`suffix-write-outstanding` and, in the arm `event`, by each of its nine states of the write path, and
+`KESTRIKE_CELL_POINT` by each of its words. In the arm `control` a state of the write path arms nothing, so these
+commands take the word.
 
 In these two forms the former stays attached and serves up to the fence. The product's takeover starts from a mark that
 the zone loop writes behind a detach alone, so the exercise makes that mark: it gives `successor_start` an end time and

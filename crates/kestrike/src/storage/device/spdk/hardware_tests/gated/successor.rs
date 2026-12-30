@@ -1509,15 +1509,18 @@ pub(super) fn worded(var: Var<'_>, takes: bool) -> Result<Option<Form>, String> 
 
 /// `unjoined` refuses a held instant beside `form` at a command of the second host. A takeover from a former that ended
 /// at such an instant is an exercise that no command here runs: a start that took both words would hold a tenure of its
-/// own, and its record would state a former that served up to the fence.
+/// own, and its record would state a former that served up to the fence. The crash's reader takes the instant's word or
+/// the point's under either arm, and the writes record's reader takes a state of the write path under the event arm
+/// alone, so a word that arms no hold passes.
 ///
 /// # Errors
 ///
-/// The takeover's variable with the form, and the refusal of an instant's word that does not read.
+/// The takeover's variable with the form, and the refusal of an instant's word or an arm's that does not read.
 pub(super) fn unjoined(var: Var<'_>, form: Form) -> Result<(), String> {
     let crash = Given::read(&instant::crash_words(var)).map_err(|why| instant::beside(&why))?;
+    let held = crash.instant.is_some_and(Instant::held) || instant::named(var)?.is_some();
     let rule = "the second host's takeover stands beside no held instant";
-    match crash.instant.is_some_and(Instant::held) {
+    match held {
         true => Err(Reader::refused(takeover::TAKEOVER, form.word(), rule)),
         false => Ok(()),
     }
