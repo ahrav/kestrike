@@ -1487,19 +1487,66 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (owner.caps.slots - owner.follow.peer_followers, clients)
     };
     let (operations, bytes) = super::super::OUTRUN;
-    let least = fast(operations, bytes);
-    let (each, clients) = beside_gets(&least);
+    let (each, clients) = beside_gets(&fast(operations, bytes));
+    let (full_operations, full_bytes) = super::super::FULL;
+    let one_fragment = u64::from(crate::net::FRAGMENT_LEN) - super::super::METADATA_CAP as u64;
+    let small = |object_bytes, keys| {
+        let config = Config {
+            object_bytes,
+            volume_iops: Some(full_operations),
+            volume_bytes_per_sec: Some(full_bytes),
+            ..keyed(keys)
+        };
+        beside_gets(&planned(&config)).0
+    };
+    let full = small(one_fragment, 1_000_000);
+    assert_eq!(small(one_fragment + 1, 1_000_000), each);
+    let fewer = |slots| small(one_fragment, slots - 64) < full;
+    let whole = largest(fewer, 98_304, 1 << 20) + 1;
     assert_eq!(clients, 2);
     let places = fast(256_000, 4_194_304_000).owner.put.peer_puts;
     page.states(&format!(
-        "Where a file states {} operations and {} bytes a second or more, the owner's thread is full ahead of \
-         the volume, and an upload more only waits at the owner. There the slots of all sessions hold {} puts \
-         beside their gets, {each} for each of two clients, while the owner keeps {places} places for the puts \
-         of each.",
+        "Where a file states {} operations and {} bytes a second or more, a put past a count only waits, at \
+         the volume or at the owner's thread. There the slots of all sessions hold {} puts beside their gets, \
+         {each} for each of two clients, while the owner keeps {places} places for the puts of each. From {} \
+         operations and {} bytes a second on, one command for each put that the owner's thread takes, they hold \
+         {} where `object_bytes` is {} or less, which one fragment carries with its metadata: {full} for each \
+         of two clients. A volume under {} slots has fewer small places than that: it holds as many puts as its \
+         clients have small places, and {} at the least. With a larger `object_bytes` they hold {} at every such \
+         rate, since a put of a large body takes the thread for several small ones.",
         grouped(operations),
         grouped(bytes),
+        each * clients,
+        grouped(full_operations),
+        grouped(full_bytes),
+        full * clients,
+        grouped(one_fragment),
+        grouped(whole),
+        each * clients,
         each * clients
     ));
+    page.states(&format!(
+        "Where the file states {} operations and {} bytes a second or more, they hold {} in all with an \
+         `object_bytes` of {} or less and {} with a larger one, whatever size the bodies then have",
+        grouped(full_operations),
+        grouped(full_bytes),
+        full * clients,
+        grouped(one_fragment),
+        each * clients
+    ));
+    page.states(
+        "In runs on a simulated volume of 256,000 operations a second, three a row, 1, 2, 4 and 16 clients \
+         published at least 173,648 puts of 1,000 bytes a second with the first count and at most 166,119 with \
+         the second.",
+    );
+    page.states(
+        "In runs on a simulated volume of 256,000 operations a second whose writes took 120 microseconds and 4.1 \
+         more a KiB, three a row over 540,000 keys with an owner's thread of 5.7 microseconds a put, two clients \
+         whose sessions held 32 puts each published at least 146,030 puts of 4,096 bytes a second and 99 of 100 \
+         ended within 911 microseconds; with 64 each it was 171,550 puts and 1,244 microseconds. Over 300,000 \
+         keys, which have 98 small places, two clients went from 141,719 puts and 1,015 microseconds with 64 in \
+         all to 160,388 and 2,096 with 98, and sixteen from 95,577 and 1,172 to 137,784 and 1,281 with 96.",
+    );
     page.states(
         "In runs on a simulated volume that ends each command 100 microseconds behind its submit, three a row \
          over 1,000,000 keys, two clients that each offered 32 puts of 4,096 bytes published 73,940 a second at \
