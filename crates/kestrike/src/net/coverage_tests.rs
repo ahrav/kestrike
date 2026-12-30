@@ -620,6 +620,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             read_ahead: derived.read_ahead as u8,
             metadata_commands: METADATA_COMMANDS as u32,
             write_join: 0,
+            pages_out: 0,
             payload_parts: 1,
             best_fit: false,
             hold_full: false,

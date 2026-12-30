@@ -304,6 +304,7 @@ pub struct Storage<P: Platform> {
     pub(super) metadata_commands: u32,
     /// `write_join` limits bytes per joined write command; 0 disables joining.
     pub(super) write_join: u32,
+    pub(super) pages_out: u32,
     pub(super) hold_full: bool,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,

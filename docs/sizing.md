@@ -1133,9 +1133,16 @@ On a device of the kind `nvme` the plan takes the same rule with neither
 rate key: a local drive sends no reservation Report, so the commands its
 driver keeps are the one bound on its table. The plan asks the driver for 2
 queue pairs and a table of 192 commands: 168 for reads, 23 for writes and 1 for
-the metadata command. It holds 168 gets and 23 puts, 191 request slots, and
-gives each of two clients a share of 95 and a session 95 slots, 11 of them
-for a client's puts. At most 24 writes stand open at the device at once: the
+the metadata command. An owner of one range of a drive asks 2 pairs as well, at
+every count of ranges. The drive gives half of its rate to its queues of odd
+number and half to those of even number, and an owner's two pairs are one of
+each, so each owner reaches the whole drive. In one reading of five owners with
+one pair each, the three on queues of one parity completed 283,000 to 284,400
+of the 295,919 operations of 4,096 bytes a second asked of each, and the two on
+the other parity all of them; with two pairs each, all five did alike. It holds
+168 gets and 23 puts, 191 request slots, and gives each of two clients a share
+of 95 and a session 95 slots, 11 of them for a client's puts. At most 24 writes
+stand open at the device at once: the
 23 write slots and the metadata slot. Its arena holds 288 read buffers and 64
 write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
 buffers: 73,400,320 bytes, 35 pages of 2 MiB. On `nvme` the owner takes 32
@@ -1151,8 +1158,9 @@ opened it. A record of two pages or more is a command of its own, or two past
 commands begins and ends where a write command did, or at the record's end.
 Both write commands of a record past 131,072 bytes hold for the body's last
 fragment and go in the turn that takes it, where the table has room for two.
-The count of three is each owner's own, also where several
-owners share a drive.
+The count of three is that of an owner alone on its drive: each
+of two owners keeps 2 out and each of three or four 1, by its own commands alone.
+An owner whose neighbours rest keeps its count until it starts again.
 
 The gets of this kind are counted by bytes. A get reads once its record's
 bytes fit under the 7,300,000 bytes of records that the owner's reads hold out

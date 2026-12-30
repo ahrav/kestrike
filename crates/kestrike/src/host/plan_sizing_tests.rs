@@ -1796,6 +1796,32 @@ fn the_sizing_page_states_the_plan_s_figures() {
         shaped.write_commands,
         shape.metadata_commands
     ));
+    let pairs = [("20", 2), ("30", 3), ("40", 4)].map(|(split, ranges)| {
+        let part = crate::bind::NvmeBinding {
+            volume: format!("vol-0123456789abcde{split}"),
+            capacity: ranges * (2 * GIB + (1 << 29)),
+            ..entry.clone()
+        };
+        let plan = Plan::of_range(&two, CpuSet::empty(), &part).expect("one range's owner plans");
+        assert_eq!(plan.shaped().shape.table_depth, shape.table_depth);
+        (plan.spdk().queue_pairs, plan.storage.volume().pages_out)
+    });
+    assert_eq!(pairs.map(|(pairs, _)| pairs), [local.spdk().queue_pairs; 3]);
+    assert_eq!(pairs[1], pairs[2]);
+    page.states(&format!(
+        "An owner of one range of a drive asks {} pairs as well, at every count of ranges. The drive gives half of its \
+         rate to its queues of odd number and half to those of even number, and an owner's two pairs are one of each, \
+         so each owner reaches the whole drive. In one reading of five owners with one pair each, the three on queues \
+         of one parity completed 283,000 to 284,400 of the 295,919 operations of 4,096 bytes a second asked of each, \
+         and the two on the other parity all of them; with two pairs each, all five did alike.",
+        pairs[0].0
+    ));
+    assert_eq!(local.storage.volume().pages_out, 3);
+    page.states(&format!(
+        "The count of three is that of an owner alone on its drive: each of two owners keeps {} out and each of three \
+         or four {}, by its own commands alone. An owner whose neighbours rest keeps its count until it starts again.",
+        pairs[0].1, pairs[1].1
+    ));
     let caps = &local.owner;
     page.states(&format!(
         "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \
