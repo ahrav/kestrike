@@ -1497,9 +1497,10 @@ hands over the held final status as before, and its entry reads `unloadable` wit
 entry that reads `unloadable` again on the next incarnation is held: the fallback did not cover it, or its one
 attempt ended with the clear not committed. A composition that calls `bring_up` and not `fall_back` publishes no
 held final status for a refusal the fallback covers: the bring-up keeps that status for the fallback, so no entry
-of that incarnation reads `unloadable`, and the refusal stays with the bring-up's result. At this head the gated
-composition of the crate's test build alone calls
-the fallback (the production gates stay closed), so a deployed owner holds as the sections above and below state.
+of that incarnation reads `unloadable`, and the refusal stays with the bring-up's result. At this head the crate's
+test build and a lab build under `kestrike_lab` run a composition that calls the fallback (`settle` in
+`host/incarnation.rs`), and no shipped binary runs one, so a deployed owner holds as the sections above and below
+state.
 The change that opens a gate for a composition that drops states the order of builds first: every store client
 that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops,
 and every build that can start warm on a shard of the zone orders the refusals of a warm load's conversion,
