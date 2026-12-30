@@ -2666,7 +2666,9 @@ brings a saturated page back.
 **The fullest page.** A key's page is the remainder of its first eight
 bytes, read as a little-endian number, by `B` (`page_of` in
 `crates/kestrike/src/storage/cache/coverage.rs`), and a page is full at its
-own count whatever room the others have. In about one count in 1,000 of
+own count whatever room the others have. A shard whose keys a router chose
+by those same eight bytes can reach a part of its pages alone, and its room is
+that part's. In about one count in 1,000 of
 evenly spread keys of one entry each, the first page is full ahead of 0.95
 of the room on 430 pages of 8,531 entries, ahead of 0.88 on 2,400 pages of
 1,529 and ahead of 0.56 on 2,400 pages of 85. The share that a creator holds
