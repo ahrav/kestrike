@@ -725,7 +725,11 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
 /// name, under a record that has a second name, and under a directory at the record's name, the reset ends
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
 /// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
-/// links, and one that emptied a file with a second name would lose the bytes that name holds.
+/// links, and one that emptied a file with a second name would lose the bytes that name holds. Each of the
+/// three is opened held to the state directory's mount: with that comparison failed at the first name,
+/// through the bind module's seam, the reset ends with the line of the supervisor's records and nothing is
+/// removed or emptied, where a reset that opened the files by their names alone would carry the failure on
+/// to the store directory's entries and end with their line. No file mount is made by the case.
 #[test]
 fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
  {
@@ -783,6 +787,15 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
     assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
 
     fs::write(store.join("watermark"), b"a record").unwrap();
+    let before = rig.entries();
+    crate::bind::UNREAD.set(Some(libc::EIO));
+    let unplaced = provision.reset(&mut lock);
+    let unplaced = unplaced.expect_err("a mount that cannot be compared");
+    let opening =
+        "supervisor's records: the entry \"supervisor\" does not open, and nothing is removed: ";
+    assert!(unplaced.starts_with(opening), "{unplaced}");
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
     fs::remove_file(&open).unwrap();
     fs::hard_link(&keys, &open).unwrap();
     let before = rig.entries();

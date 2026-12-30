@@ -918,7 +918,8 @@ impl Provision {
     /// compared with are those files' for the whole reset. Behind the removals it empties, in place, the
     /// supervisor's record, the open file and the registrant file of the state directory where they stand
     /// ([`reset_files`], [`emptied_in_place`]): ahead of the first removal each of them is held to a
-    /// regular file with one link that is neither the configuration nor the key file under another name, so
+    /// regular file of the state directory's own mount with one link that is neither the configuration nor
+    /// the key file under another name, so
     /// a refusal there removes and empties nothing. Last it records the empty watermark of the store
     /// session, the log's first record ([`first_log`](super::owner_store::first_log)), so a session's
     /// first open stands behind a reset that ran to its end. The reset takes no lock of a supervisor,
@@ -929,8 +930,9 @@ impl Provision {
     ///
     /// The line of `Lock` or of `Store`, with nothing removed; a configuration that does not stand at its
     /// path, or a kept file that cannot be read, with nothing removed; a record file of the supervisor that
-    /// is no regular file, has more than one link or is a kept file under another name, with nothing
-    /// removed; then the failures of [`emptied`], behind them a record file that did not empty, and last
+    /// is no regular file, stands on another mount, has more than one link or is a kept file under another
+    /// name, with nothing removed; then the failures of [`emptied`], behind them a record file that did not
+    /// empty, and last
     /// the watermark log's first record that was not written.
     fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
