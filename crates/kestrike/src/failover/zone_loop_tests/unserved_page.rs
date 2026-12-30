@@ -221,6 +221,137 @@ fn a_shard_served_for_less_than_thirty_surveys_inside_each_bound_adds_its_outage
     }
 }
 
+/// The zone ticks every second and the report period stays 10 s: each host seals on every tenth tick, and the
+/// owner of shard 1 only while it is up.
+struct Seconds {
+    cell: Cell,
+    ticks: usize,
+}
+
+impl Seconds {
+    /// `served` returns right after a tick on which all hosts sealed reports, with the standby designated.
+    fn served() -> Self {
+        let mut config = super::config::config_of(8);
+        config.tick_us = S;
+        let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+        cell.fixture.waiting = true;
+        let mut zone = Self { cell, ticks: 0 };
+        while !zone.cell.designated() || zone.ticks % 10 != 1 {
+            assert!(zone.ticks < 3_000, "no standby designated");
+            zone.tick(true);
+        }
+        zone
+    }
+
+    fn tick(&mut self, up: bool) -> Tick {
+        let owner = self.cell.shard(1).owner.get();
+        self.cell.silent.retain(|&number| number != owner);
+        if !up {
+            self.cell.silent.push(owner);
+        }
+        if self.ticks.is_multiple_of(10) {
+            publish(&mut self.cell, |_, _| Vec::new());
+        }
+        self.ticks += 1;
+        let tick = acted(&mut self.cell);
+        // `acted` advances `now_us` by 10 s, and this zone's tick is 1 s.
+        self.cell.now_us -= 9 * S;
+        tick
+    }
+
+    fn run(&mut self, up: bool, count: usize) -> Vec<ZonePart> {
+        (0..count).map(|_| self.tick(up).part).collect()
+    }
+}
+
+/// At a tick of 1 s a report stays fresh for 30 s, so an owner that seals two reports 10 s apart and then stops
+/// reads served on 41 surveys. The clock counts two reports and keeps running. Each silence of 339 ticks reads the
+/// shard served on its first 30 and unserved on the other 309. Three such silences count 927 unserved surveys, so
+/// the 158th unserved survey of the fourth silence is the 1085th overall. The clock then holds 1084 s, above the
+/// 1083 s bound, and the zone pages once.
+#[test]
+fn at_a_tick_of_one_second_an_owner_gone_behind_each_two_reports_adds_its_outages_up_to_one_page() {
+    let mut zone = Seconds::served();
+    let mut parts = Vec::new();
+    for _ in 0..3 {
+        parts.extend(zone.run(false, 339));
+        parts.extend(zone.run(true, 11));
+    }
+    parts.extend(zone.run(false, 250));
+    fires_first_at(UNSERVED, &parts, 3 * 350 + 30 + 158 - 1);
+    assert_eq!(fired_on_parts(UNSERVED, &parts), 1);
+}
+
+/// At a tick of 1 s the clock of a shard that keeps serving ends on the survey that takes the owner's thirtieth
+/// report, 290 s after the first. The owner stays silent for 59 ticks after a report; 29 of them read the shard
+/// unserved and count 28 s.
+#[test]
+fn at_a_tick_of_one_second_a_served_shard_s_clock_ends_on_the_survey_of_the_thirtieth_report() {
+    let mut zone = Seconds::served();
+    zone.run(false, 59);
+    zone.run(true, 289);
+    let held = Unserved {
+        counted_us: 28 * S,
+        past: false,
+        judged: true,
+    };
+    assert_eq!(clock(&zone.tick(true)), Some(held), "29 reports");
+    assert_eq!(clock(&zone.tick(true)), None, "30 reports");
+}
+
+/// A report that arrives one tick late leaves one survey that reads the held report again. That survey reads the
+/// shard as served and preserves the count of consecutive serving reports. Five unserved surveys count 40 s; 15
+/// reports, the late tick and 14 reports bring the count to 29, and the 30th report ends the clock.
+#[test]
+fn a_report_one_tick_late_joins_no_run_of_served_surveys_and_breaks_none() {
+    let mut cell = served_cell(1);
+    rounds(&mut cell, &[1], 5);
+    rounds(&mut cell, &[], 15);
+    let held = Unserved {
+        counted_us: 40 * S,
+        past: false,
+        judged: true,
+    };
+    let owner = cell.shard(1).owner.get();
+    cell.silent.push(owner);
+    assert_eq!(clock(&ticked(&mut cell, &[])), Some(held), "the late tick");
+    cell.silent.clear();
+    rounds(&mut cell, &[], 13);
+    assert_eq!(clock(&ticked(&mut cell, &[])), Some(held), "29 reports");
+    assert_eq!(clock(&ticked(&mut cell, &[])), None, "30 reports");
+}
+
+/// A survey that classifies the shard as served from a held report preserves the zone's alarm count. After an
+/// outage past the bound, the owner's first serving report arrives on a survey that leaves the shard's record
+/// unread. The next survey uses the held report to classify the shard as served for the first time since the
+/// outage: its row reads `past` false, the zone's alarm count stands, and the clock keeps its 1090 s through 29
+/// more reports and ends on the 30th.
+#[test]
+fn a_served_survey_that_takes_no_new_report_raises_no_alarm_and_joins_no_run() {
+    let mut cell = served_cell(1);
+    let parts = rounds(&mut cell, &[1], BOUND_TICKS + 1);
+    let paged = events(parts.last().unwrap(), Alarmed::Unserved);
+    publish(&mut cell, |cell, number| stopping(cell, number, &[]));
+    cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
+    let unread = acted(&mut cell);
+    cell.faults.borrow_mut().unread = None;
+    assert_eq!(clock(&unread).map(|held| held.judged), Some(false));
+    let owner = cell.shard(1).owner.get();
+    cell.silent.push(owner);
+    let tick = ticked(&mut cell, &[]);
+    cell.silent.clear();
+    let held = Unserved {
+        counted_us: BOUND_TICKS as u64 * 10 * S,
+        past: false,
+        judged: true,
+    };
+    assert_eq!(clock(&tick), Some(held));
+    assert_eq!(events(&tick.part, Alarmed::Unserved), paged);
+    rounds(&mut cell, &[], 28);
+    assert_eq!(clock(&ticked(&mut cell, &[])), Some(held), "29 reports");
+    assert_eq!(clock(&ticked(&mut cell, &[])), None, "30 reports");
+}
+
 #[test]
 fn a_takeover_that_serves_inside_the_bound_pages_nobody_and_one_that_never_serves_counts_from_the_loss()
  {
