@@ -1179,12 +1179,15 @@ fn a_placement_refusal_prints_the_mount_id_of_the_entry_and_then_its_directory_s
 /// that file's name is unlinked behind the pin, the look reads `Unlinked`: a look that holds no link count
 /// answers `Linked`, and one that tells the two apart no further answers `Another` for a name that links
 /// nothing. `links_placed` answers `true` for `Linked` alone, and a name that links nothing is `NotFound`
-/// under both.
+/// under both. Over stated identities, with no file, an equal inode on another device is another file, with
+/// a link and with none: a look that compares the inode alone answers `Linked` and `Unlinked` there.
 ///
-/// Each `fstat` of the look names its descriptor where it fails: the entry's name for the pinned entry and
+/// Each `fstat` of the look names its descriptor where it fails, under `link_placed` and under
+/// `links_placed` alike: the entry's name for the pinned entry and
 /// the descriptor's number for the caller's file, with the operation and the read's errno, under the
 /// read's own kind, and under `Other` for a `NotFound`, which a caller would else read as a name that links
-/// nothing. A look that hands a failed read on as it came names no descriptor and fails the four rows.
+/// nothing. A look that hands a failed read on as it came names no descriptor and fails the eight rows, and
+/// a `links_placed` that reads a file's metadata by a way of its own fails its four.
 #[test]
 fn a_placed_look_tells_a_file_that_lost_its_link_from_another_file_and_names_the_descriptor_of_a_failed_read()
  {
@@ -1201,18 +1204,34 @@ fn a_placed_look_tells_a_file_that_lost_its_link_from_another_file_and_names_the
     let file = fs::File::open(dir.join(named)).unwrap();
     let looked = |name: &OsStr| {
         let link = held.link_placed(name, &file).map_err(|error| error.kind());
-        (link, held.links_placed(name, &file).ok())
+        let linked = held.links_placed(name, &file);
+        (link, linked.map_err(|error| error.kind()))
     };
     assert_eq!(
         (looked(named), looked(other)),
         (
-            (Ok(PlacedLink::Linked), Some(true)),
-            (Ok(PlacedLink::Another), Some(false))
+            (Ok(PlacedLink::Linked), Ok(true)),
+            (Ok(PlacedLink::Another), Ok(false))
         ),
         "(the caller's file at its name, another file's name)"
     );
 
-    // One failed read of each descriptor, by an errno that keeps its kind and by the one of an absent entry.
+    let answers = [
+        (((1, 7), (1, 7), 1), PlacedLink::Linked),
+        (((1, 7), (1, 7), 0), PlacedLink::Unlinked),
+        (((2, 7), (1, 7), 1), PlacedLink::Another),
+        (((2, 7), (1, 7), 0), PlacedLink::Another),
+    ];
+    for ((entry, own, links), answer) in answers {
+        assert_eq!(
+            PlacedLink::of(entry, own, links),
+            answer,
+            "an entry of {entry:?} beside a file of {own:?} with {links} links, by device and inode"
+        );
+    }
+
+    // One failed read of each descriptor, by an errno that keeps its kind and by the one of an absent entry,
+    // under the look and under its yes-or-no reading.
     let descriptor = format!("descriptor {}", file.as_raw_fd());
     let mut seen = Vec::new();
     let mut expected = Vec::new();
@@ -1221,27 +1240,32 @@ fn a_placed_look_tells_a_file_that_lost_its_link_from_another_file_and_names_the
             (libc::EACCES, ErrorKind::PermissionDenied),
             (libc::ENOENT, ErrorKind::Other),
         ] {
-            let through = opened.to_owned();
-            STAND_IN_READ.set(Some(Box::new(move |operation, object| {
-                (operation == "fstat" && object.to_string() == through).then_some(errno)
-            })));
-            let refused = held.link_placed(named, &file);
-            STAND_IN_READ.set(None);
-            let error = refused.expect_err("a look whose read fails");
-            let cause = BehindOpen::of(&error).map(|cause| {
-                (
-                    cause.operation,
-                    cause.opened.clone(),
-                    cause.source.raw_os_error(),
-                )
-            });
-            seen.push((error.kind(), cause, error.to_string()));
-            let source = std::io::Error::from_raw_os_error(errno);
-            expected.push((
-                kind,
-                Some(("fstat", opened.to_owned(), Some(errno))),
-                format!("fstat of {opened} behind its open: {source}"),
-            ));
+            for yes_or_no in [false, true] {
+                let through = opened.to_owned();
+                STAND_IN_READ.set(Some(Box::new(move |operation, object| {
+                    (operation == "fstat" && object.to_string() == through).then_some(errno)
+                })));
+                let refused = match yes_or_no {
+                    false => held.link_placed(named, &file).map(drop),
+                    true => held.links_placed(named, &file).map(drop),
+                };
+                STAND_IN_READ.set(None);
+                let error = refused.expect_err("a look whose read fails");
+                let cause = BehindOpen::of(&error).map(|cause| {
+                    (
+                        cause.operation,
+                        cause.opened.clone(),
+                        cause.source.raw_os_error(),
+                    )
+                });
+                seen.push((error.kind(), cause, error.to_string()));
+                let source = std::io::Error::from_raw_os_error(errno);
+                expected.push((
+                    kind,
+                    Some(("fstat", opened.to_owned(), Some(errno))),
+                    format!("fstat of {opened} behind its open: {source}"),
+                ));
+            }
         }
     }
     assert_eq!(seen, expected, "each failed read names its descriptor");
@@ -1256,8 +1280,8 @@ fn a_placed_look_tells_a_file_that_lost_its_link_from_another_file_and_names_the
         (
             Ok(PlacedLink::Unlinked),
             false,
-            (Ok(PlacedLink::Another), Some(false)),
-            (Err(ErrorKind::NotFound), None)
+            (Ok(PlacedLink::Another), Ok(false)),
+            (Err(ErrorKind::NotFound), Err(ErrorKind::NotFound))
         ),
         "(the name unlinked behind the pin, whether the action behind the pin was left, another file's \
          name beside a file with no link, the name that links nothing)"
@@ -1266,8 +1290,9 @@ fn a_placed_look_tells_a_file_that_lost_its_link_from_another_file_and_names_the
     let at = dir.join(second);
     PINNED.set(Some(Box::new(move || fs::remove_file(&at).unwrap())));
     assert_eq!(
-        held.links_placed(second, &file).ok(),
-        Some(false),
+        held.links_placed(second, &file)
+            .map_err(|error| error.kind()),
+        Ok(false),
         "a file whose name is unlinked behind the pin is not linked at the name"
     );
     fs::remove_dir_all(dir).unwrap();

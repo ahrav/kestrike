@@ -98,6 +98,18 @@ pub(crate) enum PlacedLink {
     Another,
 }
 
+impl PlacedLink {
+    /// What an entry of the device and inode `named` is beside a caller's file of the device and inode `own`
+    /// that has `links` links: the identity first, and the link count only where the two are one file.
+    pub(super) fn of(named: (u64, u64), own: (u64, u64), links: u64) -> Self {
+        match (named == own, links) {
+            (false, _) => Self::Another,
+            (true, 0) => Self::Unlinked,
+            (true, _) => Self::Linked,
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// [`Place::of`] and the identity readers' `statx` clear these mask bits from each answer they read on the
@@ -681,13 +693,8 @@ impl HeldDirectory {
         let pinned = self.placed(name)?;
         let named = stated(Opened::Named(name), &pinned)?;
         let own = stated(Opened::Descriptor(file), file)?;
-        if (named.dev(), named.ino()) != (own.dev(), own.ino()) {
-            return Ok(PlacedLink::Another);
-        }
-        match own.nlink() {
-            0 => Ok(PlacedLink::Unlinked),
-            _ => Ok(PlacedLink::Linked),
-        }
+        let (named, of) = ((named.dev(), named.ino()), (own.dev(), own.ino()));
+        Ok(PlacedLink::of(named, of, own.nlink()))
     }
 
     /// Whether [`link_placed`](Self::link_placed) answers [`PlacedLink::Linked`].
