@@ -571,6 +571,20 @@ impl<'a> Run<'a> {
             before == self.image(),
             "the media holds every executed write before the cut"
         );
+        if matches!(self.kind, Kind::Bare | Kind::Qualified) {
+            let other = self.landed(seed + SEEDS);
+            let same = self
+                .control
+                .as_cut(seed + SEEDS, |media| *media == other[..]);
+            assert!(
+                same,
+                "seed {seed}: `as_cut` shows the landing that its own seed draws"
+            );
+            assert!(
+                before == self.control.device(0, CAPACITY as usize),
+                "`as_cut` leaves the media as they were"
+            );
+        }
         let cut = self.control.cut(seed);
         let after = self.control.device(0, CAPACITY as usize);
         let changed: Vec<u64> = (0..CAPACITY as usize / SECTOR)
