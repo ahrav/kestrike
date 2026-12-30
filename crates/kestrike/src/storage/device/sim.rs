@@ -670,6 +670,9 @@ struct Core {
     refusals: VecDeque<SubmitRefusal>,
     /// Injected completions posted and not yet delivered or reset.
     injected: usize,
+    /// Tokens [`SimDisk::hold_outer`] registered: the driver wrapping this device holds their commands in its own
+    /// queue.
+    outer: Vec<CommandToken>,
     footprint: Footprint,
     /// The next driver call of this kind unwinds.
     unwind: Option<Unwind>,
@@ -1130,6 +1133,7 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         posted,
         refusals,
         injected: 0,
+        outer: Vec::new(),
         footprint,
         unwind: None,
         unwind_skips: 0,
@@ -2392,7 +2396,7 @@ impl Core {
     }
 }
 
-// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted submit unwind happens before the submit queues its command, so an unwound submit never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. I11 `single_reach` returns a statement only while a scripted one stands: after the control half's `state_single_reach`, before the next `quiesce` that gets past its scripted unwind, on a device that is not gone; the statement names the scripted pair, the pair whose gate value `admit_medium` opens the medium for, and the test that scripts it answers for the one host's reach. I12 a scripted pick unwind happens before the pick takes a completion or after its delivery loop, and the loop removes each completion from the posted queue right behind its push, so a pushed completion is its token's one report and every other one stays posted for a later pick. A scripted quiesce or service unwind fires behind the call's count and before the call changes the device, and a scripted `drained` unwind changes nothing but its own script. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion.
+// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted submit unwind happens before the submit queues its command, so an unwound submit never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. I11 `single_reach` returns a statement only while a scripted one stands: after the control half's `state_single_reach`, before the next `quiesce` that gets past its scripted unwind, on a device that is not gone; the statement names the scripted pair, the pair whose gate value `admit_medium` opens the medium for, and the test that scripts it answers for the one host's reach. I12 a scripted pick unwind happens before the pick takes a completion or after its delivery loop, and the loop removes each completion from the posted queue right behind its push, so a pushed completion is its token's one report and every other one stays posted for a later pick. A scripted quiesce or service unwind fires behind the call's count and before the call changes the device, and a scripted `drained` unwind changes nothing but its own script. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion. I13 `pick_arrived` is the same pick, and the device runs a command at a tick or a selection of its control half and inside no pick, so neither pick releases one.
 unsafe impl Disk for SimDisk {
     fn geometry(&self) -> DeviceGeometry {
         let core = self.0.borrow();
@@ -2533,6 +2537,14 @@ unsafe impl Disk for SimDisk {
         core.drained
     }
 
+    /// The device runs its commands at the control half's ticks and inside no pick, so its pick releases
+    /// nothing (I13); the count is the completions this pick took out of the posted queue.
+    fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
+        let room = sink.remaining();
+        self.pick_completions(sink);
+        room - sink.remaining()
+    }
+
     fn service(&mut self) {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
@@ -2634,12 +2646,35 @@ unsafe impl Disk for SimDisk {
             }
             core.rung.1 += 1;
         }
-        SimDisk::ring(self);
+        SimDisk::ring(self, false);
         u32::try_from(kept).unwrap_or(u32::MAX)
     }
 }
 
+/// The end of a wrapping driver's registrations. The driver that calls [`SimDisk::hold_outer`] keeps this guard
+/// beside its own queue, so the guard drops where the driver drops or gives its device up. Its drop ends every
+/// registration the device holds: no command of that queue can run any longer, so an injection that names one
+/// of their tokens reports no command that can still write its memory. One drop ends none: a drop while the
+/// device stands borrowed, as inside an unwind that began under a borrow of it, leaves the registrations as they
+/// stand, and the device goes on refusing an injection for each of their tokens as `Pending`.
+#[derive(Debug)]
+pub(crate) struct Outer(Rc<RefCell<Core>>);
+
+impl Drop for Outer {
+    fn drop(&mut self) {
+        // A drop inside an unwind that began under a borrow of the device leaves the registrations as they stand.
+        if let Ok(mut core) = self.0.try_borrow_mut() {
+            core.outer.clear();
+        }
+    }
+}
+
 impl SimDisk {
+    /// The guard that ends this device's registrations of [`hold_outer`](Self::hold_outer) where it drops.
+    pub(crate) fn outer(&self) -> Outer {
+        Outer(Rc::clone(&self.0))
+    }
+
     pub(crate) fn leave_unrung(&mut self, token: CommandToken) {
         let mut core = self.0.borrow_mut();
         let at = core
@@ -2648,10 +2683,70 @@ impl SimDisk {
         core.pending[at].unrung = true;
     }
 
-    pub(crate) fn ring(&mut self) {
-        for command in &mut self.0.borrow_mut().pending {
-            command.unrung = false;
+    /// Registers `token` for a command the driver wrapping this device accepted into its own queue. While the
+    /// registration stands, [`SimControl::try_inject`] refuses a completion for `token` as `Pending`: the wrapping
+    /// driver may still write the command's memory. The registration ends at [`settle_outer`](Self::settle_outer),
+    /// at [`drop_outer`](Self::drop_outer), or where the wrapping driver's [`Outer`] drops.
+    ///
+    /// # Panics
+    ///
+    /// `hold_outer` panics if the device holds `token` pending or posted, an injection included: the caller's
+    /// `Disk` precondition keeps an outstanding token to one command.
+    pub(crate) fn hold_outer(&mut self, token: CommandToken) {
+        let mut core = self.0.borrow_mut();
+        assert!(
+            core.position(token).is_none()
+                && !core
+                    .posted
+                    .iter()
+                    .any(|posted| posted.completion.token == token),
+            "an outer submission breaks the Disk precondition: {token:?} is outstanding\n{}",
+            core.describe()
+        );
+        core.outer.push(token);
+    }
+
+    /// Each call releases one matching registration, if present. Remaining registrations for `token` continue to
+    /// block injection.
+    pub(crate) fn settle_outer(&mut self, token: CommandToken) {
+        let mut core = self.0.borrow_mut();
+        if let Some(at) = core.outer.iter().position(|held| *held == token) {
+            core.outer.swap_remove(at);
         }
+    }
+
+    /// Clears the injection guard for all outer registrations.
+    pub(crate) fn drop_outer(&mut self) {
+        self.0.borrow_mut().outer.clear();
+    }
+
+    /// Rings the doorbell: every unrung command becomes ready for the device, and the call returns how many it
+    /// released. With `completes` set, a running device finishes each released command before the call returns,
+    /// in the order of their submits: it executes the command and posts its completion with no tick, so the
+    /// driver's next pick hands the completion over. A released command that a case holds or delays stays
+    /// pending, and so does one whose completion a fault withholds.
+    pub(crate) fn ring(&mut self, completes: bool) -> usize {
+        let mut core = self.0.borrow_mut();
+        let mut released = Vec::new();
+        for command in &mut core.pending {
+            if std::mem::take(&mut command.unrung) {
+                released.push((command.ordinal, command.token));
+            }
+        }
+        if completes && !core.halted {
+            released.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+            core.turn(|core| {
+                for (_, token) in &released {
+                    let now = core.now;
+                    let ready = (core.position(*token))
+                        .filter(|at| core.pending[*at].ready_for(Stage::Post, now));
+                    if let Some(at) = ready {
+                        let _ = core.post(at, true);
+                    }
+                }
+            });
+        }
+        released.len()
     }
 
     pub(crate) fn count_model_refusal(&mut self) {
@@ -3265,7 +3360,7 @@ impl SimControl {
     ///
     /// # Errors
     ///
-    /// `Gone` when the device is gone, `Pending` when the device still holds the named command pending, since a table would then return a buffer this device may later write, or `Full` when the injections in flight fill the [`ScriptCapacity`].
+    /// `try_inject` returns `Gone` if the device is gone. It returns `Pending` if the device holds the command pending or [`SimDisk::hold_outer`] has an active registration for its token: a table would then return a buffer the command may still write. It returns `Full` if in-flight injections fill the [`ScriptCapacity`].
     pub(crate) fn try_inject(
         &self,
         completion: Completion,
@@ -3275,7 +3370,9 @@ impl SimControl {
         let capacity = core.config.script.injections;
         let refused = if core.gone {
             Some(ScriptReason::Gone)
-        } else if core.position(completion.token).is_some() {
+        } else if core.position(completion.token).is_some()
+            || core.outer.contains(&completion.token)
+        {
             Some(ScriptReason::Pending(completion.token))
         } else if core.injected >= capacity as usize {
             Some(ScriptReason::Full { capacity })

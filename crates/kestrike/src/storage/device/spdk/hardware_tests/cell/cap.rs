@@ -169,6 +169,8 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         commanded(room.saturating_sub(sink.remaining()));
     }
 
+    super::binding::forward_reaping_pick!();
+
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
     }

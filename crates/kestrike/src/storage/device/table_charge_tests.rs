@@ -356,6 +356,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
         self.live("pick_completions");
         self.0.pick_completions(sink);
     }
+    fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
+        self.live("pick_arrived");
+        self.0.pick_arrived(sink)
+    }
     fn drained(&self) -> bool {
         self.live("drained");
         self.0.drained()
