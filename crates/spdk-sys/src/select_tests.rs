@@ -10410,6 +10410,47 @@ fn the_header_digest_refuses_a_response_file_behind_an_include_flag() {
     assert_eq!(String::from_utf8_lossy(&refused.stderr), what);
 }
 
+/// Row L6 refuses flags that end in `-include` with no name behind it. The script starts its
+/// compiler with its own `-M` behind the flags, and the compiler takes that word as the forced
+/// file's name: under the host's `cc`, over flags that hold a `-M` of their own, a second search
+/// directory and `-include` as their last word, the header `-M` of that directory is forced in
+/// and listed, outside the include root. A script that kept no name for the row from such flags
+/// printed the digest of the install's one header for them, the same digest whatever that file
+/// holds. The script refuses the flags by the row ahead of the compiler, with no digest.
+#[test]
+fn the_header_digest_refuses_flags_that_end_in_an_include_flag_with_no_name() {
+    let tree = Tree::new("header-digest-last-include");
+    let root = &tree.0;
+    let (krate, stub, _) = listing_tree(root);
+    let (include, extra) = (krate.join("include"), root.join("extra"));
+    for dir in [&include, &extra] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(krate.join("native/bindings.h"), "#include <own.h>\n").unwrap();
+    std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    std::fs::write(extra.join("-M"), "#define FORCED 1\n").unwrap();
+    let (flag, second) = (
+        std::format!("-I{}", include.display()),
+        std::format!("-I{}", extra.display()),
+    );
+    let words = [
+        include.as_os_str(),
+        OsStr::new(&flag),
+        OsStr::new(&second),
+        OsStr::new("-M"),
+        OsStr::new("-include"),
+    ];
+    let refused = listing_digest(&krate, &stub, &words);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty(), "a last -include: a digest");
+    let what = std::format!(
+        "header-digest.sh: the flags end in -include with no name behind it, and the compiler \
+         would take this script's -M as the forced file{}",
+        listing_row("L6")
+    );
+    assert_eq!(String::from_utf8_lossy(&refused.stderr), what);
+}
+
 /// Row L7: a listed name that is no absolute path is `native/bindings.h` or `native/shim.h`.
 /// The digest's compiler searches `native/` ahead of the install's flags, as the shim's does,
 /// and the regeneration's passes search it behind them. Under the host's `cc` and an include
