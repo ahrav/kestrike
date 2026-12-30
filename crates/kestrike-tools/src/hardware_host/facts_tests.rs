@@ -18,7 +18,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{
-    FactsError, Kernel, Unread, device_identities, host_facts, read, read_within, text_looked, word,
+    FactsError, Kernel, Replaced, Unread, device_identities, host_facts, read, read_made,
+    read_within, text_looked, word,
 };
 use crate::cpuinfo::cpu_model;
 use crate::hardware_host::registry::recording;
@@ -941,10 +942,11 @@ fn the_reader_s_one_lookup_decides_between_an_absent_path_and_an_unread_one() {
             looks.set(looks.get() + 1);
             errno.map_or(Ok(()), |errno| Err(io::Error::from_raw_os_error(errno)))
         };
-        match text_looked(path, 8, lookup) {
+        match text_looked(path, 8, lookup, None) {
             Ok(text) => Ok(text.map(|text| text.to_string())),
             Err(Unread::Failed) => Err("unread"),
             Err(Unread::TooLong) => Err("too long"),
+            Err(Unread::Other) => Err("another file"),
         }
     };
     let rows = [
@@ -1228,4 +1230,36 @@ fn memlock_reads_through_the_64_bit_getter_into_the_64_bit_record() {
             "libc::rlimit64"
         ]
     );
+}
+
+/// `read_made` gives a path's text only where the file it opens there is the one its caller holds
+/// open. It reads the file by its own name and by a second name of the same file, a hard link.
+/// Once the name is taken away and another regular file stands there, it refuses the path, for a
+/// file of other bytes and for one of the same bytes, and reads no text of it: a reader that
+/// compares no file, or that compares what the files hold, reads the planted one. A name with no
+/// entry and a directory there give none, as the plain reader does for them.
+#[test]
+fn read_made_reads_a_path_only_where_it_holds_the_file_its_caller_holds_open() {
+    let tree = Scratch::new("host-made");
+    let (made, linked) = (tree.0.join("made"), tree.0.join("linked"));
+    fs::write(&made, "the case's line\n").expect("the file is written");
+    fs::hard_link(&made, &linked).expect("the second name is made");
+    let held = fs::File::open(&made).expect("the file opens");
+    let text = |path: &Path| match read_made(path, &held) {
+        Ok(text) => Ok(text.map(|text| text.to_string())),
+        Err(Replaced) => Err("another file"),
+    };
+    let line = Ok(Some("the case's line".to_owned()));
+    assert_eq!(text(&made), line);
+    assert_eq!(text(&linked), line);
+    for planted in ["planted\n", "the case's line\n"] {
+        fs::remove_file(&made).expect("the name is taken away");
+        fs::write(&made, planted).expect("another file is written");
+        assert_eq!(text(&made), Err("another file"), "{planted:?}");
+    }
+    assert_eq!(text(&linked), line);
+    fs::remove_file(&made).expect("the name is taken away");
+    assert_eq!(text(&made), Ok(None));
+    fs::create_dir(&made).expect("a directory is made");
+    assert_eq!(text(&made), Ok(None));
 }

@@ -1109,3 +1109,30 @@ fn role_events_refuses_a_line_that_is_no_object_and_an_event_of_this_profile_wit
     let kept = lane.observer.role_events(&elsewhere, &owner);
     assert!(kept.is_ok_and(|kept| kept.is_empty()));
 }
+
+/// A FIFO with no writer at a relayed stream's name is skipped, and the next stream relays, inside
+/// the case's bound: the relay's open of a stream waits for no writer. A relay that opens the
+/// stream with a blocking open waits there, and the bound fails the case.
+#[test]
+fn a_fifo_at_a_stream_s_name_is_skipped_with_no_wait_and_the_next_stream_relays() {
+    let relayed = crate::gameday::test_support::within_deadline("a relay beside a FIFO", || {
+        let place = Place::new("lane-fifo");
+        let pipe = place.scratch.0.join("case.stdout");
+        super::super::kill::tests::fifo(&pipe);
+        let err = place.scratch.0.join("case.stderr");
+        fs::write(&err, "observe: x y\n").expect("the stream is written");
+        let interrupt = Interrupt::new();
+        let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
+        let mut relayed = vec![(pipe, 0), (err, 0)];
+        let mut entry = entry();
+        let ended = lane.relay(&case("5"), &mut entry, &mut relayed);
+        let ended = ended.map_err(|error| error.to_string());
+        (
+            ended,
+            relayed[0].1,
+            relayed[1].1,
+            seen(&observed(&entry)).len(),
+        )
+    });
+    assert_eq!(relayed, (Ok(()), 0, 13, 1));
+}

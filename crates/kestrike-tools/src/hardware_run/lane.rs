@@ -24,6 +24,7 @@ use crate::hardware_host::{
 use crate::hardware_lane::{OBSERVER_SECONDS, is_episode_name};
 use crate::host_stop::{Delivered, Interrupted, Record};
 use crate::json::{Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths::pure_bytes;
 use crate::process::{Interrupt, own_view};
 use crate::test_run::{REJECTED, Stop};
@@ -257,6 +258,11 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) claim: Vec<u8>,
     pub(super) id: u64,
     pub(super) relayed: Vec<(PathBuf, u64)>,
+    /// A handle of each of the two transcripts the lane made for its last started case, standard
+    /// output's first, kept from ahead of the case's start until the read behind the case takes
+    /// them. While a handle is held its file keeps its device and inode numbers, so that read
+    /// tells the file the lane made from another put at its name.
+    pub(super) transcripts: Option<[File; 2]>,
     pub(super) gate: std::sync::Arc<super::controller::Gate>,
     pub(super) marks: super::controller::Marks,
 }
@@ -382,6 +388,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
             claim,
             id: LANES.fetch_add(1, Ordering::Relaxed),
             relayed: Vec::new(),
+            transcripts: None,
             gate: std::sync::Arc::default(),
             marks,
         })
@@ -468,7 +475,8 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// rest without a space supplies the whole `name` and an empty `detail`. When the append returns
     /// `Some(event)`, `relay` returns `Error::Entry` if `observed` holds a non-array value.
     /// Otherwise, `relay` adds `event` to the array, creating it if the member is missing. `relay`
-    /// skips a stream when opening, seeking or reading fails.
+    /// skips a stream when opening, seeking or reading fails, and one whose name holds no regular
+    /// file: its open waits on no FIFO.
     ///
     /// # Errors
     ///
@@ -553,8 +561,14 @@ fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error>
         ))))
 }
 
+/// The bytes of `stream` from `offset` to its end, or none where its open, its seek or its read
+/// fails or its name holds no regular file. The open goes through [`open_regular`], which does
+/// not wait for a FIFO's writer and gives the file only where its descriptor names a regular
+/// file.
 fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
-    let mut file = File::open(stream).ok()?;
+    let Ok(Opened::File(mut file)) = open_regular(stream) else {
+        return None;
+    };
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut data = Vec::new();
     file.read_to_end(&mut data).ok()?;

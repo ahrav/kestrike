@@ -11,10 +11,11 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::cpuinfo::{cpu_features, cpu_identity, cpu_model};
@@ -258,6 +259,28 @@ enum Unread {
     /// close failed.
     Failed,
     TooLong,
+    /// The opened file is another than the one the caller holds open.
+    Other,
+}
+
+/// The file at a path is another than the one its caller holds open.
+pub(crate) struct Replaced;
+
+/// `read_made` reads `path` as [`read`] does where the regular file it opens is the one `made`
+/// holds open: the two descriptors report one device and one inode. A file keeps both numbers
+/// for as long as a descriptor of it stays open, so while the caller holds `made` no other file
+/// answers for the one it names. It returns `Ok(None)` wherever `read` returns `None`.
+///
+/// # Errors
+///
+/// `read_made` returns [`Replaced`] where the file it opened is another than `made`'s, or the
+/// status of either descriptor cannot be read; it reads no byte of such a file.
+pub(crate) fn read_made(path: &Path, made: &File) -> Result<Option<Text>, Replaced> {
+    let lookup = |path: &Path| fs::metadata(path).map(drop);
+    match text_looked(path, usize::MAX, lookup, Some(made)) {
+        Err(Unread::Other) => Err(Replaced),
+        found => Ok(found.unwrap_or(None)),
+    }
 }
 
 /// The module's one reader, from which [`read`] and [`read_within`] answer. `Ok(None)` is an
@@ -270,14 +293,17 @@ enum Unread {
 /// its absent answer included. So a caller tells an absent file from one the reader could not
 /// read by what that lookup found, which says nothing of the path at a later time.
 fn text_within(path: &Path, most: usize) -> Result<Option<Text>, Unread> {
-    text_looked(path, most, |path| fs::metadata(path).map(drop))
+    text_looked(path, most, |path| fs::metadata(path).map(drop), None)
 }
 
-/// [`text_within`] with `lookup` as its one lookup of the path's pure form.
+/// [`text_within`] with `lookup` as its one lookup of the path's pure form and, where `made` is
+/// given, with [`Unread::Other`] for an opened file that is another than the one `made` names by
+/// its device and inode.
 fn text_looked(
     path: &Path,
     most: usize,
     lookup: impl FnOnce(&Path) -> io::Result<()>,
+    made: Option<&File>,
 ) -> Result<Option<Text>, Unread> {
     let pure = paths::pure_bytes(path.as_os_str().as_bytes());
     let pure = Path::new(OsStr::from_bytes(&pure));
@@ -294,6 +320,12 @@ fn text_looked(
     let Ok(Opened::File(file)) = open_regular(pure) else {
         return Err(Unread::Failed);
     };
+    let identity = |file: &File| file.metadata().map(|status| (status.dev(), status.ino()));
+    if let Some(made) = made
+        && !matches!((identity(&file), identity(made)), (Ok(opened), Ok(made)) if opened == made)
+    {
+        return Err(Unread::Other);
+    }
     let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
     let read = (&file).take(past).read_to_end(&mut bytes);
