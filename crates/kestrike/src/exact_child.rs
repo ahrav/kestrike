@@ -20,12 +20,23 @@ use kept_threads::child::{Launch, Launched};
 
 use crate::bind::fixture::spawn_quiet;
 
-/// Spawns `launch` while no fixture or test membership lives.
+/// Spawns `launch` while no fixture or test membership lives. A launch copies the page tables of every page the
+/// process holds, so the allocator gives its free pages back to the kernel ahead of it.
 fn quiet(launch: &mut Launch) -> io::Result<Launched> {
     let quiet = spawn_quiet();
+    trimmed();
     let child = launch.spawn();
     drop(quiet);
     child
+}
+
+/// Returns the allocator's free pages to the kernel on a C library that has the call, and does nothing on another.
+fn trimmed() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: `malloc_trim` takes one integer and moves no block that a thread holds.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 /// Runs `body` as test `id` in a fresh child, as [`child::run`] does, and

@@ -544,7 +544,7 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
         " kept_threads None",
         " kept_threads None",
         "quiet .spawn() Some(Guard(\"quiet\"))",
-        "quiet {letquiet=spawn_quiet();letchild=launch.spawn();drop(quiet);child}",
+        "quiet {letquiet=spawn_quiet();trimmed();letchild=launch.spawn();drop(quiet);child}",
         "use kept_threads::child",
         "pub use kept_threads::child::{DRAINS, Outcome, credited, entered, is_child, report, signals_sent}",
         "use kept_threads::child::{Launch, Launched}",
