@@ -542,6 +542,25 @@ impl Tables<'_> {
         self.lifetimes[slot] = 0;
     }
 
+    /// Hints the lines of these tables that the return of retired `slot` touches: its record, position, step, tail
+    /// and naming, and its words of the retired, waiting and free-slot sets. Only addresses are formed.
+    #[inline(always)]
+    pub(crate) fn hint_return(&self, slot: usize) {
+        let word = slot / 64;
+        hint(self.records.as_ptr().wrapping_add(slot).cast());
+        hint(self.positions.as_ptr().wrapping_add(slot).cast());
+        hint(self.waiting.as_ptr().wrapping_add(word).cast());
+        hint(self.retired.as_ptr().wrapping_add(word).cast());
+        hint_read(self.steps.as_ptr().wrapping_add(slot).cast());
+        hint_read(self.tails.as_ptr().wrapping_add(slot).cast());
+        hint(self.keys.as_ptr().wrapping_add(slot).cast());
+        hint(self.deadlines.as_ptr().wrapping_add(slot).cast());
+        hint(self.lifetimes.as_ptr().wrapping_add(slot).cast());
+        hint(self.generations.as_ptr().wrapping_add(slot).cast());
+        hint(self.versions.as_ptr().wrapping_add(slot).cast());
+        hint(self.free_slots.as_ptr().wrapping_add(word).cast());
+    }
+
     /// `slot`'s portable pair, [`PortableExpiry::ABSENT`] for a slot bound without one.
     #[inline(always)]
     pub(crate) fn expiry(&self, slot: usize) -> PortableExpiry {

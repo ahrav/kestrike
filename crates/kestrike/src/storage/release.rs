@@ -1771,6 +1771,10 @@ impl PassCohort<'_, '_, '_, '_> {
             // `taken` counts the slots that the waiting set marked: the call's report subtracts it from that set.
             self.walk.taken += usize::from(self.walk.tables.waits(slot));
             self.walk.tables.unorder(slot);
+            // The slots of one block fall due together and lie cold, each in lines of its own.
+            if let Some(next) = self.walk.tables.ordered() {
+                self.walk.tables.hint_return(next);
+            }
             self.room -= SERVICE_PER_SLOT;
             let sighted = self.records[slot].ident.load(Ordering::Acquire);
             (self.tally.room, self.tally.probes) = (self.room, self.probes);
@@ -2737,6 +2741,33 @@ mod tests {
             (closed.serviced, partition(&storage)),
             (WAITING + 3 - 64, before),
             "{closed:?}"
+        );
+    }
+
+    /// Of five slots in the order the first four fall due together. The return of each asks for the record of the
+    /// slot behind it, the last for that of the slot that still waits.
+    #[test]
+    fn each_return_of_a_run_asks_for_the_record_of_the_slot_behind_it() {
+        use super::super::prefetch::HINT_LOG;
+        let storage = storage_with(8, 6);
+        let slots = waiting_for_blocks(&storage, 0, 5);
+        certify_to(&storage, 4);
+        HINT_LOG.with(|log| log.replace(Some(Vec::new())));
+        let given = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        let log = HINT_LOG.with(std::cell::RefCell::take).unwrap();
+        assert_eq!(
+            (given.serviced, given.awaiting_journal),
+            (4, 1),
+            "{given:?}"
+        );
+        let records = storage.live_pool().unwrap().records();
+        let asked = |slot: usize| {
+            let line = std::ptr::from_ref(&records[slot]).addr();
+            log.iter().filter(|(hint, _)| *hint == line).count()
+        };
+        assert_eq!(
+            slots.iter().map(|&slot| asked(slot)).collect::<Vec<_>>(),
+            [0, 1, 1, 1, 1]
         );
     }
 
