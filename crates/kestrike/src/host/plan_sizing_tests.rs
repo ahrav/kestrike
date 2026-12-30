@@ -2379,6 +2379,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         served(2_400)
     ));
     page.states("each of 115,274 sent inside a stop was answered inside it.");
+    page.states(&format!(
+        "Its journal keeps {} sealed blocks that wait for a write command where the volume states one of its two \
+         rates or none, and {} where it states both.",
+        AttachShape::suffix_queue_of(DeviceKind::Ebs, false),
+        AttachShape::suffix_queue_of(DeviceKind::Ebs, true)
+    ));
+    page.states(
+        "at 425 INVALIDATEs a second, the owner answered 395 to 398 in a stop with 8 blocks, the first 0.9 s of it, \
+         and 1,978 to 2,002 with 32, the first 4.6 s.",
+    );
     page.states(
         "On one local drive, on 30 December 2026, an owner alone took uploads of 1,000 bytes as fast as it could, \
          each of which evicted one object. Over 1.1 million slots it published 4,000,000 of them in 13.0 s, a pass \
