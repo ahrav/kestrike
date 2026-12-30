@@ -1416,8 +1416,8 @@ object's absence is accounted to it.
   "which goes free."). Against the attempts of earlier tenures, its going free rests on the step that ended them
   on the tenure's road, as the grid's rules name it, and the prefix model takes that as its END premise
   (`quint/README.md`, the prefix model:
-  "shrink drops; this model adds that exception for the start's slot, which rests"
-  "on the END premise that the tenure's fence ended every earlier attempt."). The start's slot goes free once.
+  "shrink drops; this model adds that exception for the", "start's slot, which rests",
+  "on the END premise that the tenure's fence ended" and "every earlier attempt."). The start's slot goes free once.
   The set holds it as the start's slot only while it stays in the set, and once it has left, a capture that
   writes a unit to it makes it a slot that the tenure wrote (`crates/kestrike/src/storage/checkpoint.rs`,
   `PossiblyNamed`, the field `fenced`: "The slot named at the tenure's start while it stays in the set."). Once
@@ -1585,8 +1585,8 @@ object's absence is accounted to it.
   the Publish (`verification/obligations.json`, the record
   `tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal`:
   "a roll for no free slot or a placement refusal skips the Publish"). The
-  prefix model's section states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
-  "in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.").
+  prefix model's section states the same limit for a set that takes no slot a second time (`quint/README.md`, the
+  prefix model: "publishes at" and "most `SLOTS` captures.").
 - **The pass at the open of a cold tenure.** This point states the behavior of the commit above, and not
   that of 2026-12-15. A tenure whose duties hold a capture policy and
   that opens cold, over a record that names no checkpoint,

@@ -9122,6 +9122,13 @@ Abstractions:
   every ACK of the model is the ended request's.
 - The kept record of a request that ended with a CANCEL, from which the
   client sends the CANCEL again, is omitted.
+- The model has one wire slot, so no model says which free wire slot a new
+  request takes (`ClientNamespace::admit` ranks them in
+  `crates/kestrike/src/net/client_namespace.rs`), against the count of GET
+  records that the owner holds. The cases of `net::fetch_tests` and
+  `net::serve_tests` hold that, among them
+  `gets_at_the_owner_s_share_meet_no_refusal_over_a_hundred_rounds_retired_at_once_or_late`
+  and `a_peer_waits_behind_its_own_draining_records_with_one_get_for_each`.
 - The owner's record of a request whose session ended is outside the model.
 - Time ahead of the outcome is the three timer actions. The resend budget
   and its doubling wait, the gap ACK's wait and receipt mask, receive-pool
