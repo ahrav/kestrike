@@ -162,12 +162,14 @@ fn included(path: &Path, under: &Path, words: &Held, step: impl FnOnce()) -> io:
 /// The regular file at `path`, a root or a module file that a strict read selects, held to
 /// the checkout at `top` by
 /// the containment check of [`included`]: the kernel spells the file inside the directory it
-/// spells for `top`, through whatever links either path holds.
+/// spells for `top`, through whatever links either path holds. A sibling file that a root
+/// includes is not asked here: the splice holds it to its root's package, and the package
+/// is not held to the checkout.
 ///
 /// # Errors
 ///
-/// `InvalidData` with `path` and the reason of [`included`]: a strict read takes no file
-/// that resolves outside its checkout.
+/// `InvalidData` with `path` and the reason of [`included`]: a strict read takes no root
+/// and no module file that resolves outside its checkout.
 pub(crate) fn in_checkout(path: &Path, top: &Path) -> Result<File, PathError> {
     included(path, top, &CHECKOUT, || {}).map_err(|reason| {
         let words = format!("a strict read holds each file it selects to its checkout: {reason}");
@@ -477,11 +479,12 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// shared module tree of a crate's roots needs. A strict walk also leaves an include whose
 /// literal holds a backslash as written: Rust decodes the escape, so the written spelling can
 /// name another file. A strict walk leaves a call as written, and opens no file for it,
-/// where the call can be another macro's: where the root's own text defines or imports a
-/// macro named `include` ([`generated::binds_include`]), for each call of the root's own
-/// scope and of its inline modules, and where no item may start at the call
+/// where the call can be another macro's: where the root's own text spells a definition or
+/// an import of a macro named `include` ([`generated::binds_include`]), for each call of the
+/// root's own scope and of its inline modules, and where no item may start at the call
 /// ([`generated::item_starts_at`]), as behind a path qualifier that ends on the line above.
-/// A call behind an outer attribute keeps its refusal.
+/// A call behind an outer attribute is asked ahead of both and keeps its refusal: see the
+/// errors.
 ///
 /// The walk over a package's roots splices an include inside any brace, and on every walk an
 /// include that carries an outer attribute inside a group of [`enclosed`], the parentheses and
@@ -592,9 +595,10 @@ pub(crate) struct Siblings {
     /// The root's file, which a refusal of the root's own names.
     root: PathBuf,
     strict: bool,
-    /// Whether the root's own text defines or imports a macro named `include`
-    /// ([`generated::binds_include`]): a strict splice then takes no call of the root, at its
-    /// own scope or in an inline module, for the built-in macro's.
+    /// Whether the root's own text spells a definition or an import of a macro named
+    /// `include` ([`generated::binds_include`]): a strict splice then takes no call of the
+    /// root, at its own scope or in an inline module, for the built-in macro's, but a call
+    /// behind an outer attribute, which it refuses.
     rebound: bool,
     reads: Rc<RefCell<Reads>>,
 }
@@ -762,12 +766,12 @@ impl Siblings {
                 continue;
             }
             // A call that can be another macro's is left as written ahead of the ask for its
-            // sibling: no file is opened for it, and it refuses no root. An attributed call
-            // goes on to its refusal below.
-            let own = |at: usize| {
-                generated::attributed(&masked[..at]) || generated::item_starts_at(&masked, at)
-            };
-            if self.strict && (self.rebound || !own(call.start())) {
+            // sibling: no file is opened for it, and it refuses no root. A call behind an
+            // outer attribute is asked first and goes on to its refusal below, whatever the
+            // root's text binds.
+            let ahead = &masked[..call.start()];
+            let another = || self.rebound || !generated::item_starts_at(&masked, call.start());
+            if self.strict && !generated::attributed(ahead) && another() {
                 continue;
             }
             let Some(sibling) = self.sibling(&found[1], opened)? else {

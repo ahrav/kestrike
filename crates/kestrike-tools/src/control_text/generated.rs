@@ -295,19 +295,33 @@ static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// Whether `code`, a file's masked code, defines a macro named `include` or imports one by
-/// that name: a `macro_rules!` or a `macro` of the name, at any place of the text, or a
-/// `use` declaration that binds the name, as the last segment of a path or behind `as`. In
-/// such a file the line `include!(..);` can call that macro, where the reader takes it for
-/// the built-in one. The answer is of the names the file writes: a glob import, a
-/// `#[macro_use]` and a macro that an enclosing file defines are not read.
+/// Whether `code`, a file's masked code, spells a definition of a macro named `include` or
+/// an import that binds that name: a `macro_rules!` or a `macro` of the name, at any place
+/// of the text, or a `use` declaration that binds the name, as the last segment of a path
+/// or behind `as`. In such a file the line `include!(..);` can call that macro, where the
+/// reader takes it for the built-in one.
+///
+/// The answer is of spellings, and no name is resolved. An import of a function or of a
+/// module of that name, and a binding at a place the call cannot see, answer as a macro in
+/// scope does. A glob import, a `#[macro_use]`, a macro that an enclosing file, a spliced
+/// sibling or a macro's expansion defines are not read, and a call written
+/// `::core::include!` is no call of the line the readers take.
+///
+/// A `use` inside an import already read is passed over, so the text is read once; a
+/// definition is asked wherever it stands.
 pub(super) fn binds_include(code: &str) -> bool {
+    // The end of the last import read.
+    let mut read = 0;
     LOCAL.captures_iter(code).any(|found| {
         let Some(import) = found.get(1) else {
             return true;
         };
+        if import.start() < read {
+            return false;
+        }
         let declared = &code[import.end()..];
         let declared = &declared[..declared.find(';').unwrap_or(declared.len())];
+        read = import.end() + declared.len();
         declared.match_indices("include").any(|(at, name)| {
             let behind = declared[at + name.len()..].trim_start_matches(blanks);
             word_edges(declared, at, at + name.len())
@@ -328,13 +342,15 @@ impl Generated {
     }
 
     /// Whether the build supplies this file's list to the including file at `path` of
-    /// `package`, whose masked code is `code`: asked ahead of the list.
+    /// `package`, whose masked code is `code`: asked ahead of the list. A `strict` read
+    /// asks for a regular file `build.rs` at the package's top, the default place of a
+    /// build script. It reads neither the manifest's `build` key nor a line of the script.
     ///
     /// # Errors
     ///
     /// `InvalidData` with `path` for a file that [`binds_include`], whose include can be
     /// another macro's call, and, for a `strict` read, for a package with no regular file
-    /// `build.rs` at its top, which no script writes a list for. A status lookup of the
+    /// `build.rs` at its top. A status lookup of the
     /// script that fails otherwise than for an absent entry is returned with the script's
     /// path.
     fn supplied(
@@ -345,9 +361,10 @@ impl Generated {
         strict: bool,
     ) -> Result<(), PathError> {
         if binds_include(code) {
-            let reason = "the file defines or imports a macro named `include`, so its include \
-                          of a generated module list can be that macro's call, and the reader \
-                          takes the list from the built-in macro alone";
+            let reason = "the file's text spells a definition or an import of a macro named \
+                          `include`, so its include of a generated module list can be that \
+                          macro's call, and the reader takes the list from the built-in \
+                          macro alone";
             return Err(refused(path, reason.to_owned()));
         }
         if !strict {
@@ -405,12 +422,14 @@ impl Generated {
 
 /// `spliced` returns `text`, the source of the file at `path`, with each include of a file the
 /// tools crate's build script generates replaced by a declaration of each module the script
-/// writes there. An include counts where it stands in code at a line's start and outside every
-/// delimiter group of [`nested`], in the one file of a tools package, `crates/kestrike-tools`
+/// writes there. An include counts where it stands in code at a line's start, outside every
+/// delimiter group of [`nested`] and where an item may start ([`item_starts_at`]), in the one
+/// file of a tools package, `crates/kestrike-tools`
 /// under any top, that includes that generated file: `src/tools/mod.rs` for `tools.rs` and
 /// `tests/tools.rs` for `cases.rs`. `spliced` preserves all other text, including includes
-/// inside braces, parentheses, or brackets. Readers discover generated modules only through
-/// matching top-level includes. The script writes each module's root as an absolute
+/// inside braces, parentheses, or brackets and an include behind a path qualifier that ends
+/// on the line above, which is another macro's call. Readers discover generated modules only
+/// through matching top-level includes. The script writes each module's root as an absolute
 /// path; `spliced` names the same file from the including file's directory, where Rust resolves
 /// a `#[path]` of a module declared at the top level of a `mod.rs` or of a crate's root. The
 /// script's other generated lines, a constant assertion, the `tools!` call and the constant
@@ -430,9 +449,9 @@ impl Generated {
 /// and Rust ignores any other attribute on a macro call.
 /// In the declarations, the attribute would apply only to the first module, so `spliced`
 /// refuses every outer attribute. `spliced` returns `InvalidData` with `path`, ahead of the
-/// listing, for a file whose include counts and whose own text defines or imports a macro
-/// named `include` ([`binds_include`]): the line can call that macro, and the list is the
-/// built-in macro's alone.
+/// listing, for a file whose include counts and whose own text spells a definition or an
+/// import of a macro named `include` ([`binds_include`]): the line can call that macro, and
+/// the list is the built-in macro's alone.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
     spliced_with(text, path, false, nested)
 }
@@ -485,6 +504,11 @@ fn spliced_with(
                           or cfg_attr gates the whole expansion and Rust ignores any other \
                           attribute on a macro call, and the reader can restate neither";
             return Err(refused(path, reason.to_owned()));
+        }
+        // An include at which no item may start is another macro's call, as behind a path
+        // qualifier that ends on the line above: it stays as written and lists no module.
+        if !item_starts_at(&masked, whole.start()) {
+            continue;
         }
         let declarations = match &declared {
             Some(declarations) => declarations,

@@ -35,8 +35,9 @@
 //! lookup's build declares twice; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of
 //! states or of bytes, and a lookup that takes its reader past the bound on the source it
-//! retains over its walks; an including file of a tools package whose text defines or
-//! imports a macro named `include`, or whose package holds no regular build script; a
+//! retains over its walks; an including file of a tools package whose text spells a
+//! definition or an import of a macro named `include`, or whose package holds no regular
+//! file `build.rs` at its top; a
 //! sibling file that a root includes at a scope the lookup takes
 //! and that the reader cannot take as the build does, which is one it cannot read,
 //! one whose delimiters do not close within it, one that ends in a line comment with no
@@ -60,8 +61,9 @@
 //! file holds the token `mod`, where it stands inside another delimiter than the brace of
 //! an inline module, where its sibling leaves a block comment open at its end, where its
 //! file name holds a backslash, which the lookup's pattern for an include takes and a
-//! strict splice leaves, where the root's own text defines or imports a macro named
-//! `include`, where the call stands behind a token that neither ends an item nor opens a
+//! strict splice leaves, where the root's own text spells a definition or an import of a
+//! macro named `include` and no outer attribute stands on the call, where the call stands
+//! behind a token that neither ends an item nor opens a
 //! scope, as a path qualifier that ends on the line above does, and where it is written in
 //! a form that pattern does not take: a
 //! call that does not open its line, a call written otherwise than `include!("<name>");`
@@ -69,7 +71,9 @@
 //! that such a file alone declares is refused as one that its target does not declare. An
 //! include inside an inline module is read only where the lookup's walk selects that
 //! module: in a module that the build leaves out, or that the cited name's way does not
-//! enter, the sibling is not opened and refuses nothing.
+//! enter, the sibling is not opened and refuses nothing. An include of a generated module
+//! list at which no item may start, as behind such a path qualifier, stays as written on
+//! every walk and lists no module.
 
 mod cases;
 mod cfg;

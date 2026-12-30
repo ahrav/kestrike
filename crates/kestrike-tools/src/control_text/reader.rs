@@ -118,9 +118,10 @@ fn places(scopes: &[Prepared], name: &str, gate: &mut Gate<'_>) -> Vec<(usize, R
     selected
 }
 
-/// The most bytes of source that one [`Reader`] retains over all its walks and builds, as the
+/// The most bytes of source that one [`Reader`] retains over all its walks and builds: the
 /// texts and the masks of the scopes it keeps and of the scope texts whose declarations it
-/// has read: 128 times the bound of one root with its sibling includes, 1 GiB. The bound
+/// has read, and what the index of a name's declarations copies. It is 128 times the bound
+/// of one root with its sibling includes, 1 GiB. The bound
 /// stops a read that runs away and is no budget of a checkout's sources.
 const RETAINED: u64 = 128 * LIMIT;
 
@@ -174,7 +175,7 @@ fn leaf(test: &str) -> Option<&str> {
 /// its `main.rs`, at the root of an integration target, `tests/<target>.rs` of the one
 /// package named, or at the root of a target at another file directly in `src`. The start at
 /// `main.rs` is the root of a target whose table names that file, and of the plain binary
-/// that Cargo infers there for a package with no library and no target table; the start at
+/// that Cargo infers there, under the conditions that [`Start::Binary`] states; the start at
 /// another file of `src` is the source that a target's one table names. A lookup from one root is the read of a test that a list places in one
 /// target. Single-root lookups apply these rules:
 ///
@@ -329,13 +330,16 @@ impl<'a> Reader<'a> {
         Ok((scopes, places))
     }
 
-    /// `control_text` gives [`control_text`]'s answer for `test` in `crate_name`, but for the
-    /// empty id: the reader gives it no text, since an id whose last segment is empty names
-    /// no function, where the free lookup keeps the matcher's answer for it.
+    /// `control_text` gives [`control_text`]'s answer for `test` in `crate_name`, with two
+    /// exceptions. The reader gives the empty id no text, since an id whose last segment is
+    /// empty names no function, where the free lookup keeps the matcher's answer for it. And
+    /// a reader past the bound on the source it retains answers `FileTooLarge`, where the
+    /// free lookup, which keeps nothing over its one walk, answers.
     ///
     /// # Errors
     ///
-    /// Propagates the path and error of a failed [module lookup](module_scopes).
+    /// Propagates the path and error of a failed [module lookup](module_scopes), and
+    /// `FileTooLarge` as [`Self::control_text_from`] states it.
     pub fn control_text(&mut self, test: &str, crate_name: &OsStr) -> Result<String, PathError> {
         self.control_text_from(test, crate_name, Start::Roots)
     }
@@ -348,6 +352,9 @@ impl<'a> Reader<'a> {
     /// empty for an id with a segment that is no Rust identifier and for a function below its
     /// module's outer depth. The reader holds no build here: a lookup from one root weighs
     /// `cfg(any())` and `cfg(false)` alone, and [`Self::control_text_in`] reads for a build.
+    /// So two declarations of a module on the way that a build's gate would separate, as
+    /// `cfg(unix)` and `cfg(windows)` do, both count here, and the lookup refuses the module
+    /// as declared twice.
     ///
     /// # Errors
     ///
@@ -355,8 +362,10 @@ impl<'a> Reader<'a> {
     /// NUL or that is no one name of a directory entry, and for a target that holds a NUL or is
     /// no such name; `InvalidData` for a source read from one root that holds a carriage return
     /// with no line feed behind it; `FileTooLarge` with the file of the scope that takes the
-    /// reader past the source it retains over its walks and builds, 1 GiB of texts and
-    /// masks; and the path and error of a failed
+    /// reader past the source it retains over its walks and builds, 1 GiB of texts, of
+    /// masks and of what the index of a name's declarations copies: the reader then keeps
+    /// none of the lookup's scopes, and the texts that the walk read on the way stay read
+    /// and charged; and the path and error of a failed
     /// [module lookup](module_scopes).
     pub fn control_text_from(
         &mut self,
@@ -587,17 +596,21 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// `declares_test` gives [`declares_test`]'s answer for `test` in `crate_name`.
+    /// `declares_test` gives [`declares_test`]'s answer for `test` in `crate_name`, but past
+    /// the bound on the source the reader retains, as [`Self::control_text`] states.
     ///
     /// # Errors
     ///
-    /// Propagates the path and error of a failed [module lookup](module_scopes).
+    /// Propagates the path and error of a failed [module lookup](module_scopes), and
+    /// `FileTooLarge` as [`Self::control_text_from`] states it.
     pub fn declares_test(&mut self, test: &str, crate_name: &OsStr) -> Result<bool, PathError> {
         self.declares_test_from(test, crate_name, Start::Roots)
     }
 
     /// `declares_test_from` gives [`declares_test`]'s answer for `test` over the scopes that
-    /// [`Self::control_text_from`] reads for `crate_name` and `start`.
+    /// [`Self::control_text_from`] reads for `crate_name` and `start`. It holds no build
+    /// either: two declarations of a module on the way that a build's gate would separate
+    /// are refused as declared twice, as that lookup states.
     ///
     /// # Errors
     ///

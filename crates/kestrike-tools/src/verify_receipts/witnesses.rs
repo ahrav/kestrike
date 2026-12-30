@@ -203,9 +203,11 @@ impl LibtestRoot {
 /// package it returns the faults of [`strictly_spliced`], each with the path it implicates: the
 /// listed directory for a listing that fails, the entry for one the build script refuses or whose
 /// status lookup fails, and the root itself where an outer attribute stands on its include,
-/// where its text defines or imports a macro named `include`, and where its package holds no
-/// regular build script. It returns the fault of [`in_checkout`] with the root's path for a
-/// root that resolves outside the checkout at `top`.
+/// where its text spells a definition or an import of a macro named `include`, and where its
+/// package holds no regular file `build.rs` at its top. It returns the fault of
+/// [`in_checkout`] with the root's path for a root that resolves outside the checkout at
+/// `top`; the root is read by its path first, so a fault of the root's own read or of a
+/// sibling it includes comes ahead of that refusal.
 pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot, Fault> {
     let package = top.join("crates").join(component(krate, "crate")?);
     let target = component(target, "target")?;

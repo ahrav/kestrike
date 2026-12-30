@@ -33,8 +33,11 @@ pub enum Start<'t> {
     /// of a target whose manifest path is that file. A package with no `lib.rs` gives no scope.
     Library,
     /// The binary root of the one package named, `main.rs`: the root of a target whose manifest
-    /// path is that file, and of the plain binary that Cargo infers at that file for a package
-    /// with no library and no target table.
+    /// path is that file, and of the plain binary that Cargo infers at that file. The receipt
+    /// verifier takes that binary for a library's name under the conditions of
+    /// `plain_binary` in `verify_receipts/rooting.rs`: no regular `src/lib.rs` and no `[lib]`
+    /// table, a regular `src/main.rs`, the discovery of binaries on, no `[[bin]]` table, and
+    /// no root for the target in `src/bin`.
     Binary,
     /// The root of the integration target named, `tests/<target>.rs` of the one package named.
     Target(&'t str),
@@ -288,8 +291,11 @@ pub(super) fn scopes_with(
 /// for a root or a module file whose interpreter line opens a comment or a literal that ends
 /// below it, for a root and for a module file that resolve outside the
 /// checkout at `top` ([`in_checkout`]), and, with the file that holds the declarations, for
-/// a module on the way that the build of `gate` declares twice. `FileTooLarge` with the
-/// file of a scope text whose read for its declarations takes the holder of `declared` past
+/// a module on the way that the build of `gate` declares twice. The root is read by its
+/// path first, so a fault of the root's own read or of a sibling it includes comes ahead of
+/// the refusal of a root outside the checkout. `FileTooLarge` with the
+/// file of a scope text whose read for its declarations, or whose index of a name's
+/// declarations, takes the holder of `declared` past
 /// its ceiling. Otherwise the errors of
 /// [`module_scopes`].
 pub(super) fn scopes_from(
@@ -409,6 +415,18 @@ enum Child {
     Inline(String, Option<String>),
 }
 
+impl Child {
+    /// The bytes of source that this declaration holds as copies: an inline module's body
+    /// and the path of a `path` attribute.
+    fn copied(&self) -> usize {
+        match self {
+            Self::Unknown | Self::Unowned => 0,
+            Self::File(path) => path.as_ref().map_or(0, String::len),
+            Self::Inline(body, path) => body.len() + path.as_ref().map_or(0, String::len),
+        }
+    }
+}
+
 /// What a walk asks of the build it reads for: whether that build compiles what stands below
 /// the attributes it is handed, the run a declaration's header owns or the inner attributes at
 /// a scope's head, as the source writes them. `None` says that the attributes hold a condition
@@ -497,14 +515,17 @@ struct Scanned {
 /// `Declared` across walks.
 ///
 /// The holder's retained source is counted here. A text is kept as its key and beside its
-/// mask, so each text read for its declarations is charged twice its length, and a reader
-/// charges the scopes it keeps the same way ([`Declared::charged`]). A holder made by
+/// mask, so each text read for its declarations is charged twice its length; the index of a
+/// name's declarations is charged the runs of attributes, the inline bodies and the paths it
+/// copies; and a reader
+/// charges the scopes it keeps as texts and masks ([`Declared::charged`]). A holder made by
 /// [`Declared::bounded`] refuses the charge that passes its ceiling; every other holder
 /// counts and is not bound.
 #[derive(Default)]
 pub(crate) struct Declared {
     texts: HashMap<String, Scanned>,
-    /// The bytes of source the holder retains over its walks: texts and masks.
+    /// The bytes of source the holder retains over its walks: texts, masks and what the
+    /// index of a name's declarations copies.
     held: u64,
     /// The most bytes the holder retains, for a holder that is bound.
     ceiling: Option<u64>,
@@ -594,11 +615,12 @@ impl Declared {
     }
 
     /// Each declaration of `name` in `body` as `walk` reads it, with the run of attributes its
-    /// header owns.
+    /// header owns. The index of the name is charged what it copies, once, where it is made.
     ///
     /// # Errors
     ///
-    /// The error of [`Self::charge`] with `file`, the file of `body`.
+    /// The error of [`Self::charge`] with `file`, the file of `body`, for the text's scan
+    /// and for the index of the name, which is then not kept.
     fn children(
         &mut self,
         body: &str,
@@ -625,6 +647,14 @@ impl Declared {
                 (run.to_owned(), at, child)
             })
             .collect();
+        // The index keeps a copy of each run of attributes, each inline body and each path,
+        // also of a declaration that the walk's gate then leaves out.
+        let copied = children
+            .iter()
+            .map(|(run, _, child)| run.len() + child.copied());
+        self.charge(copied.sum(), file)?;
+        let scanned = self.texts.get_mut(body);
+        let scanned = scanned.expect("the text was scanned above");
         let names = scanned.names.entry(walk).or_default();
         names.insert(name.to_owned(), Rc::clone(&children));
         Ok(children)
@@ -727,14 +757,43 @@ type Reached = (String, bool, PathBuf);
 
 /// The file a walk reads a module from: `file`, the regular file it opened at `target`, or,
 /// for a strict walk that holds its checkout's top as `within`, the file that
-/// [`in_checkout`] holds to that top.
+/// [`in_checkout`] holds to that top, opened once `file` is closed.
 ///
 /// # Errors
 ///
 /// The error of [`in_checkout`] for a module file that resolves outside the checkout: one
 /// that a `#[path]` attribute names, and one at its default place that is a link.
 fn module_file(file: File, target: &Path, within: Option<&Path>) -> Result<File, PathError> {
-    within.map_or(Ok(file), |top| in_checkout(target, top))
+    let Some(top) = within else {
+        return Ok(file);
+    };
+    // The check opens the file itself, so the first descriptor is closed ahead of it.
+    drop(file);
+    in_checkout(target, top)
+}
+
+/// Counts one more declaration of one module that a walk's build holds, at the place `twin`
+/// of `compiled`: a declaration the walk selects, and one that the gate passed and whose
+/// file is absent. One build holds one module of a name.
+///
+/// # Errors
+///
+/// `InvalidData` for the second declaration of a module `on_the_way` to the test in a
+/// strict walk's build, by the module's name, with the file that holds its declarations.
+fn compiled_once(
+    compiled: &mut [usize],
+    twin: usize,
+    on_the_way: Option<(&str, &Path)>,
+) -> Result<(), PathError> {
+    compiled[twin] += 1;
+    let Some((name, file)) = on_the_way.filter(|_| compiled[twin] > 1) else {
+        return Ok(());
+    };
+    let words = format!(
+        "the module {name} on the way to the test is declared more than once in the build \
+         the reader reads for, and one build holds one module of a name"
+    );
+    Err(unread(file, words))
 }
 
 /// `walk_with` reads each selected module through the descriptor that `open_source_with` returns.
@@ -786,13 +845,14 @@ fn walked(
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let (path, total) = (names, names.len());
     let listing = walk == Walk::Listing;
+    let building = gate.is_some() && walk.strict();
     let read = if listing { Walk::Placed } else { walk };
     // A state holds whether its text is the root's own: the root, or an inline module of the
     // root's own text, whose sibling includes the walk splices where it selects the module.
     // Behind that it holds the mark of its text: whether the text opens a file. Its last
     // part is the place of the count of the declarations of its module that the walk's
     // build compiles, which the declarations of one name in one scope share.
-    let mut pending = vec![(first, names, false, true, None, 0)];
+    let mut pending = vec![(first, names, false, true, None::<PathBuf>, 0)];
     let mut siblings = None;
     // The checkout's top, to which a strict walk holds each module file it opens.
     let mut within = None;
@@ -808,6 +868,14 @@ fn walked(
     while let Some((input, names, own, opens_file, declaring, twin)) = pending.pop() {
         let mut inserted = Vec::new();
         let mut rooted = own;
+        // This state's module, with the file that holds its declaration, where the module
+        // stands on the way to the test in the build of a strict walk.
+        let on_the_way = match &declaring {
+            Some(file) if building && !names.is_empty() => {
+                Some((path[total - names.len() - 1], file.as_path()))
+            }
+            _ => None,
+        };
         let (mut body, directory, attr_dir, source) = match input {
             Input::Unknown => {
                 found.push((String::new(), opens_file, declaring.unwrap_or_default()));
@@ -827,6 +895,8 @@ fn walked(
                         let source = declaring.as_deref().unwrap_or(target.as_path());
                         return Err(absent(source, &[&target]));
                     }
+                    // The gate passed the declaration, so the build holds it with no file.
+                    compiled_once(&mut compiled, twin, on_the_way)?;
                     continue;
                 };
                 let file = module_file(file, &target, within.as_deref())?;
@@ -856,7 +926,10 @@ fn walked(
                         let source = declaring.as_deref().unwrap_or(flat.as_path());
                         return Err(absent(source, &[&flat, &nested]));
                     }
-                    (None, None) => continue,
+                    (None, None) => {
+                        compiled_once(&mut compiled, twin, on_the_way)?;
+                        continue;
+                    }
                 };
                 let file = module_file(file, &target, within.as_deref())?;
                 let text = spliced_text(file, &target, walk)?;
@@ -919,17 +992,7 @@ fn walked(
         // The build compiles this declaration. A second one of a module on the way is refused:
         // no declaration answers for the pair. Two declarations of the last module are two
         // scopes, which the reader of the scopes refuses.
-        if gate.is_some() && walk.strict() {
-            compiled[twin] += 1;
-            if compiled[twin] > 1 && !names.is_empty() {
-                let name = path[total - names.len() - 1];
-                let words = format!(
-                    "the module {name} on the way to the test is declared more than once in \
-                     the build the reader reads for, and one build holds one module of a name"
-                );
-                return Err(unread(declaring.as_deref().unwrap_or(&source), words));
-            }
-        }
+        compiled_once(&mut compiled, twin, on_the_way)?;
         // The module is selected: its gates are weighed, so its sibling includes are read.
         if own
             && let Some(siblings) = &mut siblings
