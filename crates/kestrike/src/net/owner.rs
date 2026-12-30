@@ -1749,7 +1749,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// As [`start`](Self::start).
     pub(crate) fn start_with_nonce(
         config: OwnerConfig,
-        bundle: Bundle<'s, 'a, P, D>,
+        mut bundle: Bundle<'s, 'a, P, D>,
         keys: Keys<'_>,
         transport: T,
         receive: &'m PacketPool<'a>,
@@ -2027,6 +2027,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             Err(error) => return refuse(OwnerError::Budget(error), bundle, transport),
         };
         *budget = staged;
+        let pays = config.put.commands >= 2 && config.put.command_bytes >= 2 * segment_len;
+        bundle.volume.turns_pay_a_pair(pays);
         let Bundle {
             cache,
             registration,

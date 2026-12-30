@@ -3734,6 +3734,13 @@ impl<'m> PutCore<'m> {
             let Some(Stage::Ready(fill)) = &put.stage else {
                 return;
             };
+            let commands = match commands {
+                1 if fill.writes_a_pair(volume) => {
+                    let open = self.free_commands(volume).min(2) as usize;
+                    open.min(self.turn.operations_remaining())
+                }
+                commands => commands,
+            };
             let at = (put.consumed % window) as usize;
             let lane = usize::from(put.lane);
             let ahead = put.lends()
@@ -3750,6 +3757,9 @@ impl<'m> PutCore<'m> {
                     !staged.failed && staged.submitted_units < staged.len_units
                 };
                 if held || put.staged || (put.consumed == put.count() && (!moved || staged())) {
+                    if put.consumed + put.held == put.count() {
+                        fill.hold_places(volume);
+                    }
                     let peer = put.peer;
                     self.wait_for(requests, volume, peer, Wait::Command);
                     if volume.write_room() == 0 {

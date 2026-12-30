@@ -4491,6 +4491,39 @@ fn sixteen_stored<'s, 'a>(
 }
 
 #[test]
+fn an_offered_body_of_two_commands_sends_none_into_one_place_and_both_behind_the_next_end() {
+    let (storage, buffers) = sixteen_chunk_storage();
+    let (mut dev, mut fill, payload, packets, mut pieces) =
+        sixteen_begun(&storage, &buffers, 36, SIXTEEN.0);
+    let mut small = reserve(&storage, &key(2), 0, SMALL).unwrap();
+    let taken = small.receive(&mut dev.volume, &bytes(SMALL, 9), &mut ample_io());
+    assert_eq!(taken, Ok(SMALL));
+    dev.volume.bound_open_writes(2);
+    assert_eq!(dev.volume.write_room(), 1, "premise: one place is free");
+    let mark = dev.control.logged();
+    let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
+    assert_eq!(
+        offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+        Ok(31)
+    );
+    assert_eq!(
+        (fill.submit_refused(), write_lens_behind(&dev.control, mark)),
+        (true, vec![])
+    );
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+    assert_eq!(
+        write_lens_behind(&dev.control, mark),
+        sixteen_commands(SIXTEEN.0),
+        "the header segment's command is the last"
+    );
+    small.abort();
+    settle(&mut dev.volume, &dev.control);
+    sixteen_stored(&storage, dev, fill, &payload);
+    drop(packets);
+}
+
+#[test]
 fn a_run_that_reaches_a_two_command_body_s_end_sends_and_rings_the_second_segment_ahead_of_the_first_segment_s_lends()
  {
     let (storage, buffers) = sixteen_chunk_storage();

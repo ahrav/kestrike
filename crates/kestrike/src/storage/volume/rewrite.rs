@@ -162,6 +162,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     fn rewrite_room(&self) -> bool {
         !(self.fill_waits && self.write_held > 0)
             && self.open_runs.is_empty()
+            && self.holding().is_none()
             && self.write_room() > 1
             && self.turn_write_room() > 0
     }
