@@ -1628,10 +1628,15 @@ fn closed_load(facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>) ->
     ends.sort_unstable();
     let overtaken = ends.windows(2).find(|pair| pair[0].1 > pair[1].1);
     assert_eq!(overtaken, None, "a fill ended behind a later fill");
-    let needed = WRITES.div_ceil(u64::from(room));
+    let segment = tuned.values().buffer_bytes as usize;
+    let staged = |key: u64| classes[in_turn(Op::Fill, key).class].staged();
+    let paired = (0..FILLS).filter(|&key| staged(key) > segment).count() as u64;
+    assert_eq!(paired, FILLS / 4, "the fills of more than one command");
+    let polls_of = |places: u64| places.div_ceil(u64::from(room));
+    let (needed, most) = (polls_of(WRITES), polls_of(WRITES + paired) + 1);
     assert!(
-        (needed..=needed + needed / 64).contains(&spent),
-        "the load took {spent} polls for {needed} full ones"
+        (needed..=most).contains(&spent),
+        "the load took {spent} polls: its writes fill {needed}, and {most} hold one empty place beside each of {paired} fills whose last two commands leave together"
     );
     load(Op::Get, Outcome::Hit);
     drop(counted);
