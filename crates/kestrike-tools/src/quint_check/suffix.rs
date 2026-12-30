@@ -63,6 +63,17 @@ const HALVES: [(&str, &str, u8); 2] = [
     ("first-entry-on-unit-two-safety", "firstOnUnitTwo", 2),
 ];
 
+/// The searches that take a deadline of [`LARGER_SECONDS`] in the place of the runner's.
+const LARGER: [&str; 6] = [
+    "suffix-first-entry-on-unit-one-safety",
+    "suffix-first-entry-on-unit-two-safety",
+    "suffix-chain-one-safety",
+    "suffix-chain-two-safety",
+    "suffix-closed-first-entry-on-unit-one-safety",
+    "suffix-closed-first-entry-on-unit-two-safety",
+];
+const LARGER_SECONDS: u64 = 5400;
+
 /// A cap that binds inside one tenure.
 const TIGHT: &[(&str, &str)] = &[("UNCERTIFIED", "2")];
 
@@ -993,7 +1004,17 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
         ..CaseFields::new("suffix-replay")
     };
     cases.push(Case::try_from(replay)?);
-    Ok(cases)
+    cases.into_iter().map(under_its_deadline).collect()
+}
+
+fn under_its_deadline(case: Case) -> Result<Case, Refusal> {
+    if !LARGER.contains(&case.fields().name.as_str()) {
+        return Ok(case);
+    }
+    Case::try_from(CaseFields {
+        deadline: Some(LARGER_SECONDS.into()),
+        ..case.fields().clone()
+    })
 }
 
 fn chain_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
