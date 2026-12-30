@@ -188,29 +188,21 @@ impl Execution<'_> {
             };
             let wanted = text!(id, ": test");
             let listed = if status == 0 {
-                let at = || Text::from_os(out.as_os_str()).repr();
-                let lines = match hh::read_within(&out, LISTING_BYTES) {
-                    Ok(Some(lines)) => lines,
-                    Ok(None) => {
-                        self.fail(text!(
-                            id,
-                            " has a listing at ",
-                            at(),
-                            " that cannot be read"
-                        ));
-                        return Ok(());
-                    }
-                    Err(_) => {
-                        self.fail(text!(
-                            id,
-                            " has a listing at ",
-                            at(),
-                            " that is longer than ",
-                            LISTING_BYTES,
-                            " bytes"
-                        ));
-                        return Ok(());
-                    }
+                let Ok(lines) = hh::read_within(&out, LISTING_BYTES) else {
+                    self.fail(text!(
+                        id,
+                        " has a listing at ",
+                        Text::from_os(out.as_os_str()).repr(),
+                        " that is longer than ",
+                        LISTING_BYTES,
+                        " bytes"
+                    ));
+                    return Ok(());
+                };
+                let Some(lines) = lines else {
+                    let at = Text::from_os(out.as_os_str()).repr();
+                    self.fail(text!(id, " has a listing at ", at, " that cannot be read"));
+                    return Ok(());
                 };
                 let count = lines
                     .splitlines()
