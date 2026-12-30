@@ -33,8 +33,11 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Err(error) = catch_file_size_signal() {
         return said(&format!("SIGXFSZ cannot be caught: {error}"));
     }
-    let [binary] = args else {
-        return said(USAGE);
+    // A help word is no BINARY: `-h` or `--help` as the one word is a usage fault, and the tool
+    // opens no file of that name. A file so named is written `./-h`.
+    let binary = match args {
+        [word] if word != "-h" && word != "--help" => word,
+        _ => return said(USAGE),
     };
     match checked(Path::new(binary)) {
         Ok((text, passed)) => match emit(io::stdout().as_fd(), &text) {

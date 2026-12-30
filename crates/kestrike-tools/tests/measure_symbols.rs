@@ -43,7 +43,16 @@ fn a_usage_or_a_read_that_yields_no_symbol_table_exits_2_with_one_line() {
                  docs/agents/tools.md, section The measurement road.\n"
             .to_owned();
     assert_eq!(ran(&[]), (Some(2), String::new(), usage.clone()));
-    assert_eq!(ran(&["a", "b"]), (Some(2), String::new(), usage));
+    assert_eq!(ran(&["a", "b"]), (Some(2), String::new(), usage.clone()));
+    // A help word is no BINARY. The tool that opens a file of the word's name ends with
+    // `measure-symbols: -h: No such file or directory (os error 2)` where none stands.
+    for word in ["-h", "--help"] {
+        assert_eq!(
+            ran(&[word]),
+            (Some(2), String::new(), usage.clone()),
+            "{word}"
+        );
+    }
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
     let refused = format!("measure-symbols: {manifest}: not an ELF file\n");
     assert_eq!(ran(&[manifest]), (Some(2), String::new(), refused));

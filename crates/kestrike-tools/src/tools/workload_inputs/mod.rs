@@ -3,6 +3,8 @@
 //! refuses a symbolic link at a component of the row's `path`.
 //! `workload-inputs --commit COMMIT WORKLOAD` reads the workload file and each row's file from
 //! the tree of the commit `COMMIT`.
+//! `-h` or `--help` as the one word is a usage fault: the tool reads no file of that name, and a
+//! workload file so named is written `./-h`.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -280,6 +282,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         return said(&format!("SIGXFSZ cannot be caught: {error}"));
     }
     let found = match args {
+        [word] if word == "-h" || word == "--help" => return said(USAGE),
         [workload] => judged(top, Path::new(workload)),
         [flag, id, workload] if flag == "--commit" => match (id.to_str(), workload.to_str()) {
             (Some(id), Some(workload)) => at_commit(top, id, workload),
