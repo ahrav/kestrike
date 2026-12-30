@@ -15385,6 +15385,7 @@ Two reductions make the searches whole:
 | `followsNeverFall` | No write of a shard's record lowers its (generation, `under`). |
 | `tenureTakenOnce` | A thread takes a tenure under which no thread fenced the page before it. |
 | `leaderMayFollow` | No shard's record stands above the present leader, so the leader's thread can follow. |
+| `equalPairIsOwn` | A record under the generation and `E` of a running process names that process's host. |
 | `progress` | From every state behind which the environment stops, the shard comes to be served by the leader that the volume's record names. |
 
 The model rests on these premises: an exact-version store; NEW-EXCLUSION, a host
@@ -15415,7 +15416,7 @@ where the displaced process ends on its ended attach ahead of the mark, as an
 owner's poll does (ENDED-GRANTS-NOTHING).
 
 The family [following](../crates/kestrike-tools/src/quint_check/following.rs)
-declares 36 cases. Three searches and the temporal case hold every reachable
+declares 37 cases. Three searches and the temporal case hold every reachable
 state of their instance:
 
 | Case | Instance | Distinct states |
@@ -15443,6 +15444,7 @@ fourteen change the model, the last four the instance:
 | `follow-over-a-newer-leader` | `followsNeverFall` | A thread that reported ahead of the mark follows behind the heir's follow. |
 | `under-alone-lets-a-former-generation-follow` | `followsNeverFall` | The same behind a flip, where `under` starts again at 1. |
 | `under-alone-shuts-a-new-generation-out` | `leaderMayFollow` | A flip behind a leader at 2 finds the record at 2 and the new leader at 1. |
+| `two-leaders-of-one-tenure` | `equalPairIsOwn` | A takeover that keeps the leading `E` finds the displaced host's record under its own pair. |
 | `thread-takes-a-tenure-that-it-did-not-write` | `tenureTakenOnce` | A thread whose follow has no answer takes the tenure that its predecessor served under. |
 | `transfer-ahead-of-a-follower-s-withdrawal` | `removedStaysRemoved` | The follower serves on, the heir follows and acknowledges an INVALIDATE. |
 | `two-hosts-serve-behind-such-a-transfer` | `oneHostServes` | The same, one step shorter. |

@@ -23,7 +23,7 @@ fn each_rule_of_safety_is_broken_by_a_control_and_each_control_breaks_one() {
     let words: Vec<&str> = text.split_whitespace().collect();
     let rules: BTreeSet<String> = words.join(" ").split(" and ").map(String::from).collect();
     let broken: BTreeSet<String> = CONTROLS.iter().map(|row| row.1.to_owned()).collect();
-    assert_eq!(rules.len(), 6);
+    assert_eq!(rules.len(), 7);
     assert_eq!(broken, rules);
 }
 

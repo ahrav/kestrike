@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 328] = [
+const CITED: [(&str, &str, &str); 329] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -650,6 +650,11 @@ const CITED: [(&str, &str, &str); 328] = [
         "followers-of-one-volume-serve-under-its-leader-model",
         "following-control-under-alone-shuts-a-new-generation-out",
         "violation leaderMayFollow",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-two-leaders-of-one-tenure",
+        "violation equalPairIsOwn",
     ),
     (
         "followers-of-one-volume-serve-under-its-leader-model",

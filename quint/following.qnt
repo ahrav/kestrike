@@ -7,7 +7,7 @@
 /// what the record names and serves (`load`). The model describes a design that no code of the tree runs.
 ///
 /// - A record's version is no number here. A commit refuses every follow that stands on the older record: a thread
-///   that read it starts over with a Report, and a follow with no answer (`late`) lands no more.
+///   that read it reads again, and a follow with no answer (`late`) lands no more.
 /// - `mark` stands for the takeover fence: the owner's entry ended, its instance detached, and two listings a settle
 ///   time apart that omit it. The settle outlasts every serving window, so each one is closed behind it, and
 ///   FENCE-EXCLUSION ends the host's open writes. The host's process can still write to the store.
@@ -129,7 +129,8 @@ module following {
   pure def committed(s: State, k: int, r: Record): State = {
     ...s, records: s.records.set(k, r), late: s.late.set(k, Set()), sent: if (k == 0) "" else s.sent,
     fell: s.fell or falls(r, s.records.get(k)),
-    threads: SEATS.mapBy(at => if (at._2 == k and s.threads.get(at).ph == "read") IDLE else s.threads.get(at))
+    threads: SEATS.mapBy(at => if (at._2 == k and s.threads.get(at).ph == "read")
+      { ...s.threads.get(at), ph: "reported" } else s.threads.get(at))
   }
   /// The record that the follow `w` of `r` writes. Another generation has another volume, so `E` starts again at 1
   /// and the record names nothing.
@@ -275,7 +276,7 @@ module following {
       moved(seated(st, (h, k), if (above(r, st.processes.get(h))) IDLE else { ...t, ph: "read" })) }
   }
   /// The follow over the record that the thread read. The acknowledged one gives the thread its tenure. Where no answer
-  /// comes the write can still land, and the thread starts over with a Report.
+  /// comes the write can still land, and the thread reads again and follows again behind the same Report.
   action follow(h: str, k: int, answered: bool): bool = {
     val p = st.processes.get(h)
     val t = st.threads.get((h, k))
@@ -284,7 +285,7 @@ module following {
     all { k != 0, t.ph == "read", answered or (not(calm) and st.late.get(k).size() < LATE),
       moved(
         if (answered) seated(committed(st, k, r), (h, k), { ...t, ph: "followed", e: r.e, entry: r.named })
-        else seated({ ...st, late: st.late.setBy(k, ws => ws.union(Set(w))) }, (h, k), IDLE)) }
+        else seated({ ...st, late: st.late.setBy(k, ws => ws.union(Set(w))) }, (h, k), { ...t, ph: "reported" })) }
   }
   /// A follow with no answer lands on the record that it was sent over.
   action landFollow(k: int, w: Follow): bool = all {
@@ -395,8 +396,13 @@ module following {
   /// No follower's record keeps the present leader from following.
   val leaderMayFollow = HOSTS.forall(h => leads(st, h) implies
     FOLLOWERS.forall(k => not(above(st.records.get(k), st.processes.get(h)))))
+  /// Two leaders never share a pair (generation, `E`): a record under the pair of a running process is that host's own.
+  val equalPairIsOwn = HOSTS.forall(h => st.processes.get(h).ph != "down" implies FOLLOWERS.forall(k => {
+    val r = st.records.get(k)
+    (r.g == st.processes.get(h).g and r.under == st.processes.get(h).e) implies r.owner == h
+  }))
   val safety = removedStaysRemoved and hitReadsItsOwnWrite and oneHostServes and followsNeverFall and tenureTakenOnce
-    and leaderMayFollow
+    and leaderMayFollow and equalPairIsOwn
 
   /// One step of a host as a whole, or of the write of the leading record that an ended process sent.
   action hostStep = {

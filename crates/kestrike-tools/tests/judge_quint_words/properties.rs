@@ -212,6 +212,7 @@ const MODELS: [(&str, &[&str]); 58] = [
     (
         "following.qnt",
         &[
+            "equalPairIsOwn",
             "followsNeverFall",
             "hitReadsItsOwnWrite",
             "leaderMayFollow",

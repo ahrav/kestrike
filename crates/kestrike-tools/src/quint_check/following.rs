@@ -91,9 +91,9 @@ const RUNS: [(&str, Parts, &str); 13] = [
      "serves(\"b\", 1) and not(canHit(\"b\", 1)) and st.pages.get(1).removed == 1 and st.records.get(1).named == 1"),
     ("certify-behind-the-read-refuses-the-follow",
      &[SERVES, FILLS, MARKED, TAKEN_OVER, HEIR_READS, CERTIFIES],
-     "st.threads.get((\"b\", 1)) == IDLE and st.records.get(1).named == 1"),
+     "st.threads.get((\"b\", 1)).ph == \"reported\" and st.threads.get((\"b\", 1)).open and st.records.get(1).named == 1"),
     ("unanswered-follow-lands-and-the-thread-follows-again",
-     &[REPORTS, READS, UNANSWERED, REPORTS, READS, &["landFollow(1, { owner: \"a\", g: 1, under: 1 })"], SERVES],
+     &[REPORTS, READS, UNANSWERED, READS, &["landFollow(1, { owner: \"a\", g: 1, under: 1 })"], READS, FOLLOWS, LOADS],
      "serves(\"a\", 1) and st.records.get(1).e == 2 and st.records.get(1).under == 1"),
     ("older-process-s-follow-lands-ahead-of-the-new-one-s",
      &[REPORTS, READS, UNANSWERED, &["kill(\"a\")"], STARTS_AGAIN,
@@ -132,7 +132,7 @@ const REMOVED: &str = "removedStaysRemoved";
 const BYTES: &str = "hitReadsItsOwnWrite";
 
 #[rustfmt::skip]
-const CONTROLS: [Control; 17] = [
+const CONTROLS: [Control; 18] = [
     ("follower-serves-under-an-older-leader", REMOVED, &[],
      &[REPORTS, READS, LOADS, MARKED, TAKEN_OVER, HEIR_READS, HEIR_LOADS, &["publish(\"b\", 1)"], REMOVES,
        &["land(\"b\", 1)"]],
@@ -148,8 +148,10 @@ const CONTROLS: [Control; 17] = [
     ("under-alone-shuts-a-new-generation-out", "leaderMayFollow", &[],
      &[&["kill(\"a\")"], STARTS_AGAIN, REPORTS, READS, FOLLOWS, MARKED, &["flip", "restart(\"b\")"]],
      &[(ABOVE, UNDER_ALONE)]),
+    ("two-leaders-of-one-tenure", "equalPairIsOwn", &[],
+     &[REPORTS, READS, FOLLOWS, MARKED, &["takeover(\"b\")"]], &[("val e = lead.e + 1", "val e = lead.e")]),
     ("thread-takes-a-tenure-that-it-did-not-write", "tenureTakenOnce", &[],
-     &[SERVES, STOPS, REPORTS, READS, UNANSWERED, REPORTS, READS], &[(READ, ADOPTS)]),
+     &[SERVES, STOPS, REPORTS, READS, UNANSWERED, READS], &[(READ, ADOPTS)]),
     ("transfer-ahead-of-a-follower-s-withdrawal", REMOVED, &[],
      &[SERVES, FILLS, EXITS, HANDED_OVER, HEIR_SERVES, HEIR_REMOVES],
      &[(WITHDRAWN, "st.records.get(0).g == 1, what == \"transfer\" or withdrawn(st, h),")]),

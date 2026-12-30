@@ -55,7 +55,7 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("following", &CASES, "displaced-", None);
 }
 
-const CASES: [(&str, &str); 36] = [
+const CASES: [(&str, &str); 37] = [
     ("following-typecheck", "ok"),
     ("following-safety", "ok safety"),
     ("following-leading-shard-safety", "ok safety"),
@@ -135,6 +135,10 @@ const CASES: [(&str, &str); 36] = [
     (
         "following-control-under-alone-shuts-a-new-generation-out",
         "violation leaderMayFollow",
+    ),
+    (
+        "following-control-two-leaders-of-one-tenure",
+        "violation equalPairIsOwn",
     ),
     (
         "following-control-thread-takes-a-tenure-that-it-did-not-write",
