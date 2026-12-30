@@ -1133,7 +1133,7 @@ impl<'m> PutCore<'m> {
             .checked_add((slots as usize).checked_mul(size_of::<u32>())?)?
             .checked_add(ranks.checked_mul(size_of::<u32>())?)?
             .checked_add(5 * ranks.div_ceil(u64::BITS as usize) * size_of::<u64>())?
-            .checked_add(2 * Deadlines::bytes(config.puts, slots))?
+            .checked_add(2 * Deadlines::bytes(slots))?
             .checked_add(ClientWrites::bytes(peers, slots))?
             .checked_add(
                 (config.puts as usize)
@@ -1226,7 +1226,7 @@ impl<'m> PutCore<'m> {
             short: false,
             awaits_command: false,
             ended_unwritten: false,
-            deadlines: Deadlines::new(config.puts, slots),
+            deadlines: Deadlines::new(slots),
             released: false,
             unpublished: false,
             run_waiter: false,
@@ -1240,7 +1240,7 @@ impl<'m> PutCore<'m> {
             taken_units: 0,
             body: None,
             checked_ahead: false,
-            ahead_deadlines: Deadlines::new(config.puts, slots),
+            ahead_deadlines: Deadlines::new(slots),
             ahead_ready: Vec::with_capacity(config.puts as usize * usize::from(config.ahead != 0)),
             #[cfg(test)]
             validated: Vec::new(),
@@ -2382,7 +2382,7 @@ impl<'m> PutCore<'m> {
         self.free.pop();
         self.flip(table.slot());
         self.rank_admission(table.slot());
-        self.deadlines.push(table.slot(), deadline_us);
+        self.deadlines.set(table.slot(), deadline_us);
         self.live += 1;
         self.peers[peer] += 1;
         Ok(table)
@@ -2699,8 +2699,7 @@ impl<'m> PutCore<'m> {
             if stopped {
                 self.report.run_waiters -= 1;
                 self.unmark_waiter(table.slot(), units);
-                self.deadlines.remove(table.slot());
-                self.deadlines.push(table.slot(), put.deadline_us);
+                self.deadlines.set(table.slot(), put.deadline_us);
             }
             match placed {
                 Ok(_) | Err(FillReserveError::Contended) => {
@@ -2766,16 +2765,13 @@ impl<'m> PutCore<'m> {
             let until_us = put.journal_until(self.config.run_wait_us);
             self.report.run_waits += 1;
             self.await_journal(table.slot(), units.unwrap_or(u64::MAX));
-            self.deadlines.remove(table.slot());
-            self.deadlines.push(table.slot(), until_us);
+            self.deadlines.set(table.slot(), until_us);
             return;
         }
         if waited {
             put.wait_began_us = now_us;
             let until_us = now_us.saturating_add(self.config.run_wait_us);
-            self.deadlines.remove(table.slot());
-            self.deadlines
-                .push(table.slot(), until_us.min(put.deadline_us));
+            (self.deadlines).set(table.slot(), until_us.min(put.deadline_us));
         }
         let began = put.wait_began_us;
         if let Some(Stage::Claiming(_, admitted, refusal)) = &mut put.stage
@@ -2836,8 +2832,7 @@ impl<'m> PutCore<'m> {
                         put.grants = true;
                         self.granting += 1;
                         put.stage = Some(Stage::Filling(Filling::Priming, fill));
-                        self.deadlines.remove(table.slot());
-                        self.deadlines.push(table.slot(), put.deadline_us);
+                        self.deadlines.set(table.slot(), put.deadline_us);
                         self.prime(requests, serve, volume, table, now_us);
                     }
                     Err((error, _)) => {
@@ -3718,7 +3713,7 @@ impl<'m> PutCore<'m> {
         debug_assert_eq!(
             (
                 self.overdue_ahead(requests, now_us),
-                self.ahead_deadlines.len as u32 <= self.live
+                self.ahead_deadlines.len() <= self.live
             ),
             (None, true)
         );
@@ -3731,7 +3726,7 @@ impl<'m> PutCore<'m> {
             }
             let until_us = put.journal_until(self.config.run_wait_us);
             if self.awaits_journal(self.rank[usize::from(slot)]) && now_us < until_us {
-                self.deadlines.push(slot, until_us);
+                self.deadlines.set(slot, until_us);
                 continue;
             }
             let status = match &put.stage {
@@ -5190,114 +5185,99 @@ impl Departed {
     }
 }
 
-/// Each heap entry identifies a live PUT's table slot, and `at[heap[i].1] == i` for every `i < len`.
+/// Each set bit in `held` identifies a table slot whose `at` entry holds a live PUT's deadline. Between passes, `floor` is a lower bound on all held deadlines.
 pub(super) struct Deadlines {
-    heap: Box<[(u64, u16)]>,
-    at: Box<[u16]>,
-    len: usize,
+    at: Box<[u64]>,
+    held: Box<[u64]>,
+    floor: u64,
+    /// A pass resumes at slot `next`, which is zero between passes.
+    next: u32,
 }
 
 impl Deadlines {
-    fn bytes(puts: u32, slots: u32) -> usize {
-        puts as usize * size_of::<(u64, u16)>() + slots as usize * size_of::<u16>()
+    fn bytes(slots: u32) -> usize {
+        let slots = slots as usize;
+        (slots + slots.div_ceil(u64::BITS as usize)) * size_of::<u64>()
     }
 
-    pub(super) fn new(puts: u32, slots: u32) -> Self {
+    pub(super) fn new(slots: u32) -> Self {
+        let slots = slots as usize;
         Self {
-            heap: vec![(0, 0); puts as usize].into_boxed_slice(),
-            at: vec![0; slots as usize].into_boxed_slice(),
-            len: 0,
+            at: vec![0; slots].into_boxed_slice(),
+            held: vec![0; slots.div_ceil(u64::BITS as usize)].into_boxed_slice(),
+            floor: u64::MAX,
+            next: 0,
         }
     }
 
-    fn position(&self, slot: u16) -> Option<usize> {
-        let at = usize::from(self.at[usize::from(slot)]);
-        (at < self.len && self.heap[at].1 == slot).then_some(at)
+    fn holds(&self, slot: u16) -> bool {
+        self.held[usize::from(slot) / 64] >> (slot % 64) & 1 == 1
     }
 
-    pub(super) fn push(&mut self, slot: u16, deadline_us: u64) {
-        let at = self.len;
-        self.len += 1;
-        self.heap[at] = (deadline_us, slot);
-        self.at[usize::from(slot)] = at as u16;
-        self.up(at);
-    }
-
+    /// Gives `slot` the deadline `deadline_us`, in the place of the one it holds, if any.
     pub(super) fn set(&mut self, slot: u16, deadline_us: u64) {
-        self.remove(slot);
-        self.push(slot, deadline_us);
+        self.at[usize::from(slot)] = deadline_us;
+        self.held[usize::from(slot) / 64] |= 1 << (slot % 64);
+        self.floor = self.floor.min(deadline_us);
     }
 
     pub(super) fn lower(&mut self, slot: u16, deadline_us: u64) {
-        if let Some(at) = self.position(slot)
-            && deadline_us < self.heap[at].0
-        {
-            self.heap[at].0 = deadline_us;
-            self.up(at);
+        if self.holds(slot) && deadline_us < self.at[usize::from(slot)] {
+            self.set(slot, deadline_us);
         }
     }
 
     pub(super) fn remove(&mut self, slot: u16) {
-        if let Some(at) = self.position(slot) {
-            self.remove_at(at);
-        }
+        self.held[usize::from(slot) / 64] &= !(1 << (slot % 64));
     }
 
-    /// Each call that returns a slot removes the first entry, so with no pushes between calls, draining the heap takes at most the initial `len` successful calls and one call returning `None`.
+    /// Removes one deadline at or below `now_us` and returns its slot, or returns `None` when none is due. Successive calls share one pass over the held slots, in slot order.
     pub(super) fn pop_due(&mut self, now_us: u64) -> Option<u16> {
-        let (deadline_us, slot) = *self.heap[..self.len].first()?;
-        if deadline_us > now_us {
+        if self.floor > now_us && self.next == 0 {
             return None;
         }
-        self.remove_at(0);
-        Some(slot)
+        self.pass(now_us)
     }
 
-    fn remove_at(&mut self, at: usize) {
-        self.len -= 1;
-        if at < self.len {
-            self.heap[at] = self.heap[self.len];
-            self.at[usize::from(self.heap[at].1)] = at as u16;
-            self.up(at);
-            self.down(at);
-        }
-    }
-
-    fn up(&mut self, mut at: usize) {
-        while at > 0 {
-            let parent = (at - 1) / 2;
-            if self.heap[parent].0 <= self.heap[at].0 {
-                break;
-            }
-            self.swap(parent, at);
-            at = parent;
-        }
-    }
-
-    fn down(&mut self, mut at: usize) {
+    #[cold]
+    #[inline(never)]
+    fn pass(&mut self, now_us: u64) -> Option<u16> {
         loop {
-            let left = 2 * at + 1;
-            if left >= self.len {
-                break;
+            if self.next == 0 {
+                self.floor = u64::MAX;
             }
-            let right = left + 1;
-            let child = if right < self.len && self.heap[right].0 < self.heap[left].0 {
-                right
-            } else {
-                left
-            };
-            if self.heap[at].0 <= self.heap[child].0 {
-                break;
+            while let Some(slot) = next_set(&self.held, self.next) {
+                self.next = slot + 1;
+                let deadline_us = self.at[slot as usize];
+                if deadline_us <= now_us {
+                    self.remove(slot as u16);
+                    return Some(slot as u16);
+                }
+                self.floor = self.floor.min(deadline_us);
             }
-            self.swap(at, child);
-            at = child;
+            self.next = 0;
+            // A deadline set during the pass, or read at an earlier `now_us`, can be due now.
+            if self.floor > now_us || self.held.iter().all(|word| *word == 0) {
+                return None;
+            }
         }
     }
 
-    fn swap(&mut self, a: usize, b: usize) {
-        self.heap.swap(a, b);
-        self.at[usize::from(self.heap[a].1)] = a as u16;
-        self.at[usize::from(self.heap[b].1)] = b as u16;
+    #[cfg(test)]
+    pub(super) fn len(&self) -> u32 {
+        self.held.iter().map(|word| word.count_ones()).sum()
+    }
+
+    /// Returns the held deadlines in ascending order, and `floor` between passes.
+    #[cfg(test)]
+    pub(super) fn held(&self) -> (Vec<(u64, u16)>, Option<u64>) {
+        let slots = 0..self.at.len() as u16;
+        let held = slots.filter(|slot| self.holds(*slot));
+        let mut held: Vec<_> = held
+            .map(|slot| (self.at[usize::from(slot)], slot))
+            .collect();
+        held.sort_unstable();
+        (held, (self.next == 0).then_some(self.floor))
     }
 }
 

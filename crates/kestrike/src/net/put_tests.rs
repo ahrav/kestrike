@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use crate::storage::owner_fixture::{
     TestPlatform, arena, cut_next_publication, publish, sequence_storage_with_metadata, set_clock,
     storage, storage_for_puts, storage_leasing, storage_marked, storage_watched,
 };
+use crate::storage::seeded::SplitMix64;
 use crate::storage::volume_fixture::{BUFFER, arena_classed};
 use crate::storage::{
     AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, PutClass,
@@ -8511,70 +8513,119 @@ fn empty_objects_prepared_together_both_publish() {
     });
 }
 
+/// Draws arrivals, changes, ends and turns over the deadlines and over an ordered set of the same deadlines. A plant that leaves the floor above a held deadline, returns a slot that is not due or ends a pass ahead of its last due slot fails the case.
 #[test]
-fn the_deadline_heap_pops_like_a_model() {
-    let (puts, slots) = (24_u32, 64_u16);
-    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
-    let mut next = |bound: u64| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed % bound
-    };
-    let mut heap = Deadlines::new(puts, u32::from(slots));
-    let mut model: Vec<(u64, u16)> = Vec::new();
-    for step in 0..20_000 {
-        match next(4) {
-            0 if model.len() < puts as usize => {
-                let slot = (0..slots)
-                    .cycle()
-                    .skip(next(u64::from(slots)) as usize)
-                    .find(|slot| model.iter().all(|&(_, held)| held != *slot))
-                    .unwrap();
-                let deadline_us = next(1_000);
-                heap.push(slot, deadline_us);
-                model.push((deadline_us, slot));
+fn deadlines_fall_due_as_an_ordered_set_of_them_does() {
+    let (puts, slots) = (24_usize, 128_u16);
+    let mut rng = SplitMix64::new(0x2545_F491_4F6C_DD1D);
+    let mut deadlines = Deadlines::new(u32::from(slots));
+    let mut model = BTreeSet::new();
+    let mut ended = 0;
+    for step in 0..40_000 {
+        let drawn = model.iter().copied().nth(rng.below(puts as u64) as usize);
+        match (rng.below(5), drawn) {
+            (0, _) if model.len() < puts => {
+                let free = |slot: &u16| model.iter().all(|&(_, held)| held != *slot);
+                let from = rng.below(u64::from(slots)) as usize;
+                let slot = (0..slots).cycle().skip(from).find(free).unwrap();
+                let deadline_us = rng.below(1_000);
+                deadlines.set(slot, deadline_us);
+                model.insert((deadline_us, slot));
             }
-            1 if !model.is_empty() => {
-                let at = next(model.len() as u64) as usize;
-                let deadline_us = next(1_000);
-                if next(2) == 0 {
-                    heap.lower(model[at].1, deadline_us);
-                    model[at].0 = model[at].0.min(deadline_us);
-                } else {
-                    heap.set(model[at].1, deadline_us);
-                    model[at].0 = deadline_us;
+            (1, Some(held)) => {
+                let deadline_us = rng.below(1_000);
+                let lowered = rng.below(2) == 0;
+                match lowered {
+                    true => deadlines.lower(held.1, deadline_us),
+                    false => deadlines.set(held.1, deadline_us),
                 }
+                model.remove(&held);
+                let kept = if lowered {
+                    held.0.min(deadline_us)
+                } else {
+                    deadline_us
+                };
+                model.insert((kept, held.1));
             }
-            2 if !model.is_empty() => {
-                let (_, slot) = model.swap_remove(next(model.len() as u64) as usize);
-                heap.remove(slot);
-                heap.remove(slot);
-                heap.lower(slot, 0);
+            (2, Some(held)) => {
+                deadlines.remove(held.1);
+                deadlines.remove(held.1);
+                deadlines.lower(held.1, 0);
+                model.remove(&held);
             }
             _ => {
-                let now_us = next(1_000);
-                let earliest = model.iter().map(|&(deadline_us, _)| deadline_us).min();
-                match heap.pop_due(now_us) {
-                    Some(slot) => {
-                        let at = model.iter().position(|&(_, held)| held == slot).unwrap();
-                        assert_eq!(Some(model[at].0), earliest, "step {step}");
-                        assert!(model[at].0 <= now_us, "step {step}");
-                        model.swap_remove(at);
-                        heap.remove(slot);
+                let now_us = rng.below(1_000);
+                let most = rng.below(2 * puts as u64);
+                let mut whole = false;
+                for _ in 0..most {
+                    let Some(slot) = deadlines.pop_due(now_us) else {
+                        whole = true;
+                        break;
+                    };
+                    let held = model.iter().copied().find(|&(_, held)| held == slot);
+                    let held = held.expect("a slot falls due once");
+                    assert!(held.0 <= now_us, "step {step}");
+                    model.remove(&held);
+                    ended += 1;
+                    // The tick gives a PUT in the journal's line its next deadline inside the pass.
+                    if rng.below(4) == 0 {
+                        let deadline_us = now_us + rng.below(100);
+                        deadlines.set(slot, deadline_us);
+                        model.insert((deadline_us, slot));
                     }
-                    None => assert!(earliest.is_none_or(|at| at > now_us), "step {step}"),
                 }
+                let least = model.first().map(|&(deadline_us, _)| deadline_us);
+                assert!(!whole || least.is_none_or(|at| at > now_us), "step {step}");
             }
         }
+        let (held, floor) = deadlines.held();
+        assert_eq!(
+            held,
+            model.iter().copied().collect::<Vec<_>>(),
+            "step {step}"
+        );
+        let least = held
+            .first()
+            .map_or(u64::MAX, |&(deadline_us, _)| deadline_us);
+        assert!(floor.is_none_or(|floor| floor <= least), "step {step}");
     }
-    let mut last = 0;
-    while let Some(slot) = heap.pop_due(u64::MAX) {
-        let at = model.iter().position(|&(_, held)| held == slot).unwrap();
-        assert!(model[at].0 >= last);
-        last = model.swap_remove(at).0;
+    assert!(ended > 5_000, "{ended} deadlines fell due");
+}
+
+/// Every deadline of a full house falls due in one turn. Slot 0 gets a new deadline, due as well, once it is taken: it comes last, so each call goes on where the one before it stopped.
+#[test]
+fn a_turn_in_which_every_deadline_falls_due_passes_over_the_slots_once() {
+    let slots = 1_024_u16;
+    let mut deadlines = Deadlines::new(u32::from(slots));
+    for slot in (0..slots).rev() {
+        deadlines.set(slot, 1_000 + u64::from(slot * 7 % 100));
     }
-    assert!(model.is_empty());
+    assert_eq!(deadlines.pop_due(999), None);
+    assert_eq!(deadlines.pop_due(1_100), Some(0));
+    deadlines.set(0, 1_050);
+    let taken = std::iter::from_fn(|| deadlines.pop_due(1_100)).collect::<Vec<_>>();
+    assert_eq!(taken, (1..slots).chain([0]).collect::<Vec<_>>());
+    assert_eq!(deadlines.held(), (Vec::new(), Some(u64::MAX)));
+}
+
+/// 24 PUTs arrive 4 us apart, live for 96 us and end 20,000 us ahead of their deadlines. A look at `now` that takes nothing leaves the floor at the least held deadline, at least `now + 19,904`, so a second of turns holds at most 51 such looks.
+#[test]
+fn a_full_house_of_uploads_that_end_in_time_looks_for_a_deadline_once_a_deadline_s_length() {
+    let (puts, life_us, ahead_us) = (24_u16, 96_u64, 20_000_u64);
+    let mut deadlines = Deadlines::new(u32::from(puts));
+    let mut looks = 0;
+    for turn in 0..250_000_u64 {
+        let (now_us, slot) = (
+            turn * life_us / u64::from(puts),
+            (turn % u64::from(puts)) as u16,
+        );
+        deadlines.remove(slot);
+        deadlines.set(slot, now_us + ahead_us);
+        let floor = deadlines.held().1.unwrap();
+        looks += u32::from(floor <= now_us);
+        assert_eq!(deadlines.pop_due(now_us), None);
+    }
+    assert_eq!(looks, 50);
 }
 
 mod oracle_writes {
