@@ -449,6 +449,8 @@ fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner
         "the cell's rig starts the gated tenure's driver under the gate medium, with that registration \
          and bind"
     );
+    // The cell's case on the pairs under which its rigs attach counts this call as the fourth start of the
+    // cell's device file.
     let handed = "self.start_by((self.pair,Medium::Gate),register,bind)";
     assert_eq!(
         cell.matches(handed).count(),
