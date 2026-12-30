@@ -35,8 +35,10 @@ const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
 const PINS: usize = 256;
 
-/// `out` counts the qpair's commands that await a terminal, and `rung` is `out` as the qpair's last completion poll
-/// left it. A completion poll rings the submission doorbell, so `out > rung` means unsent commands.
+/// `out` counts the qpair's commands that await a terminal, and `rung` counts those of them whose entry a
+/// submission doorbell covered: `out` as the qpair's last ordinary completion poll left it, less the terminals its
+/// reaping polls staged for the qpair since. An ordinary completion poll rings the submission doorbell and a
+/// reaping poll rings none, so `out > rung` means unsent commands.
 #[derive(Clone, Copy)]
 pub(crate) struct Queue {
     pub(crate) ring: Ring,
@@ -378,6 +380,19 @@ impl Staging {
     pub(crate) fn took(&mut self, pair: usize, entries: i32) {
         let queue = &mut self.queues[pair];
         queue.rung = queue.out;
+        if entries > 0 {
+            queue.ring.advance(entries.cast_unsigned());
+        }
+    }
+
+    /// `reaped` records a reaping poll of `pair` that returned `entries`, where `before` is the qpair's `out` ahead
+    /// of the poll. The poll rang no submission doorbell and each terminal it staged for the qpair ended a rung
+    /// command, so `rung` falls by those terminals, `before - out`, and stops at 0. The poll took its entries from
+    /// the completion ring as an ordinary poll does, so the ring's position moves as [`took`](Self::took) moves it.
+    #[inline(always)]
+    pub(crate) fn reaped(&mut self, pair: usize, entries: i32, before: u32) {
+        let queue = &mut self.queues[pair];
+        queue.rung = queue.rung.saturating_sub(before - queue.out);
         if entries > 0 {
             queue.ring.advance(entries.cast_unsigned());
         }
