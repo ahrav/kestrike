@@ -1222,6 +1222,7 @@ pub(crate) fn step<'a, D: super::device::Disk>(
         Act::new(Actor::Disk(0), &mut tick),
         Act::new(Actor::Volume(0), &mut poll),
     ]);
+    volume.assert_writes_counted();
 }
 
 /// Ticks until the device holds no command.
