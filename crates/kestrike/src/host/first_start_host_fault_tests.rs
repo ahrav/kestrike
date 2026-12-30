@@ -1,5 +1,3 @@
-//! A host fault during a fresh start's local-record step triggers a rerun with zero flip requests.
-
 use std::fs;
 use std::io;
 use std::path::PathBuf;

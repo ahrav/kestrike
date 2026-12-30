@@ -317,8 +317,17 @@ fn published(scene: &mut Scene<'_, '_>, generation: u64, name: u8, object: &[u8]
 /// Client 0's upload of `object` under key `name`, driven until the client decides it: its outcome, or `None`
 /// while it stands undecided after [`TURNS`] turns.
 fn ending(scene: &mut Scene<'_, '_>, name: u8, object: &[u8]) -> Option<UploadOutcome> {
+    ending_within(scene, name, object, WAIT_US)
+}
+
+fn ending_within(
+    scene: &mut Scene<'_, '_>,
+    name: u8,
+    object: &[u8],
+    wait_us: u64,
+) -> Option<UploadOutcome> {
     let now = scene.turn * 100;
-    let id = (scene.clients[0].put(key(name), CacheVersion(0), now, WAIT_US))
+    let id = (scene.clients[0].put(key(name), CacheVersion(0), now, wait_us))
         .expect("premise: the client starts its upload");
     let (mut prepared, mut supplied) = (false, 0);
     for _ in 0..TURNS {
@@ -467,7 +476,7 @@ fn a_put_behind_a_reserved_end_that_no_step_raises_ends_object_pressure_at_the_e
             "the wait ends at its span with the journal's status and no payload written: {after:?}"
         );
         assert_eq!(
-            ending(&mut scene, 24, &object),
+            ending_within(&mut scene, 24, &object, 12_000),
             Some(UploadOutcome::Failed(Status::ObjectPressure))
         );
         (scene.storage.with_suffix(|log| log.extend(REGION)))

@@ -2300,6 +2300,16 @@
      "path": "crates/kestrike/src/failover/rollout/gate/way_back.rs",
      "symbol": "pub(super) fn admits",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "pub(crate) fn standby_of",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub const SELF_SUSPECT",
+     "sha256": null
     }
    ],
    "alarms": [],

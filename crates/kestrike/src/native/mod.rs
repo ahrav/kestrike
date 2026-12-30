@@ -276,6 +276,8 @@ pub use bringup::{
 };
 #[cfg(test)]
 pub(crate) use bringup::{Native, Raised, Shared, Stages, run};
+#[cfg(test)]
+pub(crate) use burst::port_offset;
 pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, PortCounts, Prepared,
     TxBurst, Unproven,
@@ -300,7 +302,7 @@ pub use ena::{
 #[cfg(test)]
 pub(crate) use ena::{CAUSE_TURNS, rx_ring_for, unkept};
 #[cfg(any(test, kestrike_lab))]
-pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_shown};
+pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_awaited, reset_shown};
 #[cfg(test)]
 pub(crate) use ena_reset::{DEV_RESET, QUEUE_ADDRESSES, RESET_IN_PROGRESS};
 #[cfg(test)]

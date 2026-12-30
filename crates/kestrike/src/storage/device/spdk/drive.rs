@@ -912,6 +912,7 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             nsid: seat.entry.nsid,
             statistics: Arc::default(),
             log_page: super::LogPage::None,
+            notes: super::DeviceNotes::default(),
             host_id: None,
             stop: None,
             event: None,

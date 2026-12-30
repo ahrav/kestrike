@@ -1982,8 +1982,6 @@ fn owners_of_a_local_drive_under_one_set_of_eight_take_check_processors_that_do_
     );
 }
 
-/// The first owner takes two check processors on its own node (2 and 3) before filling the remaining slot
-/// from node 1 (7).
 #[test]
 fn an_owner_of_two_nodes_takes_its_check_processors_on_its_own_node_first() {
     let (fixture, locks) = host("MemTotal: 8 kB\n");

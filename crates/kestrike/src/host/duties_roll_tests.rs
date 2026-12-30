@@ -279,6 +279,7 @@ fn roll_then_restart(trigger: Trigger, seed: u64) -> Result<Rolled, String> {
     let volume = warm_volume_certified(0);
     let before = shard_record(&volume.0);
     let mut held: Held = warm_objects();
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let (mut choices, mut reached) = (Choices::of(seed), Reached::default());
     STARTED.with(|cell| cell.set(None));
     crate::host::serve::tests::inline(|| {
@@ -2423,6 +2424,7 @@ pub(crate) fn rolling_cycles(
     let mut totals = [0_u64; 4];
     let (mut fills, mut removals, mut checks) = (0, 0, 0);
     for seed in seeds.clone() {
+        let _run = crate::storage::device::sim::Run::hold(seed);
         let mut choices = Choices::of(seed);
         let mut held: Held = warm_objects();
         let mut reached = Reached::default();

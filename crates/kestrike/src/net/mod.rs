@@ -401,6 +401,8 @@ mod put_header_tag_tests;
 #[cfg(test)]
 mod put_held_answer_tests;
 #[cfg(test)]
+mod put_journal_line_tests;
+#[cfg(test)]
 mod put_lend_tests;
 #[cfg(test)]
 mod put_newest_member_tests;
@@ -621,11 +623,11 @@ pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 pub(crate) use frame::{encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
-pub(crate) use geometry::GET_WINDOW;
 pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,
 };
+pub(crate) use geometry::{FLOWS, GET_WINDOW};
 #[cfg(test)]
 pub(crate) use geometry::{gets_backed, read_backed};
 pub use memory::{
@@ -653,7 +655,7 @@ pub use packet::{
 pub use parked::{FollowConfig, ParkedReport};
 pub(crate) use permit::PutPermits;
 #[cfg(test)]
-pub(crate) use put::{OFFERS, Offers};
+pub(crate) use put::{OFFERS, Offers, take_granted};
 pub use put::{PutConfig, PutReport, SMALL_FRAGMENTS};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,

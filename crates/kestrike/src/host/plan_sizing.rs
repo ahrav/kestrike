@@ -28,19 +28,34 @@ pub struct Sizing {
     pub rest: u64,
     /// The name of each device kind and its pressed journal rate in blocks per second.
     pub journal: [(&'static str, u64); 3],
+    /// Bytes of the huge pages that the arena maps, a multiple of `arena_page`.
+    pub arena_bytes: u64,
+    /// Bytes of one page of the arena.
+    pub arena_page: u64,
 }
 
 impl Sizing {
+    /// `rates` are the operations and the bytes a second that the owner's file states of its volume, `None` for a
+    /// file that states neither.
     pub fn of(
         volume_bytes: u64,
         keys_max: u64,
         object_bytes: u64,
         engine_bytes: u64,
+        rates: Option<(u64, u64)>,
     ) -> Result<Self, Refused> {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
-        let config =
-            configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?;
-        let plan = Plan::starting(&config, CpuSet::empty(), None)?;
+        let (volume_iops, volume_bytes_per_sec) = rates.unzip();
+        let config = Config {
+            volume_iops,
+            volume_bytes_per_sec,
+            ..configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?
+        };
+        Self::planned(&config, Plan::starting(&config, CpuSet::empty(), None)?)
+    }
+
+    fn planned(config: &Config, plan: Plan) -> Result<Self, Refused> {
+        let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let charges = StorageCharges::of(&plan.storage, Some(&plan.index));
         let engine_charge = charges.ok().and_then(|charges| charges.total());
         let Some((engine_charge, rest)) = engine_charge.zip(rest(&plan.storage)) else {
@@ -49,13 +64,9 @@ impl Sizing {
             ));
         };
         let journal = AttachShape::passes().map(|(kind, most, (paced, pressed))| {
-            let layout = Plan::laid(
-                &config,
-                Form {
-                    most,
-                    ..plan.region.0
-                },
-            )?;
+            let held = plan.region.0;
+            let most = most.max(held.most);
+            let layout = Plan::laid(config, Form { most, ..held })?;
             Some((kind, carried(&layout, (unit_ns(paced), unit_ns(pressed)))?))
         });
         let [Some(ebs), Some(nvme), Some(hdd)] = journal else {
@@ -75,6 +86,8 @@ impl Sizing {
             placed_bytes: first.end - first.start,
             rest,
             journal: [ebs, nvme, hdd],
+            arena_bytes: plan.backing().map_err(unkeyed)?,
+            arena_page: plan.arena().hugepage.bytes() as u64,
         })
     }
 }

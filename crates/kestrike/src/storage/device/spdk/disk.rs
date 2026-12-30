@@ -20,8 +20,8 @@ use sys::{
 };
 
 use super::super::acceptance::{
-    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict, facts_hold,
-    mechanism,
+    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict,
+    facts_hold_grown, mechanism,
 };
 #[cfg(any(test, kestrike_lab))]
 use super::super::acceptance::{Exclusion, exclusion};
@@ -58,7 +58,8 @@ use super::native::{Native, Spdk};
 use super::place::place;
 use super::staging::{self, Held, Slots, Staging};
 use super::statistics::{
-    LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, StatisticsReceipt, parse,
+    DeviceNotes, Grown, INSTANCE_STORE_PAGE, LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure,
+    StatisticsHandle, StatisticsReceipt, parse,
 };
 use crate::bind::{
     AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, MappingsError, NvmeBinding,
@@ -446,6 +447,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     /// The request flag, the receipts and the latest reading every [`StatisticsHandle`] shares.
     statistics: Arc<Shared>,
     log_page: LogPage,
+    notes: DeviceNotes,
     /// A Host Identifier command that a poll failure or the admin timeout left outstanding: its request stays
     /// allocated until the controller detached, because SPDK may still run its callback.
     host_id: Option<NonNull<AdminRequest<16>>>,
@@ -1801,6 +1803,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             nsid: expected.nsid,
             statistics: Arc::default(),
             log_page: LogPage::None,
+            notes: DeviceNotes::default(),
             host_id: None,
             stop: None,
             event: None,
@@ -2277,6 +2280,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             nsid: 1,
             statistics: Arc::default(),
             log_page: LogPage::None,
+            notes: DeviceNotes::default(),
             host_id: None,
             stop: None,
             event: None,
@@ -2470,6 +2474,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             self.take_log_page(request);
         } else if let Some(answered) = self.statistics.take_request() {
+            if self.notes.instance_store {
+                self.statistics.publish(answered, Err(INSTANCE_STORE_PAGE));
+                self.read_changed_list();
+                return;
+            }
             let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
             // SAFETY: the request was just allocated and stays live.
             let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
@@ -2527,8 +2536,13 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         }
         let read = matches!(completed.classify(PAGE_LEN as u32), Classification::Success);
         let Some(answered) = answered else {
-            if !(read && list_spares(&request.payload, self.nsid)) {
+            let names_own = read && !list_spares(&request.payload, self.nsid);
+            if names_own && self.notes.grown.is_none() {
                 self.failed(ControllerEvent::Reset, None);
+            }
+            if completed.refuses_log_page() {
+                self.notes.list_refused = Some(status);
+                self.statistics.note(self.notes);
             }
             return;
         };
@@ -2537,6 +2551,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         } else {
             Err(StatisticsFailure::Status(status))
         };
+        if outcome == Err(INSTANCE_STORE_PAGE) {
+            self.notes.instance_store = true;
+            self.statistics.note(self.notes);
+        }
         self.statistics.publish(answered, outcome);
         self.read_changed_list();
     }
@@ -2548,8 +2566,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     /// it, and a later change of a namespace raises its notice again.
     ///
     /// An empty list, or one that names other namespaces alone, leaves the driver serving. A list that names the
-    /// driver's namespace or every namespace ends the use of the connection, and so does a read SPDK refuses or
-    /// the controller fails: SPDK refreshes its cache only inside its notice handler, ahead of this read, and
+    /// driver's namespace or every namespace ends the use of the connection while `notes.grown` is `None`: SPDK refreshes its cache only inside its notice handler, ahead of this read, and
     /// the driver holds no Identify command to refresh behind it, so a change between that refresh and this read
     /// would stay hidden from every later compare while commands were still sized from the accepted geometry.
     /// The driver turns gone and submits nothing more.
@@ -2557,7 +2574,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         /// The Changed Namespace List's log page identifier, and the namespace ID of a log page that belongs to
         /// the controller (NVMe base specification 2.0c, section 5.16.1.5).
         const CHANGED_NAMESPACES: (u8, u32) = (0x04, u32::MAX);
-        if self.state != State::Running {
+        if self.state != State::Running || self.notes.list_refused.is_some() {
             return;
         }
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
@@ -2572,7 +2589,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if rc != 0 {
             // SAFETY: SPDK refused the command, so it holds no reference to the request.
             drop(unsafe { Box::from_raw(request.as_ptr()) });
-            self.failed(ControllerEvent::Reset, Some(-rc));
+            if refusal_for(rc).1 {
+                self.failed(ControllerEvent::Reset, Some(-rc));
+            }
             return;
         }
         self.log_page = LogPage::Listing(request);
@@ -2669,11 +2688,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     }
 
     /// Whether SPDK's cache still holds the namespace the attach accepted: the recorded namespace on the active
-    /// list, the facts of its Identify structures that [`facts_hold`] lists (every fact the attach decodes and
+    /// list, the facts of its Identify structures that [`facts_hold_grown`] lists (every fact the attach decodes and
     /// reads, with NMIC bit 0, the torn-write fields and RESCAP), and every member of the facts SPDK reports for
-    /// it: that it is active, with no metadata and no protection information, as every accepted namespace is, its
-    /// sector size and capacity, its largest transfer and boundary, and the controller's queue size the driver's
-    /// limits were formed from. The two whole structures stay in the attach's capture as its evidence and are not
+    /// it: that it is active, with no metadata and no protection information, as every accepted namespace is. The two whole structures stay in the attach's capture as its evidence and are not
     /// held byte for byte here: the fields this compare leaves out are the namespace's allocation counts, which
     /// move while a volume is written, and the fields that neither the acceptance, the limits nor the profile
     /// reads, so a refresh in which those alone changed is no loss. The compare reads the live structures in
@@ -2701,7 +2718,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             let Some((controller, namespace)) = IdentifyRaw::live(identity, namespace) else {
                 return false;
             };
-            if !facts_hold(&self.facts.identify, controller, namespace) {
+            if !facts_hold_grown(&self.facts.identify, controller, namespace) {
                 return false;
             }
             let mut opts = sys::spdk_nvme_io_qpair_opts::default();
@@ -2709,16 +2726,27 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             (ns, read)
         };
         let (accepted, kept) = (&self.facts.identity, self.facts.identify.transfer());
-        let unchanged = read.active
+        let capacity = read.sectors.checked_mul(u64::from(read.sector_size));
+        let grown = capacity
+            .filter(|&now| now > accepted.capacity)
+            .map(|now| Grown {
+                bound: accepted.capacity,
+                now,
+            });
+        let accepts = read.active
             && (read.metadata_size, read.protection_type) == (0, 0)
             && read.max_queue_size == self.limits.io_queue_size
             && read.sector_size == accepted.sector_size
-            && read.sectors.checked_mul(u64::from(read.sector_size)) == Some(accepted.capacity)
+            && (capacity == Some(accepted.capacity) || grown.is_some())
             && (read.max_transfer, read.boundary) == (kept.namespace_max, kept.boundary);
-        if unchanged {
+        if accepts {
             self.ns = ns;
+            if self.notes.grown != grown {
+                self.notes.grown = grown;
+                self.statistics.note(self.notes);
+            }
         }
-        unchanged
+        accepts
     }
 
     /// Runs one native call that may invoke callbacks outside a completion
@@ -3800,6 +3828,17 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         if H::DRIVER {
             self.serve_statistics();
         }
+    }
+
+    fn service_waits(&self) -> bool {
+        matches!(
+            self.log_page,
+            LogPage::Outstanding(..) | LogPage::Listing(_)
+        )
+    }
+
+    fn statistics_handle(&self) -> Option<StatisticsHandle> {
+        H::DRIVER.then(|| StatisticsHandle(Arc::clone(&self.statistics)))
     }
 
     fn ring(&mut self) -> u32 {

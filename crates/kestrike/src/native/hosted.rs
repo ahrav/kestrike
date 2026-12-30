@@ -469,7 +469,9 @@ use crate::host::config::FileError;
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, GET_WINDOW, UploadConfig};
+use crate::net::{
+    CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, GET_WINDOW, KeyError, UploadConfig,
+};
 use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -483,6 +485,8 @@ mod contained;
 mod handle;
 #[cfg(all(test, not(loom)))]
 mod handle_tests;
+#[cfg(all(test, not(loom)))]
+mod hardware_tests;
 mod lock;
 #[cfg(all(test, not(loom)))]
 mod lock_tests;
@@ -902,7 +906,13 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
         (Err(_), _) => Err(KeysError::File(FileError::Open)),
         (Ok(_), Err(_)) => Err(KeysError::File(FileError::Kind)),
     };
-    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
+    let keys = keys.map_err(|error| match &error {
+        KeysError::Ring(KeyError::Unknown { principal }) => refused(&format_args!(
+            "{error:?}: the file holds a line of principal {principal}, and --principal names {}",
+            words.principal
+        )),
+        _ => refused(&format_args!("{error:?}")),
+    })?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -2447,6 +2457,11 @@ fn failed_at(refused: &StartError) -> String {
     }
 }
 
+fn no_shard(words: &Start, refused: &StartError) -> Option<String> {
+    let slots = matches!(refused, StartError::Config(ConfigError::Slots));
+    (slots && words.shard == 0).then(|| "--shard 0 is no shard number: ".to_owned())
+}
+
 fn stale(words: &Start, refused: &StartError) -> Option<String> {
     let StartError::Config(ConfigError::Mappings(said)) = refused else {
         return None;
@@ -2675,8 +2690,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             )),
         },
         Some(error) => {
-            let stale = stale(words, error).unwrap_or_default();
-            unsaid.push(format!("the start failed: {stale}{error:?}"));
+            let named = stale(words, error).or_else(|| no_shard(words, error));
+            let named = named.unwrap_or_default();
+            unsaid.push(format!("the start failed: {named}{error:?}"));
         }
         None => {}
     }

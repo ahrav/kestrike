@@ -38,8 +38,10 @@ owner ran a shape that the product did not select. counted_s is the least count 
   <metric>.saturation.rate       payload bytes a second behind the drive's burst: hits of the saturation,
                                  fills of the load, both of steady for mixed. Each side leaves out the
                                  series' burst_s seconds, or for fills the bytes that the ceiling
-                                 moves in them. share is the cache's rate over the ceiling's
-  <metric>.<load>.delivered      hits and acknowledged fills a second of steady, over the raw requests
+                                 moves in them, each drive its own part of these. share is the cache's
+                                 rate over the ceiling's
+  <metric>.<load>.delivered      the part of its offered rate that the cache served of steady, by hits and
+                                 acknowledged fills, over the part that the raw side served of its own
   <metric>.<load>.p90, .p99, .large-p99, .hit-p99, .fill-p99
                                  from the submit; a fill's begins at the offer of its whole object.
                                  intended_ratio counts the cache from the intended send and has no bound:
@@ -69,10 +71,10 @@ side. No verdict stands under ten whole pairs, behind two pairs in which the cac
 as cache says of each void in the record, where a pair holds no request of the figure, and where the raw
 sides' mean is outside 0.97 to 1.05 of the ceiling at saturation.
 A refusal prints one word and the reason, for unlike with both sides' settings:
-  unread     a file or member that is absent, not read, of another digest or of no known form
+  unread     a file or member that is absent, not read, of another digest or of no known form, or a cache side
+             whose settled bytes, rate, begin or burst its other members do not give
   unlike     sides, ceiling, series or builds of different settings, two metrics in one call, or a raw side
-             of half or ninety that left out a burst of its own, by its settled or its load_ahead_s; or
-             fills at saturation over several drives, whose two sides leave out unlike parts of the burst
+             of half or ninety that left out a burst of its own, by its settled or its load_ahead_s
   ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung
              states a load_ahead_s under the series' burst_s, a count that takes in the rung's own
              warm-up, or a point that was paced, late, too short or left a drive idle

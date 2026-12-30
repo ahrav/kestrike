@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-quiet-network-function-proof-refuses-at-each-step-and-the-mark-lifts-behind-each-recorded-function-a-standing-reset-is-ended-first",
+  "kind": "contract-change",
+  "changed": "The sequence by which an owner's start under a mark of the running boot resets a network function through its registers (admitted in storage/device/spdk/quiet_port.rs). It read: a status that shows a reset in progress ahead of the sequence is refused at step 5 with nothing written. It reads: behind the same checks such a reset is ended by a write of DEV_CTL 0 and seen off within the reset timeout that CAPS states, and the whole walk follows from its first read, its own reset seen on and off and its read-back; a device that ignores that 0 is refused at step 6 with no reset begun, and one that shows a reset again behind that end is refused at step 5 with no second 0. The walk that a port's stop and the stop of the functions a start was allowed make as well (reset_shown in native/ena_reset.rs) refuses a standing reset with nothing written, as before. What each other refusal names and what the certificate asks are unchanged. The record single-reach-reopen-under-fair-starts-model said of the tree's owner program that a mark of the boot refuses each start until a reboot; it says that a start's proofs lift the mark as well, which has been so since the proofs lift it, and its model is unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "quiet-network-function-proof-refuses-at-each-step-and-the-mark-lifts-behind-each-recorded-function",
+    "reason": "A start killed between the two writes of the reset leaves the device in it, and the kernel's reset at the next open does not end it: on one host each later start of that boot was refused, four of four, and a boot of the host ended that. The reset of an earlier start gives no certificate, so the sequence's own reset stays whole behind it. The cases kill the sequence at each place between its two writes over scripted registers; no device ran the first write."
+  }
+}

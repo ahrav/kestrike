@@ -1,0 +1,390 @@
+use super::abandoned::cancel_resumed;
+use super::gate::solo;
+use super::handover::successor;
+use super::host_move::{host_move, ownerless};
+use super::rules::{gate_with, handoff};
+use super::*;
+use crate::failover::report::{EndedExit, Restart};
+
+const FREE: (State, Option<Reason>) = (State::Admitting, None);
+const FULL: (State, Option<Reason>) = (State::Verifying, Some(Reason::HostCap));
+
+fn roll(world: &mut World, at: u32) {
+    world.entry(at).roll_active = Some(true);
+}
+
+fn started(gate: &mut Gate, world: &mut World) -> (State, Option<Reason>) {
+    let outcome = tick(gate, world, vec![start(A, release(1, NEW))]);
+    let admitted = match outcome.state {
+        State::Admitting => vec![(1, 1)],
+        _ => Vec::new(),
+    };
+    assert_eq!(admitted_pairs(&outcome), admitted);
+    (outcome.state, outcome.reason)
+}
+
+fn unsent() -> (Gate, World, Action) {
+    let (mut gate, mut world) = (gate(), World::new());
+    let commands = vec![start(A, release(1, NEW))];
+    let first = gate.tick(&world.observation(), commands);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    (gate, world, first.admitted[0])
+}
+
+#[test]
+fn a_wave_at_a_cap_of_one_ends_in_a_zone_whose_rolls_leave_no_tick_free() {
+    let (mut gate, mut world) = (gate(), World::new());
+    let mut commands = vec![start(A, release(1, NEW))];
+    let (mut order, mut done) = (Vec::new(), 0);
+    let mut waiting: Vec<Action> = Vec::new();
+    for round in 0..80 {
+        world.later(20);
+        let rolling = [2, 3, 1, 4][round % 4];
+        for at in 1..=5 {
+            world.entry(at).roll_active = Some(at == rolling);
+        }
+        let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        order.extend(admitted_pairs(&outcome));
+        if outcome.state == State::Done && done < 2 {
+            done += 1;
+            commands.extend((done == 1).then(|| start(B, release(1, NEW))));
+        }
+        let view = world.observation();
+        let (taken, left): (Vec<Action>, Vec<Action>) =
+            (waiting.into_iter()).partition(|action| gate.deliverable(action.id, &view).is_ok());
+        taken.iter().for_each(|action| world.complete(action));
+        waiting = [left, outcome.admitted].concat();
+    }
+    assert_eq!(done, 2, "{order:?}");
+    assert_eq!(order, [(1, 1), (1, 5), (2, 2), (3, 3), (4, 4)]);
+}
+
+#[test]
+fn a_restart_admitted_on_the_one_free_tick_leaves_beside_a_roll_on_each_later_one() {
+    let (mut gate, mut world, action) = unsent();
+    roll(&mut world, 2);
+    for _ in 0..3 {
+        world.later(20);
+        gate.tick(&world.observation(), Vec::new());
+        assert_eq!(gate.deliverable(action.id, &world.observation()), Ok(()));
+    }
+}
+
+#[test]
+fn a_rolling_partner_refuses_an_admission_and_a_delivery_at_a_cap_of_one() {
+    for (standby, reason) in [(3, Reason::StandbyInFlight), (4, Reason::OwnerInFlight)] {
+        let mut world = solo();
+        world.put(shard_record(1, 1, Some(standby)));
+        let (mut late, mut later) = (gate(), world.clone());
+        let commands = vec![start(A, release(1, NEW))];
+        let first = late.tick(&later.observation(), commands);
+        roll(&mut later, 3);
+        let delivery = late.deliverable(first.admitted[0].id, &later.observation());
+        assert_eq!(delivery, Err(reason));
+        roll(&mut world, 3);
+        let refused = started(&mut gate(), &mut world);
+        assert_eq!(refused, (State::Held, Some(reason)));
+    }
+}
+
+#[test]
+fn a_roll_counts_where_the_report_shows_a_request_or_is_stale() {
+    type Spoil = fn(&mut World);
+    let alone: [(&str, Spoil); 2] = [
+        ("a roll and no request", |_| {}),
+        ("a roll behind a request that resumed in place", |world| {
+            world.entry(2).exit = exit(operation(9), resumed());
+        }),
+    ];
+    for (name, spoil) in alone {
+        let mut world = World::new();
+        roll(&mut world, 2);
+        spoil(&mut world);
+        assert_eq!(started(&mut gate(), &mut world), FREE, "{name}");
+    }
+    for status in [
+        ExitStatus::Received,
+        ExitStatus::Draining,
+        ExitStatus::Withdrawn,
+        ExitStatus::Waiting,
+        ExitStatus::Restarting(Restart::Planned),
+        ExitStatus::Exited,
+        ExitStatus::Overtaken,
+    ] {
+        let mut world = World::new();
+        roll(&mut world, 2);
+        world.entry(2).exit = exit(operation(9), status);
+        assert_eq!(started(&mut gate(), &mut world), FULL, "{status:?}");
+    }
+    let mut world = World::new();
+    roll(&mut world, 2);
+    world.put(shard_record(7, 2, Some(4)));
+    world.entry(7).exit = exit(operation(9), ExitStatus::Draining);
+    assert_eq!(started(&mut gate(), &mut world), FULL, "another entry");
+
+    for (fresh, wanted) in [(true, None), (false, Some(Reason::HostCap))] {
+        let mut world = World::new();
+        roll(&mut world, 2);
+        world.hosts.get_mut(&host(2)).unwrap().fresh = fresh;
+        let command = handoff(&world, 1, 7);
+        let answer = tick(&mut gate(), &mut world, vec![command]).decisions[0];
+        let refusal = match answer {
+            Decision::Refused(reason) => Some(reason),
+            _ => None,
+        };
+        assert_eq!(refusal, wanted, "fresh {fresh}");
+    }
+}
+
+#[test]
+fn a_host_counts_from_the_tick_on_which_its_roll_ends_and_a_requested_exit_begins() {
+    let (mut gate, mut world, action) = unsent();
+    let mut read = |rolls: bool, status: Option<ExitStatus>| {
+        world.later(20);
+        world.entry(2).roll_active = Some(rolls);
+        world.entry(2).exit = status.and_then(|status| exit(operation(9), status));
+        gate.deliverable(action.id, &world.observation())
+    };
+    assert_eq!(read(true, None), Ok(()));
+    let begun = read(false, Some(ExitStatus::Received));
+    assert_eq!(begun, Err(Reason::HostCap));
+    assert_eq!(read(true, Some(resumed())), Ok(()));
+}
+
+fn handed(gate: &mut Gate, world: &mut World) {
+    let command = handoff(world, 2, 7);
+    let outcome = tick(gate, world, vec![command]);
+    assert_eq!(admitted_pairs(&outcome), [(2, 2)]);
+}
+
+fn abandoned(gate: &mut Gate, world: &mut World) {
+    handed(gate, world);
+    let id = operation(7);
+    let outcome = tick(gate, world, vec![Command::Abandon { id }]);
+    assert_eq!(outcome.decisions, [Decision::Accepted]);
+}
+
+#[test]
+fn a_rolling_host_that_the_gate_holds_counts_on_the_gate_and_on_each_gate_built_from_it() {
+    type Road = fn(&Gate, &World) -> Gate;
+    let roads: [(&str, Road); 3] = [
+        ("the gate", |gate, _| gate.clone()),
+        ("a gate rebuilt from the log", |gate, world| {
+            let mut next = super::gate();
+            next.rebuild(gate.logged(), [], None, world.now_us).unwrap();
+            next
+        }),
+        ("a gate that takes the record", successor),
+    ];
+    type Hold = fn(&mut Gate, &mut World);
+    let cases: [(&str, Hold, u32, usize); 4] = [
+        ("nothing held", |_, _| {}, 2, 1),
+        ("an unreleased handoff of the host", handed, 2, 0),
+        ("an unreleased handoff onto the host", handed, 4, 0),
+        (
+            "an abandoned handoff that resumed",
+            |gate, world| {
+                abandoned(gate, world);
+                let action = *gate.abandoned().next().unwrap();
+                cancel_resumed(world, &action);
+                tick(gate, world, Vec::new());
+            },
+            2,
+            1,
+        ),
+    ];
+    for (name, hold, rolling, rolls) in cases {
+        let (mut first, mut world) = (gate(), World::new());
+        hold(&mut first, &mut world);
+        roll(&mut world, rolling);
+        for (road, take) in roads {
+            let gate = take(&first, &world);
+            let flight = gate.flight(&world.observation());
+            assert!(flight.hosts.contains(&host(u64::from(rolling))));
+            assert_eq!(flight.rolls.len(), rolls, "{name}, {road}");
+        }
+    }
+}
+
+#[test]
+fn a_rolling_host_with_an_abandoned_action_a_slot_or_a_move_counts() {
+    let (mut first, mut world) = (gate(), World::new());
+    abandoned(&mut first, &mut world);
+    roll(&mut world, 2);
+    for gate in [successor(&first, &world), first] {
+        assert_eq!(gate.abandoned().count(), 1);
+        let flight = gate.flight(&world.observation());
+        assert_eq!((flight.hosts, flight.rolls.len()), (vec![host(2)], 0));
+    }
+
+    let (mut gate, mut world, action) = unsent();
+    gate.sent(action.id);
+    world.later(20);
+    world.complete(&action);
+    roll(&mut world, 5);
+    let released = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(released.reason, Some(Reason::Busy));
+    assert_eq!(gate.unreleased().count(), 0);
+    let flight = gate.flight(&world.observation());
+    assert_eq!((flight.hosts, flight.rolls.len()), (vec![host(1)], 0));
+
+    let (mut gate, mut world) = (gate_with(2, 1), ownerless());
+    roll(&mut world, 3);
+    let moved = tick(&mut gate, &mut world, vec![host_move(4)]);
+    assert_eq!(moved.decisions, [Decision::Accepted]);
+    let mut left = serving_entry(&shard_record(4, 4, Some(2)));
+    left.roll_active = Some(true);
+    world.departed.push((host(4), left));
+    let flight = gate.flight(&world.observation());
+    assert_eq!(
+        (flight.hosts, flight.rolls.len()),
+        (vec![host(3), host(4)], 1)
+    );
+}
+
+#[test]
+fn a_roll_counts_once_its_tenure_has_shown_it_past_its_longest_time() {
+    let patient = Bounds::new(1, 1, 10, u64::MAX, u64::MAX, 100, 0, u64::MAX).unwrap();
+    let (mut gate, mut world) = (Gate::new(patient), World::new());
+    gate.rebuild([], [], None, 0).unwrap();
+    let commands = vec![start(A, release(1, NEW))];
+    let action = gate.tick(&world.observation(), commands).admitted[0];
+    let capped = Err(Reason::HostCap);
+    for _ in 0..2 {
+        let record = world.records.get_mut(&shard(2)).unwrap();
+        record.attempts += 1;
+        let entry = serving_entry(record);
+        world.entries.insert(shard(2), entry);
+        roll(&mut world, 2);
+        for (later_us, wanted) in [(20, Ok(())), (LONGEST_ROLL_US, Ok(())), (1, capped)] {
+            world.later(later_us);
+            gate.tick(&world.observation(), Vec::new());
+            let read = gate.deliverable(action.id, &world.observation());
+            assert_eq!(read, wanted, "{later_us}");
+        }
+        for (mut anew, wanted) in [(gate.clone(), 0), (successor(&gate, &world), 1)] {
+            anew.tick(&world.observation(), Vec::new());
+            assert_eq!(anew.flight(&world.observation()).rolls.len(), wanted);
+        }
+    }
+}
+
+#[test]
+fn a_rollback_restarts_each_owner_whose_roll_outlasted_its_longest_time() {
+    let fix = [0x2F; 32];
+    let command = |target| {
+        let mut release = release(3, target);
+        release.formats.push((fix, FormatSet::current()));
+        let (release, authorization) = (
+            release,
+            Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target,
+                until_us: u64::MAX,
+            },
+        );
+        match target == OLD {
+            true => Command::Rollback {
+                release,
+                authorization,
+                order: mint(),
+            },
+            false => Command::Start {
+                release,
+                authorization,
+                order: mint(),
+            },
+        }
+    };
+    let whole = [(1, 1), (1, 5), (2, 2)];
+    for (name, target, stood_us, wanted) in [
+        (
+            "a rollback behind the bound",
+            OLD,
+            LONGEST_ROLL_US + 1,
+            &whole[..],
+        ),
+        (
+            "a rollback inside the bound",
+            OLD,
+            LONGEST_ROLL_US - 200,
+            &[],
+        ),
+        ("a start behind the bound", fix, LONGEST_ROLL_US + 1, &[]),
+    ] {
+        let mut world = World::new();
+        let mut gate = gate();
+        let mut commands = vec![start(A, release(1, NEW))];
+        for _ in 0..4 {
+            world.later(20);
+            let read = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+            read.admitted
+                .iter()
+                .for_each(|action| world.complete(action));
+        }
+        [1, 2].into_iter().for_each(|at| roll(&mut world, at));
+        world.later(20);
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(stood_us);
+        let mut commands = vec![command(target)];
+        let (mut order, mut waiting) = (Vec::new(), Vec::new());
+        for _ in 0..8 {
+            let read = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+            let accepted = |decision: &Decision| *decision == Decision::Accepted;
+            assert!(read.decisions.iter().all(accepted), "{name}");
+            assert!(gate.unreleased().count() < 2, "{name}: {order:?}");
+            order.extend(admitted_pairs(&read));
+            for action in &std::mem::replace(&mut waiting, read.admitted) {
+                world.complete(action);
+                world.hosts.get_mut(&action.host).unwrap().digest = Some(target);
+            }
+            world.later(20);
+        }
+        assert_eq!(order, wanted, "{name}");
+    }
+}
+
+#[test]
+fn a_rolling_host_counts_beside_an_owner_entry_that_states_no_roll() {
+    let unread = |states: Option<bool>, first: bool| {
+        let mut world = World::new();
+        world.put(shard_record(7, 2, Some(4)));
+        world.entry(2).roll_active = Some(first);
+        world.entry(7).roll_active = states;
+        started(&mut gate(), &mut world)
+    };
+    for (states, first, wanted) in [
+        (None, true, FULL),
+        (Some(false), true, FREE),
+        (Some(true), true, FREE),
+        (None, false, FREE),
+    ] {
+        assert_eq!(unread(states, first), wanted, "{states:?} beside {first}");
+    }
+}
+
+#[test]
+fn an_ended_exit_neither_counts_a_rolling_host_nor_leaves_it_out() {
+    for (present, kept, wanted) in [
+        (None, ExitStatus::Draining, FREE),
+        (Some(ExitStatus::Draining), resumed(), FULL),
+    ] {
+        let mut world = World::new();
+        roll(&mut world, 2);
+        let entry = world.entry(2);
+        entry.exit = present.and_then(|status| exit(operation(9), status));
+        entry.ended_exit = Some(EndedExit {
+            exit: exit(operation(8), kept).unwrap(),
+            tenure: entry.tenure.unwrap(),
+            withdrawal: None,
+        });
+        assert_eq!(
+            started(&mut gate(), &mut world),
+            wanted,
+            "{present:?} over {kept:?}"
+        );
+    }
+}
