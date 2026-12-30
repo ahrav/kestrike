@@ -3601,7 +3601,8 @@ wait follows the volume's own row of the listing: `complete.volumes` of
 `status.json` reads false where the zone's listing failed, and it reads true
 where that one row is absent, holds an unreadable attachment ID or shows the
 volume in use with no attachment. The `End`'s `Wait(Unlisted)` outcome is the
-signal in each case, and no alarm row fires on the volume listing alone. An
+signal in each case. Where the zone's listing failed, `volumes-unread` tickets
+at the sixth such status in a row; no alarm row reads one volume's row. An
 entry that binds its instance ends with no listing.
 
 Under a row that names the host's attached instance, the record step's
