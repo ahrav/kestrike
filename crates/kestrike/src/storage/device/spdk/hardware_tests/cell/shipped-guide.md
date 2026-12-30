@@ -109,7 +109,8 @@ Read these first:
 - `phases[i].commands`, `passes`, `drain` and `turned_away`: the device's commands with their times, the journal's
   passes, the time from the last answer of the phase before, and the refusals as the client and the owner count them;
 - `volume_full` and `phases[i].set_read`: whether the owner evicted at all, and whether the set was read as it was laid;
-- `held_back` on `ebs` and `hdd`: how long the volume held commands back and how many it ended, for each second;
+- `held_back` on `ebs` and `hdd`: how long the volume held commands back and how many it ended, for each second between
+  two pages of the owner's own asks. The rest of a phase ahead of its first page and behind its last one is not stated;
 - `build`: the executable, its commit and both switches. A row counts from `release` alone.
 
 ### What a phase that fails says
