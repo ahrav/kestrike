@@ -845,6 +845,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// bytes the source spells between its quotes, and a script's text by the bytes [`spelled`]
 /// gives for it. The function reads one source by its text, so these pass it: a name whose
 /// letters `python` the source spells in pieces alone, with an escape or builds at run time, a
+/// name in a literal of the first two forms with an escape or a backslash at a line's end
+/// inside it or directly ahead of it, as in `Command::new("python\x33")`, a name in a script's
+/// text whose version holds another escape than [`spelled`] reads, a
 /// name that a `let`, a parameter or
 /// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
 /// source that no constant of this source shares its name with, a
@@ -1857,10 +1860,10 @@ fn calls(ahead: &[u8]) -> bool {
 /// is that of its own bytes. The function reads one source by its text, so these pass it: a
 /// name behind an option of `env` or of `exec`, behind an assignment of `env` or behind a quote
 /// mark, a
-/// file that the text calls by its name with neither `exec` nor `env` ahead of it, and a name
+/// file that the text calls by its name with neither `exec` nor `env` ahead of it, a name
 /// whose letters `python` the source spells in pieces alone, with another escape than
 /// [`spelled`] reads or builds at run
-/// time.
+/// time, and a name with such an escape in its version, as in `"exec python\x33"`.
 ///
 /// The pieces of the source, the counts that [`pieces`] gives beside them and the two lists the
 /// reader makes of the pieces, the places of its findings and its lines, take `most` bytes at

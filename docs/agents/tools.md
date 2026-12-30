@@ -2714,7 +2714,10 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
 - a start of Python in a Rust source in a form the rule does not read: a name whose letters `python`
-  the source spells in pieces alone or builds at run time, a name that a `let`, a parameter or a field
+  the source spells in pieces alone or builds at run time, a name in the literal of a `Command::new`
+  or in a constant's value with an escape or a backslash at a line's end inside it or directly ahead
+  of it, as in `Command::new("python\x33")`, a name in a script's text whose version holds another
+  escape than the seven the rule reads, a name that a `let`, a parameter or a field
   holds, as in
   `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
   this file shares its name with, a program that a function looks up on
@@ -2792,7 +2795,8 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   shell variable or a constant fills (`exec {python}`, `exec "$PYTHON"`): no reader of text can
   refuse it, since the name is no part of the text. A name whose letters `python` the source
   spells in pieces alone: with a backslash at a line's end inside them, with another escape than the
-  seven the rule reads, or through `concat!`. An `exec` or an `env` with such an escape directly
+  seven the rule reads, or through `concat!`. A name with such an escape in its version
+  (`"exec python\x33"`). An `exec` or an `env` with such an escape directly
   behind it (`"exec\x20python3"`). A script line behind a backslash at a line's end
   that opens the literal: the first form reads a literal whose bytes between its quotes open with
   `#!`. A script line that does not open its literal is no first form, on a later line of the

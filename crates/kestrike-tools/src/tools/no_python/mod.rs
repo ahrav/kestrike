@@ -123,7 +123,7 @@ fn help() -> String {
          #! and a word that does not open with [, in which the word behind an exec on a later\n\
          line is such an absolute path. A comment of the Rust source\n\
          passes, and so can a start the file spells in no such form or whose name it spells in\n\
-         pieces.\n\n\
+         pieces, with an escape or behind a backslash at a line's end.\n\n\
          A line of a file whose name ends in .rs, outside the rule's own directories\n\
          crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
          starts a Python interpreter as well, and passes on a row of the port list as every\n\
@@ -133,7 +133,7 @@ fn help() -> String {
          holds the letters python in any case; or exec or env,\n\
          spaces or tabs, and python, alone or with a version, as the executable's one shell\n\
          word, by itself or as the last part of a path. A form whose name the file spells in\n\
-         pieces can pass. The text is read one line at a time,\n\
+         pieces or with an escape can pass. The text is read one line at a time,\n\
          with the escapes \\n, \\r, \\t, \\0, \\\\, \\' and \\\" as the bytes they spell, and the\n\
          second form stands on the line of the file that holds it. A line of the text ends at\n\
          the escape \\n as at a line feed: of \"#!/bin/sh\\n\\, exec python3 \\\"$@\\\"\\n\\ and\n\
