@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fence-premise-cases-end-at-a-proven-stop-and-count-only-a-trial-the-fence-covered-alone-four-cases-at-the-start",
+  "kind": "contract-change",
+  "changed": "The invariant of fence-premise-cases-end-at-a-proven-stop-and-count-only-a-trial-the-fence-covered-alone in verification/obligations.json counts four cases where it counted three, in its clause on a start that is not alone in its process on one test thread: \"for each of the three cases under libtest's default thread count and with a second name\" now reads \"for each of the four cases under libtest's default thread count and with a second name\". No other word of the record changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The fence premise has four cases on the bound volume: holder, issuer, restart and own_key of storage::device::spdk::hardware_tests::fence_premise. The record's test custody::a_start_that_is_not_alone_on_one_test_thread_is_refused_with_nothing_attached starts each of the four in children of its own, alone on one test thread, under libtest's default thread count and with a second name. It has done so since the change that gave the own key's case the fourth place in its loop and deleted that case's own copy of the probe. That change wrote the record's transition and its reference to four cases and left the invariant at the earlier count. Each of the four bodies runs the same check as its first statement, ahead of its binding step. The property is as it was: a start of a case that is not alone is refused with nothing attached. No test, no control, no rule text and no model changes."
+  }
+}
