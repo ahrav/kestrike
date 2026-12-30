@@ -1064,6 +1064,16 @@
     checksum and no listing by `lsof` shows that a writer is gone. Where a job that can write the file is not
     held, remove no name, start nothing and escalate to `{escalation_owner}`.
 
+    A known write of the watermark, for every start and restart of this step. Where another writer is known to
+    have cut, lengthened, replaced or copied over `{state_dir}/watermark`, start and restart nothing until step
+    W1 has settled it, whatever the exit status or the journal's line reads: an older whole copy can load with
+    no line. A stopped unit follows
+    [step W1 of RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file), and a unit that
+    runs is left running, by that step's Deviation. A repair of another cause does not end this. Where a branch
+    asked that the file is the one the service last wrote, that check is owed again ahead of each retry, until a
+    run has printed `opened, TableId` over the checked file. An ordinary stop, with no sign of such a write and
+    no withdrawal still open, owes no proof of the file's history.
+
     The restart of a running unit, which the branch of the `moved-unserved` row alone gives, goes by a read of
     its own. Make the read again directly ahead of it, under the same lock and behind the reads that stand ahead
     of a start. Restart the unit only where that reply fits row 3 with an empty `Job` and holds the
