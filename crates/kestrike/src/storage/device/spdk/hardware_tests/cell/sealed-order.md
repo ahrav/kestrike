@@ -18,9 +18,10 @@ KESTRIKE_CELL_CLASS=candidate KESTRIKE_CELL_TARGETS=<the sealed targets file> \
 ```
 
 A volume of kind `ebs` runs under `measure`, as section 3 of [the guide of the owner that ships](shipped-guide.md) states.
-`KESTRIKE_CELL_SEED` names one of the file's seeds. `KESTRIKE_CELL_TOP` names a checkout that holds
-`verification/measurement/targets/value-rules.md` and `value-rules-paired.md`. The run reads both ahead of the first life for
-their digests, and a file that does not read ends it there with the file's path.
+`KESTRIKE_CELL_SEED` names one of the file's seeds. `KESTRIKE_CELL_TOP` names a checkout of the commit that
+the program was built from, with `value-rules.md` and `value-rules-paired.md` in its `verification/measurement/targets`. The run
+reads both ahead of the first life for their digests, and a file that does not read ends it there with the file's path. It does
+not compare the checkout's commit with the program's: under another commit's checkout the digests are that commit's.
 
 `<gets>` is the count of gets a second that the saturation plans. State more than the workload's `rates.concurrency` can end:
 a saturation that sends its whole plan ahead of its 60 s fails. A planned get takes 414 bytes of ordinary memory while the
