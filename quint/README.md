@@ -2006,6 +2006,13 @@ ask. The model holds no deadline and no pause between two asks.
 The restart schedule alone steps `again`. Its six searches report 9,841,869
 distinct states with the step. The other schedules' counts stand.
 
+What this does not say: the takeover, reclaim and handoff schedules hold no
+restart that asks twice under one attempt, so no search holds a second ask
+beside a standby's takeover, a reclaim or a transfer. Two outstanding bumps
+on one `E` occur in those schedules by `timeout` and a new restart, and one
+of them commits at most. The step would cost each of those searches one more
+request id, the takeover schedule's among them at 8,397,440 states a search.
+
 [The table](../crates/kestrike-tools/src/quint_check/tenure/again.rs) declares
 four cases, which the family lists directly ahead of the cases of a pause:
 
@@ -13303,6 +13310,12 @@ Abstractions:
 - A page's value is its version, so the mark's value rule, the value
   comparison of `Watermark::check`, is outside the model, as are the slot's
   digest and the file's header.
+- A slot holds a key and a version and no checkpoint presence. The code
+  writes a shard record's slot again where only that presence changed and no
+  mark rose (PRESENCE-KEPT, `note_presence`), and a crash can cut that
+  write. The model's `read` writes the file only where a mark rises, so it
+  says nothing of that write and does not say that a returned presence is
+  durable. Both images of such a slot hold the same mark.
 - The file has 64 slots and the model six, with three keys, so a raise with
   no free slot is not reached. A failing log write, which the client answers
   with `StoreError::Log` and its withdrawal, is outside the model.
@@ -14048,7 +14061,12 @@ Abstractions:
   are a publication and the supervisor's note of it. The model holds no end
   that arrives late or twice and no status of another incarnation.
 - Every backoff is one tick, so a start's number is the tick's reading. The
-  doubling of the backoff, its cap and the streak are outside the model.
+  doubling of the backoff, its cap and the streak are outside the model. The
+  code gives a planned end of an incarnation that ran `ROLL_LEAST_US` or
+  longer a backoff of zero, so the tick at that end's reading starts the next
+  incarnation. The model holds no start at the reading of an end: its four
+  properties are checked for a start one tick behind every end, and no case
+  shows them at zero.
 - A status is its incarnation and its phase. The `Starting` publication
   always succeeds; an incarnation whose `Starting` status the cell refuses
   ends with nothing published, which `kill` covers.
