@@ -399,17 +399,23 @@ fn behind_a_rollback_the_shards_of_the_release_it_left_are_passed_over_once() {
 
 #[test]
 fn behind_a_rollback_from_a_release_that_was_read_as_kept_its_canary_is_read() {
-    for (behind, order_of_the_next) in [(SOUND, &[1][..]), (QUIET, &[1, 5, 2][..])] {
+    let rows = [
+        (SOUND, 1, &[1][..], HALTED),
+        (SOUND, 2, &[1][..], HALTED),
+        (QUIET, 1, &[1, 5, 2][..], UNREAD),
+    ];
+    for (behind, rollbacks, reached, wanted) in rows {
         let (mut gate, mut world, commands) = wave();
         all_answer(&mut world, SOUND);
         let (order, last) = runs(&mut gate, &mut world, commands, |_| behind);
         let read = if behind == SOUND { DONE } else { UNREAD };
         assert_eq!((&order[..], last), (&[1, 5, 2][..], read));
-        goes_back(&mut gate, &mut world, 2, |_| SOUND);
+        for id in 10..10 + rollbacks {
+            goes_back(&mut gate, &mut world, id, |_| SOUND);
+        }
         let next = vec![start(A, listed(3, FIX))];
         let (order, last) = runs(&mut gate, &mut world, next, |_| LOST);
-        let last_wanted = if behind == SOUND { HALTED } else { UNREAD };
-        assert_eq!((&order[..], last), (order_of_the_next, last_wanted));
+        assert_eq!((&order[..], last), (reached, wanted), "{rollbacks} back");
     }
 }
 
