@@ -10361,6 +10361,55 @@ fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_
     );
 }
 
+/// Row L6 refuses a response file in every place among the flags, the one behind `-include`
+/// too. The compiler puts a response file's words in the word's place ahead of its reading of
+/// any flag: under the host's `cc`, `-include @config.args` over a `config.args` of the crate
+/// directory that holds the name of a header under the include root, `-imacros` and a header
+/// outside it forces both headers in, and the listing names the second as any other file
+/// outside the include root. A script that took the word behind `-include` for a name ahead of
+/// its test for `@` found a header `@config.args` under the include root for it and printed a
+/// digest, which the second header stands outside of. The script refuses the word by the flag
+/// and the row, with no digest.
+#[test]
+fn the_header_digest_refuses_a_response_file_behind_an_include_flag() {
+    let tree = Tree::new("header-digest-response-file");
+    let root = &tree.0;
+    let (krate, stub, _) = listing_tree(root);
+    let (include, extra) = (krate.join("include"), root.join("extra"));
+    for dir in [&include, &extra] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(krate.join("native/bindings.h"), "#include <own.h>\n").unwrap();
+    std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    std::fs::write(include.join("@config.args"), "#define NAMED 1\n").unwrap();
+    std::fs::write(extra.join("y.h"), "#define OUTSIDE 1\n").unwrap();
+    let held = std::format!(
+        "{}/@config.args -imacros {}/y.h\n",
+        include.display(),
+        extra.display()
+    );
+    std::fs::write(krate.join("config.args"), held).unwrap();
+    let flag = std::format!("-I{}", include.display());
+    let words = [
+        include.as_os_str(),
+        OsStr::new(&flag),
+        OsStr::new("-include"),
+        OsStr::new("@config.args"),
+    ];
+    let refused = listing_digest(&krate, &stub, &words);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        refused.stdout.is_empty(),
+        "a response file behind -include: a digest"
+    );
+    let what = std::format!(
+        "header-digest.sh: the flag @config.args forces a file in by a spelling the digest does \
+         not read{}",
+        listing_row("L6")
+    );
+    assert_eq!(String::from_utf8_lossy(&refused.stderr), what);
+}
+
 /// Row L7: a listed name that is no absolute path is `native/bindings.h` or `native/shim.h`.
 /// The digest's compiler searches `native/` ahead of the install's flags, as the shim's does,
 /// and the regeneration's passes search it behind them. Under the host's `cc` and an include
