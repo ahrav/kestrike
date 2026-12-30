@@ -34,6 +34,7 @@ use super::super::super::cell::tools::Printed;
 use super::super::authority::holder_synced;
 use super::super::commands::{demanded, usage};
 use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
+use super::super::instant::once;
 use super::super::instants::{Journal, line, recorded};
 use super::super::reading::launched;
 use super::super::successor as overtaking;
@@ -616,11 +617,16 @@ pub(crate) fn pending_command(var: Var<'_>) -> i32 {
     })
 }
 
+/// `successor_command` refuses a held instant beside a made mark ([`overtaking::unjoined`]) ahead of the exercise's words,
+/// as the second host's start does.
 pub(crate) fn successor_command(var: Var<'_>) -> i32 {
+    let var: Var<'_> = &once(var, Reader::name(TAKEOVER));
+    let made = Form::read(var).map(|form| form.filter(|form| form.made()));
+    let joined = made.and_then(|form| form.map_or(Ok(()), |form| overtaking::unjoined(var, form)));
+    if let Err(why) = joined {
+        return usage(&why);
+    }
     run(var, |exercise, by, timing, out| {
-        if by.1.made() {
-            overtaking::unjoined(var, by.1)?;
-        }
         Ok(successor(exercise, by, issuing(by.1), timing, out))
     })
 }

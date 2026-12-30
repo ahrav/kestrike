@@ -7533,11 +7533,11 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
-/// record, a gated owner eleven more: its endings record, its recording disk's five, its instant, successor,
+/// record, a gated owner twelve more: its endings record, its recording disk's five, its instant, loaded, successor,
 /// returned and gated records and its record of its last status; and the fixture owner one more, its hold record.
 /// No other command writes them. So one of them that stands at an earlier start with no tenure record is what is
 /// left of a tenure whose own record is gone, and the first-tenure rule takes it as an entered tenure: the device
-/// may hold that tenure's writes. For each of the sixteen, standing alone, those of the gated owner and the fixture
+/// may hold that tenure's writes. For each of the seventeen, standing alone, those of the gated owner and the fixture
 /// owner as an empty entry, and the status and hold records as one that ends in a cut line too: a start and an
 /// owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
@@ -7548,7 +7548,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     use super::super::cell::commands::{refusal as refused_open, took_record};
     use super::super::cell::exercise::{Ended, end_record, open_record};
     use super::super::cell::units::ready_record;
-    const ROWS: usize = 18;
+    const ROWS: usize = 19;
     let left = |dir: &Path, ordinal: u64| -> [(&str, String); ROWS] {
         let base = base(dir);
         [
@@ -7563,6 +7563,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("readback", String::new()),
             ("late", String::new()),
             ("instant", String::new()),
+            ("loaded", String::new()),
             ("successor", String::new()),
             ("returned", String::new()),
             ("gated", String::new()),
@@ -7752,7 +7753,7 @@ fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
         let (_, body) = source.split_once(command).unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();
         let steps = [
-            "Given::read(&instant::crash_words(var))",
+            "Given::launching(&instant::crash_words(var))",
             "let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));",
             cell_s,
         ];

@@ -1,9 +1,13 @@
 //! Cases of the store's listings: where the disk's worker takes them, and how the three of a takeover are compared.
 
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::super::super::cell::commands::pinned;
 use super::super::super::cell::exercise::record_name;
 use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
@@ -96,15 +100,46 @@ fn laid(setup: &Setup, texts: &[(&str, &str)]) -> Value {
     json!(texts.iter().map(row).collect::<Vec<_>>())
 }
 
-/// Removes the store directory `dir` with its files, where it stands.
-fn emptied(dir: &std::path::Path) {
-    if !dir.exists() {
-        return;
-    }
-    for entry in std::fs::read_dir(dir).unwrap() {
+/// Removes the store directory `dir` with its files, where it stands. It opens the directory with no link followed and
+/// removes each file through that open directory.
+///
+/// # Panics
+///
+/// Where another entry than a directory stands at `dir`, a link to one among them, and where one of its entries is no
+/// file.
+fn emptied(dir: &Path) {
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir);
+    let held = match held {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        held => held.expect("a directory of its own"),
+    };
+    for entry in std::fs::read_dir(pinned(&held)).unwrap() {
         std::fs::remove_file(entry.unwrap().path()).unwrap();
     }
     std::fs::remove_dir(dir).unwrap();
+}
+
+/// [`emptied`] leaves a directory that a link at the store's name leads to as it was, with its files.
+#[test]
+fn a_store_s_removal_follows_no_link_at_the_store_s_name() {
+    let setup = owner_setup();
+    let (beside, store) = (
+        setup.state.join("beside"),
+        setup.state.join(crate::soak::STORE_DIR),
+    );
+    std::fs::create_dir(&beside).unwrap();
+    std::fs::write(beside.join("shard-1"), "b").unwrap();
+    std::os::unix::fs::symlink(&beside, &store).unwrap();
+    assert!(catch_unwind(|| emptied(&store)).is_err());
+    assert_eq!(std::fs::read(beside.join("shard-1")).unwrap(), b"b");
+    std::fs::remove_file(&store).unwrap();
+    emptied(&store);
+    std::fs::rename(&beside, &store).unwrap();
+    emptied(&store);
+    assert!(!store.exists());
 }
 
 fn stream(setup: &Setup) -> (String, Value) {

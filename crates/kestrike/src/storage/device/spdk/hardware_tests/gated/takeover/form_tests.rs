@@ -162,6 +162,7 @@ fn a_start_takes_the_form_of_each_start_that_entered_a_tenure_whatever_became_of
     let lost = [
         "ready",
         "instant",
+        "loaded",
         "successor",
         "returned",
         "gated",
@@ -395,6 +396,7 @@ fn a_start_hands_its_unit_the_form_and_another_word_ends_it_and_the_owner_with_2
     let expected = [
         "KESTRIKE_CELL_INSTANT",
         "KESTRIKE_CELL_POINT",
+        "KESTRIKE_FIS_TIMEOUT_US",
         "KESTRIKE_CELL_ENDINGS",
         "KESTRIKE_CELL_CEILING",
         "KESTRIKE_CELL_TAKEOVER",
@@ -481,8 +483,9 @@ fn each_command_of_the_exercise_ends_at_a_word_of_no_form_ahead_of_its_own_varia
 /// The commands of the second host refuse each word that gives none of their starts a mark: `self` and a word of none
 /// at a start that takes the volume over, and every word at a restart. The word is then the last variable each reads,
 /// behind the start's one reading of the values it passes to its unit: ahead of the takeover's five words, the launch,
-/// the entry and the form's record. For `foreign` and `refused` the start and its owner go on to those five words, which
-/// are unset here, and an unset or empty word leaves each command as it was.
+/// the entry and the form's record. For `foreign` and `refused` the start and its owner go on to the words of a held
+/// instant with their arm and to those five words, which are unset here, and an unset or empty word leaves each command as
+/// it was.
 #[test]
 fn the_second_host_s_commands_refuse_a_word_with_no_mark_ahead_of_their_other_variables() {
     type Case = fn(Var<'_>) -> i32;
@@ -501,7 +504,8 @@ fn the_second_host_s_commands_refuse_a_word_with_no_mark_ahead_of_their_other_va
             let behind = &read[at_word.unwrap() + 1..];
             let goes_on = takes && matches!(word, "foreign" | "refused");
             assert_eq!((exit, behind.is_empty()), (2, !goes_on), "{at}, {word}");
-            let words = [successor::Words::names(), Given::names()].concat();
+            let arm = vec!["KESTRIKE_CELL_ARM".to_owned()];
+            let words = [successor::Words::names(), Given::names(), arm].concat();
             let own = behind.iter().all(|name| words.contains(name));
             assert!(own, "command {at}, {word}: {behind:?}");
         }

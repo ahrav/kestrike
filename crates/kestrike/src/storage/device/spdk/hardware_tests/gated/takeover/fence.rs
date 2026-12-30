@@ -212,9 +212,10 @@ impl Command {
         self.kind == Kind::PreemptAndAbort && self.issuer == *own && keyed
     }
 
-    /// Whether the command is a Register of `own` that laid its key.
+    /// Whether the command is a Register of `own` that laid its key, in the one shape that a Register is encoded in: with no
+    /// current key.
     fn registers(&self, own: &Issuer) -> bool {
-        let laid = self.issuer == *own && self.next == Some(own.key);
+        let laid = self.issuer == *own && (self.current, self.next) == (None, Some(own.key));
         self.kind == Kind::Register && laid && self.granted()
     }
 }

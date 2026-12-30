@@ -343,7 +343,7 @@ fn pending_refuses_a_workload_that_lies_in_the_state_directory_ahead_of_its_asks
 }
 
 /// `late` judges the former by the first host's pair, and `successor` the fence by the pair of the host that the form's
-/// successor runs on, with a held instant refused beside a made mark. Held as text: each needs a root caller on a cell.
+/// successor runs on. Held as text: each needs a root caller on a cell.
 #[test]
 fn the_cell_s_commands_judge_by_the_pair_of_the_host_they_run_on() {
     let first = demanded();
@@ -359,7 +359,6 @@ fn the_cell_s_commands_judge_by_the_pair_of_the_host_they_run_on() {
         body.split_once("\n}\n").unwrap().0
     };
     let held = [
-        ("successor_command", "overtaking::unjoined(var, by.1)?;"),
         (
             "successor_command",
             "successor(exercise, by, issuing(by.1), timing, out)",

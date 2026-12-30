@@ -1629,7 +1629,9 @@ fn a_start_over_a_held_end_record_ends_at_one_and_leaves_the_records() {
 /// on standard output, for `serve` and for `start-fail` alike. One whose
 /// mappings' directory holds no `mappings` file removes, under the two
 /// locks it took, the records an earlier start left, and publishes none;
-/// its state directory then holds the lock's entry alone. One refused
+/// its state directory then holds the lock's entry alone. A line of two
+/// owners, a second `--peer` with its `--endpoint`, is a start's line as a
+/// line of one is, and ends there on the same line. One refused
 /// ahead of its locks, or by a lock another holder has, leaves the records
 /// byte for byte: an absent state directory or mappings' directory, either
 /// directory where another user can write it, the mappings' lock in
@@ -1671,6 +1673,14 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             assert_eq!(said, absent_file, "{step}");
             assert_eq!(entries(&state), ["bind.lock"], "{step}");
         }
+        // Two owners: the words' reader takes the line, so the start ends where one owner's does.
+        let mut two = start(step, &state, &record);
+        two.extend(["--peer", "10.0.2.8:9000", "--endpoint", "14745602"].map(OsStr::new));
+        let output = client(&two);
+        let stderr = said(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
+        assert_eq!(stderr, absent_file, "{step}: two owners");
+        assert!(output.stdout.is_empty(), "{step}: two owners");
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
         let said = refused(step, &bound, &record, &absent_file);
         assert_eq!(said, absent_file, "{step}");

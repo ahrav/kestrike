@@ -11,7 +11,12 @@ use std::path::Path;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use super::super::super::cell::state::TEXT_LIMIT;
+use super::super::instants::line;
 use super::super::successor::{digests, filed};
+
+/// Half of a record file. A pending record states its listing beside its other members, and has the other half for them.
+const LISTED: usize = TEXT_LIMIT / 2;
 
 /// One file of a store directory as a record lists it: its name, and the SHA-256 of its bytes as 64 lowercase
 /// hexadecimal digits.
@@ -25,14 +30,21 @@ pub(super) struct Filed {
 /// The files of one listing in the order of their names, or `None` where the store directory was not read whole.
 pub(super) type Listing = Option<Vec<Filed>>;
 
-/// `listed` lists the store of the state directory `dir`, with the reason beside a listing that was not read whole. It
-/// reads under the bounds of [`digests`].
+/// `listed` lists the store of the state directory `dir` for a pending record, with the reason beside a listing that
+/// was not read whole. It reads under the bounds of [`digests`]. Its rows take [`LISTED`] bytes of the record at the
+/// most, so the record stays one that a reader takes.
 pub(super) fn listed(dir: &Path) -> (Listing, Option<String>) {
     let filed = |(name, sha256)| Filed { name, sha256 };
-    match digests(dir) {
-        Ok(files) => (Some(files.into_iter().map(filed).collect()), None),
-        Err(why) => (None, Some(why)),
+    let files = match digests(dir) {
+        Ok(files) => files.into_iter().map(filed).collect::<Vec<_>>(),
+        Err(why) => return (None, Some(why)),
+    };
+    // A row's line ends in a line feed where the record has the comma behind the row.
+    if files.iter().map(|file| line(file).len()).sum::<usize>() > LISTED {
+        let why = format!("the store directory's listing passes {LISTED} bytes of a record");
+        return (None, Some(why));
     }
+    (Some(files), None)
 }
 
 /// `stated` reads a member that can hold null, as a listing does that was not read whole, so an absent member alone reads

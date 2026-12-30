@@ -353,6 +353,8 @@ pub(super) struct Run<'r> {
     /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
     pub(super) endings: Option<&'r super::endings::Create<'r>>,
     pub(super) successor: Option<&'r super::successor::Taking>,
+    /// The tenure runs its store lane and its recovery helpers on threads of their own, as a cell's owner does.
+    pub(super) threaded: bool,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -469,6 +471,7 @@ impl Run<'_> {
             intake: &|| true,
             endings: None,
             successor: None,
+            threaded: false,
         }
     }
 }
@@ -501,7 +504,7 @@ where
         shape: &shape,
         cut: None,
     };
-    let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
+    let _inline = (!run.threaded).then(|| Flag::set(&crate::storage::INLINE_RECOVERY));
     // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
     // and the whole span since the last call.
     let (started, turned) = (Instant::now(), Pace::default());
@@ -1658,21 +1661,22 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (freshes, inner_freshes),
-        (7, 5),
-        "the fresh start: the trait's, the device adapter's, and the five adapters that hand on their inner \
-         adapter's"
+        (9, 6),
+        "the fresh start: the trait's, the device adapter's, the timed start's refusal, and the six adapters \
+         that hand on their inner adapter's"
     );
     assert_eq!(
         (restarts, inner_restarts),
-        (7, 5),
-        "the restart's start: the trait's, the device adapter's, and the five adapters that hand on their \
-         inner adapter's"
+        (9, 6),
+        "the restart's start: the trait's, the device adapter's, the timed start's refusal, and the six \
+         adapters that hand on their inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (7, 5),
-        "the trait's method, the device adapter's, and the recording, the reading, the returned owner's, \
-         the held history's and the takeover's adapters', which hand on their inner adapter's"
+        (9, 6),
+        "the trait's method, the device adapter's, the late start's own start of a tenure under a timeout, \
+         and the recording, the reading, the returned owner's, the held history's, the takeover's and the \
+         counting adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
@@ -2044,7 +2048,7 @@ fn the_admission_takes_the_whole_pair_of_the_fencing_proof_and_refuses_any_other
     assert_eq!(admitted(&key_only, keyed), refused);
 }
 
-fn copied(setup: &Setup) -> DeviceLock {
+pub(super) fn copied(setup: &Setup) -> DeviceLock {
     let dir = crate::scratch::own_dir(&setup.state, "copy", 0o700);
     for entry in std::fs::read_dir(&setup.state).unwrap() {
         let entry = entry.unwrap();
@@ -2067,7 +2071,7 @@ fn locked_new(dir: &std::path::Path) -> io::Result<DeviceLock> {
     }
 }
 
-fn device<'a, 'l>(
+pub(super) fn device<'a, 'l>(
     lock: &'l DeviceLock,
     env: &'a crate::native::Environment,
     arena: &'a BufferArena<TestPlatform>,
@@ -5142,6 +5146,8 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
     };
     let (first, open) = (at("cell-gated.1", true), at("cell-open.1", false));
     assert!(first.is_some() && first < open, "{order:?}");
+    let loaded = at("cell-loaded.1", false);
+    assert!(first < loaded && loaded < open, "{order:?}");
     let opens = order
         .iter()
         .filter(|(name, _)| name == "cell-open.1")

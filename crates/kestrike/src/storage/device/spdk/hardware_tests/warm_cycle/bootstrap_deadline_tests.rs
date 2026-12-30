@@ -34,11 +34,9 @@ impl<'a> Start<'a> for Sim<'a> {
         if left == 0 || disk.quiesce() == QuiesceStatus::Stopped {
             return self.stop_driver(disk);
         }
-        // The rig's `Ok` proves the stop and ends the driver's queue, so a stop with no proof is one that the rig refuses.
-        let refuses = std::mem::replace(&mut self.stop_refuses, true);
-        let stopped = self.stop_driver(disk);
-        self.stop_refuses = refuses;
-        Err(Cut::unproven(format!("{left} commands stay in flight")).behind(stopped))
+        // A stop with no proof leaves the commands with the device.
+        self.dropped(disk);
+        Err(Cut::unproven(format!("{left} commands stay in flight")))
     }
 }
 

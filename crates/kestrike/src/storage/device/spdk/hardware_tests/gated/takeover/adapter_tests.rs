@@ -73,8 +73,9 @@ struct Left {
 }
 
 /// `handed_back` runs an armed owner whose stream has a write of each extent out that the device holds. At the driver's
-/// hand-back, behind the record of the stream's end, one of the four ends and the next pick unwinds behind its push.
-fn handed_back(doubled: Doubled, cause: Option<&'static str>) -> Left {
+/// hand-back, behind the record of the stream's end, one of the four ends and the next pick unwinds behind its push. The
+/// rig `refuses` the stop of the driver or takes it, and the driver's queue is empty behind either answer.
+fn handed_back(doubled: Doubled, refuses: bool, cause: Option<&'static str>) -> Left {
     let cycle = Cycle::new();
     let (base, dir) = (cycle.base(), cycle.dir());
     enters(base, 1, OWN.takeover);
@@ -82,6 +83,7 @@ fn handed_back(doubled: Doubled, cause: Option<&'static str>) -> Left {
     let free = |arena: &BufferArena<TestPlatform>| arena.report(PoolKind::ReceiveWrite).free;
     let whole = free(&arena);
     let mut rig = roomy(&arena);
+    rig.stop_refuses = refuses;
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let (drivers, behind) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
     let stopped = Rc::new(RefCell::new(None::<SimControl>));
@@ -176,9 +178,10 @@ fn handed_back(doubled: Doubled, cause: Option<&'static str>) -> Left {
 
 /// A pick of the driver that unwinds at the hand-back ends the tenure as failed, and the rig stops the driver it
 /// started, once and behind that pick. The closing record counts the terminal that the pick pushed. The buffers of the
-/// three writes with none return to their pool behind a stop that the rig proved, and stay out behind one that it did
-/// not. The owner tells what the pick said. A tenure that ended with another cause keeps it, and its owner tells of the
-/// pick beside it. An adapter that let the unwind go on would hand the rig no driver to stop.
+/// three writes with none return to their pool behind a stop that the rig proved, one that it calls unfinished among them,
+/// and stay out behind one that it did not. The device can run none of the three behind a proven stop. The owner tells
+/// what the pick said. A tenure that ended with another cause keeps it, and its owner tells of the pick beside it. An
+/// adapter that let the unwind go on would hand the rig no driver to stop.
 #[test]
 fn a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_tenure_as_failed() {
     // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
@@ -186,15 +189,23 @@ fn a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_te
         "storage::device::spdk::hardware_tests::gated::takeover::adapter_tests::a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_tenure_as_failed",
         Duration::from_secs(120),
         || {
-            for (proven, cause) in [(true, None), (false, None), (true, Some("another cause"))] {
+            let unfinished = Stopped::Unfinished("stop-driver".to_owned());
+            for (proven, refuses, cause) in [
+                (true, false, None),
+                (false, false, None),
+                (true, false, Some("another cause")),
+                (true, true, None),
+            ] {
                 let doubled = match proven {
                     true => Doubled::new(),
                     false => Doubled::unproven_at_stop(),
                 };
-                let left = handed_back(doubled, cause);
+                let left = handed_back(doubled, refuses, cause);
                 let tenured = &left.tenured;
                 assert_eq!((left.drivers, left.behind), ((1, 1), true), "{tenured:?}");
-                assert_eq!(tenured.stopped == Stopped::Clean, proven, "{tenured:?}");
+                let clean = proven && !refuses;
+                assert_eq!(tenured.stopped == Stopped::Clean, clean, "{tenured:?}");
+                assert_eq!(tenured.stopped == unfinished, refuses, "{tenured:?}");
                 assert_eq!(matches!(tenured.stopped, Stopped::Unproven(_)), !proven);
                 assert_eq!(left.kept, if proven { 0 } else { 3 }, "{tenured:?}");
                 assert_eq!(tenured.ended.as_deref(), cause.or(Some("takeover-pick")));

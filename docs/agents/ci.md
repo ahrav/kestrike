@@ -275,12 +275,13 @@ Pull requests and pushes to `main` run, in dependency order:
    `scripts/hardware-profiles.json` among them.
    The fifth target, `cell_unit`, holds the tests of three trees below the
    SPDK hardware tests, `batch`, `cell` and `gated`,
-   each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
+   each of whose `mod.rs` defines the tree's `unit_test!`. Ten modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 53 ignored commands a cell starts
+   `command_unit_test!`: they hold the 55 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
+   `gated::late_completion::settle`, `gated::late_completion::quiet`,
    `batch::judged::judged` and `batch::measure::measure`. The trees `io2`,
    `io2_ceiling` and `io2_journal` beside them stay in the library's target and define no
    `unit_test!`. The baseline executor lays the files of `io2` alone over
@@ -3504,8 +3505,9 @@ toolchain. The module documentation of
 `crates/kestrike-tools/src/acceptance/mod.rs` states the rules.
 
 `verification/readiness/failover.json` is the failover readiness record. It
-names the 19 gates that keep failover closed, each with an owner, its lifting
-condition and `lifted: false`, and pins the acceptance record and the hardware
+names 19 gates, each with an owner and its lifting condition. The gate
+`trace-replay` reads `lifted: true`; the 18 others read `lifted: false` and
+keep failover closed. The record pins the acceptance record and the hardware
 and fault-injection profile manifests, the game-day catalog and the runbook
 index by SHA-256. A change to a file whose pin is not null updates that pin in
 the record in the same change, so the pin matches the final bytes, a resolved

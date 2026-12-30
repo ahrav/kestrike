@@ -7,7 +7,9 @@
  *   c_client serve <the words of `kestrike-client serve`>
  *   c_client stop --state <dir> -- <the service manager's stop of the unit>
  *
- * Beside the hosted program's words `serve` takes a second `--peer`. The
+ * `serve` takes the hosted program's words for one owner and, beside them, a
+ * second `--peer` under its one `--endpoint`, where the hosted program takes
+ * an `--endpoint` for each `--peer`. The
  * first peer is the owner of the words' one slot and a second its standby:
  * the record holds the peers in the words' order, a client for each, and the
  * slot's endpoints as those clients' indexes. Each client's record asks fetch
@@ -85,7 +87,9 @@
  * from the environment's through the port's attach, where the table reads
  * "may end": the stage's number alone shows the program no proven stop.
  * It keeps itself alive as well behind a stop whose report reads the
- * contained outcome, whose `end` record it attempts first, and behind a stop
+ * contained outcome, whose `end` record it attempts first, behind a stop
+ * whose report names the start's stages, which returned on a containment's
+ * notice and for which it writes no record, and behind a stop
  * that did not return KESTRIKE_OK, which shows no runtime down. A process that
  * called kestrike_start makes no copy of itself, for its life; a `stop` never
  * calls it.
@@ -1314,6 +1318,15 @@ static int serve(struct start *start)
 	if (answer != KESTRIKE_OK) {
 		fprintf(stderr, "c_client: the stop returned %" PRId32 ", so the process stays alive\n",
 			answer);
+		stay_alive();
+	}
+	/*
+	 * A stop that returned on a containment's notice read no release, so
+	 * its report names the start's stages: no record is written for it,
+	 * and the process stays.
+	 */
+	if (report.stages_present == KESTRIKE_PRESENT) {
+		failed("the stop returned on a containment's notice, so the process stays alive", "");
 		stay_alive();
 	}
 	counted(kilobytes, counts[2]);

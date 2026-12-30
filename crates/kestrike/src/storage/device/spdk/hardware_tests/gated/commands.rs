@@ -3,6 +3,7 @@ macro_rules! unit_test {
 }
 
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -37,6 +38,7 @@ use super::hold::{self, Arming, Header, WRITES, Writes};
 pub(crate) use super::instant::once;
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
+use super::late_completion::{self, Counts, Keeping, Timeout};
 use super::owner::{
     BOUNDS, Direct, Gated, Inside, TIME_CEILING_NS, Tenured, boot_clock, boot_ticks, fills_held,
     limits,
@@ -612,12 +614,13 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
 }
 
 /// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both and
-/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills that
-/// `crash` counts, and the concurrency that the workload's admitted bytes state. The exercise's shape keeps its own
-/// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
-/// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
-/// that the tenure's own check would refuse behind its bind. For a start that was given a takeover's form it sizes
-/// the shape that [`takeover::shortened`] returns, and refuses one that the named extents fill.
+/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills and
+/// beside `late` one round of `reuse`, as `crash` counts them, and the concurrency that the workload's admitted
+/// bytes state. The exercise's shape keeps its own concurrency, and the sizing reads the width beside it. The
+/// tenure places the arena of that shape's pool plan ([`arena`]), whose receive-write buffers follow no width, so
+/// [`fills_held`] refuses here, on the plan, a width that the tenure's own check would refuse behind its bind.
+/// For a start that was given a takeover's form it sizes the shape that [`takeover::shortened`] returns, and
+/// refuses one that the named extents fill.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
@@ -657,7 +660,7 @@ pub(crate) fn carried(
     }
     let pattern = (crash.refills(&acts))
         .and_then(|refills| counted(&acts).refilling(refills))
-        .ok_or("the sizing: the stream's refills pass u64")?;
+        .ok_or("the sizing: the tenure's refills pass u64")?;
     let wide = Wide {
         shape: &shape,
         width: puts,
@@ -728,7 +731,7 @@ pub(crate) fn owner_under(
     records: &Records<'_>,
 ) -> i32 {
     let var: Var<'_> = &instant::observed(var);
-    let crash = match Given::read(&instant::crash_words(var)) {
+    let crash = match Given::launching(&instant::crash_words(var)) {
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
@@ -933,8 +936,8 @@ pub(super) fn earlier(
 }
 
 /// `served` runs the tenure of start `ordinal` under the watch of its instant. The unit's variables state the
-/// instant, and the state directory's open records state whether an earlier start of the cycle stands. `armed` is
-/// what the owner's words arm of the writes record, as [`admitted`] read it.
+/// instant and the driver's I/O timeout, and the state directory's open records state whether an earlier start of
+/// the cycle stands. `armed` is what the owner's words arm of the writes record, as [`admitted`] read it.
 ///
 /// A start that was given a takeover's form runs over the shape that [`takeover::shortened`] returns. Ahead of every
 /// record of its own, `served` exits 2 for a form that is not the cycle's ([`takeover::same`]) and for an entry at
@@ -944,6 +947,9 @@ pub(super) fn earlier(
 /// tenure record. An owner whose record is not confirmed there exits 1 with no tenure. So no accepted open of a
 /// start with an instant stands without its armed record, and an owner that its clock, its form or the owner lock
 /// refuses leaves none.
+///
+/// Beside `late` the watch keeps the counts of the tenure's late terminals, and `late` with no timeout exits 2
+/// here as it does at the owner's entry, so no tenure that was given `late` runs uncounted.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -971,10 +977,29 @@ pub(crate) fn served(
         Err(why) => return usage(&why),
     };
     let (base, of) = (&exercise.base, (ordinal, exercise.keys));
+    if let Err(why) = super::pass::Loaded::unwritten(&base.state, ordinal) {
+        return usage(&why);
+    }
+    let timeout = match (crash.instant, crash.timeout_us) {
+        (Some(instants::Instant::Late), Some(micros)) => {
+            Some(Timeout::Counted(Rc::new(Counts::against(micros))))
+        }
+        (Some(instants::Instant::Late), None) => return usage(&Given::untimed()),
+        (_, micros) => micros.map(Timeout::Plain),
+    };
+    if let Err(why) = timed_on(&Owned::default(), timeout.as_ref()) {
+        return usage(&why);
+    }
+    if let Err(why) = untimed_form(timeout.is_some(), crash.takeover) {
+        return usage(&why);
+    }
     let watch = instants::Watch::of(&base.state, base, of, crash.instant, instants::parked());
-    let watch = match watch {
-        Ok(watch) => watch,
-        Err(why) => return usage(&why),
+    let watch = match (watch, &timeout) {
+        (Ok(watch), Some(Timeout::Counted(counts))) => {
+            watch.keeping(Keeping::of(Rc::clone(counts)))
+        }
+        (Ok(watch), _) => watch,
+        (Err(why), _) => return usage(&why),
     };
     if let Err(why) = clock::ahead(clock.source()) {
         return usage(&why);
@@ -991,6 +1016,7 @@ pub(crate) fn served(
     let _composed = composing(Composition::Cache { named: None });
     let _clocked = clocking(clock == Provider::Segment);
     let watching = instants::watching(watch);
+    let armed = (armed, timeout);
     let mut road = Owned::default();
     let lodge = || {
         takeover::lodged(base, ordinal, crash.takeover)?;
@@ -1021,6 +1047,11 @@ pub(crate) fn served(
 /// after rig construction, `caused` once after the serving loop returns, and `served` once after parting.
 pub(super) trait Road {
     type Adapter<'a, 'l>: Inside<'a, Spdk<'a, 'l>>;
+
+    /// Whether `adapter` hands the device rig's [`Direct`] on as it is. A tenure under the driver's I/O timeout
+    /// builds its adapter over that `Direct` and asks its road for none ([`under_timeout`]), so it runs on such
+    /// a road alone ([`timed_on`]).
+    const DIRECT: bool = false;
 
     fn adapter<'a, 'l>(
         &mut self,
@@ -1065,6 +1096,8 @@ pub(super) fn cause(
 
 impl Road for Owned {
     type Adapter<'a, 'l> = Direct;
+
+    const DIRECT: bool = true;
 
     fn adapter<'a, 'l>(
         &mut self,
@@ -1201,6 +1234,12 @@ pub(super) fn ceiling(armed: hold::Armed, planned: Option<u64>, limit_s: u64) ->
     }
 }
 
+/// `tenure` runs the gated tenure over the bound volume and the cell's rig through [`hold::tenured`]: under the
+/// road's adapter, over the recording disk where the start was given a takeover's form ([`takeover::tenured`]),
+/// or, for a start that was given a timeout, under the late adapter through
+/// [`under_timeout`], which builds that adapter over the device rig's and asks the road for none. A timeout
+/// therefore comes with a road that [`timed_on`] passed and with no form ([`untimed_form`]). The arming that the
+/// tenure begins can carry an armed hold of the writes record ([`holding`]), behind which the owner parks.
 fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
@@ -1208,8 +1247,16 @@ fn tenure(
     (shape, carried): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
     (records, crash): (&Records<'_>, &Given),
-    (armed, clock, road): (hold::Armed, Provider, &mut impl Road),
+    ((armed, timeout), clock, road): ((hold::Armed, Option<Timeout>), Provider, &mut impl Road),
 ) -> bool {
+    // A timeout comes with a road that `timed_on` passed ahead of the start's first record and with no
+    // takeover's form (`untimed_form`), so neither the timeout, a road's adapter nor a form's recording disk is
+    // dropped below.
+    let passed = timed_on(road, timeout.as_ref())
+        .and_then(|()| untimed_form(timeout.is_some(), crash.takeover));
+    if let Err(why) = passed {
+        panic!("{why}");
+    }
     let (wide, pattern) = handed(shape, carried);
     let shape = &wide;
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -1361,10 +1408,6 @@ fn tenure(
         clock: clock.source(),
         endings: (crash.endings).then_some(&endings::filed as &endings::Create<'_>),
     };
-    let direct = road.adapter(direct, &rig, &gated.local);
-    if let Some(line) = connecting((base, ordinal), &lock.0, shape, pattern) {
-        told(format_args!("CONNECT {line}"));
-    }
     let taking = crash.takeover.map(|form| takeover::Armed {
         former: records.successor.is_none(),
         form,
@@ -1375,7 +1418,20 @@ fn tenure(
         clock: clock_us,
         patience_us: takeover::PATIENCE_US,
     });
-    let (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);
+    // A start that was given a timeout runs under the late adapter, whose driver takes that timeout and which
+    // stands over the device rig's adapter, so its road is asked for none; every other start runs the standing
+    // call under its road's adapter, over the recording disk where it was given a takeover's form. Both run
+    // over the cell's rig.
+    let (tenured, latched);
+    if let Some(timeout) = timeout {
+        (tenured, latched) = under_timeout(&mut rig, direct, timeout, arming, gated);
+    } else {
+        let direct = road.adapter(direct, &rig, &gated.local);
+        if let Some(line) = connecting((base, ordinal), &lock.0, shape, pattern) {
+            told(format_args!("CONNECT {line}"));
+        }
+        (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);
+    }
     let stop_requested = requested.load(Ordering::Acquire);
     road.caused(cause(
         tenured.ended.as_deref(),
@@ -1470,7 +1526,7 @@ pub(super) fn tenure_on(
         sized,
         binder,
         (records, &Given::default()),
-        (armed, Provider::Scripted, road),
+        ((armed, None), Provider::Scripted, road),
     )
 }
 
@@ -1505,8 +1561,73 @@ pub(crate) fn tenure_stopped_by(
 
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;
 
+/// `timed_on` holds the driver's I/O timeout of a start to the road its tenure takes. A tenure under a timeout
+/// runs under the late adapter, which stands over the device rig's own adapter, and asks its road for none
+/// ([`under_timeout`]): on a road that hands another adapter the tenure would run without that adapter, and
+/// without the timeout it would run another driver than the start asked for. So a timeout stands on a road whose
+/// adapter is the device rig's own ([`Road::DIRECT`]), and a start with no timeout passes on every road.
+///
+/// # Errors
+///
+/// `timed_on` returns one sentence that names the timeout's variable and the road.
+pub(super) fn timed_on<R: Road>(_: &R, timeout: Option<&Timeout>) -> Result<(), String> {
+    match timeout {
+        Some(_) if !R::DIRECT => Err(format!(
+            "{}: a start takes no timeout on the road {}, whose adapter is not the device rig's own: the \
+             tenure under a timeout builds its adapter over the rig's and asks its road for none",
+            late_completion::TIMEOUT,
+            std::any::type_name::<R>(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `untimed_form` holds a start to the one rule between the driver's I/O timeout and a takeover's form: a start
+/// that was given the timeout of [`late_completion::TIMEOUT`] is given no form of [`takeover::TAKEOVER`]. The
+/// tenure of a takeover runs over its recording disk ([`takeover::tenured`]), and a tenure under a timeout runs
+/// under the late adapter, whose driver takes that timeout ([`under_timeout`]). No tenure is specified for that
+/// disk inside a driver that was started with the timeout, and no exercise asks both. `timed` states whether the
+/// start was given the timeout. The rule reads the two settings and no record of the state directory.
+///
+/// # Errors
+///
+/// `untimed_form` returns one line that names the timeout's variable, the form and the takeover's variable.
+pub(super) fn untimed_form(timed: bool, form: Option<takeover::Form>) -> Result<(), String> {
+    match form {
+        Some(form) if timed => Err(format!(
+            "{}: a start takes no timeout beside the form {} of {}: the takeover's tenure runs over its \
+             recording disk, for which no tenure under the timeout is specified",
+            late_completion::TIMEOUT,
+            form.word(),
+            Reader::name(takeover::TAKEOVER),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `WRITERS` keeps the handle of each ready-record writer that `Readying::reported` sampled.
 pub(crate) static WRITERS: kept_threads::Kept<()> = kept_threads::Kept::new();
+
+/// `under_timeout` runs the gated tenure of a start that was given a timeout, through [`hold::tenured`] and over
+/// the cell's rig as every tenure runs. Its adapter is [`late_completion::Start`] over the device rig's adapter,
+/// whose driver takes that I/O timeout, and with counts beside the timeout [`late_completion::kept`] over it,
+/// which hands the cache a driver that raises them. With no timeout a tenure runs under its road's adapter
+/// alone, as every other exercise's does, and does not come here.
+fn under_timeout(
+    rig: &mut Spdk<'_, '_>,
+    direct: Direct,
+    timeout: Timeout,
+    arming: Arming,
+    gated: Gated<'_>,
+) -> (Tenured, bool) {
+    let start = late_completion::Start::over(direct, timeout.micros());
+    match timeout {
+        Timeout::Plain(_) => hold::tenured(rig, start, arming, gated),
+        Timeout::Counted(counts) => {
+            hold::tenured(rig, late_completion::kept(start, counts), arming, gated)
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -1781,8 +1902,10 @@ pub(super) fn hosted_over<U>(
 
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word or the capture
-/// ceiling's, where [`Given::taking`] refuses the takeover's, where [`arms`] refuses what the words arm and where
+/// [`Given::launching`] refuses a variable, the timeout's among them, where the instant is `late` and no timeout
+/// is given, where [`Given::recording`] refuses the endings record's word or the capture ceiling's, where
+/// [`Given::taking`] refuses the takeover's, where [`untimed_hold`] refuses the timeout beside a word or a point
+/// that arms the writes record or beside a takeover's form, where [`arms`] refuses what the words arm and where
 /// [`ahead_of_launch`] refuses the workload, the crash or a form that is not the cycle's. The start observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
@@ -1823,7 +1946,7 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
     let var: Var<'_> = &instant::observed(var);
-    let crash = match Given::read(&instant::crash_words(var)) {
+    let crash = match Given::launching(&instant::crash_words(var)) {
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
@@ -1839,6 +1962,9 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
         Ok(clock) => clock,
         Err(why) => return usage(&why),
     };
+    if let Err(why) = untimed_hold(var, &crash) {
+        return usage(&why);
+    }
     let kind = |binder: Binder, word: Option<&str>| kinded(var, binder, word, crash);
     commands::start_by(
         var,
@@ -1859,16 +1985,63 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
     )
 }
 
+/// `untimed_hold` holds a start to the one rule between the driver's I/O timeout and the writes record: a
+/// start that was given the timeout of [`late_completion::TIMEOUT`] names no state of the write path, by a word
+/// of the instant's variable or by a point. Under the event arm such a word arms the writes record, a point
+/// arms it under either arm, and the tenure that begins the record holds the first write the
+/// state names ([`holding`]); the read at the hold waits on the driver alone, under no bound. A tenure that
+/// was given a timeout runs under the late adapter, whose driver takes that timeout ([`under_timeout`]), so
+/// the pair would stand the hold's wrapper inside a driver that was started with the timeout, and no tenure
+/// is specified for that. The rule reads the two settings and no record of the state directory: it refuses
+/// the state in every start of the cycle, a start behind the record's first tenure among them, and stands
+/// ahead of the start's bind and of its first read of the state directory.
+///
+/// A start that was given no timeout passes, and so does one that was given no form and whose crash names no
+/// point and whose words name no state to [`named`]: an unset or empty word, a word of a crash's instant, and
+/// every word under the control arm. A word that [`named`] refuses passes here as well and is left to
+/// [`worded`], which refuses it with its own line.
+///
+/// The start's rule between the timeout and a takeover's form stands here as well ([`untimed_form`]), behind
+/// the read of that form ([`Given::taking`]): a start that was given the timeout is given no form.
+///
+/// # Errors
+///
+/// `untimed_hold` returns one line that names the timeout's variable and, with its variable, the point, the
+/// word or the takeover's form.
+pub(super) fn untimed_hold(var: Var<'_>, crash: &Given) -> Result<(), String> {
+    if crash.timeout_us.is_none() {
+        return Ok(());
+    }
+    let refusal = |kind: &str, state: Instant, short: &str| {
+        format!(
+            "{}: a start takes no timeout beside the {kind} {} of {}: the {kind} arms the writes record, whose \
+             hold reads through the driver under no bound",
+            late_completion::TIMEOUT,
+            state.name(),
+            Reader::name(short),
+        )
+    };
+    if let Some(point) = crash.instant.and_then(instants::Instant::point) {
+        return Err(refusal("point", point, instants::POINT));
+    }
+    if let Ok(Some(state)) = named(var) {
+        return Err(refusal("word", state, instant::INSTANT));
+    }
+    untimed_form(true, crash.takeover)
+}
+
 /// `ahead_of_launch` is the start's own refusal of its workload and of `crash` ahead of its launch.
 ///
 /// # Errors
 ///
 /// `ahead_of_launch` returns [`carried`]'s errors: an exercise the composition does not take, the workload's
 /// admission, a digest that changed behind its first read, the sizing's refusals, among them the pattern with the
-/// stream's refills, a pool plan that does not validate and a PUT width the tenure's arena cannot hold. Behind
+/// stream's refills or with the one round of `reuse` that `late` holds, a pool plan that does not validate and a
+/// PUT width the tenure's arena cannot hold. Behind
 /// them it returns [`takeover::next`]'s, among them a form that is not the cycle's, and then
 /// [`instants::same_stream`]'s, as that function states them, among them a start that stands
-/// behind an earlier start of its cycle that was armed with another stream.
+/// behind an earlier start of its cycle that was armed with another stream or of which one of the two alone has
+/// `late`.
 pub(super) fn ahead_of_launch(
     exercise: &Exercise,
     workload_sha256: &str,

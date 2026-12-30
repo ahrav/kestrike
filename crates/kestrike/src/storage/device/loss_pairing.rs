@@ -202,6 +202,8 @@ const ROWS: &[Row] = &[
     Row { kind: Kind::Wrapper, file: "crates/kestrike/src/net/host_pair_tests/lent.rs", ty: "Lent", case: "crates/kestrike/src/net/host_pair_tests/lent.rs" },
     row!(NoLatch, "device/spdk/hardware_tests/cell/shape.rs", "Dry", "device/spdk/hardware_tests.rs"),
     row!(NoLatch, "device/spdk/hardware_tests/gated/hold_tests.rs", "Unwinding"),
+    row!(Wrapper, "device/spdk/hardware_tests/gated/late_completion/count.rs", "Timed", "device/spdk/hardware_tests/gated/late_completion_tests.rs"),
+    row!(NoLatch, "device/spdk/hardware_tests/gated/late_completion_tests.rs", "Scripted"),
     row!(NoLatch, "device/table_charge_tests.rs", "Reserving"),
     row!(NoLatch, "device/refused_report_bytes_tests.rs", "Reporting"),
     row!(NoLatch, "device/reserved_completion_tests.rs", "Scripted"),

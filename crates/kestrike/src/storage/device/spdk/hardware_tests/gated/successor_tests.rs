@@ -1928,26 +1928,16 @@ fn a_carried_store_with_a_link_a_file_past_a_record_s_size_or_too_many_files_is_
             std::fs::write(store(setup).join(format!("beside-{file}")), "").unwrap();
         }
     };
-    let listed = |setup: &Setup| {
-        for file in 0..2048 {
-            std::fs::write(store(setup).join(format!("{file:0>168}")), "").unwrap();
-        }
-    };
     let turned = |setup: &Setup| {
         std::fs::rename(store(setup), setup.state.join("beside")).unwrap();
         std::os::unix::fs::symlink("beside", store(setup)).unwrap();
     };
-    let spoils: [(&str, Spoil<'_>, &str); 5] = [
+    let spoils: [(&str, Spoil<'_>, &str); 4] = [
         ("link", &linked, "the store's beside: "),
         (
             "a link at the store's own name",
             &turned,
             "the store directory: ",
-        ),
-        (
-            "names that no record holds",
-            &listed,
-            "the store directory's listing passes 524288 bytes of a record",
         ),
         (
             "long",
@@ -1973,6 +1963,26 @@ fn a_carried_store_with_a_link_a_file_past_a_record_s_size_or_too_many_files_is_
             "{what}: a store that was not read whole states no digest: {value}"
         );
     }
+}
+
+/// The bound of a listing at half a record is the pending record's alone. A start with no form takes over a store whose
+/// rows pass it: its own record states each file, fits a record file and is read back.
+#[test]
+fn a_start_with_no_form_takes_over_a_store_whose_listing_passes_half_a_record() {
+    let limit = super::super::cell::state::TEXT_LIMIT;
+    let files = std::cell::Cell::new(0);
+    let (_former, _doubled, took, _) = taken_over_at(1, |setup| {
+        let store = setup.state.join(crate::soak::STORE_DIR);
+        for file in 0..2048 {
+            std::fs::write(store.join(format!("{file:0>168}")), "").unwrap();
+        }
+        files.set(std::fs::read_dir(store).unwrap().count());
+    });
+    let (value, record) = successor_record(&took.setup, 1);
+    let (listed, whole) = (value["carried"].to_string(), value.to_string());
+    assert!(listed.len() > limit / 2 && whole.len() < limit);
+    assert_eq!(record.carried, Some(files.get()));
+    assert_eq!(recorded(&took.setup.state, true, 0), 0);
 }
 
 #[test]
@@ -2140,11 +2150,12 @@ fn a_restart_is_refused_where_a_start_between_it_and_its_takeover_left_an_ending
 
 /// The same history with another record of start 2's owner as the one that survives, alone and empty: the
 /// ready record behind its accepted open, the took record of an owner that held the device when it was cut,
-/// or the end record of one that ended. Each proves an entered owner of start 2 by its name and refuses the
+/// the end record of one that ended, or the loaded record of one that was cut ahead of its open record. Each
+/// proves an entered owner of start 2 by its name and refuses the
 /// restart by that name.
 #[test]
 fn a_restart_is_refused_by_each_record_that_the_owner_of_a_start_between_left() {
-    for kind in ["ready", "took", "end"] {
+    for kind in ["ready", "took", "end", "loaded"] {
         let name = format!("cell-{kind}.2");
         let restart = restart_behind(|setup| {
             started(setup, 2, SECOND_BOOT);
@@ -2457,35 +2468,73 @@ fn the_owner_s_command_takes_its_mark_from_the_word_and_refuses_self_and_a_resta
     }
 }
 
-/// The second host's start, its owner and `successor` take no made mark beside a held instant, whichever variable names
-/// it: a start that took both would hold its own tenure and state a former that served. A stream is no held instant.
+/// The second host's start, its owner and `successor` take no made mark beside an instant that either of its two readers
+/// would hold, whichever variable names it: a start that took both would hold its own tenure and state a former that
+/// served. A state of the write path is held under the event arm alone, the default, and a point and a crash's instant,
+/// of a write or of a capture pass, under each arm. A stream is no held instant, and neither is `late`. The start and
+/// `successor` end with 2 there and ask for no word beyond the
+/// four that name the form, the arm and the instant, where an admitted pairing takes them on to the exercise's words.
 #[test]
 fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
-    let read = |form: Form, (short, instant): (&'static str, &'static str)| {
-        let var = move |name: &str| {
-            let stated = [("TAKEOVER", form.word()), (short, instant)];
-            let named = |(short, _): &&(&str, &str)| name == format!("KESTRIKE_CELL_{short}");
-            let held = stated.iter().chain(&STATED).find(named)?;
+    use super::commands_tests::Lingering;
+    let host = super::super::cell::binding::Host::system();
+    let full = |short: &str| format!("KESTRIKE_CELL_{short}");
+    let read = |form: Form, words: &[(&'static str, &'static str)]| {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let var = |name: &str| {
+            asked.borrow_mut().push(name.to_owned());
+            let named = |(short, _): &&(&str, &str)| name == full(short);
+            let form = [("TAKEOVER", form.word())];
+            let held = form.iter().chain(words).chain(&STATED).find(named)?;
             Some(std::ffi::OsString::from(held.1))
         };
         let taken = successor::taking_of(&var, true).map(drop);
-        assert_eq!(successor::unjoined(&var, form), taken, "{instant}");
+        assert_eq!(successor::unjoined(&var, form), taken, "{words:?}");
+        let caller = (super::super::cell::commands::own_euid(), (0, &host));
+        let launch: super::commands::Launch<'_, Lingering> =
+            &|_, _, _, _, _, _| unreachable!("a start with no exercise");
+        let units = |_: &super::super::cell::inputs::Base| unreachable!("no exercise");
+        let start = || successor::start_over(&var, true, caller, units, launch);
+        let successor = || super::takeover::successor_command(&var);
+        let names = ["TAKEOVER", "ARM", "INSTANT", "POINT"].map(full);
+        let commands: [Box<dyn FnOnce() -> i32>; 2] = [Box::new(start), Box::new(successor)];
+        for command in commands {
+            asked.borrow_mut().clear();
+            assert_eq!(command(), 2, "{words:?}");
+            let beyond = asked.borrow().iter().any(|name| !names.contains(name));
+            assert_eq!(beyond, taken.is_ok(), "{words:?}: {asked:?}");
+        }
         taken
     };
+    let states = super::instant::Instant::ALL.map(|state| ("INSTANT", state.name()));
+    let points = super::instant::Instant::POINTS.map(|point| ("POINT", point.name()));
+    let crashes = [
+        "payload-write-outstanding",
+        "suffix-write-outstanding",
+        "walk-done",
+        "unit-written",
+        "units-verified",
+        "publish-submitted",
+        "publish-committed",
+    ];
+    let crashes = crashes.map(|word| ("INSTANT", word));
+    let (event, control) = (("ARM", "event"), ("ARM", "control"));
     for form in FORMS {
         let word = form.word();
         let why = format!(
             "KESTRIKE_CELL_TAKEOVER: {word}: the second host's takeover stands beside no held instant"
         );
-        let point = super::instant::Instant::POINTS[0];
-        for held in [
-            ("INSTANT", "payload-write-outstanding"),
-            ("INSTANT", "suffix-write-outstanding"),
-            ("POINT", point.name()),
-        ] {
-            assert_eq!(read(form, held), Err(why.clone()), "{held:?}");
+        for state in states {
+            assert_eq!(read(form, &[state]), Err(why.clone()));
+            assert_eq!(read(form, &[state, event]), Err(why.clone()));
+            assert_eq!(read(form, &[state, control]), Ok(()));
         }
-        assert_eq!(read(form, ("INSTANT", "streaming")), Ok(()));
-        assert_eq!(read(form, ("INSTANT", "")), Ok(()));
+        for held in points.into_iter().chain(crashes) {
+            assert_eq!(read(form, &[held]), Err(why.clone()));
+            assert_eq!(read(form, &[held, control]), Err(why.clone()));
+        }
+        assert_eq!(read(form, &[("INSTANT", "streaming")]), Ok(()));
+        assert_eq!(read(form, &[("INSTANT", "late")]), Ok(()));
+        assert_eq!(read(form, &[("INSTANT", "")]), Ok(()));
     }
 }
