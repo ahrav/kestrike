@@ -6402,6 +6402,43 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
     }
 }
 
+/// The build's refusal of an install whose `rte_build_config.h` holds a line of a library that
+/// its build host's discovery found names the record the install selected, sends the builder to
+/// that header and to the build's detections, and gives both routes on. It names the portable
+/// build where that record is one of the two x86-64 records of a `-march=native` install, and
+/// for no other record.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_s_refusal_of_other_headers_names_the_record_the_header_and_both_routes() {
+    use std::io::Write;
+    let warm = Warm::new("other-headers-routes");
+    let header = warm.headers.join("rte_build_config.h");
+    let mut opened = std::fs::File::options().append(true).open(&header).unwrap();
+    opened.write_all(b"#define RTE_HAS_JANSSON 1\n").unwrap();
+    drop(opened);
+    let refused = warm.cargo(&["build"], "measured", None);
+    assert!(
+        !refused.passed,
+        "a header with one more line builds:\n{}",
+        refused.stderr
+    );
+    let record = Path::new(env!("SPDK_SYS_INSTALL")).file_name().unwrap();
+    let record = record.to_str().unwrap();
+    let named = std::format!(
+        ") differ from the ones src/generated/installs/{record}{}",
+        crate::refusal_tests::ROUTES
+    );
+    assert!(refused.stderr.contains(&named), "{}", refused.stderr);
+    let native = [NATIVE, NATIVE_ASAN].contains(&record);
+    let portable = ". On x86-64 a -march=native install of another CPU than the record's";
+    assert_eq!(
+        refused.stderr.contains(portable),
+        native,
+        "{}",
+        refused.stderr
+    );
+}
+
 /// A copy of the install under a second prefix whose metadata names another library directory
 /// for `spdk_nvme` is refused by the module link check's line. `pkg-config` adds to a module's
 /// search paths those of the modules it requires, so the changed file requires none. The same
@@ -10978,6 +11015,37 @@ fn an_install_whose_library_directory_or_include_root_is_relative_is_refused_by_
             && refusal.contains(&selected),
         "absolute: {refusal}"
     );
+}
+
+/// The build's refusal of an install that no record names ends at the regeneration for an
+/// AArch64 target, and for an x86-64 target it names the portable build and the variable that
+/// selects its install behind that, whatever host runs the script. The refusal is one line of
+/// the script's error stream.
+#[test]
+fn the_build_sends_an_install_no_record_names_to_the_portable_build_on_x86_64_alone() {
+    let tree = Tree::new("unrecorded-routes");
+    let metadata = stand_in_metadata(&tree.0.join("install"));
+    let regeneration = "); run crates/spdk-sys/regenerate.sh on a host with this install";
+    let portable = ", or build the portable install, whose record the portable install of every \
+                    x86-64 host selects, with crates/spdk-sys/native/install.sh build PREFIX \
+                    --target-arch=x86-64-v2 into a new, empty PREFIX, and set \
+                    SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig";
+    for (target, routes) in [
+        (ARM, regeneration.to_string()),
+        (X86, std::format!("{regeneration}{portable}")),
+    ] {
+        let variables = [("TARGET", OsStr::new(target)), ("HOST", OsStr::new(target))];
+        let refusal = build_refusal_under(metadata.as_os_str(), None, &variables);
+        let named = std::format!("no install record names `Target: {target}. Flags: ");
+        let lines: Vec<&str> = refusal
+            .lines()
+            .filter(|line| line.contains(&named))
+            .collect();
+        assert!(
+            matches!(lines.as_slice(), [line] if line.ends_with(&routes)),
+            "{target}: {refusal}"
+        );
+    }
 }
 
 /// pkgconf leaves a flag out of an answer where the flag names a directory of `CPATH` or of
