@@ -3969,15 +3969,6 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
          processes can run in sessions of their own. A caller that ends a run starts fio-run in \
          a process group of its own, ends that group and waits until no process of the run, \
          fio's jobs included, uses DEVICE before DEVICE is used again.",
-        "So a directory put at the path behind that open gains no entry, loses none and has no \
-         file written.",
-        "Two looks read the name that the caller gave and decide no write:",
-        "fio writes the device and the output that fio-run holds, whatever their names name behind \
-         fio-run's opens, and the operator's rule covers what fio-run takes by name. For the \
-         whole run it covers --fio,",
-        "A read of the identity shows what the name names at that read: a name that names another \
-         device for a time between two reads is not seen, and fio's writes stay on the device \
-         that fio-run holds.",
         "A receipt is the runner's record of one fio process and no proof against a forged \
          receipt or output.",
         "With --targets and no receipt it refuses the output as unbound, ahead of a read of the \
