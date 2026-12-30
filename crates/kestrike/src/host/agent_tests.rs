@@ -459,6 +459,24 @@ pub(super) fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
     agent
 }
 
+pub(crate) fn healthy_behind(status: &Status) -> bool {
+    let named = ShardRecord {
+        shard: status.shard,
+        active: status.volume,
+        ..record(1, OWN, Some(11))
+    };
+    let first = Status::idle(status.shard, status.volume, status.run(), Phase::Starting);
+    let mut agent = synced(&[named], &[first]);
+    assert!(agent.healthy(0), "premise: the first start");
+    let inputs = Inputs {
+        statuses: &[*status],
+        clock: clock(REPORT_US),
+        ..Inputs::NONE
+    };
+    agent.turn(REPORT_US, inputs);
+    agent.healthy(REPORT_US)
+}
+
 pub(super) fn at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
     let mut out = asking_at(agent, now, probes);
     out.probes.retain(|(_, bytes)| bytes[2] != ASK);

@@ -6,9 +6,10 @@ use super::capture_tests::{capture_duties_under, policy_every, shard_record};
 use super::tests::{TEST_VIEW_US as VIEW_US, periods, records};
 use super::{Duties, Linked, Open, STATUS_US};
 use crate::failover::records::{MAX_CHAIN, Suffix};
-use crate::failover::report::{Observed, Phase, RecoveryStatus, VolumeEntry};
+use crate::failover::report::{Ended, Observed, Phase, RecoveryStatus, VolumeEntry, Withdrawal};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
+use crate::host::agent::tests::healthy_behind;
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
 use crate::host::link::{Inbound, Link, Message, Request, Run, Status, decode, encode_status};
@@ -393,6 +394,47 @@ fn a_cell_held_on_the_turn_a_force_detach_retires_keeps_the_withdrawn_status() {
         assert_eq!((entry.serving, entry.flip), (Some(State::Withdrawn), true));
         let parked = last.parked(&served.exit);
         assert_eq!((parked.phase, parked.entry), (Phase::Parked, Some(entry)));
+    });
+}
+
+#[test]
+fn a_tenure_behind_a_held_start_that_a_suspend_ends_publishes_a_last_status_that_declares_no_hold()
+{
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            ended: Some(Ended::Held),
+            ..linked(link)
+        });
+        let mut entered = false;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if entered {
+                    owner.authority_event(Event::Withdraw(Cause::Suspend), now);
+                    return duties.turn(owner, now);
+                }
+                let exit = duties.turn(owner, now);
+                entered = (link.status.take()).is_some_and(|status| status.entry.is_some());
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Rerun(Rerun::Withdrawn));
+        let last = link.status.take().expect("the exit turn's status");
+        let entry = last.entry.expect("the last status carries the entry");
+        assert_eq!(
+            (last.phase, last.tenure.is_some(), entry.withdrawal),
+            (Phase::Withdrawn, true, Some(Withdrawal::Suspend))
+        );
+        let bare = Status {
+            entry: None,
+            ..last
+        };
+        assert_eq!(
+            (healthy_behind(&last), healthy_behind(&bare)),
+            (true, false),
+            "the host's health with the entry and without it"
+        );
     });
 }
 
