@@ -1,6 +1,7 @@
-//! The two client cases of an exercise of the supervised lab owner on a host pair: `fill` writes a set of
-//! keys through the owner and `check` reads them back and prints one `RESULT` line. Both are ignored by
-//! default and run on the client host as the module's other client cases do, as root with the client's
+//! The three client cases of an exercise of the supervised lab owner on a host pair: `fill` writes a set
+//! of keys through the owner, `check` reads them back and prints one `RESULT` line, and `load` reads keys
+//! from one owner until it is asked to stop. Each is ignored by
+//! default and runs on the client host as the module's other client cases do, as root with the client's
 //! ENI bound by `kestrike-bind`; each drives the client through the module's helpers, which are generic
 //! over the transport, and the plain cases below run the same code over the module's simulated owner.
 //! The module also holds the exercise's cases of the owner hosts, which its last section states, and
@@ -25,6 +26,10 @@
 //!     [KESTRIKE_EXERCISE_PLACE=ahead|inside|behind [KESTRIKE_CELL_ARM=event|control] \
 //!      [KESTRIKE_FORMER_PEER=OWNER-ADDRESS]] \
 //!     <test executable> --ignored --exact net::host_pair_tests::exercise::check --nocapture
+//! env KESTRIKE_MAPPINGS=FILE KESTRIKE_PEER=OWNER-ADDRESS KESTRIKE_PRINCIPAL_KEYS=FILE \
+//!     KESTRIKE_EXERCISE_KEYS=N KESTRIKE_EXERCISE_BYTES=N KESTRIKE_EXERCISE_GENERATION=N \
+//!     KESTRIKE_EXERCISE_FIRST_KEY=N [KESTRIKE_CLIENT=N] \
+//!     <test executable> --ignored --exact net::host_pair_tests::exercise::load --nocapture
 //! ```
 //!
 //! - `KESTRIKE_MAPPINGS`, `KESTRIKE_PEER` and `KESTRIKE_CLIENT` are read as the module's other client
@@ -132,9 +137,11 @@
 //! nothing by itself. `check` runs its runner in the same frame, under the same handler, from its
 //! bring-up until the runner has returned or unwound. It reads no flag: a `SIGTERM` during `check` sets
 //! the flag and ends nothing, and the case's one pass ends by its own bounds, behind its port's stop.
-//! Under its port a client case's own code writes nothing to its standard streams, since a write
+//! Under its port a client case's own code writes nothing to its standard streams, but for the one line
+//! that a load's paragraph states, since a write
 //! that no reader takes would wait with the port up: `fill` keeps the count of its passes that published
-//! whole, the close report and the closing line, `check` the close report and the `RESULT` line, and
+//! whole, the close report and the closing line, `check` the close report and the `RESULT` line, `load`
+//! the close report and the `LOAD` line, and
 //! each writes them behind its runner's return, a failed case among them. What `fill` keeps is the same
 //! for every count of passes, a load that no run ends among them: it holds no line for a pass. `fill`
 //! fails there too, so a failed fill has run the
@@ -167,6 +174,29 @@
 //! as are the directory's binds and releases, and no case's start proves a client's function quiet: the
 //! way past the mark is a boot of the host, behind which the next start removes the mark as a stale
 //! one.
+//!
+//! `load` reads the keys from `KESTRIKE_EXERCISE_FIRST_KEY` through the one owner that `KESTRIKE_PEER`
+//! names, a GET a key and again from its first key behind its last, each GET with a wait of one second,
+//! until a `SIGTERM` asks it to stop: it reads the request ahead of each GET, under the handler `fill`
+//! stands under, and starts none behind a reading that shows it. Its first key is stated and is not 0: a
+//! check reads its keys from key 0, a load reads keys that the cycle's `fill` wrote and its checks do not
+//! read, and whoever orders them keeps the two ranges apart. It takes no `KESTRIKE_EXERCISE_PASSES`. It
+//! sends GETs and no PUT: a GET makes no store request of its owner, so an owner that is cut off from the
+//! store still sends a GET's read to its device, where the journal of such an owner stops admitting PUTs.
+//! The load holds a hit to no bytes and compares no generation: it counts what the owner answered, as
+//! the client counted the ends of its GETs. Behind its first hit it writes `INSTANT load` on standard
+//! output, at once and with its port up, the one write of a client case's own code under its port: a
+//! cycle holds its cut and its successor on that line, so the line cannot wait for the port's stop, and
+//! where its reader has stopped taking, the load waits there with its port up. A line that standard
+//! output refuses is named among the case's lines, and the load goes on. At its end, behind its port's
+//! stop, it prints `LOAD {...}` on standard output, one JSON object of five members: `hit`, `miss` and
+//! `refused`, the GETs that the owner answered with an object, as a miss and with another status;
+//! `unanswered`, the GETs that the client's wait or the end of its session decided and those that it could
+//! not send; and `first_not_hit_us`, the reading of the client host's boot clock, in microseconds, right
+//! behind the first GET that did not end as a hit, or `null`. That clock is the client host's and no
+//! owner's, so a reader holds it against no line of an owner's record without the two hosts' offset. The
+//! case passes where a session opened and its port's stop was proven, whatever it counted; a load whose
+//! session did not open prints no `LOAD` line and fails behind its port's stop.
 //!
 //! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], one hour, so an object ends its
 //! life an hour of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
@@ -625,7 +655,7 @@ impl Load {
     }
 
     /// The numbers of the load's keys in their order.
-    fn numbers(&self) -> impl Iterator<Item = u8> {
+    fn numbers(&self) -> impl Iterator<Item = u8> + Clone {
         (self.first..self.first + self.keys).map(|n| n as u8)
     }
 }
@@ -1536,6 +1566,27 @@ impl Answers {
 /// answers inside it, and a GET with no answer inside it counts as silence.
 const FORMER_WAIT_US: u64 = 1_000_000;
 
+/// Sends one GET of key `n` through `client` with a wait of `wait_us` and reads it to its end. `false` where
+/// the client admitted no GET inside one such wait, as it does without a session: none was sent.
+fn sent<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    n: u8,
+    wait_us: u64,
+) -> bool {
+    let begun = pump.now_us();
+    loop {
+        match client.get(key(n), 0, BODY_CAP as u32, pump.now_us(), wait_us) {
+            Ok(id) => {
+                drop(fetch(client, id, pump));
+                return true;
+            }
+            Err(_) if pump.now_us() - begun >= wait_us => return false,
+            Err(_) => pump.turn(client),
+        }
+    }
+}
+
 /// Sends a GET of each of `load`'s keys through `client`, whose session is the former owner's, each with a
 /// wait of `wait_us`, and gives that owner's answers by kind: the client's count of how its GETs ended, over
 /// its whole life, so a client that sent other GETs ahead counts those too. A GET that the client does not
@@ -1546,22 +1597,109 @@ fn asked<'m, D: Datagrams<'m>>(
     load: &Load,
     wait_us: u64,
 ) -> Answers {
-    let mut unsent = 0;
-    for n in load.numbers() {
-        let begun = pump.now_us();
-        let sent = loop {
-            match client.get(key(n), 0, BODY_CAP as u32, pump.now_us(), wait_us) {
-                Ok(id) => break Some(id),
-                Err(_) if pump.now_us() - begun >= wait_us => break None,
-                Err(_) => pump.turn(client),
-            }
-        };
-        match sent {
-            Some(id) => drop(fetch(client, id, pump)),
-            None => unsent += 1,
-        }
-    }
+    let unsent = (load.numbers()).filter(|n| !sent(client, pump, *n, wait_us));
+    let unsent = u32::try_from(unsent.count()).expect("a count of keys");
     Answers::of(&client.fetch_report().outcomes, unsent)
+}
+
+/// What a load of GETs read of the owner it addressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Got {
+    /// The owner's answers by kind, as the client counted the ends of its GETs.
+    answers: Answers,
+    /// The reading of the load's clock right behind the first GET that did not end as a hit; `None` where
+    /// each GET hit, and where the clock gave no reading there.
+    first_not_hit_us: Option<u64>,
+}
+
+/// Reads `load`'s keys through `client`, a GET a key and again from the first key behind the last, each with
+/// a wait of `wait_us`, until `asked` reads true ahead of a GET. `first_hit` is called once, right behind the
+/// first of these GETs that ended as a hit, and `clock` is read once, right behind the first that ended
+/// otherwise. The load holds a hit to no bytes: it counts what the owner answered ([`Answers`]), and the
+/// answers it gives are the client's count over its whole life, as [`asked`] gives them.
+fn got<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    load: &Load,
+    wait_us: u64,
+    asked: impl Fn() -> bool,
+    (mut first_hit, clock): (impl FnMut(), impl Fn() -> Option<u64>),
+) -> Got {
+    let (mut unsent, mut hit_once, mut first_not_hit_us) = (0, false, None::<Option<u64>>);
+    // The client counts the GETs of its whole life, so a hit of this load is a count above the one it began at.
+    let mut hits = Answers::of(&client.fetch_report().outcomes, 0).hit;
+    for n in load.numbers().cycle() {
+        if asked() {
+            break;
+        }
+        unsent += u32::from(!sent(client, pump, n, wait_us));
+        let hit = Answers::of(&client.fetch_report().outcomes, unsent).hit;
+        match hit > hits {
+            true if !hit_once => {
+                hit_once = true;
+                first_hit();
+            }
+            true => {}
+            false => _ = first_not_hit_us.get_or_insert_with(&clock),
+        }
+        hits = hit;
+    }
+    Got {
+        answers: Answers::of(&client.fetch_report().outcomes, unsent),
+        first_not_hit_us: first_not_hit_us.flatten(),
+    }
+}
+
+/// The `LOAD` line of `got`, with the line feed ahead of its tag that the case's other lines carry: one JSON
+/// object of five members, the GETs that the owner answered as a hit, as a miss and with another status
+/// (`hit`, `miss`, `refused`), those that no answer ended (`unanswered`), and `first_not_hit_us`, `null` where
+/// the load read none.
+fn load_line(got: &Got) -> String {
+    let Answers {
+        hit,
+        miss,
+        refused,
+        silent,
+    } = got.answers;
+    let object = json!({
+        "hit": hit,
+        "miss": miss,
+        "refused": refused,
+        "unanswered": silent,
+        "first_not_hit_us": got.first_not_hit_us,
+    });
+    format!("\nLOAD {object}\n")
+}
+
+/// The keys `load` reads, from the words `word` gives: the keys from `KESTRIKE_EXERCISE_FIRST_KEY`, which a
+/// load states and which is not 0, since a check reads its keys from key 0 and a load reads keys that no
+/// check reads. A load runs until it is asked to stop, so it takes no count of passes.
+///
+/// # Errors
+///
+/// The line of a first key that is unset or 0, then of a count of passes that is set; behind them as
+/// [`Load::of`].
+fn read_gets(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
+    let first = "KESTRIKE_EXERCISE_FIRST_KEY";
+    match word(first).as_deref().map(str::parse::<u64>) {
+        None => {
+            return Err(format!(
+                "{first} is not set: `load` reads keys that no `check` reads"
+            ));
+        }
+        Some(Ok(0)) => {
+            return Err(format!(
+                "{first}=0: `load` reads keys that no `check` reads, and a check reads from key 0"
+            ));
+        }
+        Some(_) => {}
+    }
+    if let Some(passes) = word("KESTRIKE_EXERCISE_PASSES") {
+        return Err(format!(
+            "KESTRIKE_EXERCISE_PASSES={passes}: `load` runs until it is asked to stop"
+        ));
+    }
+    Load::of(word)
 }
 
 /// The result object of `checked`: the six members and no other. `format_version` and `refill_s` are
@@ -1824,6 +1962,109 @@ fn fill_the_keys<'e>(
         }
     };
     (stopped.expect("the port, behind its stop"), closing)
+}
+
+/// Writes the line `INSTANT load` to `out` and flushes it, with the line feed ahead of its tag that the case's
+/// other lines carry.
+fn instant(out: &mut impl std::io::Write) -> std::io::Result<()> {
+    out.write_all(b"\nINSTANT load\n")?;
+    out.flush()
+}
+
+/// Reads keys of the module's text from the owner it addresses until it is asked to stop, and prints the
+/// lines `INSTANT load` and `LOAD` (the module's text states the inputs, the two lines and the load's ends).
+#[test]
+#[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS and the KESTRIKE_EXERCISE_* values of the module's text"]
+fn load() {
+    let (mut kept, mut ended) = (Vec::new(), None);
+    let ran = under_the_handler(|| {
+        let load =
+            read_gets(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+        let who = carried(client_index());
+        let (mappings, lock) = mappings();
+        eprintln!("load: {load:?}");
+        let owner = [(peer(), OWNER_PORT)];
+        served_alone(&mappings, lock, (CLIENT_PORT, &owner), |dataplane| {
+            let (port, read) = get_the_keys(dataplane, &load, who, &mut kept);
+            ended = Some(read);
+            port
+        });
+    });
+    // Behind the runner's return or its unwind no port of this case is up, and the signal's earlier
+    // action is back: the case writes what its body kept and the `LOAD` line, once, and fails behind the
+    // runner's release.
+    for line in &kept {
+        eprintln!("{line}");
+    }
+    if let Some((Some(got), _)) = &ended {
+        let line = load_line(got);
+        let out = &mut std::io::stdout();
+        let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+        written.expect("standard output takes the LOAD line");
+    }
+    if let Err(unwound) = ran {
+        std::panic::resume_unwind(unwound);
+    }
+    let (got, stopped) = ended.expect("the body's end");
+    stopped.expect("the port's DMA stop is proven");
+    assert!(
+        got.is_some(),
+        "the load opened no session: its line stands above"
+    );
+}
+
+/// The body of `load` over the bound port. Behind its first hit it writes the line `INSTANT load` to standard
+/// output, the one write of the case's own code under its port: the cell holds the load across its cut on that
+/// line, so it cannot wait for the port's stop. It writes nothing else to a standard stream: the close report
+/// and a line for an `INSTANT` line that was not written go to `kept`. It hands back the port behind its stop,
+/// with what the load read, `None` where no session opened, and what that stop gave.
+fn get_the_keys<'e>(
+    dataplane: Dataplane<'_, 'e, TestPlatform>,
+    load: &Load,
+    who: (u32, [u8; crate::net::KEY_LEN]),
+    kept: &mut Vec<String>,
+) -> (EnaPort<'e>, (Option<Got>, Result<(), String>)) {
+    let Dataplane {
+        transport: burst,
+        view,
+        ..
+    } = dataplane;
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
+    let mut pump = Wall::new();
+    let mut stopped = None;
+    let mut stop = |burst: Burst<'_, EnaPort<'e>>| {
+        let port = stopped.insert(burst.into_port());
+        port.stop_once().map_err(|unproven| format!("{unproven:?}"))
+    };
+    let ended = match carried_client(who, view, &releases, Box::default(), burst, &mut pump) {
+        Ok(mut client) => {
+            let clock = crate::storage::BootClock::default();
+            let mut unwritten = None;
+            let first_hit = || unwritten = instant(&mut std::io::stdout()).err();
+            let read = (first_hit, || crate::storage::ServingClock::now_us(&clock));
+            let waits = FORMER_WAIT_US;
+            let got = got(
+                &mut client,
+                &mut pump,
+                load,
+                waits,
+                Serving::requested,
+                read,
+            );
+            let (report, burst) = client.close(pump.now_us());
+            kept.push(format!("close {report:?}"));
+            if let Some(error) = unwritten {
+                kept.push(format!("load: the INSTANT line was not written: {error}"));
+            }
+            (Some(got), stop(burst))
+        }
+        // No session opened: the transport comes back, and the port is stopped as at a load's end.
+        Err((burst, cause)) => {
+            kept.push(format!("load: {}", unopened(cause)));
+            (None, stop(*burst))
+        }
+    };
+    (stopped.expect("the port, behind its stop"), ended)
 }
 
 /// Reads the keys of the module's text back through the lab owner and prints the `RESULT` line (the
@@ -4088,6 +4329,164 @@ fn the_unreachable_line_stands_ahead_of_the_result_s_and_names_the_withdrawal_wi
     let expected = "{\"arm\":\"control\",\"former\":null,\"place\":\"behind\",\
                     \"registrants\":{\"former\":null,\"serving\":null},\"withdrawal\":null}";
     assert_eq!(sibling.line(None, None).to_string(), expected);
+}
+
+/// A pump over the simulated owner that turns the client alone: the owner takes no turn and answers nothing,
+/// as an owner that has ended answers a client whose session still stands.
+struct Unanswered<'p, 'o, 's, 'a, 'r, 'n>(&'p mut Simulated<'o, 's, 'a, 'r, 'n>);
+
+impl<'m> Pump<'m, LinkEnd<'m>> for Unanswered<'_, '_, '_, '_, '_, '_> {
+    fn now_us(&self) -> u64 {
+        self.0.turn * TURN_US
+    }
+
+    fn turn(&mut self, client: &mut Client<'m, LinkEnd<'m>>) {
+        let _ = client.poll(self.0.turn * TURN_US);
+        self.0.turn += 1;
+    }
+
+    fn idle(&mut self, quiet_us: u64) {
+        self.0.turn += quiet_us / TURN_US;
+    }
+}
+
+/// A load of GETs counts each GET by what the owner answered, and tells its first hit and its first other
+/// end. The simulated owner holds keys 3 and 4, which a fill wrote, and key 9 as an object that carries
+/// metadata, which it refuses to a GET under a metadata cap of 0. Five GETs of the filled keys are five hits:
+/// the load calls its first hit's hook once, behind its first GET and ahead of its second, and reads no
+/// clock. One GET of key 9 is one refusal, and the load reads its clock there, once. One GET that the owner
+/// never answers ends at the client's wait and is one unanswered GET. The `LOAD` line states the three counts
+/// with that reading. A load that counted no hit, that took a refusal for silence or that counted no GET
+/// which its owner never answered writes other counts: the case compares the three together.
+#[test]
+fn a_load_counts_a_hit_a_refused_and_an_unanswered_get_and_tells_its_first_hit_and_its_first_other_end()
+ {
+    let refused = object(9, 7, 20_000);
+    simulated_over(1, &[(key(9), 1, &refused)], |mut client, pump| {
+        let filled = load_of(3, 2);
+        let waits = (SIM_WAIT_US, 0);
+        assert_eq!(
+            loaded(&mut client, pump, &filled, waits, || false, |_, _| ()),
+            Ok(Ended::Written)
+        );
+        // The load is asked to stop ahead of the GET behind its `gets`th.
+        let stops_behind = |gets: u32| {
+            let read = std::cell::Cell::new(0);
+            move || read.replace(read.get() + 1) == gets
+        };
+        let (asks, hooked, clocked) = (
+            std::cell::Cell::new(0),
+            std::cell::Cell::new(None),
+            std::cell::Cell::new(0),
+        );
+        let stop = stops_behind(5);
+        let asked = || {
+            asks.set(asks.get() + 1);
+            stop()
+        };
+        let hooks = (
+            || assert_eq!(hooked.replace(Some(asks.get())), None, "one first hit"),
+            || {
+                clocked.set(clocked.get() + 1);
+                Some(41)
+            },
+        );
+        let hits = got(&mut client, pump, &filled, SIM_WAIT_US, asked, hooks);
+        let counted = |hit, refused, silent| Answers {
+            hit,
+            miss: 0,
+            refused,
+            silent,
+        };
+        let first = Got {
+            answers: counted(5, 0, 0),
+            first_not_hit_us: None,
+        };
+        assert_eq!(hits, first);
+        assert_eq!(
+            (hooked.get(), clocked.get()),
+            (Some(1), 0),
+            "the hook ran behind the first GET and ahead of the second reading of the stop"
+        );
+        let clock = || {
+            clocked.set(clocked.get() + 1);
+            Some(41)
+        };
+        let other = (|| panic!("the first hit stands ahead"), clock);
+        let one = got(
+            &mut client,
+            pump,
+            &load_of(9, 1),
+            SIM_WAIT_US,
+            stops_behind(1),
+            other,
+        );
+        let silent = got(
+            &mut client,
+            &mut Unanswered(pump),
+            &filled,
+            1_000,
+            stops_behind(1),
+            (|| panic!("the first hit stands ahead"), || Some(77)),
+        );
+        let read = (hits.answers, one, silent.answers, clocked.get());
+        let second = Got {
+            answers: counted(5, 1, 0),
+            first_not_hit_us: Some(41),
+        };
+        assert_eq!(read, (counted(5, 0, 0), second, counted(5, 1, 1), 1));
+        let line = "\nLOAD {\"first_not_hit_us\":77,\"hit\":5,\"miss\":0,\"refused\":1,\"unanswered\":1}\n";
+        assert_eq!(load_line(&silent), line);
+        drop(client.close(pump.now_us()));
+    });
+}
+
+/// The words of a load: its first key is stated and is not 0, since a check reads from key 0 and a load
+/// reads keys that no check reads, and it takes no count of passes, since it runs until it is asked to
+/// stop; each refusal is by the word's name. A load from key 0 would hold its GETs on keys that the check
+/// of its cycle reads through the other owner.
+#[test]
+fn a_load_s_first_key_is_stated_above_the_keys_a_check_reads_and_it_takes_no_count_of_passes() {
+    let words = |first: Option<&'static str>, passes: Option<&'static str>| {
+        move |name: &str| {
+            let value = match name {
+                "KESTRIKE_EXERCISE_KEYS" => Some("2"),
+                "KESTRIKE_EXERCISE_BYTES" => Some("20000"),
+                "KESTRIKE_EXERCISE_GENERATION" => Some("7"),
+                "KESTRIKE_EXERCISE_FIRST_KEY" => first,
+                "KESTRIKE_EXERCISE_PASSES" => passes,
+                _ => None,
+            };
+            value.map(str::to_owned)
+        }
+    };
+    assert_eq!(read_gets(&words(Some("3"), None)), Ok(load_of(3, 2)));
+    let unset = "KESTRIKE_EXERCISE_FIRST_KEY is not set: `load` reads keys that no `check` reads";
+    let zero = "KESTRIKE_EXERCISE_FIRST_KEY=0: `load` reads keys that no `check` reads, and a check reads \
+                from key 0";
+    let passes = "KESTRIKE_EXERCISE_PASSES=1: `load` runs until it is asked to stop";
+    let unread = "KESTRIKE_EXERCISE_FIRST_KEY=x is no whole number up to 255";
+    let refused = [
+        (None, None, unset),
+        (Some("0"), None, zero),
+        (Some("3"), Some("1"), passes),
+        (Some("x"), None, unread),
+    ];
+    for (first, count, line) in refused {
+        assert_eq!(read_gets(&words(first, count)), Err(line.to_owned()));
+    }
+}
+
+/// The line that the cell holds a load on is `INSTANT load` behind a line feed, written and flushed in
+/// one call, and a writer that refuses it gives its error to the caller, which keeps it for the case's
+/// lines: the load goes on.
+#[test]
+fn the_instant_line_of_a_load_is_one_tagged_line_and_a_refused_write_is_an_error() {
+    let mut out = Vec::new();
+    instant(&mut out).expect("a writer that takes the line");
+    assert_eq!(out, b"\nINSTANT load\n");
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    assert!(instant(&mut full.expect("the full device")).is_err());
 }
 
 /// What `check` found stands in the case's own place ahead of the stop of its port ([`kept_ahead`]): a
