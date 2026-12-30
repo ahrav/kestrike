@@ -1069,8 +1069,12 @@ impl Provision {
 
     /// The files a reset keeps, each held by a descriptor with its device and inode numbers as that
     /// descriptor reads them and the words a refusal names it by: the configuration, opened by its path,
-    /// and the key file where it stands, opened under its name in the directory the admission judged,
-    /// each with links followed, so a file that a last link names is held as the file. The descriptor
+    /// and the key file where it stands, each with links followed. The key file's name is resolved in the
+    /// directory the admission judged, held from the admission's walk on, and in no path, and a link under
+    /// that name is followed because a reset removes no entry that is the key file under another name: where
+    /// a hand behind the admission made the name a link, the file the link names is the one held, so an
+    /// entry that is that file stays, and the hold compares numbers alone, so a link that leads elsewhere
+    /// can keep one file more and remove none more. The descriptor
     /// names the file and reads none of it. It is held, and not only read, because a file system may give an
     /// inode number for the life of the in-core inode alone: while a descriptor holds the file the number is
     /// the same at every read, so an entry that is this file reads these numbers for as long as the caller
