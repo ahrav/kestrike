@@ -58,8 +58,9 @@ pub const DETACH_SETTLE_US: u64 = 300_000_000;
 pub const DETACH_SETTLE_FLOOR_US: u64 = 120_000_000;
 /// Default: the longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`), 900 s, three
 /// times [`DETACH_SETTLE_US`]. A debt older than this charges nothing, whatever the loop has read of its
-/// attachment. `debt_max_us` must exceed `detach_settle_us`, so the two listings a settle time apart that end a
-/// debt fit inside the debt's bound.
+/// attachment. `debt_max_us` must exceed `detach_settle_us`. The two listings that end a debt take the settle time
+/// and the wait for the survey that dates the first of them, one tick at the default period, and a bound that
+/// leaves no room for that survey ends the debt ahead of the pair.
 pub const DEBT_MAX_US: u64 = 3 * DETACH_SETTLE_US;
 
 /// The loss flip's fence alarms once `FENCE_PERIODS × detach_settle_us` has passed since its start (FLIP-FENCE in
