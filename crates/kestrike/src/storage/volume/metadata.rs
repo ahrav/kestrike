@@ -1413,6 +1413,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     return 0;
                 }
                 if let Target::Delta(lsn) = target {
+                    self.report.write_errors += 1;
                     // The block stays queued with its payload; the next stage takes it again.
                     metadata.delta = Some((lsn, false));
                     return 0;
@@ -1768,6 +1769,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.halt_metadata();
                 }
                 if again == Again::Unsent {
+                    self.report.write_errors += 1;
                     self.end(MetadataOutcome::MetadataFailed);
                 }
             }
