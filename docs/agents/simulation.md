@@ -1312,11 +1312,8 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 15
-minutes, the least whole minute that holds 1.8 times the step's 484 s in
-the lane's record of 2026-12-28, the rule
-[the CI guide](ci.md) states for each build step; the
-lane's deadlines sum to 361 minutes, 58 above the workflow's 303-minute step. In
+builds the target in its step `build-storage`, whose deadline follows the rule
+[the CI guide](ci.md) states for each build step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
@@ -1333,7 +1330,7 @@ of `cell_unit` reads `cell_unit::storage::`. The 52 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 18 minutes.
+step `build-cell`.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
