@@ -32,7 +32,8 @@
   A stopped unit raises two tickets, `status-late` and then `status-absent`. Each fires once for the silence and
   names the zone and no shard. `fence-overdue` and `shard-unserved` count in a running loop and stay quiet. On
   this tree the reconciler takes no step of the fence, so no standby takes a shard over whether the unit runs or
-  not, and a stopped reconciler changes no ownership.
+  not, and a stopped reconciler changes no ownership. A person who stops the unit to take its zone out goes by
+  [a zone taken out of service](#a-zone-taken-out-of-service).
 - A failed listing is no evidence: it neither vetoes nor moves state (NO-OBSERVATION in `failover/poll.rs`). The
   owner's report reads `entries.enumeration` `unlisted`.
 - The loop reads a listing whole or not at all. A host that the tick has no instance evidence for reads `Unknown`,
@@ -2351,6 +2352,39 @@ stamp above the lowest it kept; correct the clock against a trusted source and k
 Read the journal back to the time the clock was set right. The line of any run since then counts for each later
 run: a later run reads the low stamp that the refused run wrote and prints no line. A run of an earlier build
 prints none ([the reconciler guide](../../agents/reconciler.md#status-output)).
+
+### A zone taken out of service
+
+A zone that a person takes out on purpose keeps its unit stopped by a hold in `{hold_file}`. Step 3 reads that file
+ahead of each start and starts nothing under a hold, so the two tickets of the stopped unit bring no start.
+
+Take the zone out in this order:
+
+1. Choose how far the drain goes. A host set `draining` returns to `active` by one edit of the directory. A host
+   set `retired` returns by none, and the line that admits its retirement does not say so. Retire only a host that
+   leaves for good.
+2. Set the zone's hold by [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag), then drain the
+   hosts in the directory by one edit ([editing the directory file](README.md#editing-the-directory-file)).
+3. Tell the holders of the zone's alarms ahead of the stop. `need-fresh` fires at the third status behind a
+   retirement. `status-late` fires 20 s and `status-absent` 60 s behind the last status. Both stand until the next
+   accepted status, and so does each row that stood at the last one, the page `volume-lost` among them.
+4. Stop and disable the unit by the Action of
+   [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), for this
+   zone's unit and each unit that its hold file names. Record in that step's Evidence that the run takes the zone
+   out, the reason and the person who ends it.
+5. Keep `{state_dir}` as it stands and run no `init`. While the unit is stopped, `sealed` reads the last tick
+   and exits 0, and prints nothing of its age. `verdict` reads the zone's volumes from the provider when it runs: it
+   exits 0 with the volumes as they stand then, and 5 where the listing fails. No row fires for a volume that goes
+   bad while the zone is out, so `verdict` is the read that shows one.
+
+Bring the zone back in this order:
+
+1. Tell the holder of `volume-lost`: where a volume reads lost, the row pages again about one tick behind the start.
+2. End the hold and start the unit by step R1's Rollback, with no `init`. A start that exits 4 because the state
+   directory is gone or holds no watermark goes to
+   [RB-store-degraded step W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) by step 3's branch for that status.
+3. Set the hosts from `draining` to `active` by one edit.
+4. Return the hosts and clear the zone's hold by [RB-zone-return](RB-zone-return.md), from its step 1.
 
 ## A report the reconciler refused
 
