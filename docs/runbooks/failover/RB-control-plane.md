@@ -1678,19 +1678,23 @@
     exit 3 whose line holds another error follows the directions in the `Log` branch. The start of an exit 3 that
     arrives here keeps that branch's three conditions: the original table
     is unchanged, no restore, snapshot or rename touched the file since the service started, and
-    `{host_change_record}` shows, by that branch's reading, that no mount was made over the entry or taken off it since the service started. A file
-    refused for its second name alone decodes and holds every raise the service recorded, so it is the watermark to
-    keep: restore nothing, run no `init`, and leave the entry `{state_dir}/watermark` itself as it is. Behind an
-    exit 3 the file can have another length than the service gave it as well, which the line does not show, since a
-    raise looks at the names ahead of the length. If the length still differs at count 1, the next start exits 4.
-    Follow the no-repair branch below for the line naming `watermark`: `does not decode as a watermark`, or
-    `is longer than a watermark file can be, or its read ended short of its length`. Read the count
+    `{host_change_record}` shows, by that branch's reading, that no mount was made over the entry or taken off it since the service started.
+    Before removing a name or starting after either exit, establish that `{state_dir}/watermark` still holds the
+    bytes the service last wrote. A backup copied over either name in place is a restore. If the bytes were
+    replaced or their history is uncertain, keep the unit stopped and follow
+    [step W1 of RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file). Leave the watermark
+    entry in place; restore nothing here and run no `init`. An in-place raise checks links before length. At count
+    1 a valid older watermark can load without warning even at a different length: the load checks the file against
+    its own header. A start that refuses the load exits 4. For `does not decode as a watermark` or
+    `is longer than a watermark file can be, or its read ended short of its length` naming `watermark`, follow the
+    no-repair branch below; for another cause, use its step-3 branch. Read the count
     (`sudo stat -c %h {state_dir}/watermark`) and the file's mount point
     (`findmnt -n -o TARGET -T {state_dir}`),
     and list the file's names: `sudo find <mount point> -xdev -samefile {state_dir}/watermark`. For each listed
     name other than `{state_dir}/watermark`, establish what made it and what reads it. A name that nothing reads,
     such as a backup: with `{approver}`, who checks the name against the listing, remove it (`sudo rm -- <name>`).
-    When the count reads 1, start. A backup that is still wanted is taken again as a copy
+    At count 1, start only with the file history established and, after exit 3, the unchanged-table and
+    mount-history conditions above also met. A backup that is still wanted is taken again as a copy
     (`sudo cp -p {state_dir}/watermark <name>`), which is a file of its own. A name inside another service's state
     directory, a name whose use you cannot establish, a listing that shows fewer names than the count, or a count
     that stays above 1: keep the unit stopped and escalate to `{escalation_owner}` with the count and the listing.

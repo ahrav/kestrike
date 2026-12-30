@@ -4077,18 +4077,18 @@ refused as no regular file, for its length at the read or for bytes that do not
 decode reads the same way, as the file `watermark` behind the path with one
 of the three conditions that [Exit codes](#exit-codes) lists. A `watermark` that
 gains a second name during a run fails the next raise that writes in place:
-the store client withdraws under `Log`, the run exits 3, and the next start
-exits 4 with the line above. A file refused for its second name alone
-decodes and holds every raise the service recorded, so keep it and restore
-nothing: remove the file's other names, and start once `stat -c %h` on the
-file prints 1. Behind the exit 3 the file can have another length than the
-service gave it as well, which the line does not show, since a raise looks
-at the names ahead of the length. Where such a file does not load, the next
-start exits 4 with `does not decode as a watermark` or
-`is longer than a watermark file can be, or its read ended short of its length`
-in the place of the line above ([Exit codes](#exit-codes)). A whole older copy
-of another length loads with no line, so a start that runs does not show that
-the file holds every raise.
+the store client withdraws under `Log` and the run exits 3. The raise checks
+links before length. On a start, a file that loads but still has a second
+name gives the exit-4 hard-link line; a failed load gives exit 4 with its own
+cause instead ([Exit codes](#exit-codes)). At count 1 a valid older watermark
+of a different length can load without warning. Before removing a name or
+restarting, establish that `watermark` still holds the bytes the service last
+wrote. If a backup was copied over either name in place or the file's history
+is uncertain, keep the service stopped and follow
+[step W1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-w1-restore-the-watermark-file).
+Otherwise keep `watermark` in place and use
+[RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+for the checked removal of other names and the conditions for a start.
 `find <mount point> -xdev -samefile <state>/watermark` lists the names on
 the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
