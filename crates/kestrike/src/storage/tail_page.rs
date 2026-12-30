@@ -6,18 +6,36 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::allocation::AllocationId;
 use super::budget::{WorkBudget, WorkKind};
+use super::device::AttachShape;
 use super::extent::{ExtentLocator, ExtentRefusal, HeldPhase, LOCATOR_START_LIMIT};
 use super::kept::KEPT_MAX;
 use super::layout::IO_UNIT;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
+use super::record::{
+    Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
+    ValidRecordConfig, verify_header,
+};
 use super::recovery::delta::Identity;
 use super::recovery::held::Live;
 use super::reserve::{ReserveError, RestoreRefusal, claim_refusal, give_back, take_failed};
 use super::tables::{Tables, release_extent};
 use super::word::WRITE_FAILED;
+use crate::bind::DeviceKind;
 
 pub(crate) const TAIL_ROWS: u8 = 64;
+pub(crate) const MEMBER_UNITS: u32 = 15;
+
+const _: () = {
+    let end = MEMBER_UNITS * IO_UNIT as u32 + KEPT_MAX as u32;
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+    let mut at = 0;
+    while at < kinds.len() {
+        let facts = AttachShape::facts(kinds[at]);
+        assert!(end <= facts.transfer / facts.read_parts);
+        at += 1;
+    }
+};
 
 /// A member's tail field is [`IO_UNIT`] above the `len` bytes its row holds.
 #[cfg(test)]
@@ -60,6 +78,10 @@ const _: () = assert!(LOCATOR_START_LIMIT <= SET);
 pub(crate) struct TailPlaces<'a>(pub(super) &'a [AtomicU64]);
 
 impl TailPlaces<'_> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The caller holds a right on the slot's object or the pool gate.
     #[inline(always)]
     pub(crate) fn get(&self, slot: usize) -> Option<TailPlace> {
@@ -576,5 +598,84 @@ fn claim_unit(
         Err(ExtentRefusal::Length { .. } | ExtentRefusal::Ledger) => {
             panic!("a claim of one free unit refused for a reason the free units rule out")
         }
+    }
+}
+
+const PAGE_KEY: [u8; 32] = *b"IMGCTAIL\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+fn page_record() -> ValidRecordConfig {
+    let config = RecordConfig {
+        chunk_len: IO_UNIT as u32,
+    };
+    (config.validate()).unwrap_or_else(|_| unreachable!("one unit is a window"))
+}
+
+pub(crate) fn page_identity(place: TailPlace, session: u64) -> RecordIdentity {
+    RecordIdentity {
+        key: PAGE_KEY,
+        allocation: place.unit(),
+        session,
+        version: place.unit(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowMismatch {
+    Header(HeaderMismatch),
+    Chunk,
+    Rows,
+    Member,
+}
+
+pub(crate) fn open_row(
+    crc: Crc32c,
+    page: &[u8],
+    place: TailPlace,
+    word: u64,
+    session: u64,
+    len: u8,
+) -> Result<&[u8], RowMismatch> {
+    let config = page_record();
+    let expected = ExpectedHeader {
+        identity: page_identity(place, session),
+        reader: session,
+        position: ExtentPosition::FIRST,
+        len_units: 1,
+        lengths: None,
+    };
+    let header = verify_header(crc, &config, page, &expected).map_err(RowMismatch::Header)?;
+    let layout = (config.claimed_layout(page, 0, 1, None)).map_err(RowMismatch::Header)?;
+    let start = layout.header_bytes();
+    let payload = (page.get(start..start + layout.payload_len() as usize))
+        .filter(|_| layout.chunk_count() == 1)
+        .ok_or(RowMismatch::Rows)?;
+    if crc.checksum(payload) != header.chunk_crc(0) {
+        return Err(RowMismatch::Chunk);
+    }
+    row_of(payload, word, usize::from(len))
+}
+
+fn row_of(payload: &[u8], word: u64, len: usize) -> Result<&[u8], RowMismatch> {
+    let (count, mut rows) = payload.split_first_chunk::<2>().ok_or(RowMismatch::Rows)?;
+    let count = u16::from_le_bytes(*count);
+    if count > u16::from(TAIL_ROWS) {
+        return Err(RowMismatch::Rows);
+    }
+    let mut found = None;
+    for _ in 0..count {
+        let (named, rest) = rows.split_first_chunk::<8>().ok_or(RowMismatch::Rows)?;
+        let (held, rest) = rest.split_first_chunk::<2>().ok_or(RowMismatch::Rows)?;
+        let held = usize::from(u16::from_le_bytes(*held));
+        let (tail, rest) = (rest.split_at_checked(held))
+            .filter(|_| (1..=KEPT_MAX).contains(&held))
+            .ok_or(RowMismatch::Rows)?;
+        if u64::from_le_bytes(*named) == word && held == len {
+            found = Some(tail);
+        }
+        rows = rest;
+    }
+    match rows {
+        [] => found.ok_or(RowMismatch::Member),
+        _ => Err(RowMismatch::Rows),
     }
 }
