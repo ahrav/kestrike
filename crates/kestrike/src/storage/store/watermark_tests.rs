@@ -1523,9 +1523,9 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
             "{case}, {length}: premise: the raise reached its sync"
         );
         let raise = raise.map_err(|error| {
-            let look = error.get_ref().and_then(|cause| cause.downcast_ref());
-            let look = look.copied().ok_or_else(|| error.to_string());
-            (error.kind(), look)
+            let kind = error.kind();
+            let look = error.downcast::<Resized>();
+            (kind, look.map_err(|error| error.to_string()))
         });
         let left = if case.ends_with("renamed") {
             &aside
