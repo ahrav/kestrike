@@ -1173,9 +1173,12 @@ fn the_corpus_tools_follow_no_link_at_a_seeds_name_and_refuse_a_directory_and_a_
         "the writer refuses a file that stands under two names and leaves its content under both, and the reader reads such a file"
     );
     assert_eq!(
-        (written("whole", b"new"), read("whole")),
-        (Ok(()), Ok((3, false))),
-        "the writer replaces a regular file's whole content: three bytes stand, and no longer the first content"
+        (
+            written("whole", b"new"),
+            std::fs::read(dir.join("whole")).unwrap()
+        ),
+        (Ok(()), b"new".to_vec()),
+        "the writer replaces a regular file's whole content: the file's bytes, read apart from the corpus tools, are the bytes the writer was given"
     );
     assert_eq!(
         (written("fresh", &longer), dir.join("fresh").exists()),
