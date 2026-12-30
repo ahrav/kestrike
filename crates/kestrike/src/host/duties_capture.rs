@@ -32,8 +32,20 @@
 //!   start restarts the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
 //!   ([`Owner::checkpoint_current`]), both at the turn's sample (TURN-SAMPLE in `duties.rs`), and leaves the pass
 //!   idle. So between deferrals the age a report carries counts
-//!   up to one ceiling while the checkpoint remains current. The age keeps counting while the duty awaits a view
-//!   that reads the tenure's record, as in a store outage.
+//!   up to one ceiling while the checkpoint remains current. A turn on which those triggers alone make a start
+//!   due and the duty reaches no decision restarts the owner's age alone where the checkpoint is current: a turn
+//!   whose last view did not read the tenure's record, as in a store outage, and a turn on which a planned exit
+//!   holds every elective start, while a restart is accepted or a planned exit runs. Such a turn leaves the
+//!   policy, its ceiling and every hold of a start as they stand, and reads the log at most once a view period,
+//!   so through an outage or a requested exit the age of an unchanged tenure restarts about once a view period.
+//!   A try of that reading that finds the capture mutex held counts among the pool's lost tries. No decision of
+//!   the duties or the owner reads the age. The age of an unchanged tenure keeps counting where neither a
+//!   deferral nor such a turn comes: between two ceilings, while the open has not reached `Opened`, while the
+//!   duties hold no read of the record behind a Publish, a suffix step or a planned exit's certify whose store
+//!   call failed, while a settling write waits, while a roll is due at the tenure's bound and the log stands
+//!   within the exit reach of the tenure's cut, where the start ends at its reading of the log ahead
+//!   (`publish_ahead`), and once the tenure refuses every later start, as with its storage off `Live`. A turn
+//!   on which a lane job holds the set makes no such reading, and the next turn makes it.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
 //!   changed membership waits until a record view submitted after the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
@@ -122,6 +134,8 @@ pub(super) struct Capture {
     pub(super) refused: u64,
     pub(super) abandoned: u64,
     pub(super) side_list: bool,
+    /// The turns on which the unit cells refused the pass's unit command `Busy`.
+    #[cfg(test)]
     pub(super) busy: u64,
     #[cfg(test)]
     pub(super) published: u64,
@@ -140,8 +154,14 @@ pub(super) struct Capture {
     /// `looked` records how many views had been submitted when a start held by `StartBehindView` first read the
     /// log. `viewed_behind_look` clears `looked` when it observes that a view submitted after that read has
     /// completed. Each pass start also clears `looked`.
-    looked: Option<u64>,
-    /// `looks` counts time-ceiling starts that read the slot list and the log.
+    pub(super) looked: Option<u64>,
+    /// The earliest turn time at which a due turn that reaches no decision next reads whether the checkpoint is
+    /// current (`CeilingNeedsChange`): one view period behind its last reading. The stamp is set ahead of the try
+    /// of the capture mutex, so it stands whether or not the try read the log. That arm of `start` alone reads and
+    /// writes it.
+    rereads_at: u64,
+    /// `looks` counts time-ceiling starts that read the slot list and the log, and the readings of the log that a
+    /// due turn that reaches no decision makes for the owner's age.
     #[cfg(test)]
     pub(super) looks: u64,
     /// The last walk's copy, emptied: the next walk fills the chunks it reserved under the budget.
@@ -521,6 +541,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             refused: 0,
             abandoned: 0,
             side_list: false,
+            #[cfg(test)]
             busy: 0,
             #[cfg(test)]
             published: 0,
@@ -533,6 +554,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             waits_ceiling: false,
             spent: false,
             looked: None,
+            rereads_at: 0,
             #[cfg(test)]
             looks: 0,
             spare,
@@ -744,7 +766,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Starts a pass when the policy is due, the tenure open reached `Opened`, the last view read this tenure's
     /// shard record, and the set is on the owner thread. A start that `CeilingNeedsChange` defers restarts the
     /// policy's ceiling and the owner's age of the current checkpoint, and leaves the pass idle; a busy capture mutex
-    /// at the read of the log keeps the start owed.
+    /// at the read of the log keeps the start owed. A turn on which the policy's triggers alone make a start due
+    /// and the duty reaches no decision, because its last view did not read the tenure's record or a planned exit
+    /// holds every elective start, restarts the owner's age alone where the checkpoint is current, reads the log
+    /// for it at most once a view period, and stays idle. Under a roll that is due at the tenure's bound the turn
+    /// ends ahead of that, at the reading of the log ahead, while the log stands within the exit reach of the cut.
     /// A refused start waits one view period. `StartBehindView` holds a start that the time ceiling alone makes due
     /// over a changed membership, while `publish_due` is clear and the set holds a free slot, until a view submitted
     /// after the start's first read of the log completes. Each turn between that read and the completion returns
@@ -783,18 +809,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let exiting = self.roll_active() || self.restart_accepted();
             return self.unreplaced(owner, planned || exiting);
         }
-        if !planned
-            && (self.roll_active() || self.restart_accepted() || self.roll_starting(owner, now))
-        {
-            return Ok(Pass::Idle);
-        }
+        // A planned exit holds every elective start: a roll is active, a restart is accepted or a roll starts.
+        let exiting = !planned
+            && (self.roll_active() || self.restart_accepted() || self.roll_starting(owner, now));
         let (planned_restart, fill_stopped) = (planned, planned);
-        let ready = self.open == Open::Opened
-            && self.viewed_tenure
+        let settled = self.open == Open::Opened
             && self.read.is_some()
             && self.settling.is_none()
             && owner.readiness() == Readiness::Live
             && self.set_here();
+        let ready = settled && self.viewed_tenure && !exiting;
         let capture = self.counts();
         let serving_due = capture.publish_due;
         // The duties feed the byte trigger nothing between passes, so behind a held start the policy is due by
@@ -827,6 +851,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 // The start path handles `Poisoned` and `Closed`.
                 Ok(None) | Err(_) => {}
             }
+        }
+        // The policy's triggers alone make a start due, and the turn reaches neither a start nor a deferral: its
+        // last view did not read the tenure's record, or a planned exit holds every elective start. A current
+        // checkpoint restarts the owner's age alone (`CeilingNeedsChange`).
+        if settled && !ready && due && !planned && !serving_due {
+            let view_us = self.periods.view_us;
+            let capture = self.counts();
+            if now >= capture.rereads_at {
+                capture.rereads_at = now.saturating_add(view_us);
+                #[cfg(test)]
+                {
+                    capture.looks += 1;
+                }
+                if let Ok(Some(named)) = self.checkpoint_current(owner) {
+                    owner.checkpoint_current(named, now);
+                }
+            }
+            return Ok(Pass::Idle);
         }
         let Set::Here(possible) = &self.possible else {
             return Ok(Pass::Idle);
@@ -939,7 +981,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Ok(false);
         }
         let (head, reach) = (log.head, log.reach);
-        let cut = self.own_cut(owner);
+        let cut = self.own_cut(owner).map(|(_, cut)| cut);
         if rolls {
             return Ok(cut.is_some_and(|cut| head.saturating_sub(cut) <= reach));
         }
@@ -1054,14 +1096,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         Ok(false)
     }
 
+    /// The checkpoint of the owner's tenure that the duties' read names, with that read's cut.
     pub(super) fn own_cut<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
-    ) -> Option<u64> {
+    ) -> Option<(NamedCheckpoint, u64)> {
         let session = owner.tenure().get();
-        (self.read.as_ref().map(Read::value))
-            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session))
-            .map(|record| record.cut)
+        let record = self.read.as_ref().map(Read::value)?;
+        let named = (record.checkpoint).filter(|named| named.session == session)?;
+        Some((named, record.cut))
     }
 
     /// The views of the shard and volume records that these duties submitted, the outstanding one included.
@@ -1157,12 +1200,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
     ) -> Result<Option<NamedCheckpoint>, CaptureError> {
-        let session = owner.tenure().get();
-        let own = (self.read.as_ref().map(Read::value)).and_then(|record| {
-            let named = (record.checkpoint).filter(|named| named.session == session)?;
-            Some((named, record.cut))
-        });
-        match own {
+        match self.own_cut(owner) {
             Some((named, cut)) => {
                 let most =
                     (self.capture.as_ref()).map_or(0, |capture| capture.policy.defer_blocks());
@@ -1363,7 +1401,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// pairs commands ([`CapturePolicy::pairs`]) and a run's read-back is out, the turn also stages the write of the
     /// run behind it; that run's read-back waits for this one's. An
     /// unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a
-    /// later turn, and a turn on which the cell refused it `Busy` counts in the tenure's `busy`.
+    /// later turn, as does a command the unit cells refuse `Busy`; a build for tests counts the turns of that
+    /// refusal in the tenure's `busy`.
     pub(super) fn unit<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -1564,14 +1603,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner.price_units(policy.unit_price(), policy.pairs());
     }
 
-    /// Whether a later turn can stage the unit command that `refused` names. A `Busy` refusal counts in `busy`.
+    /// Whether a later turn can stage the unit command that `refused` names. A build for tests counts a `Busy`
+    /// refusal in `busy`.
     fn later(&mut self, refused: UnitRefused) -> bool {
+        #[cfg(test)]
+        if matches!(refused, UnitRefused::Busy) {
+            self.counts().busy += 1;
+        }
         match refused {
-            UnitRefused::Busy => {
-                self.counts().busy += 1;
-                true
-            }
-            UnitRefused::Buffer | UnitRefused::Unadmitted => true,
+            UnitRefused::Busy | UnitRefused::Buffer | UnitRefused::Unadmitted => true,
             UnitRefused::Unreserved
             | UnitRefused::Range
             | UnitRefused::Encoding
