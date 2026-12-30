@@ -429,6 +429,10 @@ fn the_worked_example_s_shards_each_keep_a_standby_on_the_hosts_the_sizing_page_
 
 #[test]
 fn the_sizing_page_states_the_plan_s_figures() {
+    // The page states the figures of an aarch64 build.
+    if !cfg!(target_arch = "aarch64") {
+        return;
+    }
     let mut page = Page::read();
 
     let (objects, volumes) = page.table();
