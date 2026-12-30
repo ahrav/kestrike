@@ -110,6 +110,8 @@ mod damaged_slot_tests;
 pub(crate) mod delta;
 pub(crate) mod delta_replay;
 #[cfg(test)]
+pub(crate) mod delta_replay_oracle;
+#[cfg(test)]
 pub(crate) mod delta_replay_tests;
 #[cfg(test)]
 pub(crate) mod delta_tests;
@@ -124,6 +126,9 @@ mod io_share_tests;
 pub use io_share::HostShare;
 pub(in crate::storage) use io_share::priced;
 pub(crate) use io_share::{IoClass, IoShare};
+pub(crate) mod held;
+#[cfg(test)]
+mod held_tests;
 mod journal;
 #[cfg(test)]
 pub(crate) mod key_pair_tests;

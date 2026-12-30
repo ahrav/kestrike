@@ -385,6 +385,12 @@ const fn unit_ns(bytes: u64) -> u64 {
     let bytes = if bytes == 0 { 1 } else { bytes };
     (UNIT_SHARE * 1_000_000_000).div_ceil(bytes)
 }
+/// `pass_ns` estimates the duration in nanoseconds of one capture pass over `objects` objects.
+fn pass_ns(objects: u64, unit_ns: u64) -> u64 {
+    let units = objects.div_ceil(UNIT_ENTRIES).saturating_add(1);
+    (units.saturating_mul(unit_ns))
+        .saturating_add(objects.saturating_mul(AttachShape::PASS_SLOT_NS))
+}
 /// The cap of a roll at the tenure's bound, in microseconds of the turn clock. A roll that has not withdrawn the
 /// tenure inside it resumes the tenure in place.
 pub(crate) const ROLL_US: u64 = 10_000_000;
@@ -1269,8 +1275,25 @@ impl Plan {
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let [above, _, _, among, _, _] = Form::admitted(AttachShape::delta_region(kind));
-        Self::regioned(config, recovery, mapped, above)
-            .or_else(|_| Self::regioned(config, recovery, mapped, among))
+        let grant = HostGrant {
+            operations: config.volume_iops,
+            bytes: config.volume_bytes_per_sec,
+            ..HostGrant::UNSTATED
+        };
+        let commands = grant.commands_a_second(IO_UNIT as u32);
+        let pressed = unit_ns(AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec).1);
+        let pass_ns = pass_ns(config.keys_max, pressed);
+        let most = AttachShape::new_delta_region(above.most, commands, pass_ns);
+        let fresh = |form: Form| Self::regioned(config, recovery, mapped, form);
+        let short = || fresh(above).or_else(|_| fresh(among));
+        if most == above.most {
+            return short();
+        }
+        // If both forms fail with the computed `most`, sizing retries `above` and `among` with their admitted
+        // region sizes.
+        fresh(Form { most, ..above })
+            .or_else(|_| fresh(Form { most, ..among }))
+            .or_else(|_| short())
     }
 
     fn regioned(
@@ -1756,9 +1779,40 @@ impl Plan {
         self.headroom
     }
 
-    pub fn pressed_blocks_a_second(&self) -> Option<u64> {
-        let interval = (self.capture.paced_unit_ns, self.capture.fast_unit_ns);
-        carried(&self.layout, interval)
+    /// Returns the journal block rate, in blocks per second, at which two capture passes fill this plan's delta
+    /// region.
+    pub fn region_blocks_a_second(&self) -> u64 {
+        let (_, pass_ns) = self.pass();
+        let filled = u128::from(delta_blocks(&self.layout)) * 1_000_000_000;
+        u64::try_from(filled / (2 * u128::from(pass_ns.max(1)))).unwrap_or(u64::MAX)
+    }
+
+    fn pass(&self) -> (u64, u64) {
+        let entries = u64::from(self.layout.entries);
+        let objects = self.region.0.keys(entries).unwrap_or(entries);
+        (objects, pass_ns(objects, self.capture.fast_unit_ns))
+    }
+
+    /// Returns a report line when the block rate of this plan's volume asks a longer delta region than its device
+    /// kind's, and `None` otherwise.
+    pub fn region_line(&self) -> Option<String> {
+        let (held, [kind, ..]) = self.region;
+        let (objects, pass_ns) = self.pass();
+        let commands = self.grant.commands_a_second(IO_UNIT as u32);
+        let asked = AttachShape::new_delta_region(kind.most, commands, pass_ns);
+        let took = match (asked > kind.most, held.most >= asked) {
+            (false, _) => return None,
+            (true, true) => "it holds that region",
+            (true, false) => {
+                "it holds the shorter one, by its volume record or since the sizing refuses the longer"
+            }
+        };
+        Some(format!(
+            "the volume's delta region holds {} blocks, which two capture passes of {objects} objects fill at {} \
+             blocks a second; the volume's block rate asks a region of {asked} blocks, and {took}",
+            delta_blocks(&self.layout),
+            self.region_blocks_a_second()
+        ))
     }
 
     pub fn body_check_cpus(&self) -> &[usize] {

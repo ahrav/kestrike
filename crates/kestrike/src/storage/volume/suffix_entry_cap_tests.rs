@@ -426,8 +426,28 @@ pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: 
     (read, own, known): (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
     (session, counter): (u64, u32),
 ) -> Read<ShardRecord> {
-    let shard = shard();
     let entries = drain(storage);
+    let pass = (session, counter, &entries[..]);
+    publish_entries_on(
+        storage,
+        (volume, control),
+        (host, possible),
+        (read, own, known),
+        pass,
+    )
+}
+
+pub(super) fn publish_entries_on<'s, D: crate::storage::device::Disk, S: Store, L: WatermarkLog>(
+    storage: &'s Storage<TestPlatform>,
+    (volume, control): (
+        &mut crate::storage::Volume<'s, '_, TestPlatform, D>,
+        &SimControl,
+    ),
+    (host, possible): (&mut Client<S, L>, &mut PossiblyNamed),
+    (read, own, known): (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
+    (session, counter, entries): (u64, u32, &[crate::storage::CaptureEntry]),
+) -> Read<ShardRecord> {
+    let shard = shard();
     let proof = storage
         .cut_intact((shard, session), counter)
         .expect("premise: the pass is publishable");
@@ -439,7 +459,7 @@ pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: 
     let mut stage = StagedCheckpoint::new(
         (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         possible,
-        (checkpoint, &entries),
+        (checkpoint, entries),
         &EngineBudget::unlimited(),
     )
     .expect("premise: the checkpoint stages");

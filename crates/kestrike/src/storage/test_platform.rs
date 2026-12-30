@@ -797,7 +797,9 @@ pub(crate) fn journal_holes(
     layout: &crate::failover::records::Layout,
     from: u64,
 ) -> (Vec<u64>, Vec<u64>) {
-    use super::recovery::{delta_replay::replay, delta_replay_tests::limits, delta_tests::SESSION};
+    use super::recovery::{
+        delta_replay_oracle::replay, delta_replay_tests::limits, delta_tests::SESSION,
+    };
     let j = super::recovery::delta::blocks(layout);
     let first = layout.units - j;
     let ancestry = record.ancestry.as_slice();
