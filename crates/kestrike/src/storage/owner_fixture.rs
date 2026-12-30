@@ -501,11 +501,21 @@ pub(crate) fn storage_filling_watched(
     slots: usize,
     min_free_slots: usize,
 ) -> Storage<TestPlatform> {
+    storage_filling_allowed(fills, slots, min_free_slots, 8)
+}
+
+/// [`storage_filling_watched`] whose retired allowance is `allowed` charges of its largest object.
+pub(crate) fn storage_filling_allowed(
+    fills: usize,
+    slots: usize,
+    min_free_slots: usize,
+    allowed: u64,
+) -> Storage<TestPlatform> {
     let shape = Shape { units: 512, slots };
     let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
     config.lease_limit = config.lease_limit.max(2 * fills + 4);
     config.volume.maintenance = None;
-    let allowance = 8 * largest_charge(&config);
+    let allowance = allowed * largest_charge(&config);
     let marks = floor_marks(&config, PUTS, allowance);
     config.volume.maintenance = Some(super::VolumeWatermarks {
         min_free_slots,
