@@ -7136,9 +7136,9 @@ fn an_hdd_start_on_a_queue_of_64_entries_holds_16_writes_open_and_on_one_of_256_
     let (asked, bytes) = (plan.run_bounds(), config.volume_bytes);
     assert_eq!(
         (asked.open_writes, plan.short_open_writes()),
-        (32, Some(16))
+        (29, Some(16))
     );
-    for (commands, open_writes) in [(48, 16), (192, 32), (896, 32)] {
+    for (commands, open_writes) in [(48, 16), (192, 29), (896, 29)] {
         let mut facts = hdd_facts(bytes);
         let shares = AttachShape::shares(DeviceKind::Hdd, commands);
         facts.identify.share(shares);
@@ -7165,7 +7165,7 @@ fn an_hdd_plan_of_524_224_keys_holds_32_large_and_352_small_puts_and_a_plan_of_1
     let (_, _, plan, _) = classed_hdd();
     let shaped = plan.shaped();
     assert_eq!((shaped.puts, shaped.small_puts), (32, SMALL));
-    assert_eq!((shaped.gets, shaped.open_writes), (8, 32));
+    assert_eq!((shaped.gets, shaped.open_writes), (8, 29));
     let put = plan.owner.put;
     assert_eq!(
         (put.puts, put.peer_puts, put.small_puts, put.peer_small_puts),

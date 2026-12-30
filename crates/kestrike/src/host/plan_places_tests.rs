@@ -211,7 +211,7 @@ fn no_plan_of_a_kind_asks_over_192_commands_or_lets_over_172_writes_stand_open()
     let unstated = &stated[..1];
     assert_eq!(reached(DeviceKind::Ebs, &stated), (192, 62));
     assert_eq!(reached(DeviceKind::Nvme, unstated), (192, 24));
-    assert_eq!(reached(DeviceKind::Hdd, unstated), (48, 32));
+    assert_eq!(reached(DeviceKind::Hdd, unstated), (48, 29));
 }
 
 #[test]

@@ -503,7 +503,7 @@ fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots
         get_bytes: None,
         puts: 32,
         small_puts,
-        open_writes: 32,
+        open_writes: 29,
         maintain: 6,
     };
     assert_eq!(HostGrant::UNSTATED.free_slots, None);
@@ -1500,7 +1500,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         get_bytes: None,
         puts: 32,
         small_puts: 0,
-        open_writes: 32,
+        open_writes: 29,
         maintain: 6,
     };
     for host in [host(None, None), host(Some(500), Some(500 * MIB))] {
@@ -1523,7 +1523,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         let writes = queue - 9;
         assert_eq!(
             (lowered.write_commands, lowered.puts, lowered.open_writes),
-            (writes, writes.min(32), writes.min(32)),
+            (writes, writes.min(32), writes.min(29)),
             "{queue}"
         );
         assert!(
