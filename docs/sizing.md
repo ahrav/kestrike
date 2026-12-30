@@ -2359,7 +2359,16 @@ EBS controller gives. A queue pair of 256 entries or more takes a read of
 the others of 28,672 or more, and a write above 65,536 bytes in up to 4. It
 holds 192 commands or more: 72 for the reads of 8 gets and of a checkpoint
 pass, 4 for the journal's longest command, and 116 for 29 writes. So at most
-29 writes stand open there. Small puts join in runs of up to 262,144 bytes,
+29 writes stand open there. A write that finds no other open at the device
+leaves in up to 8: parts of 32,768 bytes and a shorter last one. The count
+holds every write of the owner, so a put beside a write of the journal or of a
+checkpoint pass leaves in 4, and a write of either above 65,536 bytes and up to
+262,144 leaves in up to 8 where it is alone. The 4 further commands of the one
+write in 8 stand in the room of the reads, of which at most 5 leave in 8 parts
+at once. Raw writes of four sizes beside raw reads ended 99 of 100 within
+1.73 ms in 8 pieces and within 2.01 in 4, at half of the rate of an `st1`
+volume. Alone at nine tenths of it they took 15.2 ms in 8 and 3.3 in 4, so a
+write beside another keeps its 4. Small puts join in runs of up to 262,144 bytes,
 and each run is one of the 29 from its first put on. With 29 open, a put
 whose place adjoins a run that still waits at the owner joins it, and every
 other put waits for the end of a write. On one `st1` volume of 12,800 GiB,

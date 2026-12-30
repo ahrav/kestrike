@@ -935,7 +935,10 @@ impl AttachShape {
                 reads: Some(8),
                 read_parts: 1,
                 write_parts: 1,
-                few_writes: None,
+                few_writes: Some(FewWrites {
+                    others: 0,
+                    parts: 8,
+                }),
                 side_by_side: false,
                 best_fit: false,
                 hold_full: false,

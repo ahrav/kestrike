@@ -3188,6 +3188,13 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         most.is_some_and(|most| self.staging().standing(true, most) == most)
     }
 
+    /// The longest part of a long write that finds at most `FewWrites::others` of the kind's row at the device, and `None` beside more: FEW-OPEN of the volume's `write` module, for the kind whose driver cuts its writes.
+    fn few_part(&mut self) -> Option<u32> {
+        let few = AttachShape::facts(self.facts.kind).few_writes?;
+        let standing = self.staging().standing(false, few.others + 1);
+        (standing <= few.others).then(|| self.limits.transfer / few.parts)
+    }
+
     fn long_bytes(&self) -> u32 {
         let boundary = self.facts.identify.transfer().boundary;
         let hdd = self.facts.kind == DeviceKind::Hdd;
@@ -3255,9 +3262,14 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             (Data::Read, None) if self.lane.is_some() => Some(Cut::at_most(whole, part)),
             (Data::Read, None) if self.crowded() => Some(Cut::at_most(whole, limits.transfer)),
+            // A read's parts are even with the longer ones first, since a part under 32,768 bytes joins its run on an `st1` volume where the run holds that many bytes already.
             (Data::Read, None) => Some(fine(self.read_part)),
             (Data::Write, Some(_)) => Some(Cut::at_most(whole, limits.transfer)),
-            (Data::Write, None) => Some(fine(self.write_part)),
+            (Data::Write, None) => Some(match self.few_part() {
+                // When `few` is 32 KiB, only the final write part can be shorter than 32 KiB. An `st1` volume counts each shorter write as a separate operation.
+                Some(few) => Cut::at_most(whole, few),
+                None => fine(self.write_part),
+            }),
         };
         let found = cut.and_then(|cut| Some((cut, self.staging().long_pair(cut.parts)?)));
         let Some((cut, pair)) = found else {

@@ -47,15 +47,20 @@ pub(crate) fn count(len: u32, transfer: u32) -> u32 {
     len.div_ceil(transfer)
 }
 
-/// The bytes of each part but the last, where `len` bytes leave in [`count`] parts of at most `most` bytes each:
-/// the equal share, rounded up to whole [`IO_UNIT`]s. `most` is a positive number of whole units.
+/// A write shorter than this counts on an `st1` volume as an operation of its own, of the 500 it gives a second; an adjoining
+/// write of this length or more joins the one before it.
+const JOINS_FROM: u32 = 32 << 10;
+
+/// The bytes of each part but the last, where `len` bytes leave in [`count`] parts of at most `most` bytes each: the equal
+/// share rounded up to whole [`IO_UNIT`]s, and at least the lesser of `most` and [`JOINS_FROM`]. `most` is a positive number
+/// of whole units.
 ///
-/// EVEN-PARTS: no part of a command above `most` holds less than half of `most`. An `st1` volume joins adjoining
-/// writes of 32 KiB and more, and counts a shorter one as an operation of its own, of the 500 it gives a second.
-/// Parts of a fixed length would leave such an end behind most commands.
+/// EVEN-PARTS: at most the last part of a command holds less than [`JOINS_FROM`], and at a `most` of 65,536 or more no part
+/// does. Parts of a fixed 65,536 bytes would leave such an end behind most commands.
 pub(crate) fn share(len: u32, most: u32) -> u32 {
     len.div_ceil(count(len, most))
         .next_multiple_of(IO_UNIT as u32)
+        .max(most.min(JOINS_FROM))
 }
 
 /// [`fine`](Self::fine) keeps each piece of a split read at least seven eighths of `part`, since an `st1` volume

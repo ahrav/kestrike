@@ -104,17 +104,23 @@ fn ended(status: DeviceStatus) -> [Completion; 1] {
 
 /// An `st1` volume counts a write under 32 KiB as an operation of its own, beside the run that it adjoins.
 #[test]
-fn an_hdd_write_leaves_in_parts_of_32_kib_or_more_and_a_read_of_any_length_in_ones_of_28_kib_or_more_that_hold_it()
+fn an_hdd_write_has_one_part_under_32_kib_at_the_most_and_none_beside_another_and_a_read_of_any_length_none_under_28_kib()
  {
     let mut bytes = backing();
     let mut disk = hdd("shares", 48, &mut bytes);
     for len in (512..=TRANSFER).step_by(512) {
-        for writes in [Some(false), (len % 4096 == 0).then_some(true)] {
-            let Some(writes) = writes else { continue };
+        for others in [None, Some(0), Some(1)] {
+            if others.is_some() && len % 4096 != 0 {
+                continue;
+            }
+            let beside = others.unwrap_or(0);
+            if beside == 1 {
+                put(&mut disk, 1, 4096, &mut bytes);
+            }
             let (before, command) = (sent(0).len(), range(0, len, &mut bytes));
-            let taken = match writes {
-                true => write(&mut disk, command),
-                false => read(&mut disk, command),
+            let taken = match others {
+                Some(_) => write(&mut disk, command),
+                None => read(&mut disk, command),
             };
             assert_eq!(taken, Ok(()), "{len}");
             let parts = sent(before);
@@ -126,16 +132,28 @@ fn an_hdd_write_leaves_in_parts_of_32_kib_or_more_and_a_read_of_any_length_in_on
             assert_eq!(next, u64::from(len / 512), "{len}: the parts hold it");
             let lengths = parts.iter().map(|part| part.2);
             let (least, most) = (lengths.clone().min().unwrap(), lengths.max().unwrap());
-            if writes {
-                assert_eq!(parts.len() as u32, len.div_ceil(PART), "{len}");
+            if others.is_some() {
+                let most = if beside == 1 || len <= PART {
+                    PART
+                } else {
+                    32_768
+                };
+                assert_eq!(parts.len() as u32, len.div_ceil(most), "{len}: {parts:?}");
+                let mut ahead = parts[..parts.len() - 1].iter();
+                assert!(ahead.all(|part| part.2 >= 64), "{len}: {parts:?}");
             } else {
                 let ahead = parts[..parts.len() - 1].iter();
                 assert!(ahead.clone().all(|part| part.2 % 8 == 0), "{len}: pages");
                 assert!(most - least < 16, "{len}: {parts:?}");
             }
-            let floor = if writes { 64 } else { 56 };
+            let floor = match others {
+                None => 56,
+                Some(0) => 8,
+                Some(_) => 64,
+            };
             assert!(parts.len() == 1 || least >= floor, "{len}: {parts:?}");
-            assert_eq!(pick(&mut disk, parts.len()).len(), 1, "{len}");
+            let ends = pick(&mut disk, beside + parts.len());
+            assert_eq!(ends.len(), beside + 1, "{len}");
         }
     }
 }
@@ -287,8 +305,10 @@ fn a_part_that_posts_an_error_fails_its_command_once_behind_the_last_part_and_on
 
     let mut disk = hdd("posted-write", 8, &mut bytes);
     assert_eq!(write(&mut disk, command), Ok(()));
+    assert_eq!(sent(0).len(), 8, "no other write is open");
     SCRIPT.with_borrow_mut(|script| script.status.extend([0, WRITE_FAULT]));
-    assert_eq!(pick(&mut disk, 3), [], "the failed part ended, one is out");
+    assert_eq!(pick(&mut disk, 2), [], "the failed part ended, six are out");
+    assert_eq!(pick(&mut disk, 5), [], "one part is out");
     let failed = ended(DeviceStatus::Nvme(WRITE_FAULT));
     assert_eq!(pick(&mut disk, 1), failed, "the failed part's own status");
     assert!(
@@ -399,7 +419,7 @@ fn an_st1_volume_is_near_its_full_rate_at_three_quarters_of_40_mib_a_tib_and_of_
 }
 
 #[test]
-fn on_hdd_65_536_bytes_are_one_write_or_two_reads_and_69_632_two_of_either_and_on_ebs_and_nvme_241_664_bytes_are_one()
+fn on_hdd_65_536_bytes_are_one_write_or_two_reads_and_69_632_two_or_three_and_on_ebs_and_nvme_241_664_bytes_are_one()
  {
     let mut bytes = backing();
     let base = bytes.as_ptr().addr();
@@ -422,10 +442,15 @@ fn on_hdd_65_536_bytes_are_one_write_or_two_reads_and_69_632_two_of_either_and_o
     let halves = [
         (false, 0, 72, base, 0),
         (false, 72, 64, base + 36_864, 0),
-        (true, 0, 72, base, 0),
-        (true, 72, 64, base + 36_864, 0),
+        (true, 0, 64, base, 0),
+        (true, 64, 64, base + 32_768, 0),
+        (true, 128, 8, base + 65_536, 0),
     ];
-    assert_eq!(sent(3), halves, "69,632 bytes are two");
+    assert_eq!(
+        sent(3),
+        halves,
+        "69,632 bytes are two reads or three writes"
+    );
     drop(disk);
 
     for kind in [DeviceKind::Ebs, DeviceKind::Nvme] {
@@ -596,12 +621,14 @@ fn a_read_goes_in_the_parts_that_stand_free_and_with_none_free_it_is_refused() {
 }
 
 #[test]
-fn nine_reads_beside_29_writes_and_the_journal_s_take_164_of_the_192_commands_of_256_entries_and_none_is_refused()
+fn nine_reads_beside_29_writes_and_the_journal_s_fit_the_192_commands_of_256_entries_and_none_is_refused()
  {
     let table = format!("{}{}j", "r".repeat(9), "w".repeat(29));
-    let mut whole = vec![parts(&[64; 8]); 5];
-    whole.extend(vec![parts(&[512]); 4]);
-    whole.extend(vec![parts(&[128; 4]); 29]);
+    let eight = AttachShape::whole_beside(DeviceKind::Hdd).unwrap() as usize;
+    let mut whole = vec![parts(&[64; 8]); eight];
+    whole.extend(vec![parts(&[512]); 9 - eight]);
+    whole.push(parts(&[64; 8]));
+    whole.extend(vec![parts(&[128; 4]); 28]);
     whole.push(parts(&[512; 4]));
     let of =
         |order: &str, entries| laid(&format!("whole-{}-{entries}", order.len()), entries, order);
@@ -611,9 +638,14 @@ fn nine_reads_beside_29_writes_and_the_journal_s_take_164_of_the_192_commands_of
         assert_eq!(AttachShape::shares(DeviceKind::Hdd, commands), None);
     }
     let natives = whole.iter().flatten().map(Vec::len).sum::<usize>();
-    assert_eq!(natives, 164, "five reads in eight parts and four whole");
-    let past = of(&format!("{table}{}", "w".repeat(8)), 256);
-    assert_eq!(past[past.len() - 2], parts(&[128; 4]), "the 192nd command");
+    let sum = 8 * eight + (9 - eight) + 8 + 28 * 4 + 4;
+    assert_eq!(
+        natives, sum,
+        "{eight} reads and the first write in eight parts"
+    );
+    let more = (192 - sum) / 4;
+    let past = of(&format!("{table}{}", "w".repeat(more + 1)), 256);
+    assert_eq!(past[past.len() - 2], parts(&[128; 4]), "the last that fits");
     assert_eq!(past.last(), Some(&Err(RefusalReason::QueueFull)));
     let shape = AttachShape::expected(DeviceKind::Hdd, 4096);
     let grant = DriverGrant::expected(DeviceKind::Hdd, None);
@@ -623,7 +655,7 @@ fn nine_reads_beside_29_writes_and_the_journal_s_take_164_of_the_192_commands_of
 }
 
 #[test]
-fn each_of_the_four_sizes_of_a_read_leaves_in_its_count_of_commands_and_a_write_of_it_as_before() {
+fn each_of_the_four_sizes_of_a_read_or_of_a_lone_write_leaves_in_its_count_of_commands() {
     let mut bytes = backing();
     let mut disk = hdd("four-sizes", 48, &mut bytes);
     for (len, reads, writes) in [
@@ -633,9 +665,9 @@ fn each_of_the_four_sizes_of_a_read_leaves_in_its_count_of_commands_and_a_write_
         (53_248, 1, 1),
         (57_344, 1, 1),
         (61_440, 2, 1),
-        (BODY, 8, 4),
-        (245_760, 8, 4),
-        (TRANSFER, 8, 4),
+        (BODY, 8, 8),
+        (245_760, 8, 8),
+        (TRANSFER, 8, 8),
     ] {
         let command = range(0, len, &mut bytes);
         for (count, write_too) in [(reads, false), (writes, true)] {
@@ -851,6 +883,80 @@ fn a_fault_of_a_read_that_left_as_one_command_ends_that_read_alone_with_its_stat
         EIGHT,
         "the same read again"
     );
+}
+
+fn put(disk: &mut SpdkDisk<'_, Scripted>, raw: u64, len: u32, bytes: &mut [u8]) -> Vec<u32> {
+    let (device, memory) = range(0, len, bytes);
+    let before = sent(0).len();
+    // SAFETY: The caller's allocation outlives the driver, and the scripted native layer records only an address.
+    let taken = unsafe { disk.submit_write(CommandToken::from_raw(raw), device, memory) };
+    assert_eq!(taken, Ok(()), "write {raw}");
+    sent(before).iter().map(|part| part.2).collect()
+}
+
+fn tokens(disk: &mut SpdkDisk<'_, Scripted>, ends: usize) -> Vec<u64> {
+    let ends = pick(disk, ends);
+    ends.iter().map(|end| end.token.raw()).collect()
+}
+
+const LONE: [u32; 8] = [64, 64, 64, 64, 64, 64, 64, 24];
+const BESIDE: [u32; 4] = [120, 120, 120, 112];
+
+#[test]
+fn a_large_write_leaves_in_eight_with_no_other_open_and_in_four_beside_one_of_any_length() {
+    for (name, other, natives) in [
+        ("page", 4096, 1),
+        ("run", PART, 1),
+        ("body", BODY, 8),
+        ("journal", 4 * TRANSFER, 4),
+    ] {
+        let mut bytes = backing();
+        let mut disk = hdd(&format!("few-{name}"), 48, &mut bytes);
+        assert_eq!(put(&mut disk, 1, BODY, &mut bytes), LONE, "{name}");
+        assert_eq!(tokens(&mut disk, 8), [1], "{name}");
+        assert_eq!(put(&mut disk, 2, other, &mut bytes).len(), natives);
+        assert_eq!(put(&mut disk, 3, BODY, &mut bytes), BESIDE, "{name}");
+        assert_eq!(tokens(&mut disk, natives), [2], "{name}");
+        assert_eq!(put(&mut disk, 4, BODY, &mut bytes), BESIDE, "{name}");
+        assert_eq!(tokens(&mut disk, 8), [3, 4], "{name}");
+        assert_eq!(put(&mut disk, 5, BODY, &mut bytes), LONE, "{name}");
+    }
+}
+
+#[test]
+fn a_lone_write_leaves_in_parts_of_32_768_bytes_with_the_short_one_last() {
+    let mut bytes = backing();
+    let mut disk = hdd("lone-lengths", 48, &mut bytes);
+    let rows: [(u32, &[u32]); 5] = [
+        (PART, &[128]),
+        (69_632, &[64, 64, 8]),
+        (102_400, &[64, 64, 64, 8]),
+        (131_072, &[64; 4]),
+        (BODY, &LONE),
+    ];
+    for (len, parts) in rows {
+        assert_eq!(put(&mut disk, 1, len, &mut bytes), parts, "{len}");
+        assert_eq!(tokens(&mut disk, parts.len()), [1], "{len}");
+    }
+}
+
+#[test]
+fn a_write_in_eight_is_open_until_its_last_part_ends_and_reads_leave_the_count_alone() {
+    let mut bytes = backing();
+    let mut disk = hdd("few-reads", 48, &mut bytes);
+    assert_eq!(put(&mut disk, 1, BODY, &mut bytes), LONE);
+    let reads = |disk: &mut SpdkDisk<'_, Scripted>, bytes: &mut [u8]| -> usize {
+        let cuts = (10..18).map(|raw| body(disk, raw, BODY, bytes).len());
+        cuts.sum()
+    };
+    let natives = reads(&mut disk, &mut bytes);
+    assert_eq!(tokens(&mut disk, 7), [0; 0], "one part of eight is out");
+    assert_eq!(put(&mut disk, 2, BODY, &mut bytes), BESIDE);
+    assert_eq!(tokens(&mut disk, 1), [1], "told behind the last part");
+    assert_eq!(tokens(&mut disk, natives).len(), 8, "the reads ended");
+    reads(&mut disk, &mut bytes);
+    assert_eq!(tokens(&mut disk, 4), [2], "eight reads are open");
+    assert_eq!(put(&mut disk, 3, BODY, &mut bytes), LONE);
 }
 
 #[test]

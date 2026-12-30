@@ -1451,6 +1451,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Beside {} or more, or with fewer than eight slots free, the put leaves in four.",
         few.others + 1
     ));
+    let lone = AttachShape::facts(DeviceKind::Hdd).few_writes;
+    let lone = lone.expect("the row of hdd states it");
+    assert_eq!((lone.others, lone.parts), (0, 8));
+    page.states(&format!(
+        "A write that finds no other open at the device leaves in up to 8: parts of {} bytes and a shorter last one",
+        grouped(u64::from(AttachShape::expected_grant(DeviceKind::Hdd) / lone.parts))
+    ));
+    page.states(&format!(
+        "The 4 further commands of the one write in 8 stand in the room of the reads, of which at most {} leave in 8 parts \
+         at once.",
+        AttachShape::whole_beside(DeviceKind::Hdd).unwrap()
+    ));
     // Each body behind its header of 108 bytes and 4 a window, to the end of its last block of 512 bytes.
     let read = [8_192_u64, 8_704, 15_872, 241_664];
     let hits = rates.1 * 9 / 10 * 4 / read.iter().sum::<u64>();
