@@ -620,6 +620,7 @@ fn a_pass_under_way_has_the_set_on_the_turn_that_adopts_a_step_by_need() {
     let (mut met, mut kept, mut behind) = (0_u32, 0_u32, 0_u32);
     for flight in 4_u32..=10 {
         staged_over(warm_volume_certified(0), |mut stage| {
+            stage.patience = 1_000 * ROUND_US;
             let mut duties = step_duties_every(&stage, Some(policy_every(1_000_000)), 1 << 40);
             duties.lane.inline_mut().hold();
             let storage = stage.storage;
@@ -662,7 +663,17 @@ fn a_pass_under_way_has_the_set_on_the_turn_that_adopts_a_step_by_need() {
                     exit.or((turn > 400).then_some(Exit::Stopped))
                 },
             );
-            assert_eq!(served.exit, Exit::Stopped);
+            let whole = storage.with_suffix(|log| log.idle()) == Ok(true);
+            assert!(
+                match &served.exit {
+                    Exit::Stopped => whole,
+                    Exit::Fault(fault) =>
+                        !whole && fault.starts_with(crate::host::serve::TAIL_LEFT),
+                    _ => false,
+                },
+                "the stage's platform clock stands still, so a block whose try is put off never goes out: {flight}: {:?}",
+                served.exit
+            );
         });
     }
     assert!(

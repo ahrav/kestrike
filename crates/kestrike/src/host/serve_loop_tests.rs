@@ -77,6 +77,9 @@ pub(crate) struct Rounds<'w> {
     pub(crate) control: SimControl,
     pub(crate) now: Rc<Cell<u64>>,
     turn: Cell<u64>,
+    /// [`Rounds::round`] latches `capped` before panicking when `turn >= ROUND_CAP`. `Stage::serve_until` and
+    /// `Stage::teardown` panic when it is set.
+    capped: Cell<bool>,
     pub(crate) frozen: Cell<bool>,
     /// The bytes `serve` wrote to its record sink so far.
     record: Rc<RefCell<Vec<u8>>>,
@@ -188,7 +191,9 @@ impl Rounds<'_> {
     /// Runs one round and returns its time, the owner's next poll time.
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
-        assert!(turn < ROUND_CAP.with(Cell::get), "the tenure never ended");
+        let capped = turn >= ROUND_CAP.with(Cell::get);
+        self.capped.set(self.capped.get() || capped);
+        assert!(!capped, "the tenure never ended");
         ROUND_START.with(|observer| {
             if let Some(observer) = observer.borrow_mut().as_mut() {
                 observer(turn, &self.control);
@@ -580,6 +585,7 @@ fn settled<D: crate::storage::Disk>(shorted: Shorted<'_, D>) -> Short {
     let (_, outcome) = custody_reading(&custody);
     eprintln!("the bring-up ended {exit:?} with {outcome:?}");
     drop(release_from(custody, || shorted.rounds.round()));
+    assert!(!shorted.rounds.capped.get(), "the tenure never ended");
     (exit, outcome)
 }
 
@@ -740,6 +746,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         control,
         now,
         turn: Cell::new(0),
+        capped: Cell::new(false),
         frozen: Cell::new(false),
         record: Rc::default(),
         sink: Cell::new(Answer::Accept),
@@ -838,6 +845,7 @@ impl<'w, D: crate::storage::Disk> Stage<'w, D> {
             &mut Sink(rounds),
             self.patience,
         );
+        assert!(!rounds.capped.get(), "the tenure never ended");
         let served = match served {
             Served::Ended { exit, shutdown } => TestServed {
                 exit,
@@ -853,12 +861,14 @@ impl<'w, D: crate::storage::Disk> Stage<'w, D> {
 
     /// `teardown` of `owner` over the stage's rounds.
     fn teardown(&self, owner: TestOwner<'w, D>) -> TestTeardown<'w, D> {
-        teardown(
+        let torn = teardown(
             &HostGate::qualified(),
             owner,
             || self.rounds.round(),
             self.patience,
-        )
+        );
+        assert!(!self.rounds.capped.get(), "the tenure never ended");
+        torn
     }
 }
 
@@ -1248,6 +1258,21 @@ fn a_drain_past_the_callers_patience_returns_the_owner_with_its_blockers() {
         stage.patience = u64::MAX;
         assert!(stage.teardown(owner).is_ok());
     });
+}
+
+#[test]
+fn a_round_cap_that_fires_inside_a_teardown_fails_its_case() {
+    ROUND_CAP.set(200);
+    let case = crate::sim::unwind::caught(|| {
+        staged(|mut stage| {
+            let served = stopped_with_a_held_read(&mut stage, |_, _| {});
+            kept(served.teardown);
+        });
+    });
+    ROUND_CAP.set(20_000);
+    let failure =
+        case.expect_err("the wrong form passes: the teardown contains the panic of the cap");
+    assert!(failure.ends_with("the tenure never ended"), "{failure}");
 }
 
 /// A device that returns the read on the last poll the caller's patience admits: the teardown drains and returns

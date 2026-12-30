@@ -228,6 +228,7 @@ fn ran<'w>(
     sealed: &mut dyn FnMut(Sealed),
 ) -> Ran {
     let plan = linking.0;
+    stage.patience = PATIENCE * crate::host::serve::loop_tests::ROUND_US;
     let mut duties = duties_of(&stage, owner.link, linking);
     let (storage, store) = (stage.storage, stage.store.clone());
     let warm = stage.owner.as_ref().expect("the tenure's owner");
@@ -437,7 +438,8 @@ fn first_with(reads: usize, life_ns: u64) -> Left {
     let volume = warm_volume_certified(0);
     let mut owner = owner_of(&volume.0);
     let (first, sealed) = staged_over(volume, |stage| {
-        first_tenure(stage, &mut owner, &WARM, (reads, life_ns))
+        let runs = (reads, life_ns);
+        first_tenure(stage, &mut owner, &WARM, runs, &Exit::Stopped)
     });
     left_by(first, owner, sealed)
 }
@@ -449,8 +451,9 @@ fn first_under_a_refused_clock() -> Left {
     };
     let store = fresh_tests::store(fresh_tests::shard_record(0), volume);
     let mut owner = owner_of(&store);
+    let left = Exit::Fault(format!("{} 1", crate::host::serve::TAIL_LEFT));
     let (first, mut sealed) = staged_fresh_reading(store.clone(), (same, REFUSED_CLOCK), |stage| {
-        first_tenure(stage, &mut owner, &[], (1, u64::MAX))
+        first_tenure(stage, &mut owner, &[], (1, u64::MAX), &left)
     });
     rewrite(&store, |stored| {
         designated(&stored, Target::of(&stored), c_host()).expect("the designation")
@@ -471,6 +474,7 @@ fn first_tenure(
     owner: &mut Owner,
     warm: &'static [u8],
     (reads, life_ns): (usize, u64),
+    ends: &Exit,
 ) -> (Ran, Sealed) {
     let plan = Plan {
         saved: warm,
@@ -485,7 +489,10 @@ fn first_tenure(
     let first = ran(stage, (owner, 0), linking, &mut |sealed| {
         last = Some(sealed);
     });
-    assert_eq!(first.exit, Exit::Stopped);
+    assert_eq!(
+        &first.exit, ends,
+        "the stage's platform clock stands still ahead of the journal's retry time, so the block never goes out"
+    );
     let filled = (FILLED.iter()).flat_map(|n| std::iter::repeat_n(n, reads));
     let expected: Vec<_> = (warm.iter().chain(filled))
         .map(|&n| (n, Fetched::Complete, written(n)))
