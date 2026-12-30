@@ -970,31 +970,59 @@ fn marked_reader(current: FormatSet) -> FormatSet {
     with_row(current, Family::CheckpointUnit, reader)
 }
 
+/// `current` as the build ahead of it: the reader of a shared page's forms, which writes none of them.
+pub(super) fn page_reader(current: FormatSet) -> FormatSet {
+    let plain = |set, (family, writes)| {
+        let reads = current.versions(family).reads;
+        with_row(set, family, Versions { reads, writes })
+    };
+    [
+        (Family::RecordHeader, (3, 3)),
+        (Family::CheckpointUnit, (3, 3)),
+        (Family::SuffixRun, (2, 3)),
+    ]
+    .into_iter()
+    .fold(current, plain)
+}
+
 #[test]
 fn this_build_declares_writes_of_checkpoint_version_3_and_is_refused_beside_each_build_whose_reads_end_below_3()
  {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 4), (3, 3)));
+    assert_eq!((versions.reads, versions.writes), ((0, 4), (3, 4)));
     let (form_0, both_forms, reader) = checkpoint_builds(current);
     let (keyed, marked) = (keyed_build(current), marked_reader(current));
+    let paged = page_reader(current);
     let (present, target) = (
         FormatRefusal::PresentReads(forms),
         FormatRefusal::TargetReads(forms),
     );
     for (what, old, new, expected) in [
         (
+            "this build over the reader of version 4",
+            paged,
+            current,
+            Ok(()),
+        ),
+        (
+            "this build rolled back to the reader of version 4",
+            current,
+            paged,
+            Ok(()),
+        ),
+        (
             "this build over the reader of version 3",
             marked,
             current,
-            Ok(()),
+            Err(present),
         ),
         (
             "this build rolled back to the reader of version 3",
             current,
             marked,
-            Ok(()),
+            Err(target),
         ),
         (
             "this build over the keyed build",
@@ -1477,18 +1505,32 @@ fn the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_re
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
     for (what, command, present, target, expected) in [
         (
+            "onto this build over the reader of version 4",
+            onto,
+            page_reader(current),
+            current,
+            ok,
+        ),
+        (
+            "back from this build to the reader of version 4",
+            back,
+            current,
+            page_reader(current),
+            ok,
+        ),
+        (
             "onto this build over the reader of version 3",
             onto,
             marked,
             current,
-            ok,
+            no,
         ),
         (
             "back from this build to the reader of version 3",
             back,
             current,
             marked,
-            ok,
+            no,
         ),
         (
             "onto this build over the keyed build",
@@ -1672,13 +1714,13 @@ fn the_gate_starts_no_host_on_this_build_beside_a_host_whose_build_it_cannot_hol
     const TODAY: [u8; 32] = [0x3C; 32];
     let current = FormatSet::current();
     let (_, today, _) = checkpoint_builds(current);
-    let reader = marked_reader(current);
+    let reader = page_reader(current);
     type Change = fn(&mut World, &mut Release);
     type Row = (&'static str, Change, Decision, Option<(State, Reason)>);
     let held = Some((State::Held, Reason::Stale));
     let rows: [Row; 7] = [
         (
-            "every host reports the reader of version 3",
+            "every host reports the reader of version 4",
             |_, _| {},
             Decision::Accepted,
             None,
@@ -1756,7 +1798,7 @@ fn a_build_of_today_that_reports_behind_the_start_of_this_build_halts_the_wave_w
     const TODAY: [u8; 32] = [0x3C; 32];
     let current = FormatSet::current();
     let (_, today, _) = checkpoint_builds(current);
-    let reader = marked_reader(current);
+    let reader = page_reader(current);
     let (mut gate, mut world) = (gate(), solo());
     world.hosts.get_mut(&host(4)).unwrap().reported = false;
     let mut release = release(2, NEW);
@@ -1815,7 +1857,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         ),
         (
             Family::RecordHeader,
-            one(crate::storage::RECORD_HEADER_VERSION),
+            (
+                crate::storage::RECORD_HEADER_VERSION,
+                crate::storage::RECORD_HEADER_VERSION + 1,
+            ),
         ),
         (
             Family::RecoveryBlock,
@@ -1825,8 +1870,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::CheckpointUnit,
             (
                 crate::storage::CHECKPOINT_WRITTEN_VERSION,
-                (crate::storage::CHECKPOINT_WRITTEN_VERSION)
-                    .max(crate::storage::CHECKPOINT_KEPT_VERSION),
+                crate::storage::CHECKPOINT_MARKED_VERSION + 1,
             ),
         ),
         (

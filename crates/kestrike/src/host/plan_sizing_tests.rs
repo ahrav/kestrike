@@ -437,6 +437,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
 
     let (objects, volumes) = page.table();
     assert_eq!(objects, [4096, 20_000, 65_536, EXTENT_PAYLOAD - 64]);
+    let wait_us = AttachShape::facts(DeviceKind::Nvme).page_wait_us;
+    page.states(&format!(
+        "A page leaves once it is full, or {wait_us} us behind its first row. So an owner fills eight rows of a page \
+         from {} such uploads a second on.",
+        grouped(7 * 1_000_000 / wait_us)
+    ));
+    let most = AttachShape::facts(DeviceKind::Nvme).kept_bytes.most();
+    page.states(&format!(
+        "A body of 4,096 bytes with more than {} bytes of metadata has no row, since its header takes {} of the {}.",
+        most - 88,
+        88,
+        most
+    ));
     let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
     let places = |engine_bytes: Option<u64>| {
         let config = configured(64 * GIB, 978_469, 4_096, engine_bytes).expect("the values");
@@ -454,6 +467,37 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ENGINE_BYTES),
         grouped(stated),
         grouped(every)
+    ));
+    let local = |keys, volume, engine| {
+        let config = configured(volume, keys, 4_096, engine).expect("the values");
+        Plan::of(&config, CpuSet::empty(), Some(&entry)).expect("a local drive's plan")
+    };
+    page.states(
+        "136 bytes on `nvme`. In a slot with no place a hit takes one command until the page is written, and then two, one \
+         for the object's units and one for the page.",
+    );
+    let rows = [
+        (900_000, 4_238_344_192),
+        (900_000, 240_000_000_000),
+        (8_000_000, 37_682_675_712),
+        (8_000_000, 240_000_000_000),
+        (15_000_000, 70_655_148_032),
+        (15_000_000, 240_000_000_000),
+    ];
+    let every = rows.map(|(keys, volume)| local(keys, volume, 64 * ENGINE_BYTES).every_place());
+    for ((keys, volume), every) in rows.iter().zip(every) {
+        let row = [*keys, *volume, every].map(grouped);
+        page.states(&format!("| {} | {} | {} |", row[0], row[1], row[2]));
+    }
+    let key = |to: usize, from: usize| {
+        (every[to] - every[from]) as f64 / (rows[to].0 - rows[from].0) as f64
+    };
+    let units = (rows[3].1 - rows[2].1) / IO_UNIT as u64;
+    page.states(&format!(
+        "The figure grows by {:.0} to {:.0} bytes a key and by {:.2} bytes a unit of the volume.",
+        key(2, 0),
+        key(4, 2),
+        (every[3] - every[2]) as f64 / units as f64
     ));
     let delta = sized(GIB, 4096, 4096).delta_blocks;
     assert_eq!(sized(GIB, 1 << 20, 4096).delta_blocks, delta);

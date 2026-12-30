@@ -359,14 +359,11 @@ fn run_failures() -> Vec<String> {
 #[test]
 fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_the_reader_of_longer_commands()
  {
-    let reads = (0, 6);
-    let writes = (2, 3);
-    let this = with_row(FormatSet::current(), RUN, Versions { reads, writes });
-    assert_eq!(
-        FormatSet::current(),
-        this,
-        "this build reads versions 0 to 6 and writes 2 and 3"
-    );
+    let current = FormatSet::current().versions(RUN);
+    assert_eq!((current.reads, current.writes), ((0, 6), (2, 5)));
+    let this = super::gate::page_reader(FormatSet::current());
+    let row = this.versions(RUN);
+    assert_eq!((row.reads, row.writes), ((0, 6), (2, 3)), "its reader's");
     assert!(!RUN.loop_rule());
     let long = run_row((0, 3), 3);
     for (name, less) in run_readers() {
@@ -401,22 +398,22 @@ fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_r
         );
     }
     let pairs = [
-        (this, long, "this build under the writer of run form 3"),
-        (long, this, "the writer of run form 3 under this build"),
+        (this, long, "the page's reader under the writer of run form 3"),
+        (long, this, "the writer of run form 3 under the page's reader"),
         (
             this,
             reader,
-            "this build under the reader of longer commands",
+            "the page's reader under the reader of longer commands",
         ),
         (
             reader,
             this,
-            "the reader of longer commands under this build",
+            "the reader of longer commands under the page's reader",
         ),
         (long, reader, "the writer of run form 3 under that reader"),
         (reader, long, "that reader under the writer of run form 3"),
-        (this, padding, "this build under the writer of pads"),
-        (padding, this, "the writer of pads under this build"),
+        (this, padding, "the page's reader under the writer of pads"),
+        (padding, this, "the writer of pads under the page's reader"),
     ];
     for (present, target, pair) in pairs {
         for (command, kind) in commands() {
@@ -526,16 +523,16 @@ fn page_pairs() -> Vec<Pair> {
 }
 
 #[test]
-fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_this_reader_stands_beside_both()
+fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_its_reader_stands_beside_both()
  {
     let [unread, reader, writer] = page_builds();
     let this = FormatSet::current();
     assert_eq!(unrefused(&page_pairs(), UNREAD_PAGE), Vec::<String>::new());
     for (present, target, pair) in [
-        (this, writer, "the writer over this build"),
-        (writer, this, "this build over the writer"),
-        (unread, this, "this build over a build that reads none"),
-        (this, unread, "a build that reads none over this build"),
+        (reader, this, "this build over its reader"),
+        (this, reader, "its reader over this build"),
+        (unread, reader, "the reader over a build that reads none"),
+        (reader, unread, "a build that reads none over the reader"),
     ] {
         for (command, kind) in commands() {
             let (outcome, installed) = decided(command, present, target);
@@ -549,11 +546,7 @@ fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_
         let reads = (reads.0, 6);
         with_row(page, RUN, Versions { reads, writes })
     };
-    let expected = (moves(reader), moves(writer));
-    assert_eq!(
-        (this, this.sharing(true, true).moving(true, false)),
-        expected
-    );
+    assert_eq!(this, moves(writer), "this build is the writer");
 }
 
 #[test]
