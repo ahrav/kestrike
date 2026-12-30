@@ -94,7 +94,7 @@ impl Cycle {
     }
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
-    /// and ready records, and the armed record of a start that was given an instant.
+    /// and ready records, the armed record of a start that was given an instant, and the record of a takeover's form.
     fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
@@ -391,7 +391,14 @@ fn check_into(exercise: &Exercise, out: &mut impl std::io::Write) -> i32 {
     };
     let seams = (commands::answering, commands::remote);
     let exercise = exercise.clone();
-    checking(exercise, own_euid(), &seen, seams, &mut clock_us, out)
+    checking(
+        exercise,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        out,
+    )
 }
 
 /// The report that a standing check of start `ordinal` hands: the record's name and `text`.
@@ -899,7 +906,14 @@ fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Val
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     let out = String::from_utf8(out).unwrap();
     let result = tagged(&out, "RESULT");
     // The command prints a verdict as an object with `CLOCK` behind it, and beside no verdict it prints no line.
@@ -1921,7 +1935,14 @@ fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -2008,7 +2029,14 @@ fn check_reading(
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -5188,7 +5216,14 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
                 let mut out = Vec::new();
                 let seams = (commands::answering, noting);
                 let held = exercise.clone();
-                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+                let exit = checking(
+                    held,
+                    (own_euid(), None),
+                    &seen,
+                    seams,
+                    &mut clock_us,
+                    &mut out,
+                );
                 let report = state::read(dir, &record_name("check", 1)).unwrap();
                 let checked = (
                     exit,
@@ -5206,7 +5241,14 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
                 let mut out = Vec::new();
                 let seams = (commands::answering, noting);
                 let held = exercise.clone();
-                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+                let exit = checking(
+                    held,
+                    (own_euid(), None),
+                    &seen,
+                    seams,
+                    &mut clock_us,
+                    &mut out,
+                );
                 let opened = SCANNED.with(|hook| hook.borrow_mut().take().is_none());
                 let report = state::read(dir, &record_name("check", 1)).unwrap();
                 let moved = (
@@ -5260,7 +5302,14 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
         let mut out = Vec::new();
         let seams = (commands::answering, noting);
         let held = exercise.clone();
-        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let exit = checking(
+            held,
+            (own_euid(), None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
         assert_eq!(
             (exit, out, dialed.get(), stands("check")),
             (1, Vec::new(), 0, false),
@@ -5304,7 +5353,14 @@ fn a_check_with_no_pattern_record_exits_2_behind_a_serving_owner_and_leaves_a_to
             let mut out = Vec::new();
             let seams = (commands::answering, noting);
             let held = exercise.clone();
-            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let exit = checking(
+                held,
+                (own_euid(), None),
+                &seen,
+                seams,
+                &mut clock_us,
+                &mut out,
+            );
             let report = state::read(dir, &record_name("check", 1)).unwrap();
             let checked = (exit, out, dialed.get(), report.is_some());
             (checked, torn, std::fs::read(&path).unwrap())
@@ -5738,7 +5794,14 @@ fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
         let mut out = Vec::new();
         let seams = (|_: &Path| Ok(false), commands::remote);
         let held = returning.clone();
-        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let exit = checking(
+            held,
+            (own_euid(), None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
         (exit, String::from_utf8(out).unwrap())
     };
     let whole = check();
@@ -7512,7 +7575,14 @@ fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_o
             let mut out = Vec::new();
             let seams = (commands::answering, connect);
             let judged = successor.clone();
-            let checked = checking(judged, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let checked = checking(
+                judged,
+                (own_euid(), None),
+                &seen,
+                seams,
+                &mut clock_us,
+                &mut out,
+            );
             let reported = state::read(dir, &record_name("check", 2)).unwrap();
             let check = (checked, made.get(), out.is_empty(), reported.is_some());
             (reuse, check)
@@ -9747,7 +9817,14 @@ fn a_check_is_no_result_where_the_judged_start_opened_under_the_interrupted_star
             let mut out = Vec::new();
             let seams = (commands::answering, connect);
             let held = exercise.clone();
-            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let exit = checking(
+                held,
+                (own_euid(), None),
+                &seen,
+                seams,
+                &mut clock_us,
+                &mut out,
+            );
             (exit, String::from_utf8(out).unwrap(), report())
         };
         let apart = check_under(served);
@@ -9922,7 +9999,14 @@ fn refilled_behind_a_clean_start(shared: bool, carried: bool) -> (i32, Value, Va
         let mut out = Vec::new();
         let seams = (commands::answering, connect);
         let held = exercise.clone();
-        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let exit = checking(
+            held,
+            (own_euid(), None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
         let out = String::from_utf8(out).unwrap();
         let report = state::read(dir, &record_name("check", last)).unwrap();
         let report = serde_json::from_str::<Value>(report.expect("the check report").trim_end());

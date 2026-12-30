@@ -47,14 +47,22 @@ mod desk_tests;
 mod disk;
 mod disk_tests;
 
+mod fence;
+mod fence_tests;
+
 mod form;
 mod form_tests;
 
 mod records;
 
+mod verdict;
+
 mod worker;
 
 pub(super) use adapter::tenured;
-pub(super) use commands::{overwrite_command, pending_command, readback_command};
+pub(super) use commands::{
+    first_host, overwrite_command, pending_command, readback_command, successor_command, unarmed,
+};
 pub(super) use desk::{Armed, PATIENCE_US, turned};
-pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, next, same, shortened};
+pub(super) use form::{EXTENTS, Form, TAKEOVER, judges, lodged, matched, next, same, shortened};
+pub(super) use verdict::{Taken, Taking};

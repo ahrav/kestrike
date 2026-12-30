@@ -3,6 +3,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{
@@ -713,20 +714,48 @@ fn paired(pair: Pair) -> Value {
     json!({"host_id": hex(&pair.exhid.bytes()), "key": pair.key.encode()})
 }
 
-fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
-    let count = usize::from(u16::from_le_bytes([*bytes.get(5)?, *bytes.get(6)?]));
-    let row = |at: usize| {
-        let start = at.checked_mul(64)?.checked_add(64)?;
-        let row = bytes.get(start..start.checked_add(64)?)?;
-        let key = u64::from_le_bytes(row[8..16].try_into().ok()?);
-        Some(json!({
-            "cntlid": u16::from_le_bytes([row[0], row[1]]),
-            "holder": row[2] & 1 == 1,
-            "key": key,
-            "host_id": hex(&row[16..32]),
-        }))
-    };
-    (0..count).map(row).collect()
+/// What the bytes of one Report state: the generation, the reservation's type and each registrant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Report {
+    pub(super) generation: u32,
+    #[serde(rename = "type")]
+    pub(super) reservation: u8,
+    pub(super) rows: Vec<Row>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Row {
+    pub(super) cntlid: u16,
+    pub(super) holder: bool,
+    pub(super) key: u64,
+    pub(super) host_id: String,
+}
+
+impl Report {
+    /// `None` for bytes that end ahead of the header's 64 or of a declared registrant.
+    pub(super) fn of(bytes: &[u8]) -> Option<Self> {
+        let header: &[u8; 64] = bytes.first_chunk()?;
+        let count = usize::from(u16::from_le_bytes([header[5], header[6]]));
+        let row = |at: usize| {
+            let start = at.checked_mul(64)?.checked_add(64)?;
+            let row = bytes.get(start..start.checked_add(64)?)?;
+            Some(Row {
+                cntlid: u16::from_le_bytes([row[0], row[1]]),
+                holder: row[2] & 1 == 1,
+                key: u64::from_le_bytes(row[8..16].try_into().ok()?),
+                host_id: hex(&row[16..32]),
+            })
+        };
+        Some(Self {
+            generation: u32::from_le_bytes(*header.first_chunk()?),
+            reservation: header[4],
+            rows: (0..count).map(row).collect::<Option<_>>()?,
+        })
+    }
+}
+
+fn rows(bytes: &[u8]) -> Option<Vec<Row>> {
+    Report::of(bytes).map(|report| report.rows)
 }
 
 fn exclusive(bytes: &[u8], limits: ReservationLimits) -> bool {

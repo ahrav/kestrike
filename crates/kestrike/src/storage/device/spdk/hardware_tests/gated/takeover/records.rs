@@ -17,6 +17,8 @@ pub(super) const ASK: &str = "takeover-ask";
 pub(super) enum Act {
     /// Keep one `pending` write submitted for each named extent.
     Pending,
+    /// State the reservation commands and the Reports so far.
+    Fence,
     /// End the stream, write a `verified` block over each named extent and read it back.
     Overwrite,
     /// Read each named extent again. The ask states the wait in microseconds that the command `readback` was given, and
@@ -67,6 +69,25 @@ impl From<DeviceStatus> for Raw {
             DeviceStatus::Kernel(result) => Self::Kernel(result),
             DeviceStatus::Unsent => Self::Unsent,
         }
+    }
+}
+
+impl Raw {
+    /// Whether a reservation command succeeded with this status. Only an NVMe driver takes one, so a kernel's result is
+    /// no answer to one: it counts bytes, and the command moves its keys or its Report.
+    pub(super) fn granted(self) -> bool {
+        let succeeded = |raw| DeviceStatus::Nvme(raw).classify(0) == Classification::Success;
+        matches!(self, Self::Nvme(raw) if succeeded(raw))
+    }
+
+    /// Whether a transfer of one whole unit succeeded with this status.
+    fn whole(self) -> bool {
+        let status = match self {
+            Self::Nvme(raw) => DeviceStatus::Nvme(raw),
+            Self::Kernel(result) => DeviceStatus::Kernel(result),
+            Self::Unsent => DeviceStatus::Unsent,
+        };
+        status.classify(UNIT as u32) == Classification::Success
     }
 }
 
@@ -153,18 +174,6 @@ pub(super) struct Reread {
     pub(super) read: Option<Raw>,
     pub(super) equal: bool,
     pub(super) differs: Option<Differs>,
-}
-
-impl Raw {
-    /// Whether a transfer of one whole unit succeeded with this status.
-    fn whole(self) -> bool {
-        let status = match self {
-            Self::Nvme(raw) => DeviceStatus::Nvme(raw),
-            Self::Kernel(result) => DeviceStatus::Kernel(result),
-            Self::Unsent => DeviceStatus::Unsent,
-        };
-        status.classify(UNIT as u32) == Classification::Success
-    }
 }
 
 impl Reread {

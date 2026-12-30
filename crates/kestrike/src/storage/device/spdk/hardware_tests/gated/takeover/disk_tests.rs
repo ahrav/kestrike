@@ -80,6 +80,8 @@ pub(super) struct Bare {
     /// The driver keeps what it took to itself: no pick reports it drained.
     unrung: bool,
     drained: bool,
+    /// The next gate pass unwinds in the driver.
+    pub(super) gate_unwinds: bool,
     stops: bool,
     /// A request for the stop fails.
     stop_fails: bool,
@@ -213,6 +215,11 @@ unsafe impl Disk for Handle {
         self.0.borrow().drained
     }
 
+    fn admit_medium(&mut self, _: &Fenced) {
+        let unwinds = std::mem::take(&mut self.0.borrow_mut().gate_unwinds);
+        assert!(!unwinds, "the gate pass unwinds");
+    }
+
     fn quiesce(&mut self) -> QuiesceStatus {
         let bare = self.0.borrow();
         match bare.stops {
@@ -252,11 +259,16 @@ fn arms(setup: &Setup, patience_us: u64) -> Armed {
     }
 }
 
-/// The desk of a disk that [`arms`] arms. Its worker runs until the desk is gone.
-pub(super) fn armed(setup: &Setup, patience_us: u64) -> Shared {
-    let (desk, worker) = laid(arms(setup, patience_us));
+/// The desk of a disk that `arms` arms. Its worker runs until the desk is gone.
+pub(super) fn served(arms: Armed) -> Shared {
+    let (desk, worker) = laid(arms);
     std::thread::spawn(|| worker.serve());
     desk
+}
+
+/// The desk of a disk that [`arms`] arms.
+pub(super) fn armed(setup: &Setup, patience_us: u64) -> Shared {
+    served(arms(setup, patience_us))
 }
 
 /// A turn of the owner that returns once the worker is done with each piece, so a case reads what stands behind it.
@@ -348,7 +360,13 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (bare, inner) = (Handle::default(), Handle::default());
-        let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            armed(&setup, 0),
+            &arena,
+            Kept::default(),
+        );
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         assert_eq!(turned(&mut disk, room), []);
@@ -423,7 +441,13 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let inner = Handle::default();
-    let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        inner.clone(),
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     asks(&setup.state, 1, Act::Pending);
     turned(&mut disk, 8);
     assert_eq!(inner.own(0), [], "no write ahead of the gate pass");
@@ -556,7 +580,13 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     let begun = |arena| {
         let setup = owner_setup();
         let inner = Handle::default();
-        let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), arena, Kept::default());
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            armed(&setup, 0),
+            arena,
+            Kept::default(),
+        );
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         turned(&mut disk, 8);
@@ -606,7 +636,13 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (device, control) = attached(config_for(7));
-    let mut disk = Recorder::new(device, armed(&setup, 0), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        device,
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     asks(&setup.state, 1, Act::Pending);
     passed(&mut disk);
     turned(&mut disk, 8);
@@ -638,7 +674,13 @@ fn the_first_request_for_the_driver_s_stop_ends_the_stream_whatever_its_answer()
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let inner = Handle::default();
-        let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            armed(&setup, 0),
+            &arena,
+            Kept::default(),
+        );
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         turned(&mut disk, 8);
@@ -675,7 +717,13 @@ fn an_ask_stands_until_a_look_s_time_has_come_and_four_buffers_are_free() {
     let desk = armed(&setup, 0);
     desk.borrow_mut().clock = still;
     STEPPED_US.set(10_000);
-    let mut disk = Recorder::new(inner.clone(), Rc::clone(&desk), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        inner.clone(),
+        gate_fixture::own(),
+        Rc::clone(&desk),
+        &arena,
+        Kept::default(),
+    );
     passed(&mut disk);
     asks(&setup.state, 1, Act::Pending);
     for _ in 0..2 {
@@ -735,7 +783,13 @@ fn an_ask_is_answered_only_while_four_offered_writes_are_out() {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let inner = Handle::default();
-        let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            armed(&setup, 0),
+            &arena,
+            Kept::default(),
+        );
         let asked = |setup: &Setup| standing(setup).map(|record| record["ask"].clone());
         inner.0.borrow_mut().unrung = true;
         asks(&setup.state, 1, Act::Pending);
@@ -782,7 +836,13 @@ fn a_stream_s_end_states_four_writes_together_only_where_a_pick_found_them() {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let inner = Handle::default();
-        let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            armed(&setup, 0),
+            &arena,
+            Kept::default(),
+        );
         let stated = || {
             let record = standing(&setup)?;
             let running = record["ended"].is_null();
@@ -823,7 +883,13 @@ fn an_ask_of_another_session_than_the_accepted_open_s_is_taken_by_no_look() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let inner = Handle::default();
-    let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        inner.clone(),
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     let open = setup.state.join("cell-open.1");
     let line = std::fs::read(&open).unwrap();
     std::fs::remove_file(&open).unwrap();
@@ -861,7 +927,13 @@ fn a_command_of_another_caller_under_a_token_of_the_disk_reaches_no_driver() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let inner = Handle::default();
-    let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        inner.clone(),
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     let buffer = arena.acquire(PoolKind::Maintenance).unwrap();
     let memory = buffer.range(4096).unwrap();
     let range = DeviceRange::new(0, 4096).unwrap();
@@ -925,7 +997,13 @@ impl<'a> Streaming<'a> {
         let (setup, inner, kept) = (owner_setup(), Handle::default(), Kept::default());
         let whole = free(arena);
         let desk = armed(&setup, 20_000);
-        let mut disk = Recorder::new(inner.clone(), desk, arena, kept.clone());
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            desk,
+            arena,
+            kept.clone(),
+        );
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         inner.0.borrow_mut().unrung = !shown;
@@ -1215,7 +1293,13 @@ fn the_disk_writes_below_the_rig_s_cap_on_a_larger_device() {
     inner.0.borrow_mut().spare = 1 << 20;
     let capped = Capped::new(inner.clone(), shape().bytes);
     let capped = capped.unwrap_or_else(|_| panic!("a cap below the device's end"));
-    let mut disk = Recorder::new(capped, armed(&setup, 0), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        capped,
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     asks(&setup.state, 1, Act::Pending);
     passed(&mut disk);
     turned(&mut disk, 8);
@@ -1253,7 +1337,13 @@ fn a_cap_with_no_room_for_four_extents_takes_no_write_of_the_disk() {
     let inner = Handle::default();
     let capped = Capped::new(inner.clone(), 12_288);
     let capped = capped.unwrap_or_else(|_| panic!("a cap below the device's end"));
-    let mut disk = Recorder::new(capped, armed(&setup, 0), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        capped,
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     asks(&setup.state, 1, Act::Pending);
     passed(&mut disk);
     for _ in 0..2 {
@@ -1277,7 +1367,10 @@ fn the_recording_disk_forwards_its_simulated_device_s_loss_and_word() {
         let (disk, control) = attached(config_for(7));
         let setup = owner_setup();
         let armed = armed(&setup, 0);
-        Subject::simulated(Recorder::new(disk, armed, &arena, Kept::default()), control)
+        Subject::simulated(
+            Recorder::new(disk, gate_fixture::own(), armed, &arena, Kept::default()),
+            control,
+        )
     });
 }
 
@@ -1290,7 +1383,13 @@ fn the_recording_disk_forwards_the_gate_pass_and_the_other_calls_that_have_a_def
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (device, control) = attached(config_for(7));
-    let mut disk = Recorder::new(device, armed(&setup, 0), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        device,
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     let calls = control.driver_calls();
     disk.service();
     assert_eq!(control.driver_calls(), calls + 1, "the service");
@@ -1341,7 +1440,13 @@ fn the_recording_disk_forwards_the_gate_pass_and_the_other_calls_that_have_a_def
     let mut driver = scripted_pairs("scripted:ring-recorded", limits_of(8, 10, 2), 2, &mut page);
     let written = submit_at(&mut driver, Kind::Write, (0, 3), &mut page);
     assert_eq!(written, Ok(()));
-    let mut disk = Recorder::new(driver, armed(&setup, 0), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        driver,
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     assert_eq!(disk.ring(), 1, "the write that the driver kept");
 }
 
@@ -1354,7 +1459,13 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let whole = free(&arena);
     let inner = Handle::default();
-    let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        inner.clone(),
+        gate_fixture::own(),
+        armed(&setup, 0),
+        &arena,
+        Kept::default(),
+    );
     asks(&setup.state, 1, Act::Pending);
     passed(&mut disk);
     inner.0.borrow_mut().unwinds = true;
@@ -1422,7 +1533,13 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
         let arena = shape().arena(TestPlatform::heap(4096));
         let whole = free(&arena);
         let (inner, held) = (Handle::default(), Kept::default());
-        let mut disk = Recorder::new(inner.clone(), armed(&setup, 20_000), &arena, held.clone());
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            armed(&setup, 20_000),
+            &arena,
+            held.clone(),
+        );
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         turned(&mut disk, 8);
@@ -1606,7 +1723,13 @@ fn a_record_whose_directory_sync_failed_is_the_disk_s_last() {
     let (desk, worker) = laid(arms(&setup, 0));
     let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
     std::thread::spawn(move || scripted_run(&failing, |_| {}, || worker.serve()));
-    let mut disk = Recorder::new(inner, Rc::clone(&desk), &arena, Kept::default());
+    let mut disk = Recorder::new(
+        inner,
+        gate_fixture::own(),
+        Rc::clone(&desk),
+        &arena,
+        Kept::default(),
+    );
     asks(&setup.state, 1, Act::Pending);
     passed(&mut disk);
     turn(&desk);

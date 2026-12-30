@@ -39,6 +39,7 @@ use super::worker::{AHEAD, Piece};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::sim;
 use crate::storage::device::table::Operation;
+use crate::storage::gate_fixture;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{attached, config_for};
 use crate::storage::{BufferArena, CommandToken, DeviceStatus, Disk, QuiesceStatus};
@@ -90,7 +91,8 @@ fn serving<'a, D: Disk>(
     setup: &Setup,
     (arena, kept): (&'a BufferArena<TestPlatform>, &Kept<'a>),
 ) -> Recorder<'a, D> {
-    let mut disk = Recorder::new(driver, armed(setup, 0), arena, kept.clone());
+    let pair = gate_fixture::own();
+    let mut disk = Recorder::new(driver, pair, armed(setup, 0), arena, kept.clone());
     passed(&mut disk);
     disk
 }

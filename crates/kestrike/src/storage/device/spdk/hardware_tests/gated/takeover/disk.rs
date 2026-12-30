@@ -1,5 +1,6 @@
-//! The recording disk: the driver of an armed tenure, which passes the cache's commands through, and writes and
-//! reads the named extents when a command asks.
+//! The recording disk: the driver of an armed tenure, which passes the cache's commands through, records the
+//! reservation commands of its open and what each Report lists, and writes and reads the named extents when a command
+//! asks.
 //!
 //! Invariants, beside those of the module:
 //!
@@ -53,12 +54,15 @@ use std::thread;
 use super::super::super::cell::commands::told;
 use super::super::super::cell::measure::inside;
 use super::super::super::cell::tools::sha256_of;
+use super::super::successor::Report;
 use super::block::{Block, Tag, extents};
 use super::desk::Shared;
+use super::fence::{Issuer, Noted};
 use super::form::{EXTENTS, UNIT};
 use super::records::{
     Act, Ask, Ended, Of, Overwrite, Pending, Raw, Readback, Reread, Terminals, Written,
 };
+use crate::failover::evidence::Pair;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, Buffer, BufferArena, Classification, CommandToken, Completion, CompletionSink,
@@ -167,13 +171,17 @@ fn extent_of(token: CommandToken) -> Option<usize> {
 }
 
 /// The driver of an armed tenure. It holds buffers of the arena while a stream or a check runs or a command of one
-/// is out. `admitted` is set at the first gate pass. `verified` is what the last overwrite left where no stream began
-/// behind it. `failed` is set once a check found an extent unequal.
+/// is out. `admitted` is set at the first gate pass of the own pair. `verified` is what the last overwrite left where no
+/// stream began behind it. `failed` is set once a check found an extent unequal.
 /// `deposed` is set at the first status that deposes the owner, `halted` at the first request for the driver's stop and
 /// behind a pick of it that unwound, and `stopped` behind a proven stop. `preempt` is the cache's own Preempt that is
-/// with the driver: its status is no verdict on the owner.
+/// with the driver: its status is no verdict on the owner. `reserved` holds each reservation command of the open that is
+/// with the driver, by its token and its place in `noted`.
 pub(super) struct Recorder<'a, D> {
     disk: D,
+    own: Issuer,
+    noted: RefCell<Noted>,
+    reserved: Vec<(CommandToken, usize)>,
     pub(super) desk: Shared,
     arena: &'a BufferArena<TestPlatform>,
     kept: Kept<'a>,
@@ -194,6 +202,7 @@ pub(super) struct Recorder<'a, D> {
 impl<'a, D: Disk> Recorder<'a, D> {
     pub(super) fn new(
         disk: D,
+        pair: Pair,
         desk: Shared,
         arena: &'a BufferArena<TestPlatform>,
         kept: Kept<'a>,
@@ -201,6 +210,9 @@ impl<'a, D: Disk> Recorder<'a, D> {
         let depth = disk.geometry().queue_depth as usize;
         Self {
             disk,
+            own: pair.into(),
+            noted: RefCell::default(),
+            reserved: Vec::new(),
             desk,
             arena,
             kept,
@@ -237,11 +249,21 @@ impl<'a, D: Disk> Recorder<'a, D> {
             if preempt {
                 self.preempt = None;
             }
+            self.ended(&completion);
             let handed = sink.push(completion);
             debug_assert!(handed.is_ok(), "a completion with no room in the sink");
         }
         self.fresh = fresh;
         own
+    }
+
+    /// `ended` notes the terminal of a reservation command of the open.
+    fn ended(&mut self, completion: &Completion) {
+        let issued = |(token, _): &(CommandToken, _)| *token == completion.token;
+        if let Some(held) = self.reserved.iter().position(issued) {
+            let (_, at) = self.reserved.swap_remove(held);
+            self.noted.get_mut().ended(at, completion.status.into());
+        }
     }
 
     /// `landed` takes the terminal of the command on `extent` for the stream while one is there, also behind the stream's
@@ -331,7 +353,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
         let ask = self.desk.borrow_mut().asked.take();
         if let Some(ask) = ask
             && self.takes(ask.act)
-            && self.lent()
+            && (ask.act == Act::Fence || self.lent())
         {
             self.desk.borrow_mut().answered = ask.of.ask;
             self.asked(ask);
@@ -402,11 +424,13 @@ impl<'a, D: Disk> Recorder<'a, D> {
         self.slots.iter().filter(|slot| slot.out).count() as u64
     }
 
-    /// `takes` is whether the disk takes an ask for `act` now: none while a check is under way or a stream is ending, none
-    /// once the disk has ceased, and none for a check behind one that failed (FAILED-STAYS).
+    /// `takes` is whether the disk takes an ask for `act` now. It takes one for the fence at any pick, since that submits
+    /// nothing. It takes no other while a check is under way or a stream is ending or once the disk has ceased, and none
+    /// for a check behind one that failed (FAILED-STAYS).
     fn takes(&self, act: Act) -> bool {
         let busy = self.check.is_some() || (self.stream.is_some() && self.ending());
-        !busy && !self.ceased() && (act == Act::Pending || !self.failed)
+        let free = !busy && !self.ceased();
+        act == Act::Fence || (free && (act == Act::Pending || !self.failed))
     }
 
     /// `asked` begins what the ask names. A further ask for the stream leaves one that runs as it is, and the
@@ -428,6 +452,10 @@ impl<'a, D: Disk> Recorder<'a, D> {
                     over: false,
                 });
                 (stream.of, stream.shown) = (of, false);
+            }
+            Act::Fence => {
+                let fence = self.noted.borrow().fence(of);
+                self.desk.borrow_mut().put(&fence);
             }
             Act::Overwrite => {
                 self.sequence += EXTENTS as u64;
@@ -823,7 +851,16 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         self.disk.single_reach()
     }
 
+    /// The cache hands each Report that succeeded here once, ahead of its own read of it, in the buffer it was submitted
+    /// over. One that the open submitted is noted for that command, also where the gate has passed since.
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        let report = Report::of(bytes);
+        let mut noted = self.noted.borrow_mut();
+        let opened = noted.opened(bytes.as_ptr().addr(), report.as_ref());
+        if !opened && self.admitted {
+            noted.served(report, &self.own, || (self.desk.borrow().clock)());
+        }
+        drop(noted);
         self.disk.check_reservation_report(bytes)
     }
 
@@ -834,10 +871,20 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         self.callers(token)?;
+        let (noted, buffer) = (self.noted.get_mut(), memory.addr().addr().get());
+        noted.reused(buffer);
+        if !self.admitted {
+            let at = noted.issued(command, &self.own, buffer);
+            self.reserved.push((token, at));
+        }
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
         let submitted = unsafe { self.disk.submit_reservation(token, command, memory) };
         if submitted.is_ok() && matches!(command, ReservationCommand::PreemptEnded(_)) {
             self.preempt = Some(token);
+        }
+        if submitted.is_err() && !self.admitted {
+            self.reserved.pop();
+            self.noted.get_mut().refused();
         }
         submitted
     }
@@ -854,10 +901,12 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         self.disk.drained()
     }
 
-    /// Behind the first gate pass the driver admits the disk's own commands too.
+    /// Behind the first gate pass of the own pair the driver admits the disk's own commands too, and a Report is a
+    /// serving one. A gate of another pair, which the driver leaves without effect, and a call that unwinds are none: the
+    /// open goes on behind them.
     fn admit_medium(&mut self, gate: &Fenced) {
-        self.admitted = true;
         self.disk.admit_medium(gate);
+        self.admitted |= Issuer::from(gate.own()) == self.own;
     }
 
     /// The first call ends the stream (ONE-STREAM).

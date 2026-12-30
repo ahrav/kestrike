@@ -131,7 +131,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
         let capped = self.inner.wrap(capped, pair);
         let bytes = capped.geometry().capacity;
         let (desk, kept) = (Rc::clone(&self.desk), self.kept.clone());
-        let recorder = Recorder::new(capped, desk, self.arena, kept);
+        let recorder = Recorder::new(capped, pair, desk, self.arena, kept);
         recapped(recorder, bytes)
     }
 

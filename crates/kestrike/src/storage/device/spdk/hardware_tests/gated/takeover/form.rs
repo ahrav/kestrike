@@ -182,6 +182,21 @@ pub(crate) fn matched(base: &Base, ordinal: u64, given: Option<Form>) -> Result<
     held("a command of it", base, ordinal, given)
 }
 
+/// `judges` holds the word of a check to the cycle up to its start `ordinal`, the one it judges. A check with a word
+/// takes the form of that start alone, as [`matched`] does. A check with none judges by the standing rules, so it takes
+/// a cycle of no form: it holds each start that entered a tenure to none, as [`same`] does. So a lost form record of
+/// `ordinal` is refused where a record of an earlier start shows a form.
+///
+/// # Errors
+///
+/// As [`matched`], and for a check with no word as [`same`].
+pub(crate) fn judges(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(), String> {
+    if given.is_none() {
+        same(base, ordinal, None)?;
+    }
+    matched(base, ordinal, given)
+}
+
 fn last(base: &Base) -> Result<u64, String> {
     last_start(&base.state).map_err(|error| format!("the start history: {:?}", error.kind()))
 }

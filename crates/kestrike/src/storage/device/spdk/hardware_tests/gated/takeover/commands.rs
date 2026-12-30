@@ -5,11 +5,12 @@
 //! directory it cannot hold, a last start whose records it refuses or that another of these commands asks, and 1 with no
 //! line at once behind a refused open
 //! and where the state it waits for does not come inside its limit, which bounds each of its waits by itself. A standing
-//! record of the act that a command asks for ends it with 1 and no line as well, ahead of its ask, where that record is
-//! of another session or start record, or does not state the four named extents. The two checks end so behind either of
-//! their records, and behind one of this tenure that a named extent failed; and a readback where it has no overwrite to
-//! stand behind or came ahead of its wait. A command exits 1 with its line where a named extent is not equal to its
-//! verified block, by a failed command or by another byte.
+//! record of the stream or of a check that a command asks for ends it with 1 and no line as well, ahead of its ask, where
+//! that record is of another session or start record, or does not state the four named extents. The two checks end so
+//! behind either of their records, and behind one of this tenure that a named extent failed; a readback where it has no
+//! overwrite to stand behind or came ahead of its wait; and `successor` where the restart took no interrupted start over
+//! or its fence shows no takeover. A command exits 1 with its line where a named extent is not equal to its verified
+//! block, by a failed command or by another byte.
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -20,20 +21,22 @@ use std::time::Duration;
 
 use super::super::super::cell::binding::Host;
 use super::super::super::cell::commands::{self, Var, last_open, own_euid, stated_as, told};
-use super::super::super::cell::exercise::{Exercise, record_name, reserved};
-use super::super::super::cell::inputs::Reader;
+use super::super::super::cell::exercise::{Exercise, preceding, record_name, reserved};
+use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::measure::{clock_us, inside, persisted_by, tagged};
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::Printed;
 use super::super::authority::holder_synced;
-use super::super::commands::usage;
+use super::super::commands::{demanded, usage};
 use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
 use super::super::instants::{Journal, line, recorded};
 use super::super::reading::launched;
 use super::block::{Ranges, ranges};
+use super::fence::Fence;
 use super::form::{Form, TAKEOVER, matched};
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
+use crate::failover::evidence::Pair;
 
 /// The short name of the variable that states how long `readback` waits behind the overwrite, in milliseconds.
 const READBACK: &str = "READBACK_MS";
@@ -171,7 +174,8 @@ impl Asked {
         let streamed = self.numbered::<Pending>()?;
         let checked = self
             .numbered::<Overwrite>()?
-            .max(self.numbered::<Readback>()?);
+            .max(self.numbered::<Readback>()?)
+            .max(self.numbered::<Fence>()?);
         let number = asked.max(streamed).max(checked).checked_add(1);
         let number =
             number.ok_or_else(|| unmet(format!("start {ordinal} takes no further ask")))?;
@@ -324,6 +328,48 @@ pub(super) fn pending(
     answered(asked, out)
 }
 
+/// `former` is the start that the start `ordinal` took over: the last one ahead of it whose open was accepted
+/// ([`preceding`]). It ended by a kill or an interruption, so it left no end record or one of a failed end.
+///
+/// # Errors
+///
+/// [`preceding`]'s refusal, no such start, and a former whose end record reads clean: it stopped, and nothing was taken
+/// over from it. A start between the two that entered its tenure and left no open record ends the search, since it may
+/// have opened: the start is refused then too, and the reason names both cases.
+pub(super) fn former(base: &Base, ordinal: u64) -> Result<u64, String> {
+    match preceding(&base.state, ordinal, base)? {
+        None => Err(format!(
+            "start {ordinal} took over from no start that the records show: none ahead of it has an accepted open on record, or a later one of them entered its tenure and left no open record"
+        )),
+        Some((former, Some(0))) => Err(format!(
+            "start {ordinal} took over from no start of the cycle: start {former} ahead of it stopped clean"
+        )),
+        Some((former, _)) => Ok(former),
+    }
+}
+
+/// `successor` asks for the fence of a restart that the cycle made behind an interrupted start ([`former`]), and is no
+/// result unless that restart preempted the registration of `own`, its host's pair ([`Fence::preempted`]). It exits 2 for
+/// a form whose successor runs on the second host.
+pub(super) fn successor(
+    exercise: &Exercise,
+    by: (u32, Form),
+    own: Pair,
+    timing: Timing<'_>,
+    out: &mut impl Write,
+) -> i32 {
+    if let Err(why) = first_host(Some(by.1)) {
+        return usage(&why);
+    }
+    let asked = Asked::of(exercise, by).and_then(|asked| {
+        former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;
+        let fence = asked.ask::<Fence>(Act::Fence, timing)?;
+        fence.preempted(own).map_err(unmet)?;
+        Ok(fence)
+    });
+    answered(asked, out)
+}
+
 /// `overwrite` asks for verified blocks over the named extents below `bound` and their first read, and for nothing behind
 /// a check of this tenure that an extent failed.
 pub(super) fn overwrite(
@@ -438,6 +484,38 @@ pub(crate) fn pending_command(var: Var<'_>) -> i32 {
     run(var, |exercise, by, timing, out| {
         Ok(pending(exercise, by, exercise.base.bytes, timing, out))
     })
+}
+
+pub(crate) fn successor_command(var: Var<'_>) -> i32 {
+    run(var, |exercise, by, timing, out| {
+        Ok(successor(exercise, by, demanded(), timing, out))
+    })
+}
+
+/// `first_host` refuses a form whose successor runs on the second host.
+///
+/// # Errors
+///
+/// The variable with the form.
+pub(crate) fn first_host(form: Option<Form>) -> Result<(), String> {
+    let rule = "its successor runs on the second host, whose cycle this command does not judge";
+    match form {
+        None | Some(Form::Own) => Ok(()),
+        Some(form) => Err(Reader::refused(TAKEOVER, form.word(), rule)),
+    }
+}
+
+/// `unarmed` refuses the takeover's word at the gated check, whose verdict the standing rules alone give.
+///
+/// # Errors
+///
+/// The takeover's variable where it is set.
+pub(crate) fn unarmed(var: Var<'_>) -> Result<(), String> {
+    let judged = "the crash's check judges the cycle of a takeover";
+    match Form::read(var)? {
+        None => Ok(()),
+        Some(form) => Err(Reader::refused(TAKEOVER, form.word(), judged)),
+    }
 }
 
 pub(crate) fn overwrite_command(var: Var<'_>) -> i32 {

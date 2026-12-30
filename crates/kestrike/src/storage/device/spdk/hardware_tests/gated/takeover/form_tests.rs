@@ -466,8 +466,10 @@ fn each_command_of_the_exercise_ends_at_a_word_of_no_form_ahead_of_its_own_varia
         assert_eq!(told(command, "selff"), (2, read), "command {at}");
         for word in ["", "self", "foreign", "refused"] {
             let (exit, read) = told(command, word);
+            // The last one, the check behind no crash, judges no cycle of a takeover and refuses each form at the word.
+            let refused = at == 4 && !word.is_empty();
             assert!(
-                exit == 2 && read.len() > 1,
+                exit == 2 && (read.len() == 1) == refused,
                 "command {at}, {word}: {read:?}"
             );
         }
