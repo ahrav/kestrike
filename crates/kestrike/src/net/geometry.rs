@@ -11,6 +11,9 @@ use crate::storage::{AttachShape, ReadSpan};
 /// Bytes of every wire fragment except a transfer's last, which carries the exact remainder.
 pub const FRAGMENT_LEN: u32 = 8192;
 
+pub(crate) const CUT_SHIFT: u32 = 13;
+const CUT_FIXED: u16 = (1 << CUT_SHIFT) - 1;
+
 // Every extent before an object's last carries a whole number of
 // fragments, so each fragment lies in one extent, whose buffers start with its
 // own local header; the two-buffer bound holds within each extent.
@@ -176,6 +179,15 @@ impl FragmentGeometry {
             Some(rest) if rest > 0 => 1 + Self::fragments(rest),
             _ => u64::from(total != 0),
         }
+    }
+
+    pub(crate) fn ahead_first(cut: u16, total: u64) -> Option<u32> {
+        if total > crate::storage::EXTENT_PAYLOAD {
+            return Some(FRAGMENT_LEN);
+        }
+        let (each, fixed) = (u64::from(cut >> CUT_SHIFT), u64::from(cut & CUT_FIXED));
+        let short = fixed + each * Self::fragments(total);
+        (short < u64::from(FRAGMENT_LEN)).then(|| FRAGMENT_LEN - short as u32)
     }
 
     /// Returns the payload byte range for fragment `index`. Callers must supply `index < cut_fragments(first, total)`.

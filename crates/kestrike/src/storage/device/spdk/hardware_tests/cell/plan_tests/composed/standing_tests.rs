@@ -306,7 +306,7 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
             (shape.keys, shape.values().packets, pools, attach)
         })
     };
-    let attach = Ok(521_157_294);
+    let attach = Ok(521_186_142);
     assert_eq!(
         check(DRIVE_MOST, "whole"),
         Ok((DRIVE_MOST, None, Ok([50_331_648, 8_200]), attach.clone()))
@@ -338,10 +338,10 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
     let entries = small.layout.entries;
     assert_eq!(
         (u64::from(entries), small.engine_charge),
-        (SLOTS, 268_328_288)
+        (SLOTS, 268_336_480)
     );
     let refused = Sizing::of(DRIVE, SLOTS - 64, 241_011, ENGINE_BYTES, None).unwrap_err();
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272731488 }";
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272723296 }";
     assert!(refused.refusal.starts_with(asked), "{refused}");
     let lifted = Sizing::of(DRIVE, SLOTS - 64 - REMOVALS, 241_011, 1 << 29, None);
     let plan = lifted.unwrap_or_else(|refused| panic!("{refused}"));
@@ -410,6 +410,6 @@ fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_t
     let refused = check("cell").map(drop).unwrap_err();
     assert_eq!(
         refused,
-        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 852524"
+        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 852414"
     );
 }

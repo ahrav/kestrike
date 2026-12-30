@@ -162,6 +162,7 @@ struct Handshake {
 
 impl Handshake {
     /// Whether `header` names this session: its epoch and both boot nonces.
+    #[inline(always)]
     fn names(&self, header: &Header) -> bool {
         self.epoch.get() == header.epoch
             && self.owner_nonce == header.owner_nonce
@@ -751,6 +752,20 @@ impl Sessions {
         }
     }
 
+    #[inline]
+    pub(super) fn opens(&self, peer: PeerId, header: &Header) -> Option<Opened> {
+        let Admitted { peer, epoch, .. } = self.judged(peer, header).ok()?;
+        Some(Opened { peer, epoch })
+    }
+
+    #[inline]
+    pub(super) fn asks(&self, opened: Opened, sequence: u64) -> bool {
+        let at = usize::from(opened.peer.0);
+        let newest = self.peers[at].active.as_ref().map(|active| active.newest);
+        let bits = &self.bits[at * self.words..][..self.words];
+        newest.is_some_and(|newest| asks(bits, &newest, sequence).is_ok())
+    }
+
     /// `admit_checked` applies [`admit`](Self::admit)'s session checks to a whole-authenticated PUT DATA frame and records its sequence in the replay window. It returns `Ok` without an entry for a nonzero sequence at or below the window's floor.
     ///
     /// # Errors
@@ -779,7 +794,16 @@ impl Sessions {
     /// # Errors
     ///
     /// `named` returns `Kind`, `Retired`, or `Mismatch` as in [`admit`](Self::admit).
+    #[inline(always)]
     fn named(&mut self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject> {
+        let judged = self.judged(peer, header);
+        let known = usize::from(peer.0) < self.peers.len();
+        self.report.mismatched += u64::from(known && judged == Err(SessionReject::Mismatch));
+        judged
+    }
+
+    #[inline(always)]
+    fn judged(&self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject> {
         if !self.admitted[usize::from(header.kind as u8)] {
             return Err(SessionReject::Kind);
         }
@@ -788,10 +812,8 @@ impl Sessions {
             return Err(SessionReject::Retired);
         }
         let active = state.active.as_ref();
-        let Some(active) = active.filter(|active| active.handshake.names(header)) else {
-            self.report.mismatched += 1;
-            return Err(SessionReject::Mismatch);
-        };
+        let active = active.filter(|active| active.handshake.names(header));
+        let active = active.ok_or(SessionReject::Mismatch)?;
         Ok(active.handshake.admitted(peer))
     }
 
@@ -881,6 +903,13 @@ impl Sessions {
         let sequence = active.send;
         active.send = sequence.checked_add(1).ok_or(SessionReject::Exhausted)?;
         Ok(sequence)
+    }
+
+    /// The send cursor of `peer`'s active session, for a caller that hands out several of its sequences one behind the other. Each is the cursor's value where that is below `u64::MAX`, and taking it raises the cursor by one, as [`take_sequence`](Self::take_sequence) does.
+    #[inline]
+    pub(super) fn send_cursor(&mut self, peer: PeerId) -> Option<&mut u64> {
+        let active = self.peer_mut(peer).ok()?.active.as_mut()?;
+        Some(&mut active.send)
     }
 
     /// Ends `peer`'s active session when its send cursor is `u64::MAX` and counts it in `exhausted_sessions`. Returns whether it ended a session.
@@ -1035,6 +1064,7 @@ fn following(word: usize, words: usize) -> usize {
 /// # Errors
 ///
 /// As [`accept`].
+#[inline]
 pub(super) fn asks(bits: &[u64], newest: &Newest, sequence: u64) -> Result<(), SessionReject> {
     let words = bits.len();
     if sequence == 0 {

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-hits-behind-a-rollback",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json adds one restart to those that the one reading of the hits passes over, and the record gains three tests. An owner that a Rollback brought back opens over what the release it left had kept, so its counts are low. The next release was read against them at the same canary, and a second build with the same loss read Done with no reason on every host. The gate now passes over, once, a shard that such a release had restarted, unless the gate had read that release as kept. Of the three cases, behind_a_rollback_the_shards_of_the_release_it_left_are_passed_over_once fails on the earlier code at a halt that never comes, behind_a_rollback_from_a_release_that_was_read_as_kept_its_canary_is_read fails there in its unread row and refuses a gate that passes over a shard behind every Rollback, and a_gate_opened_behind_hits_lost_over_the_controller_s_log_reads_nothing_of_the_release passes on both.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which restart the reading of the hits takes and which it passes over. The new clause names one more that it passes over, and until when."
+  }
+}

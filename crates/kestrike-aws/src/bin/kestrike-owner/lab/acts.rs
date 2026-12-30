@@ -67,14 +67,14 @@ impl<'a> Words<'a> {
     }
 }
 
-fn acted(lock: &mut OwnerLock, words: &Words<'_>) -> Result<Act, String> {
+fn acted(lock: &mut OwnerLock, words: &Words<'_>, call_us: u64) -> Result<Act, String> {
     let assignment =
         (lock.verified_assignment()).map_err(|error| format!("the assignment: {error:?}"))?;
     let mappings = lock
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
     let nvme = mappings.nvme.ok_or("the mappings record no volume")?;
-    let (_, client, _) = lab_client(lock, &nvme)?;
+    let (_, client, _) = lab_client(lock, &nvme, call_us)?;
     let mut reconciler = Reconciler::new(client);
     let (shard, volume) = (words.shard, words.volume);
     Ok(match words.asked {
@@ -144,7 +144,7 @@ impl Lab<'_> {
         let word = words.word;
         let (_, config) = self.admitted(word, lab_provision(words.config, self.host))?;
         let (mut lock, swept) = self.locked(word, &config)?;
-        let act = acted(&mut lock, words);
+        let act = acted(&mut lock, words, config.store_call_us);
         drop(lock);
         self.swept(word, &swept, &config.state);
         let act = act.map_err(|short| self.ended(FAILED, format!("{word}: {short}")))?;

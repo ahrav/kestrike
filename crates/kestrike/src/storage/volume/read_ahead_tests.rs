@@ -7,6 +7,7 @@ use super::volume_tests::TestVolume;
 use super::volume_tests::{
     CHUNK, Record, SESSION, TICK, arena_with_read_len, arena_with_reads, attach, last_submitted,
     place, queue_full, record, storage_reading_ahead, storage_reading_ahead_by,
+    storage_shared_reading_ahead,
 };
 use super::{Grant, ReadEvent, ReadOp, ReadStatus};
 use crate::sim::round::{catch_up, turn_until};
@@ -813,14 +814,18 @@ fn a_sweeping_tick_retries_a_command_ahead_the_queue_refused_as_full() {
 /// Bound, from `poll_storage`'s doc ("an operation whose deadline is at or below it ends `TimedOut` before it verifies or submits"): the tick submits no command ahead for the expired read, and the next tick ends it `TimedOut`.
 #[test]
 fn a_sweep_stopped_for_output_room_submits_no_command_ahead_past_its_deadline() {
-    let storage = storage_reading_ahead(2);
-    let arena = arena_with_read_len(2 * CHUNK);
+    let storage = storage_shared_reading_ahead(2, 3);
+    let arena = arena_with_reads(3, 2 * CHUNK);
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let placed = record(0, 0, 5 * CHUNK, SESSION, 1);
     place(&storage, &control, &placed);
     let op = volume.read_raw(&placed.read, 50).expect("admitted");
     let current = last_submitted(&control);
     control.hold(current);
+    // A tick between the two starts: a second read of several commands that starts in the first one's turn leaves its first command to the tick.
+    let mut out = Vec::with_capacity(16);
+    volume.poll_storage(0, &mut out);
+    assert!(out.is_empty(), "premise: the first command is held");
     let timing = record(100, 0, 5 * CHUNK, SESSION, 2);
     place(&storage, &control, &timing);
     let timed = volume.read_raw(&timing.read, 50).expect("admitted");

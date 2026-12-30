@@ -9,6 +9,8 @@ use std::ptr::NonNull;
 
 use spdk_sys as sys;
 
+use super::super::config::IO_UNIT;
+use super::completion_ring::ring_bytes;
 use super::limits::NamespaceFacts;
 
 /// How the library points a controller's commands at memory.
@@ -33,7 +35,7 @@ impl Pointers {
     pub(super) fn segments(self) -> u16 {
         match self.sgl {
             true => self.sges,
-            false if self.page as usize == super::super::config::IO_UNIT => u16::MAX,
+            false if self.page as usize == IO_UNIT => u16::MAX,
             false => 0,
         }
     }
@@ -227,6 +229,29 @@ pub unsafe trait Native {
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         opts: &sys::spdk_nvme_io_qpair_opts,
     ) -> *mut sys::spdk_nvme_qpair;
+
+    /// `completion_ring` returns zeroed memory for `entries` completion entries, or null if allocation fails.
+    ///
+    /// # Safety
+    ///
+    /// `ctrlr` is attached.
+    unsafe fn completion_ring(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        entries: u32,
+    ) -> *mut sys::spdk_nvme_cpl;
+
+    /// # Safety
+    ///
+    /// `ring` must still denote the live allocation returned by [`completion_ring`](Self::completion_ring), and the
+    /// controller that received it must be detached.
+    unsafe fn free_completion_ring(ring: NonNull<sys::spdk_nvme_cpl>);
+
+    /// Whether the phase tag of the status word at `status` equals `phase`.
+    ///
+    /// # Safety
+    ///
+    /// `status` points to a status word of a live completion ring.
+    unsafe fn posted(status: *const u16, phase: u16) -> bool;
 
     /// `spdk_nvme_ctrlr_register_timeout_callback`.
     ///
@@ -574,6 +599,30 @@ unsafe impl Native for Spdk {
     ) -> *mut sys::spdk_nvme_qpair {
         // SAFETY: the caller meets the SPDK function's requirements, and `opts` is sized.
         unsafe { sys::spdk_nvme_ctrlr_alloc_io_qpair(ctrlr, opts, size_of_val(opts)) }
+    }
+
+    unsafe fn completion_ring(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        entries: u32,
+    ) -> *mut sys::spdk_nvme_cpl {
+        let len = ring_bytes(entries);
+        // SAFETY: The caller supplies an attached `ctrlr`.
+        unsafe {
+            let align = len.next_power_of_two().max(IO_UNIT);
+            let node = sys::spdk_nvme_ctrlr_get_numa_id(ctrlr);
+            sys::spdk_zmalloc(len, align, std::ptr::null_mut(), node, sys::SPDK_MALLOC_DMA).cast()
+        }
+    }
+
+    unsafe fn free_completion_ring(ring: NonNull<sys::spdk_nvme_cpl>) {
+        // SAFETY: The caller supplies the live allocation that `spdk_zmalloc` returned.
+        unsafe { sys::spdk_free(ring.as_ptr().cast()) }
+    }
+
+    #[inline(always)]
+    unsafe fn posted(status: *const u16, phase: u16) -> bool {
+        // SAFETY: The caller supplies a status word of a live completion ring.
+        unsafe { status.read_volatile() & 1 == phase }
     }
 
     unsafe fn register_timeout(
