@@ -120,11 +120,7 @@ fn volume_of(kind: DeviceKind, plan: &super::Plan, bytes: u64) -> Volume {
 }
 
 fn asked_in(scene: Scene) -> Asked {
-    let _memory = super::holding_mib(if scene.members > MEMBERS {
-        2_400
-    } else {
-        1_720
-    });
+    let _memory = super::holding_mib(if scene.members < MEMBERS { 700 } else { 1_840 });
     let stated = scene.kind == DeviceKind::Ebs;
     let config = Config {
         endpoint: OWNER.endpoint,
@@ -673,11 +669,11 @@ fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_o
     };
     let local_drive = Scene {
         kind: DeviceKind::Nvme,
-        members: 8_000_000,
+        members: 1_000_000,
         unit_us: 100,
-        fills_ahead_of_the_first_pass: 160_000,
-        fills_from_the_first_pass_on: 160_000,
-        at: At::OpenFor(14_000_000),
+        fills_ahead_of_the_first_pass: 400,
+        fills_from_the_first_pass_on: 1_200_000,
+        at: At::HalfTheUnits,
         ..ROTATING
     };
     let network_volume = Scene {
@@ -689,13 +685,13 @@ fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_o
         ..ROTATING
     };
     let scenes = [
-        busy_disk(96_000_000),
-        busy_disk(154_000_000),
         local_drive,
         network_volume,
+        busy_disk(96_000_000),
+        busy_disk(154_000_000),
     ];
     for ((scene, published), run) in
-        (scenes.into_iter().zip([false, false, true, true])).zip(each_of(scenes))
+        (scenes.into_iter().zip([true, true, false, false])).zip(each_of(scenes))
     {
         assert!(run.above > HALF, "premise: {scene:?}: {run:?}");
         assert!(
