@@ -95,7 +95,8 @@
 //!   it to the handoff in front of standard error.
 //!   The composition's writer keeps the record of this incarnation's own clear through the same lock
 //!   ([`kept_through`], over `OwnerLock::keep_drop`): on this thread, inside the fallback of a bring-up that
-//!   ended short of `Live`, once for the checkpoint it clears, with a sync of the record's file and of the
+//!   ended short of `Live`, once for each clear that the fallback is about to send, a clear that the store
+//!   client then refuses or that fails among them, with a sync of the record's file and of the
 //!   state directory ahead of the clear. Where the write fails the body offers one line, the writer returns
 //!   the lock's error and the fallback sends no clear. The handoff can refuse or lose either line. The
 //!   write stands on no serving path.
