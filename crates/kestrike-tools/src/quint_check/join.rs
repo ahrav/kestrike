@@ -165,6 +165,15 @@ const PROJECTIONS: &[Row] = &[
                 "witnessLostReplyExcluded",
                 &[("P::cover(r.k - 1)", "keepP")],
             ),
+            (
+                "cover-at-submission",
+                "ExclusionCovered",
+                "witnessFailedCasRetained",
+                &[(
+                    "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), keepP,",
+                    "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), P::cover(k),",
+                )],
+            ),
         ],
     },
     Row {

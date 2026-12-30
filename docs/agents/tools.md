@@ -765,8 +765,9 @@ of its own. While `quint/mint.qnt` has the recorded blob, the test applies the c
 holds the mutated `mint.qnt` to a second digest; where the blob differs and `BEHIND` names the family,
 it skips both.
 The join family's mutants
-`join-coverage-preserve-mutant-acknowledged-entry-stays-live` and
-`join-coverage-preserve-mutant-recover-reads-acks-alone` take their
+`join-coverage-preserve-mutant-acknowledged-entry-stays-live`,
+`join-coverage-preserve-mutant-recover-reads-acks-alone` and
+`join-coverage-preserve-mutant-cover-at-submission` take their
 fields and argv from the recorded row of a mutant of the same projection, and hold each `case.qnt` to a
 digest of its own. The fourteen cases of the projection `coverage-replacement` take their fields and argv
 from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
@@ -851,8 +852,8 @@ were laid this way under the tenure rows of
 `traces_recorded.json` and every row of `tests/quint_tenure_replay_recorded.json`. The rows
 `the-workers-option` and `the-tenure-family-runs-a-case` of
 `tests/quint_check_command_recorded.json` took the model alone.
-The seven handoff traces of that model, the tenure declaration's 24th to 30th, were laid this way over a tree
-whose model text is the same: seven rows of `quint_check/tenure/writer_recorded.json`, whose head holds this
+The seven handoff traces of that model, the tenure declaration's 24th to 30th, were laid this way over the
+model whose restart asks a throttled bump again: seven rows of `quint_check/tenure/writer_recorded.json`, whose head holds this
 `again` beside its `over`; the seven blobs, the declaration's entries and the step counts of
 `traces_recorded.json`; and in `tests/quint_tenure_replay_recorded.json` the log and the row of `tenure-replay`
 and the row `replay-wrong-action-total`, which state the count of traces and steps, with the digest of that

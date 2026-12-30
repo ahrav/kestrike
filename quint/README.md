@@ -3046,8 +3046,8 @@ stored shard record holds as active; a
 sequence that returned its boundary
 value released its driver with no command outstanding; the turn at which a
 restart or a takeover returned its boundary value is the model's `fb` row of
-that process, which holds no row ahead of that turn; and `admit`, for a
-device read, a fill and a reply on a serving-clock reading that is the
+that process, whose row must be absent from process creation until the return;
+and `admit`, for a device read, a fill and a reply on a serving-clock reading that is the
 trace's `turn`, answers `Ok` for exactly the processes that are in `fb` and
 `active` or `draining`.
 
@@ -3249,9 +3249,9 @@ row doubled, one added with no turn or a later one, and a restart's row one
 step ahead of its boundary value or with another turn at that step), the pending transfer's
 recipient altered, a command of the draining attempt, the phase `active` at
 the drain and `draining` on a trace with no drain, the model's outcome
-altered alone at the step that decides each of the seven handoff traces (the
+altered at a selected step of each of the seven handoff traces (the
 restart's result, the store's decision on the refused and on the late
-transfer, and the admission of a command), a transfer's job started
+transfer, and the process's phase after an admitted command), a transfer's job started
 with no withdrawal and a transfer's thread that sends a request behind the
 job's completion, an
 arm's Register
@@ -6050,7 +6050,7 @@ case takes the first module alone of each source file.
 | 1. A recovery from the pass's cut loads every eligible member of S, with abort, refusal and host loss between the boundaries | `join-capture-suffix-safety` (`CheckpointRecovered`); reach `witnessSavedExcluded`, `witnessSavedKept`, `witnessReuseAfterDurable`, `witnessLostMidPass`, `witnessAbandonedRecovered`, `witnessRefusedInPass` | new: capture with suffix |
 | 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes at least ten steps: from a start with tenure 1 fenced, tenure 2 needs submission, commit and successful reply for each of its two fences, its FILL takes one step, and tenure 1's INVALIDATE needs submission, commit and successful reply. An unfenced start also requires tenure 1 to fence both pages, raising the minimum by six steps to sixteen. At `BOUND = 9` the family's free searches of the unmutated model cannot reach such a FILL. The following seven directed runs schedule one and check safety at each reached turn, with the stated outcome required if the recipe reaches its last turn: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
 | 2. Recovery excludes an invalidation it reads from the ghost sets `acked` and `covered` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation: no scheduler there takes `cover`, so `covered` equals `acked` in every state of that search and decides nothing in it; the join's row below holds what `covered` alone excludes |
-| 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition, and loads no entry the successor's fenced coverage covers, key 0's entry among them when its INVALIDATE committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `CoveredExcluded`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyExcluded`; mutants `recover-before-page-fence`, `exclusion-at-submission`, `acknowledged-entry-stays-live`, `recover-reads-acks-alone` | new: coverage with preservation |
+| 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition, and loads no entry the successor's fenced coverage covers, key 0's entry among them when its INVALIDATE committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `CoveredExcluded`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyExcluded`; mutants `recover-before-page-fence`, `exclusion-at-submission`, `acknowledged-entry-stays-live`, `recover-reads-acks-alone`, `cover-at-submission` | new: coverage with preservation |
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
 | 3. The possibly named set under exact-version Publishes and Confirms, unknown outcomes, shrink and slot quarantine | `prefix-safety`, `prefix-run-cxA2f`, `prefix-run-confirmExact`, `prefix-mutant-shrink-ignores-later`, `prefix-mutant-timeout-frees-slot` | prefix alone |
 | 3. Payload, row and tombstone-block quarantine, barrier-gated reuse, release of rows and of tombstone blocks below the new cut only at a settling acknowledgment, and one owner per unit | `preserve-safety` (`Partition`, `FreeUnexposed`, `CutsOwned`), `preserve-run-releaseReuse`, `preserve-run-journalWrap`, `preserve-mutant-release-named-rows`, `preserve-mutant-shrink-drops-named`, `preserve-mutant-reuse-after-grace` | preservation, Publish-only shrink: cited, discharged at that abstraction |
@@ -6252,21 +6252,22 @@ Steps of each reach and mutant trace, the states after the initial one, from
 one run at eight TLC workers at revision 0a296d414; a parallel search need
 not return the shortest trace, and trace lengths vary between runs. The row
 of coverage-preserve is from the run that its bounds row names, one run of this
-text, and the rows of coverage-replacement and of pass-publication are from the
-runs that their bounds rows name:
+text, with `cover-at-submission` from a later run of it, and the rows of
+coverage-replacement and of pass-publication are from the runs that their bounds
+rows name:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
 | capture-suffix | `witnessSavedExcluded` (18), `witnessSavedKept` (16), `witnessReuseAfterDurable` (24), `witnessLostMidPass` (11), `witnessAbandonedRecovered` (15), `witnessRefusedInPass` (12) | `release-ignores-hold` (`AllocatorHonorsHold`, 10), `pass-published-at-completion` (`CutIsCapture`, 15) |
-| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (17), `witnessLostReplyExcluded` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 11), `exclusion-at-submission` (`ExclusionCovered`, 17), `fallback-before-page-fence` (`DropCovered`, 12), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8), `recover-reads-acks-alone` (`CoveredExcluded`, 17) |
+| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (17), `witnessLostReplyExcluded` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 11), `exclusion-at-submission` (`ExclusionCovered`, 17), `fallback-before-page-fence` (`DropCovered`, 12), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8), `recover-reads-acks-alone` (`CoveredExcluded`, 17), `cover-at-submission` (`ExclusionCovered`, 16) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
 | coverage-replacement | `witnessOldDiskReopened` (19), `witnessNewDiskReopened` (32), `witnessReturnThenServes` (27), `witnessReturnBehindLabel` (27), `witnessLateReply` (17), `witnessLateReplyBehindReturn` (16), `witnessUnknownCommit` (17) | `generation-write-clears-the-pages` (`NoCoveredBytes`, 19), `warm-load-keeps-covered-entries` (`NoCoveredBytes`, 19), `refused-write-acknowledged` (`NoCoveredBytes`, 18), `generation-write-keeps-the-label` (`OldDiskStaysClosed`, 14), `label-compare-admits-any-disk` (`OldDiskStaysClosed`, 14), `displaced-fill-ignores-coverage` (`NoCoveredBytes`, 11) |
 | pass-publication | `witnessLostBeforeCommit` (19), `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25), `witnessAppliedBehindLoss` (22) | `publish-before-read-back` (`NamedCutGivesOneMembership`, 17), `replay-from-earlier-cut` (`NamedCutGivesOneMembership`, 21) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
-fallback's two cases and the mutants `acknowledged-entry-stays-live` and
-`recover-reads-acks-alone`. The
+fallback's two cases and the mutants `acknowledged-entry-stays-live`,
+`recover-reads-acks-alone` and `cover-at-submission`. The
 fourteen cases of coverage-replacement took 614 seconds one case at a time in
 the run that its bounds row names. These are not lane measurements.
 
@@ -6361,7 +6362,9 @@ A committed INVALIDATE, acknowledged or not, removes its entry from the
 model's S. `witnessLostReplyExcluded` reaches a recovery that loads key 1's
 entry and leaves out key 0's entry, whose INVALIDATE committed its page write
 while the reply timed out. The mutant `recover-reads-acks-alone`, whose commit
-adds nothing to `covered`, loads that entry and breaks `CoveredExcluded`. The Rust warm
+adds nothing to `covered`, loads that entry and breaks `CoveredExcluded`. The mutant
+`cover-at-submission`, whose INVALIDATE adds its entry to `covered` as it submits its page
+write, leaves out an entry that no fenced page covers and breaks `ExclusionCovered`. The Rust warm
 load omits an entry its tenure's fenced coverage covers
 (`storage::volume::warm`, RETAINED-OR-REFUSED), and `oracle::preserved` judges
 an entry that only an unknown outcome removes Inconclusive. The model thus

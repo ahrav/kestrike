@@ -303,6 +303,7 @@
 {"family": "detect", "name": "detect-mutant-empty-window-declares-behind-reattempt", "after": "detect-safety-restart-after-declared"},
 {"family": "join", "name": "join-coverage-preserve-mutant-acknowledged-entry-stays-live", "after": "join-coverage-preserve-mutant-fallback-before-page-fence"},
 {"family": "join", "name": "join-coverage-preserve-mutant-recover-reads-acks-alone", "after": "join-coverage-preserve-mutant-acknowledged-entry-stays-live"},
+{"family": "join", "name": "join-coverage-preserve-mutant-cover-at-submission", "after": "join-coverage-preserve-mutant-recover-reads-acks-alone"},
 {"family": "preserve", "name": "preserve-mutant-total-eviction-behind-a-fenced-crash", "after": "preserve-mutant-total-eviction"},
 {"family": "detect", "name": "detect-reach-witnessHeldNominatesSilent", "after": "detect-mutant-empty-window-declares-behind-reattempt"},
 {"family": "detect", "name": "detect-reach-witnessHeldNominatesDeclared", "after": "detect-reach-witnessHeldNominatesSilent"},

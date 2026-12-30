@@ -45,7 +45,7 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
-    assert_eq!(cases.len(), 49);
+    assert_eq!(cases.len(), 50);
     cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
@@ -55,7 +55,7 @@ type Replaced = Option<(&'static str, &'static str)>;
 
 /// Each row gives an added mutant of `coverage-preserve` as its name, its property, its replacement and the SHA-256
 /// of its `case.qnt`.
-const ADDED: [(&str, &str, Replaced, &str); 2] = [
+const ADDED: [(&str, &str, Replaced, &str); 3] = [
     (
         "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
         "InvalidationNotReinstated",
@@ -73,6 +73,15 @@ const ADDED: [(&str, &str, Replaced, &str); 2] = [
         "CoveredExcluded",
         Some(("P::cover(r.k - 1)", "keepP")),
         "81b2289f9bfafaa593d775bb46575c5a524c9b5747a01db0eea205ec929ff7fa",
+    ),
+    (
+        "join-coverage-preserve-mutant-cover-at-submission",
+        "ExclusionCovered",
+        Some((
+            "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), keepP,",
+            "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), P::cover(k),",
+        )),
+        "c990e1f62e7291e43823bc9808b1fa4a47c017007e4983f4088cb928ce9ed952",
     ),
 ];
 
@@ -306,31 +315,31 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
         "safety",
         "safety",
         None,
-        "0d5ea208eff45918fb5ecec58d50b0072ec5c9d630bf4279b97105b169b9f9c0",
+        "d24011b1ad1d289f091896da34743f6278743428b14506196cf81d763906a4ac",
     ),
     (
         "reach-witnessLostBeforeCommit",
         "witnessLostBeforeCommit",
         None,
-        "0eae3b589f76b0fbc340694d8d14dbd063aee88b27887626a0ba8a17a7172675",
+        "ba226493333ac42bba8b377bf9f4d99d2d243691c72045782417ea16fa4ddfcc",
     ),
     (
         "reach-witnessUnknownPublishRecovered",
         "witnessUnknownPublishRecovered",
         None,
-        "88fd1e5afd536676e62f9faa4d369756d6d604888e9902bcb4b366ef7e82bd67",
+        "9ec196c19b777ea350be4c0612f4fe83b188cb878e2738c855e1ed612dff7a4c",
     ),
     (
         "reach-witnessLostAfterCommit",
         "witnessLostAfterCommit",
         None,
-        "a03fc1ed18daeab5fa36d97017a3f587d5ce2cdd56cc3dff304596fc82238aee",
+        "680dd3c6744967addf5c5bde0e54fed7fb72bc3cefcca2f1d444c87f7a37a973",
     ),
     (
         "reach-witnessAppliedBehindLoss",
         "witnessAppliedBehindLoss",
         None,
-        "99c5a6217345586ed0593b83b0c80d301a858ff07eab6bf21198c449cb266385",
+        "bfc26bc543193657b40e4350c3333a8d78c413329cd0dfb75db0c818f2e0d683",
     ),
     (
         "mutant-publish-before-read-back",
@@ -339,7 +348,7 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
             "pub == 0, back == STAGE, joint(\"submit\"),",
             "pub == 0, joint(\"submit\"),",
         )),
-        "f3374ad68ee891556dd7b4ef51cf76c587f44c2da644b96546261f7c4f2a2fa1",
+        "5d56ed6fe9c73a65785642ba92bc8acb6797f03567f563507978341944c31a66",
     ),
     (
         "mutant-replay-from-earlier-cut",
@@ -348,7 +357,7 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
             "if (not(commits)) keepS else if (waits) S::publishPass else S::landAsked,",
             "keepS,",
         )),
-        "021f1c5d0d014f463884e98fc80006c86ce47116404c8d7c5f4c91802306b3ab",
+        "92f62ebe580db751080db0155a1de49b5576c296c6ea87e72ff44923af8143dd",
     ),
 ];
 
@@ -787,7 +796,7 @@ fn no_join_mutant_repeats_a_registered_mutant() {
             .filter(|c| !c.fields().mutations.is_empty())
             .count()
     };
-    assert_eq!(mutated(&join), 17);
+    assert_eq!(mutated(&join), 18);
     assert!(mutated(&others) > 0);
     assert_eq!(repeats(&join, &others), None);
     let twin = join

@@ -2191,8 +2191,8 @@ fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
 /// the acknowledged transfer, and a row of `fb` cut to its key or written twice, each altered alone, fail at the
 /// altered state. So do a row of `fb` one step ahead of the restart's boundary value or with another turn at that
 /// step, the pending transfer's recipient, a command of the draining attempt, and the phase `active` at the drain.
-/// The last seven rows alter the model's outcome alone at the step that decides each handoff trace: the restart's
-/// result, the store's decision on the refused and on the late transfer, and the admission of a command.
+/// The last seven rows alter the model's outcome at a selected step of each handoff trace: the restart's result, the
+/// store's decision on the refused and on the late transfer, and the process's phase after an admitted command.
 #[test]
 fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_tenure_replay() {
     let name = "handoff_target_reaches_fb";

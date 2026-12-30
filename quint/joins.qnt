@@ -601,7 +601,8 @@ module coverageReplacement {
 ///   the ring, so the room stays the tenure's first region and no history is added or left out;
 /// - `unresolved` gives a reply up or adopts a refusal. For the pass's Publish in flight it is the suffix's `sendPass`,
 ///   enabled wherever that Publish is in flight. A reply that is lost behind the commit is the history that gives it up
-///   ahead of the commit, and a host that is lost while it waits is the one that gives it up ahead of the loss;
+///   ahead of the commit. A host can be lost while it waits, and a commit of that Publish behind the loss is reached as
+///   the history that gives the reply up ahead of the loss;
 /// - `succeed` is prefix's learned success. That of a Confirm shows the tenure the record, the suffix's `settle` of a
 ///   Publish that it gave up. `read` and `confirm` run from the submission until the pass's own success is learned;
 /// - `recover` is the suffix's recovery together with prefix's read of the named slot. The suffix's attempts in flight
