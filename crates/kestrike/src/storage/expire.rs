@@ -184,9 +184,10 @@ impl<P: Platform> Storage<P> {
             let (chosen, hand) = match by_place {
                 Some((victim, hand)) => (Some(victim), hand),
                 None => {
-                    let left = match ordered && owed == 0 {
-                        true => (visits - looked).min(WALK),
-                        false => visits - looked,
+                    let left = visits - looked;
+                    let left = match ordered && owed == 0 && left < live.records().len() {
+                        true => left.min(WALK),
+                        false => left,
                     };
                     (
                         sweep(tables, live, sample, left, &mut report, &mut next),

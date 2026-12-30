@@ -3458,7 +3458,9 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
   block. It takes them ahead of the living where its PUTs ask for up to
   five lifetimes. With ten, or with one that a single PUT in fifty asks for,
   under 5,000 of 1,000,000 objects stood ended in the mean beside the living
-  ones it evicted, on a simulated volume of either kind.
+  ones it evicted, on a simulated volume of either kind. On `ebs` a fill then
+  takes 2.6 to 3.0 microseconds of the owner's maintenance, for 2.3 where no
+  object has a lifetime.
 - The rule has no row for deletes, for an owner whose record names no
   standby, for the first tenure behind a takeover, for a cold start, or for
   a rate that changes inside a tenure.
