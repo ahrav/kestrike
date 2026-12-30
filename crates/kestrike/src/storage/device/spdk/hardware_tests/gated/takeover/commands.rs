@@ -42,7 +42,6 @@ use super::block::{Ranges, ranges};
 use super::fence::{Fence, Issuer};
 use super::form::{Form, TAKEOVER, matched};
 use super::late::Late;
-use super::pairing::Pairing;
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
 use crate::failover::evidence::Pair;
 
@@ -629,17 +628,6 @@ pub(crate) fn successor_command(var: Var<'_>) -> i32 {
     run(var, |exercise, by, timing, out| {
         Ok(successor(exercise, by, issuing(by.1), timing, out))
     })
-}
-
-/// `first_host` passes every form: which host's successor a cycle has is judged behind the standing check ([`Pairing`]).
-/// Its one caller, `checking` of `gated/crash.rs`, is a file that finished runs on the device name among those that judged
-/// them, so the call goes with the next change of that file.
-///
-/// # Errors
-///
-/// None.
-pub(crate) fn first_host(_: Option<Form>) -> Result<(), String> {
-    Ok(())
 }
 
 fn elsewhere(form: Form) -> String {
