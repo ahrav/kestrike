@@ -126,17 +126,17 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
   count than the bytes of the saturation's hits in the samples file, or whose
   `compared_bytes` are fewer than the compare of the run reads at the least: the bytes of
   the saturation's hits under `whole`, which this unit runs, and 128 for each hit under
-  `edges`. The
-  check and the driver each hold the record's `executable_sha256` to the SHA-256 of the
-  program that stands published at `target/campaign-perf/measure`, and end at 128 for
+  `edges`. No run of this unit on its cell has stated that share for the present compare.
+  The enrollment reads it, and a share at the bound is a finding for the head lead and no
+  reason to lift the bound.
+- The check and the driver each hold the record's `executable_sha256` to the SHA-256 of
+  the program that stands published at `target/campaign-perf/measure`, and end at 128 for
   another. The compare shows that the record states the digest of the published program,
   so it ends a record that a program of another build wrote with its own digest. The
   writer of a record states that digest itself, so the compare does not show which program
-  wrote the record. It shows nothing
-  of the tree that the program was built from: a driver that is started with no new build
-  behind a change of the surface prints a figure of the earlier build. No run of this unit on its cell has stated that share for
-  the present compare. The enrollment reads it, and a share at the bound is a finding for
-  the head lead and no reason to lift the bound.
+  wrote the record. It shows nothing of the tree that the program was built from: a driver
+  that is started with no new build behind a change of the surface prints a figure of the
+  earlier build.
 - A busy turn holds the poll that found the work. That poll is the volume's tick, which
   applies the device's terminals, verifies the arrived bytes by their checksums and
   submits the next commands, so the turn holds the execution of the surface on the
