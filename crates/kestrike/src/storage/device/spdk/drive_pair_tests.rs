@@ -1,6 +1,3 @@
-//! These cases cover Reports from drivers lent by a [`Drive`] whose holder registered a pair and holds the
-//! reservation.
-
 use std::rc::Rc;
 
 use super::*;
