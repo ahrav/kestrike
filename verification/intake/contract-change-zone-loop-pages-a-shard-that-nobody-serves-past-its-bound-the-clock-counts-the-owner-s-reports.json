@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-pages-a-shard-that-nobody-serves-past-its-bound-the-clock-counts-the-owner-s-reports",
+  "kind": "contract-change",
+  "changed": "Five clauses of zone-loop-pages-a-shard-that-nobody-serves-past-its-bound. The clock read: it leaves with the thirtieth survey that reads the shard served with none between them that reads it unserved. It reads: it leaves with the survey that takes the thirtieth report of the owner on which a survey read the shard served, with no survey between them that reads it unserved, and a survey that reads the shard served on a report the loop held already adds nothing to that run and breaks nothing of it. The three examples and the LIMITS follow it by reports in place of surveys, and the LIMITS name that an alarm's window of 30 ticks stays a count of ticks. At the default tick each survey takes a report, so a shard that serves ends its clock at the thirtieth report as before. At a tick below the report period one report was read again on every survey of its fresh window, so an owner that sealed two reports and was gone ended the clock of a shard past its bound. The bound, what counts as served, what counts as unserved, the unread stretch, the end by the directory and the hour's rise are as before. Cases, of failover::zone_loop::tests::unserved_page: at_a_tick_of_one_second_an_owner_gone_behind_each_two_reports_adds_its_outages_up_to_one_page, at_a_tick_of_one_second_a_served_shard_s_clock_ends_on_the_survey_of_the_thirtieth_report, a_report_one_tick_late_joins_no_run_of_served_surveys_and_breaks_none and a_served_survey_that_takes_no_new_report_raises_no_alarm_and_joins_no_run.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-pages-a-shard-that-nobody-serves-past-its-bound",
+    "reason": "That record holds the clock's start, its sum and its end, and the change says which surveys count toward that end."
+  }
+}

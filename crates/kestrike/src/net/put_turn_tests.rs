@@ -7,28 +7,33 @@ use super::datagram::HEADER_LEN;
 use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::owner::{
-    DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US,
-    OwnerConfig, Step, TURN_STEPS,
+    DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_PREPARES,
+    MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OwnerConfig, RUNS, Step, TURN_STEPS,
+    VERDICTS_A_TURN,
 };
 use super::owner_hit_checks_tests::wrongly_tagged;
 use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload};
+use super::packet::PacketUse;
 use super::put::{
     GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
 };
 use super::put_ahead_tests::set_of;
+use super::put_ebs_checks_tests::{JOINING, check_on, checked};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
-    scene_roomy_capped, scene_roomy_over, scene_with,
+    scene_roomy_capped, scene_roomy_on, scene_roomy_over, scene_with,
 };
 use super::serve::ServeConfig;
 use super::session::Caps;
 use crate::storage::Operation;
-use crate::storage::WorkBudget;
 use crate::storage::device::sim::Event;
+use crate::storage::maintain_tests::start_at_headroom;
 use crate::storage::owner_fixture::{
-    Shape, sequence_storage_for_puts, sequence_storage_retiring, storage_filling_watched,
+    Shape, TestPlatform, ask_sweep, sequence_storage_for_puts, sequence_storage_retiring,
+    set_clock, storage_filling_allowed, storage_filling_watched, sweep_from_a_resident, sweep_owed,
 };
 use crate::storage::seeded::SplitMix64;
+use crate::storage::{ENDED_AT, ENDED_SETS, WorkBudget};
 
 const PEER: usize = 1;
 const OTHER: usize = 0;
@@ -132,6 +137,33 @@ fn record() {
 
 fn recorded() -> Vec<Step> {
     TURN_STEPS.with(|steps| steps.borrow_mut().take().unwrap_or_default())
+}
+
+#[test]
+fn a_full_log_of_ended_writes_moves_no_publication_to_a_later_step() {
+    let steps = [ENDED_SETS, 1, 0].map(|room| {
+        let mut seen = Vec::new();
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            let object = payload(45_000, 4201);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            upload_held(&mut scene, upload, &object, count);
+            assert!(writes_out(&scene) > 0, "premise: a write at the device");
+            assert_eq!(scene.owner.put_report().published, 0, "premise");
+            ENDED_AT.set(room);
+            record();
+            scene.turns(1);
+            seen = recorded();
+            ENDED_AT.set(ENDED_SETS);
+            assert_eq!(scene.owner.put_report().published, 1, "room {room}");
+            assert_eq!(scene.fetch(5), object);
+        });
+        seen
+    });
+    let received = steps[0].iter().position(|step| *step == Step::Received);
+    let published = steps[0].iter().rposition(|step| *step == Step::Published);
+    assert!(published < received, "premise: {:?}", steps[0]);
+    assert_eq!(steps[1], steps[0], "a log of one tag");
+    assert_eq!(steps[2], steps[0], "a log of none");
 }
 
 #[test]
@@ -277,8 +309,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
     }
 }
 
-#[test]
-fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind_its_prepare() {
+fn look_at_a_prepare_and_its_fragment(named: bool) {
     let acting = OwnerConfig {
         put: PutConfig {
             ahead: 1,
@@ -296,6 +327,8 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
                 payload(12_000, 4207),
                 payload(1_000, 4208),
             );
+            let at = request(0, 1);
+            let serial = if named { scene.begin(PEER, at, 7) } else { 0 };
             let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
             let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
             upload_held(&mut scene, one, &first, count);
@@ -303,21 +336,21 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
             assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
             scene.replies(PEER);
             scene.replies(OTHER);
-            let at = request(0, 1);
-            let begin = scene.frame(PEER, Kind::PutBegin, at, 7, |_| {});
+            if !named {
+                let begin = scene.frame(PEER, Kind::PutBegin, at, 7, |_| {});
+                scene.inject(PEER, &begin);
+            }
+            let flags = if named { 0 } else { PUT_AHEAD };
             let lengths = scene.frame(PEER, Kind::PutPrepare, at, 7, |header| {
-                prepare(0, third.len() as u32, 60_000)(header);
-                header.flags = PUT_AHEAD;
+                prepare(serial, third.len() as u32, 60_000)(header);
+                header.flags = flags;
                 header.grant = 1;
             });
-            let (data, body) = scene.fragment_from(PEER, at, 0, 7, &third, 0);
-            let data = Header {
-                flags: PUT_AHEAD,
-                ..data
-            };
-            scene.inject(PEER, &begin);
+            let (data, body) = scene.fragment_from(PEER, at, serial, 7, &third, 0);
+            let data = Header { flags, ..data };
             scene.inject(PEER, &lengths);
             scene.inject_edited(PEER, &data, &body, |_| {});
+            let dropped = scene.owner.report().dropped;
             record();
             scene.turns(1);
             let steps = recorded();
@@ -332,12 +365,23 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
                 (0, 0, 3),
                 "the fragment that came with its PREPARE is taken at that PREPARE's grant, with no second copy"
             );
+            assert_eq!(scene.owner.report().dropped, dropped);
             assert!(
                 scene.visible(7),
                 "the upload whose fragment the look left publishes"
             );
         },
     );
+}
+
+#[test]
+fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind_its_prepare() {
+    look_at_a_prepare_and_its_fragment(false);
+}
+
+#[test]
+fn a_look_leaves_a_fragment_that_names_its_serial_behind_the_prepare_it_came_with() {
+    look_at_a_prepare_and_its_fragment(true);
 }
 
 #[test]
@@ -361,9 +405,9 @@ fn a_look_leaves_an_offer_one_replay_window_above_a_frame_it_left_before() {
             let again = scene.frame(
                 PEER,
                 Kind::PutPrepare,
-                late.at,
-                7,
-                prepare(late.serial, third.len() as u32, 60_000),
+                one.at,
+                5,
+                prepare(one.serial, first.len() as u32, 60_000),
             );
             let (data, body) = piece(&mut scene, late, &third, 0);
             let data = Header {
@@ -1271,6 +1315,7 @@ fn turn_at(scene: &mut Scene<'_, '_>, now_us: u64) {
     }
     scene.control.tick(64);
     scene.owner.poll(now_us);
+    scene.owner.assert_writes_counted();
     scene.turn += 1;
 }
 
@@ -1878,7 +1923,13 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
                 .iter()
                 .sum(),
         ),
-        ("self.take_run(", count(receive, "self.take_run(")),
+        (
+            "self.take_run(",
+            [receive, method("take_set_aside")]
+                .map(|body| count(body, "self.take_run("))
+                .iter()
+                .sum(),
+        ),
         (
             "self.next_handed(",
             ["accept_data", "take_run", "settle_ahead"]
@@ -1939,6 +1990,8 @@ fn inject(scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8], pieces: std:
     }
 }
 
+const WIDER: OwnerConfig = OwnerConfig { batch: 16, ..THREE };
+
 const SIXTEEN: OwnerConfig = OwnerConfig {
     batch: 32,
     caps: super::session::Caps {
@@ -1983,6 +2036,13 @@ fn scene_of_window(config: OwnerConfig, body: impl FnOnce(Scene<'_, '_>)) {
     });
 }
 
+fn ask_too(scene: &mut Scene<'_, '_>, asks: bool) {
+    if asks {
+        let get = scene.get(PEER, request(0, 1), 9);
+        scene.inject(PEER, &get);
+    }
+}
+
 /// Lengths of the write commands submitted since `mark`, in order.
 fn write_lens(scene: &Scene<'_, '_>, mark: u64) -> Vec<u32> {
     let events = scene.control.events();
@@ -2013,7 +2073,7 @@ fn holds_as_sent(scene: &Scene<'_, '_>, sent: &[Vec<u8>], case: &str) {
 /// With `ahead`, the volume takes and writes every fragment while its check is out. Without it, every fragment waits in its lane, and a frame sent again takes the place of the one whose check is owed. A second datagram of the first fragment and of the last, each under a header of its own, arrives in both. The checks then hold the packets they were given, as those came. A lane that wrote the second datagram over the first would change what the checking thread reads.
 #[test]
 fn a_fragment_sent_again_leaves_the_packet_that_the_checks_hold_as_it_came() {
-    for ((len, fragments), ahead) in [(1, 1), (16_385, 3), (253_888, 32)]
+    for ((len, fragments), ahead) in [(8_193, 2), (16_385, 3), (253_888, 32)]
         .into_iter()
         .flat_map(|body| [(body, true), (body, false)])
     {
@@ -2140,8 +2200,8 @@ fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_
             declined: 0,
         },
     ];
-    for row in rows {
-        let what = row.what;
+    for (row, beside_a_get) in rows.iter().flat_map(|row| [(row, false), (row, true)]) {
+        let what = format!("{}, beside a GET {beside_a_get}", row.what);
         scene_of_sixteen(|mut scene| {
             let (packets, dropped) = (free(&scene), scene.owner.report().dropped);
             let declined = |scene: &Scene<'_, '_>| {
@@ -2156,6 +2216,7 @@ fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_
                 .collect();
             let handled = scene.owner.report().handled;
             OFFERED_PIECES.set(0);
+            ask_too(&mut scene, beside_a_get);
             for (of, index, other) in &row.sent {
                 let (upload, object) = (uploads[*of].0, &bodies[*of].0);
                 let (mut header, body) = piece(&mut scene, upload, object, *index);
@@ -2165,7 +2226,7 @@ fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_
             scene.turns(1);
             assert_eq!(OFFERED_PIECES.get(), row.lent, "{what}");
             let handled = scene.owner.report().handled - handled;
-            let taken = row.sent.len() as u64 - row.declined;
+            let taken = row.sent.len() as u64 - row.declined + u64::from(beside_a_get);
             assert_eq!(handled, taken, "{what}: each datagram counts once");
             scene.turns(3);
             for (of, (upload, count)) in uploads.iter().enumerate() {
@@ -2273,8 +2334,10 @@ fn a_run_judges_each_of_its_fragments_by_its_own_header() {
             }),
         ),
     ];
-    for (what, reason, fault) in faults {
+    let turns = [false, true].map(|beside_a_get| faults.map(|fault| (beside_a_get, fault)));
+    for (beside_a_get, (what, reason, fault)) in turns.into_iter().flatten() {
         for at in [4..5, 5..6, 6..7, 7..8, 4..8] {
+            let what = format!("{what}, beside a GET {beside_a_get},");
             scene_of_sixteen(|mut scene| {
                 let object = payload(82_000, 4_340);
                 let packets = free(&scene);
@@ -2286,6 +2349,7 @@ fn a_run_judges_each_of_its_fragments_by_its_own_header() {
                 scene.nets[OTHER].borrow_mut().inject(1, &sent);
                 scene.turns(6);
                 let before = scene.owner.report();
+                ask_too(&mut scene, beside_a_get);
                 for index in 4..8 {
                     let (mut header, body) = piece(&mut scene, upload, &object, index);
                     let (faulty, mut link) = (at.contains(&index), OTHER);
@@ -2307,7 +2371,8 @@ fn a_run_judges_each_of_its_fragments_by_its_own_header() {
                 let after = scene.owner.report();
                 assert_eq!(after.dropped_by, dropped, "{what} at {at:?}");
                 let handled = after.handled - before.handled + after.dropped - before.dropped;
-                assert_eq!(handled, 4, "{what} at {at:?}: each datagram counts once");
+                let sent = 4 + u64::from(beside_a_get);
+                assert_eq!(handled, sent, "{what} at {at:?}: each datagram counts once");
                 inject(&mut scene, upload, &object, at.clone());
                 inject(&mut scene, upload, &object, 8..11);
                 scene.turns(10);
@@ -2346,16 +2411,16 @@ fn a_run_claims_no_fragment_past_the_grant_the_owner_stated() {
             first: 8192 - ready.offset as usize,
         };
         let held = Held::hold();
-        inject(&mut scene, upload, &object, 0..16);
+        inject(&mut scene, upload, &object, 0..12);
         scene.turns(1);
         let before = scene.owner.report();
-        inject(&mut scene, upload, &object, 16..20);
+        inject(&mut scene, upload, &object, 12..20);
         scene.turns(1);
         let after = scene.owner.report();
         let declined = after.dropped_by[DropReason::Declined as usize];
         let past = declined - before.dropped_by[DropReason::Declined as usize];
         let handled = after.handled - before.handled;
-        assert_eq!((handled, past), (0, 4), "the grant waits for the verdicts");
+        assert_eq!((handled, past), (4, 4), "the grant waits for the verdicts");
         drop(held);
         scene.turns(6);
         inject(&mut scene, upload, &object, 16..32);
@@ -2364,6 +2429,39 @@ fn a_run_claims_no_fragment_past_the_grant_the_owner_stated() {
         scene.reopen(OTHER);
         assert!(scene.fetch(5) == object);
     });
+}
+
+#[test]
+fn a_run_ends_where_the_pool_has_no_more_room_for_data() {
+    for beside_a_get in [false, true] {
+        scene_of_sixteen(|mut scene| {
+            let object = payload(82_000, 4_342);
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            assert_eq!(count, 11, "premise");
+            let pool = scene.owner.receive_pool();
+            let room = pool.report().data_cap - pool.report().data;
+            let held: Vec<_> = (2..room)
+                .map(|_| pool.acquire(PacketUse::Data).unwrap())
+                .collect();
+            let before = scene.owner.report();
+            ask_too(&mut scene, beside_a_get);
+            RUNS.set(0);
+            inject(&mut scene, upload, &object, 0..4);
+            scene.turns(1);
+            assert_eq!(RUNS.get(), 1, "beside a GET {beside_a_get}");
+            let after = scene.owner.report();
+            let declined = after.dropped_by[DropReason::Declined as usize];
+            let refused = declined - before.dropped_by[DropReason::Declined as usize];
+            let handled = after.handled - before.handled - u64::from(beside_a_get);
+            assert_eq!((handled, refused), (2, 2), "beside a GET {beside_a_get}");
+            drop(held);
+            inject(&mut scene, upload, &object, 2..11);
+            scene.turns(10);
+            assert_eq!(scene.owner.put_report().published, 1);
+            scene.reopen(OTHER);
+            assert!(scene.fetch(5) == object);
+        });
+    }
 }
 
 #[test]
@@ -2607,12 +2705,12 @@ fn uploads_that_wait_for_a_write_command_count_toward_a_turn_s_grants_and_the_fi
         assert_eq!(scene.owner.put_report().live_peak, 4);
         scene.owner.bound_open_writes(commands);
         take_granted();
-        GRANTS_AT.set(2);
+        GRANTS_AT.set(Some(2));
         let granted = [(); 2].map(|()| {
             scene.polls(1);
             (take_granted(), ready(&mut scene))
         });
-        GRANTS_AT.set(32);
+        GRANTS_AT.set(None);
         assert_eq!(
             granted,
             [(2, [2, 0]), (2, [0, 2])],
@@ -2635,8 +2733,8 @@ fn accounts(scene: &Scene<'_, '_>) -> (u64, u64) {
 
 #[test]
 fn a_hit_s_read_leaves_ahead_of_the_long_body_s_fragments_in_its_batch() {
-    for get_leads in [false, true] {
-        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+    for (get_leads, sent) in [(false, 3), (true, 3), (false, 4), (true, 4)] {
+        scene_roomy_over(lending_storage(6, 4, 6), WIDER, &PRINCIPALS, |mut scene| {
             let (small, object) = (payload(1_000, 4320), payload(45_000, 4321));
             let (seed, count) = ready(&mut scene, PEER, request(0, 1), 8, &small);
             fragments(&mut scene, seed, &small, 0..count);
@@ -2649,7 +2747,7 @@ fn a_hit_s_read_leaves_ahead_of_the_long_body_s_fragments_in_its_batch() {
             if get_leads {
                 scene.inject(PEER, &get);
             }
-            fragments(&mut scene, upload, &object, 0..3);
+            fragments(&mut scene, upload, &object, 0..sent);
             if !get_leads {
                 scene.inject(PEER, &get);
             }
@@ -2658,7 +2756,8 @@ fn a_hit_s_read_leaves_ahead_of_the_long_body_s_fragments_in_its_batch() {
             scene.polls(1);
             let taken = scene.owner.report().received - received;
             assert_eq!(
-                taken, 4,
+                taken,
+                1 + u64::from(sent),
                 "premise: one batch holds the GET and the fragments"
             );
             assert_eq!(
@@ -2672,11 +2771,11 @@ fn a_hit_s_read_leaves_ahead_of_the_long_body_s_fragments_in_its_batch() {
                     Step::Verdicts,
                     Step::Progress
                 ],
-                "the GET leads {get_leads}: the tick sends the read, and then the turn takes the fragments"
+                "the GET leads {get_leads}, {sent} fragments: the tick sends the read, and then the turn takes the fragments"
             );
             assert_eq!(accounts(&scene), before, "the turn handles its whole batch");
-            assert_eq!(acks(&scene.replies(PEER)), [3], "and acknowledges it");
-            fragments(&mut scene, upload, &object, 3..6);
+            assert_eq!(acks(&scene.replies(PEER)), [sent], "and acknowledges it");
+            fragments(&mut scene, upload, &object, sent..6);
             scene.turns(10);
             assert_eq!(scene.owner.put_report().published, 2);
             assert_eq!(accounts(&scene), before);
@@ -2770,7 +2869,7 @@ fn a_long_body_s_fragment_goes_ahead_of_a_frame_one_replay_window_above_it() {
 #[test]
 fn gets_and_the_fragments_of_two_long_bodies_in_any_order_are_each_handled_in_their_turn() {
     for seed in 0..64 {
-        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+        scene_roomy_over(lending_storage(6, 4, 6), WIDER, &PRINCIPALS, |mut scene| {
             let mut drawn = SplitMix64::new(seed);
             let objects = [payload(45_000, 4325), payload(45_000, 4326)];
             let uploads = [OTHER, PEER].map(|peer| {
@@ -2789,9 +2888,10 @@ fn gets_and_the_fragments_of_two_long_bodies_in_any_order_are_each_handled_in_th
                         let get = scene.get(peer, request(0, asked[peer]), 9);
                         scene.inject(peer, &get);
                     } else if next[peer] < granted[peer] {
-                        let index = next[peer];
-                        fragments(&mut scene, uploads[peer], &objects[peer], index..index + 1);
-                        next[peer] = index + 1;
+                        let sent = 1 + drawn.below(4) as u32;
+                        let indexes = next[peer]..granted[peer].min(next[peer] + sent);
+                        next[peer] = indexes.end;
+                        fragments(&mut scene, uploads[peer], &objects[peer], indexes);
                     }
                 }
                 scene.polls(1);
@@ -2812,4 +2912,1038 @@ fn gets_and_the_fragments_of_two_long_bodies_in_any_order_are_each_handled_in_th
             );
         });
     }
+}
+/// One poll at `now_us` behind the arrival of piece `index`, with the counts of the poll: the write commands it sent, the verdicts it took and the maintenance calls it made.
+fn poll_with(
+    scene: &mut Scene<'_, '_>,
+    piece: Option<(Upload, &[u8], u32)>,
+    now_us: u64,
+) -> (u64, u32, u64) {
+    if let Some((upload, object, index)) = piece {
+        inject(scene, upload, object, index..index + 1);
+    }
+    let before = (
+        written(scene),
+        scene.owner.body_verdicts(),
+        scene.owner.report().maintained,
+    );
+    turn_at(scene, now_us);
+    (
+        written(scene) - before.0,
+        scene.owner.body_verdicts() - before.1,
+        scene.owner.report().maintained - before.2,
+    )
+}
+
+/// Longer than the rest of the maintenance stage, so a call is due in each turn.
+const DUE_US: u64 = 2_000;
+
+/// [`scene_of_sixteen`] on a volume whose slots and retired allowance hold twice as many of the largest objects as the owner admits PUTs.
+fn scene_of_sixteen_with_room(threads: usize, body: impl FnOnce(Scene<'_, '_>)) {
+    scene_of_sixteen_with_commands(threads, SIXTEEN.put.commands, body);
+}
+
+/// [`scene_of_sixteen_with_room`] with `commands` payload commands a turn.
+fn scene_of_sixteen_with_commands(
+    threads: usize,
+    commands: usize,
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let shape = Shape {
+        units: 960,
+        slots: 16,
+    };
+    let largest = 33 * super::geometry::FRAGMENT_LEN as usize;
+    let puts = SIXTEEN.put.puts;
+    let storage = sequence_storage_retiring(largest, shape, (6, puts, 6), (u64::from(2 * puts), 1));
+    let config = OwnerConfig {
+        put: PutConfig {
+            commands,
+            ahead: 1,
+            ..SIXTEEN.put
+        },
+        ..SIXTEEN
+    };
+    scene_roomy_capped(storage, config, None, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        check_on(&mut scene, threads);
+        body(scene);
+    });
+}
+
+#[test]
+fn a_fragment_s_command_leaves_ahead_of_eight_verdicts_and_a_due_maintenance_call() {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let (object, short) = (payload(253_888, 4501), payload(12_000, 4504));
+        let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let (small, count) = ready(&mut scene, OTHER, request(0, 1), 6, &short);
+        assert_eq!(count, 2, "premise: the short body is two fragments");
+        let held = Held::hold();
+        inject(&mut scene, upload, &object, 0..7);
+        inject(&mut scene, small, &short, 0..1);
+        scene.turns(8);
+        assert_eq!(writes_out(&scene), 0, "premise: the writes ended");
+        assert_eq!(
+            scene.owner.body_verdicts(),
+            0,
+            "premise: eight verdicts wait"
+        );
+        checked(&scene);
+        drop(held);
+        let mut now = scene.turn * 100;
+        let mut turns = Vec::new();
+        for piece in [Some((upload, &object[..], 7)), None] {
+            now += DUE_US;
+            turns.push(poll_with(&mut scene, piece, now));
+            checked(&scene);
+        }
+        assert_eq!(
+            turns,
+            [(1, 0, 0), (0, 9, 1)],
+            "commands sent, verdicts taken and maintenance calls of the turn with the fragment and of the one behind it"
+        );
+    });
+}
+
+#[test]
+fn a_fragment_in_every_turn_leaves_the_verdicts_and_the_maintenance_call_four_turns_at_most() {
+    for threads in [1, 0] {
+        scene_of_sixteen_with_room(threads, |mut scene| {
+            let object = payload(253_888, 4502);
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            assert_eq!(count, 32, "premise: the body has a fragment for each turn");
+            scene.turns(4);
+            let mut now = scene.turn * 100;
+            let (mut verdicts, mut calls) = (Vec::new(), Vec::new());
+            for index in 0..count {
+                now += DUE_US;
+                record();
+                let (_, _, maintained) = poll_with(&mut scene, Some((upload, &object, index)), now);
+                if recorded().contains(&Step::Verdicts) {
+                    verdicts.push(index + 1);
+                }
+                if maintained > 0 {
+                    calls.push(index + 1);
+                }
+                checked(&scene);
+            }
+            let left: Vec<u32> = match threads {
+                0 => (1..=count).collect(),
+                _ => vec![5, 10, 15, 20, 25, 30],
+            };
+            assert_eq!(calls, left, "{threads} threads: the turns with a call");
+            assert_eq!(
+                verdicts, left,
+                "{threads} threads: the turns that take verdicts"
+            );
+            for _ in 0..200 {
+                checked(&scene);
+                scene.turns(1);
+            }
+            assert_eq!(scene.owner.put_report().published, 1);
+            scene.reopen(OTHER);
+            assert_eq!(scene.fetch(5), object);
+        });
+    }
+}
+
+#[test]
+fn an_owner_that_drains_or_closes_behind_a_fragment_takes_the_verdicts_and_makes_the_call() {
+    for close in [false, true] {
+        scene_of_sixteen_with_room(1, |mut scene| {
+            let object = payload(253_888, 4503);
+            let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            let mut now = scene.turn * 100 + DUE_US;
+            let taken = poll_with(&mut scene, Some((upload, &object, 0)), now);
+            assert_eq!(taken, (0, 0, 0), "premise: the turn leaves both");
+            match close {
+                true => drop(scene.owner.close(now)),
+                false => scene.owner.drain(DrainStage::Fills, now),
+            }
+            checked(&scene);
+            now += DUE_US;
+            assert_eq!(
+                poll_with(&mut scene, None, now),
+                (0, 1, 1),
+                "close {close}: the next turn"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_verdict_left_beside_a_stream_holds_a_fill_only_where_its_write_ends_within_four_turns() {
+    let held = |len: usize, fragments: u32| -> Vec<u64> {
+        let behind = |write_turns| {
+            let mut held = None;
+            scene_of_sixteen_with_room(1, |mut scene| {
+                let (object, short) = (payload(253_888, 4505), payload(len, 4506));
+                let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+                let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+                assert_eq!(count, fragments, "premise: {len} bytes");
+                scene.polls(1);
+                for turn in 0..12 {
+                    if turn == 0 {
+                        inject(&mut scene, small, &short, 0..count);
+                    }
+                    inject(&mut scene, stream, &object, turn..turn + 1);
+                    match u64::from(turn) < write_turns {
+                        true => scene.polls(1),
+                        false => {
+                            let now = scene.turn * 100;
+                            turn_at(&mut scene, now);
+                        }
+                    }
+                    if scene.owner.put_report().published == 1 {
+                        held = Some(u64::from(turn) - write_turns);
+                        break;
+                    }
+                    checked(&scene);
+                }
+            });
+            held.expect("the small body is published beside the stream")
+        };
+        (1..=6).map(behind).collect()
+    };
+    assert_eq!(
+        (held(12_000, 2), held(4_096, 1)),
+        (vec![3, 2, 1, 0, 0, 0], vec![0; 6]),
+        "turns from a write's end to its fill's publication, for writes of one to six turns: a body of one fragment is checked in the turn that takes it"
+    );
+}
+
+#[test]
+fn a_copied_fragment_s_write_leaves_in_the_turn_behind_its_check_beside_a_stream() {
+    scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        check_on(&mut scene, 1);
+        let (object, short) = (payload(45_000, 4507), payload(12_000, 4508));
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        assert_eq!(count, 2, "premise: the small body is two fragments");
+        inject(&mut scene, small, &short, 0..count);
+        let now = scene.turn * 100;
+        let sent = poll_with(&mut scene, None, now).0;
+        assert_eq!(
+            sent, 0,
+            "premise: the owner copies this body, so its write waits for its check"
+        );
+        checked(&scene);
+        let sent = poll_with(&mut scene, Some((stream, &object[..], 0)), now + 1).0;
+        assert_eq!(
+            sent, 1,
+            "the turn takes a fragment of the stream and sends the copied body"
+        );
+    });
+}
+
+#[test]
+fn a_lone_fragment_with_a_wrong_tag_is_dropped_and_the_right_one_publishes() {
+    for threads in [1, 0] {
+        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+            check_on(&mut scene, threads);
+            let object = payload(4_000, 4519);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            assert_eq!(count, 1, "premise: the body is one fragment");
+            let (header, body) = piece(&mut scene, upload, &object, 0);
+            let right = scene.sealed(PEER, &header, &body, |_| {});
+            let wrong = wrongly_tagged(&scene, PEER, &right);
+            let dropped = scene.owner.report().dropped;
+            scene.nets[PEER].borrow_mut().inject(1, &wrong);
+            scene.turns(8);
+            assert_eq!(scene.replies(PEER), [], "{threads} threads");
+            assert_eq!(scene.owner.report().dropped - dropped, 1);
+            fragments(&mut scene, upload, &object, 0..1);
+            scene.turns(8);
+            assert_eq!(results(&scene.replies(PEER)), 1, "{threads} threads");
+            assert_eq!(scene.fetch(5), object, "{threads} threads");
+        });
+    }
+}
+
+#[test]
+fn a_stream_of_bodies_of_one_fragment_leaves_nothing_for_a_later_turn() {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let short = payload(4_096, 4511);
+        let uploads = [
+            (PEER, request(0, 1), 5),
+            (PEER, request(1, 1), 6),
+            (OTHER, request(0, 1), 7),
+            (OTHER, request(1, 1), 8),
+        ]
+        .map(|(peer, at, name)| ready(&mut scene, peer, at, name, &short).0);
+        let mut now = scene.turn * 100;
+        let turns = uploads.map(|upload| {
+            now += DUE_US;
+            record();
+            let (sent, _, calls) = poll_with(&mut scene, Some((upload, &short[..], 0)), now);
+            (sent, recorded().contains(&Step::Verdicts), calls)
+        });
+        assert_eq!(
+            turns,
+            [(1, false, 1); 4],
+            "each turn sends its body's write and makes the due call, and the owner looks for a verdict only while a check is out"
+        );
+    });
+}
+
+#[test]
+fn a_stream_of_bodies_of_8_192_bytes_leaves_nothing_for_a_later_turn() {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let short = payload(8_192, 4514);
+        let uploads = [
+            (PEER, request(0, 1), 5),
+            (PEER, request(1, 1), 6),
+            (OTHER, request(0, 1), 7),
+            (OTHER, request(1, 1), 8),
+        ]
+        .map(|(peer, at, name)| {
+            let (upload, count) = ready(&mut scene, peer, at, name, &short);
+            assert_eq!(count, 2, "premise: a body of 8,192 bytes is two fragments");
+            upload
+        });
+        let mut now = scene.turn * 100;
+        let turns = uploads.map(|upload| {
+            [0, 1].map(|index| {
+                now += DUE_US;
+                record();
+                let (_, _, calls) = poll_with(&mut scene, Some((upload, &short[..], index)), now);
+                (recorded().contains(&Step::Verdicts), calls)
+            })
+        });
+        assert_eq!(
+            turns,
+            [[(true, 1); 2]; 4],
+            "each turn takes the verdicts and makes the due call. The wrong form takes a body of two \
+             fragments for a longer one and leaves both to a later turn"
+        );
+    });
+}
+
+#[test]
+fn a_fragment_leaves_no_call_once_the_uploads_behind_the_last_one_took_a_largest_record() {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let object = payload(253_888, 4512);
+        let (first, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let begun = [(request(0, 1), 6), (request(1, 1), 7)]
+            .map(|(at, name)| (at, name, scene.begin(PEER, at, name)));
+        let mut now = scene.turn * 100 + DUE_US;
+        assert_eq!(
+            poll_with(&mut scene, None, now).2,
+            1,
+            "premise: the call behind the first upload's READY"
+        );
+        let mut taken = Vec::new();
+        for (at, name, serial) in begun {
+            let shape = prepare(serial, 253_888, 60_000);
+            let header = scene.frame(PEER, Kind::PutPrepare, at, name, shape);
+            scene.inject(PEER, &header);
+            now += DUE_US;
+            let index = taken.len() as u32;
+            taken.push(poll_with(&mut scene, Some((first, &object[..], index)), now).2);
+        }
+        assert_eq!(
+            taken,
+            [0, 1],
+            "one largest record taken leaves the call, and a second makes it due"
+        );
+    });
+}
+
+#[test]
+fn a_fragment_leaves_no_call_on_a_volume_further_under_its_mark_than_a_largest_record() {
+    for held in [false, true] {
+        scene_of_sixteen_with_room(1, |mut scene| {
+            let object = payload(253_888, 4513);
+            let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            let mut claims = Vec::new();
+            while held
+                && let Ok(claim) = scene.storage.reserve(
+                    Some(4),
+                    Some(object.len()),
+                    &mut WorkBudget::new(1 << 16),
+                )
+            {
+                claims.push(claim);
+            }
+            let mut now = scene.turn * 100 + DUE_US;
+            assert_eq!(poll_with(&mut scene, None, now).2, 1, "premise: a call");
+            let domain = scene.storage.domain_report().expect("a live storage");
+            let largest = scene.storage.floor_terms().expect("live").record_units;
+            assert_eq!(
+                domain.free_units + domain.in_flight_units + largest
+                    < domain.low_units + domain.escrow_units,
+                held,
+                "premise: {domain:?}"
+            );
+            now += DUE_US;
+            let calls = poll_with(&mut scene, Some((upload, &object[..], 0)), now).2;
+            assert_eq!(calls, u64::from(held), "held {held}: the turn's calls");
+            drop(claims);
+        });
+    }
+}
+
+#[test]
+fn four_fragments_taken_as_a_run_leave_the_verdicts_and_the_due_call() {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let object = payload(253_888, 4514);
+        let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let mut now = scene.turn * 100;
+        let left = [0..4, 4..8].map(|run| {
+            inject(&mut scene, upload, &object, run);
+            now += DUE_US;
+            let (_, verdicts, calls) = poll_with(&mut scene, None, now);
+            checked(&scene);
+            (verdicts, calls)
+        });
+        assert_eq!(left, [(0, 0), (0, 0)]);
+        assert_eq!(poll_with(&mut scene, None, now + DUE_US), (0, 8, 1));
+    });
+}
+
+#[test]
+fn a_write_that_ends_in_a_turn_that_leaves_its_verdict_is_published_in_the_next_turn_with_nothing_arriving()
+ {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let (object, short) = (payload(253_888, 4515), payload(12_000, 4516));
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        assert_eq!(count, 2, "premise: the small body is two fragments");
+        let held = Held::hold();
+        inject(&mut scene, small, &short, 0..count);
+        scene.polls(1);
+        assert_eq!(writes_out(&scene), 1, "premise: the small body's write");
+        drop(held);
+        checked(&scene);
+        let mut now = scene.turn * 100;
+        let turns = [Some((stream, &object[..], 0)), None].map(|piece| {
+            now += DUE_US;
+            let (_, verdicts, calls) = poll_with(&mut scene, piece, now);
+            checked(&scene);
+            let published = scene.owner.put_report().published;
+            (writes_out(&scene), verdicts, calls, published)
+        });
+        assert_eq!(
+            turns,
+            [(0, 0, 0, 0), (0, 3, 1, 1)],
+            "writes out, verdicts taken, maintenance calls and bodies published. The first turn takes a \
+             fragment, and the write's buffer comes back in it"
+        );
+    });
+}
+
+#[test]
+fn a_put_that_waits_for_room_beside_a_stream_has_a_call_in_each_turn_and_is_granted_behind_the_one_that_returns_it()
+ {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let object = payload(253_888, 4517);
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let serial = scene.begin(PEER, request(1, 1), 6);
+        let mut claims = Vec::new();
+        while let Ok(claim) =
+            scene
+                .storage
+                .reserve(Some(4), Some(object.len()), &mut WorkBudget::new(1 << 16))
+        {
+            claims.push(claim);
+        }
+        let shape = prepare(serial, 253_888, 60_000);
+        let header = scene.frame(PEER, Kind::PutPrepare, request(1, 1), 6, shape);
+        scene.inject(PEER, &header);
+        let mut now = scene.turn * 100;
+        let turns = [0, 1, 2, 3, 4].map(|index| {
+            if index == 3 {
+                claims.clear();
+            }
+            now += DUE_US;
+            let calls = poll_with(&mut scene, Some((stream, &object[..], index)), now).2;
+            let report = scene.owner.put_report();
+            (calls, report.run_waiters)
+        });
+        assert_eq!(
+            turns,
+            [(1, 1), (1, 1), (1, 1), (1, 1), (0, 0)],
+            "maintenance calls and waiting PUTs, a fragment of the stream in each turn. The claims end \
+             ahead of the fourth turn, whose call returns their room. The wrong form leaves the call beside \
+             the waiting PUT"
+        );
+    });
+}
+
+#[test]
+fn a_turn_whose_one_command_is_spent_leaves_the_other_body_s_command_its_verdicts_and_its_call_to_the_next()
+ {
+    scene_of_sixteen_with_commands(1, 1, |mut scene| {
+        let object = payload(20_000, 4518);
+        let uploads = [(OTHER, 5), (PEER, 6)]
+            .map(|(peer, name)| ready(&mut scene, peer, request(1, 1), name, &object).0);
+        let held = Held::hold();
+        for upload in uploads {
+            inject(&mut scene, upload, &object, 0..2);
+        }
+        scene.turns(6);
+        drop(held);
+        checked(&scene);
+        for upload in uploads {
+            inject(&mut scene, upload, &object, 2..3);
+        }
+        let mut now = scene.turn * 100;
+        let turns = [0, 1].map(|_| {
+            now += DUE_US;
+            let turn = poll_with(&mut scene, None, now);
+            checked(&scene);
+            turn
+        });
+        assert_eq!(
+            turns,
+            [(1, 0, 0), (1, 6, 1)],
+            "commands sent, verdicts taken and maintenance calls. Both bodies' last fragments arrive with \
+             the first turn, and nothing arrives with the second"
+        );
+    });
+}
+
+/// The slots of [`full`]'s volume and the free ones that its mark holds: 32 objects rest on it.
+const FULL_SLOTS: usize = 64;
+const FULL_FREE: usize = 32;
+
+/// Runs `body` over a volume at its marks, whose retired allowance holds more than its passes can claim: uploads of one page publish until the owner has evicted three objects.
+fn full(body: impl FnOnce(Scene<'_, '_>)) {
+    let storage = storage_filling_allowed(6, FULL_SLOTS, FULL_FREE, 16);
+    full_over(storage, OWNER, |_, _| {}, body);
+}
+
+fn full_over(
+    storage: crate::storage::Storage<TestPlatform>,
+    config: OwnerConfig,
+    behind: impl Fn(&Scene<'_, '_>, u8),
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    scene_roomy_over(storage, config, &PRINCIPALS, |mut scene| {
+        for n in 1..=FULL_SLOTS as u8 {
+            put_page(&mut scene, n.into(), 10 + n);
+            behind(&scene, n);
+            if scene.owner.report().maintenance_evicted >= 3 {
+                return body(scene);
+            }
+        }
+        panic!("{FULL_SLOTS} uploads evicted fewer than three objects");
+    });
+}
+
+/// Publishes one page under `name` as the upload `generation`, each turn 100 us behind the one ahead.
+fn put_page(scene: &mut Scene<'_, '_>, generation: u64, name: u8) {
+    let object = payload(900, u64::from(name));
+    let published = scene.owner.put_report().published;
+    let (upload, count) = ready(scene, PEER, request(1, generation), name, &object);
+    upload_held(scene, upload, &object, count);
+    scene.turns(6);
+    assert_eq!(scene.owner.put_report().published, published + 1);
+    scene.replies(PEER);
+}
+
+/// Runs turns of `step` microseconds, each with `prepares` replays of the PREPARE that `replay` makes, behind a turn
+/// that made its maintenance call, and returns when the next `count` turns reached the stage, in microseconds.
+fn reached(
+    scene: &mut Scene<'_, '_>,
+    now: &mut u64,
+    (step, prepares, count): (u64, usize, usize),
+    replay: &impl Fn(&mut Scene<'_, '_>) -> Header,
+) -> Vec<u64> {
+    *now += MAINTAIN_REST_US;
+    turn_at(scene, *now);
+    assert_eq!(scene.owner.maintain_passed(), 0, "a rest behind the last");
+    let from = *now;
+    let mut reached = Vec::new();
+    while reached.len() < count {
+        *now += step;
+        for _ in 0..prepares {
+            let prepare = replay(scene);
+            scene.inject(OTHER, &prepare);
+        }
+        turn_at(scene, *now);
+        if scene.owner.maintain_passed() == 0 {
+            reached.push(*now - from);
+        }
+        scene.replies(OTHER);
+        assert!(*now - from < 200, "{reached:?}");
+    }
+    reached
+}
+
+/// The turn whose PREPARE is the eighth reaches the maintenance stage of a full volume, or the first turn 15 us
+/// behind the last that reached it, with no frame in it. A form without the count of PREPAREs reaches it at 15 us in
+/// each row, one without the time not at all in the rows with no PREPARE, and one that never passes in every turn.
+/// Where the volume stands under half of its mark of free slots, each turn reaches it.
+#[test]
+fn a_full_volume_reaches_the_maintenance_stage_at_the_eighth_prepare_or_at_15_us_and_in_each_turn_under_half_its_mark()
+ {
+    full(|mut scene| {
+        let at = request(1, 1);
+        let serial = scene.begin(OTHER, at, 200);
+        let replay = |scene: &mut Scene<'_, '_>| {
+            scene.frame(
+                OTHER,
+                Kind::PutPrepare,
+                at,
+                200,
+                prepare(serial, 900, 60_000),
+            )
+        };
+        let mut now = scene.turn * 100;
+        let rows: [((u64, usize), [u64; 2]); 6] = [
+            ((1, 1), [8, 16]),
+            ((1, 2), [4, 8]),
+            ((1, 3), [3, 6]),
+            ((1, 0), [15, 30]),
+            ((5, 1), [15, 30]),
+            ((20, 0), [20, 40]),
+        ];
+        for ((step, prepares), expected) in rows {
+            assert_eq!(
+                reached(&mut scene, &mut now, (step, prepares, 2), &replay),
+                expected,
+                "turns of {step} us with {prepares} PREPAREs each"
+            );
+        }
+        let taken: Vec<_> = (0..=FULL_FREE / 2)
+            .map(|_| {
+                scene
+                    .storage
+                    .reserve(Some(0), Some(900), &mut WorkBudget::new(1 << 12))
+            })
+            .collect();
+        assert!(taken.iter().all(Result::is_ok), "premise: {taken:?}");
+        assert_eq!(
+            reached(&mut scene, &mut now, (1, 0, 4), &replay),
+            [1, 2, 3, 4],
+            "fifteen free slots of a mark of 32"
+        );
+    });
+}
+
+/// Each event has the stage reached in its own turn, one microsecond behind a turn that passed it. The control turn
+/// has none and passes. An upload is under way for the cancel alone, so a drain and a withdrawal that ask for the call
+/// only through the upload they end have none to ask with.
+#[test]
+fn an_invalidate_a_cancel_a_drain_and_a_withdrawal_each_reach_a_full_volume_s_maintenance_stage_in_their_own_turn()
+ {
+    #[derive(Debug, Clone, Copy)]
+    enum Of {
+        Nothing,
+        Invalidate,
+        Cancel,
+        Drain,
+        Withdrawal,
+    }
+    let rows = [
+        (Of::Nothing, 2),
+        (Of::Invalidate, 0),
+        (Of::Cancel, 0),
+        (Of::Drain, 0),
+        (Of::Withdrawal, 0),
+    ];
+    for (of, passed) in rows {
+        full(|mut scene| {
+            let at = request(1, 1);
+            let serial = match of {
+                Of::Cancel => scene.begin(OTHER, at, 200),
+                _ => 0,
+            };
+            let mut now = scene.turn * 100;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), 0, "premise, {of:?}");
+            now += 1;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), 1, "premise, {of:?}");
+            now += 1;
+            match of {
+                Of::Nothing => {}
+                Of::Invalidate => {
+                    let newest =
+                        super::owner_tests::key(10 + scene.owner.put_report().published as u8);
+                    let removed =
+                        (scene.owner).invalidate(&newest, 4, &mut WorkBudget::new(1 << 12));
+                    assert!(removed.is_ok_and(|removed| removed.removed.is_some()));
+                }
+                Of::Cancel => {
+                    let end = scene.frame(OTHER, Kind::PutCancel, at, 200, cancel(serial));
+                    scene.inject(OTHER, &end);
+                }
+                Of::Drain => scene.owner.drain(DrainStage::Fills, now),
+                Of::Withdrawal => {
+                    use crate::failover::serving::{Cause, Event};
+                    let withdraw = Event::Withdraw(Cause::Planned);
+                    scene.owner.authority_event(withdraw, now);
+                }
+            }
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), passed, "{of:?}");
+        });
+    }
+}
+
+#[test]
+fn the_turn_behind_a_full_volume_s_call_that_removed_an_expired_object_or_left_its_sweep_unfinished_calls_again()
+ {
+    const SECOND: u64 = 1_000_000_000;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Sweep {
+        NotAsked,
+        Unfinished,
+        Removes,
+    }
+    let rows = [
+        (Sweep::NotAsked, (0, false), 1),
+        (Sweep::Unfinished, (0, true), 0),
+        (Sweep::Removes, (1, false), 0),
+    ];
+    for (sweep, ended, passed) in rows {
+        let storage = storage_filling_allowed(6, 160, 128, 16);
+        let config = OwnerConfig {
+            maintain_work: storage.maintain_minimum() + 40,
+            ..OWNER
+        };
+        set_clock(&storage, &[Some(SECOND)]);
+        let behind = |scene: &Scene<'_, '_>, n: u8| {
+            if n == 3 {
+                set_clock(scene.storage, &[Some(31 * SECOND)]);
+            }
+        };
+        full_over(storage, config, behind, |mut scene| {
+            for first in 11..=13 {
+                let named = super::owner_tests::key(first);
+                let budget = &mut WorkBudget::new(1 << 12);
+                assert!(scene.storage.invalidate(&named, 4, budget).is_ok());
+            }
+            let seconds = if sweep == Sweep::Removes { 92 } else { 62 };
+            set_clock(scene.storage, &[Some(seconds * SECOND)]);
+            sweep_from_a_resident(scene.storage);
+            if sweep != Sweep::NotAsked {
+                ask_sweep(scene.storage);
+            }
+            start_at_headroom(scene.storage);
+            let mut now = scene.turn * 100 + MAINTAIN_REST_US;
+            let expired = scene.storage.maintain_totals().expired;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), 0, "premise, {sweep:?}");
+            let removed = scene.storage.maintain_totals().expired - expired;
+            let owes = sweep_owed(scene.storage) != 0;
+            assert_eq!((removed, owes), ended, "premise, {sweep:?}");
+            now += 1;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), passed, "{sweep:?}");
+        });
+    }
+}
+
+/// Uploads of one page follow each other on a full volume in turns of one microsecond, 60 of them. Between two calls
+/// lie at most 15 us and at most eight PREPAREs, and at each turn's end the certified era stands at most that many
+/// retirements behind the era: each is certified in the next call. The slots under way
+/// are at most those of two passes and the upload's own, so the free ones stay above 14 of a mark of 32. The volume
+/// evicts one object an upload and makes at most one call for each 15 us and each eight PREPAREs, where a call in
+/// each turn makes some 300.
+#[test]
+fn a_full_volume_certifies_and_evicts_within_its_passes_under_uploads_in_every_turn() {
+    const UPLOADS: u64 = 60;
+    full(|mut scene| {
+        let mut now = scene.turn * 100;
+        let start = (
+            now,
+            scene.owner.report(),
+            scene.owner.put_report().published,
+        );
+        let (mut last, mut longest, mut behind) = (now, 0, 0);
+        let mut least = FULL_SLOTS;
+        let mut step = |scene: &mut Scene<'_, '_>| {
+            now += 1;
+            turn_at(scene, now);
+            if scene.owner.maintain_passed() == 0 {
+                last = now;
+            }
+            longest = longest.max(now - last);
+            let eras = scene.storage.era_report().unwrap();
+            behind = behind.max(eras.era - eras.certified);
+            let domain = scene.storage.domain_report().unwrap();
+            least = least.min(domain.free_slots);
+            scene.replies(PEER)
+        };
+        for n in 0..UPLOADS {
+            let (at, name) = (request(1, 100 + n), 100 + n as u8);
+            let object = payload(900, n);
+            let mut until = |scene: &mut Scene<'_, '_>, header: &Header, body: &[u8], kind| {
+                scene.inject_edited(PEER, header, body, |_| {});
+                (0..12)
+                    .find_map(|_| step(scene).into_iter().find(|reply| reply.kind == kind))
+                    .unwrap_or_else(|| panic!("no {kind:?} for upload {n}"))
+            };
+            let begin = scene.frame(PEER, Kind::PutBegin, at, name, |_| {});
+            let serial = until(&mut scene, &begin, &[], Kind::PutAuthority).allocation;
+            let asked = scene.frame(
+                PEER,
+                Kind::PutPrepare,
+                at,
+                name,
+                prepare(serial, 900, 60_000),
+            );
+            let first = 8192 - until(&mut scene, &asked, &[], Kind::PutReady).offset as usize;
+            let upload = Upload {
+                peer: PEER,
+                at,
+                serial,
+                name,
+                first,
+            };
+            let (header, body) = piece(&mut scene, upload, &object, 0);
+            until(&mut scene, &header, &body, Kind::PutResult);
+        }
+        let (report, took) = (scene.owner.report(), now - start.0);
+        assert_eq!(scene.owner.put_report().published - start.2, UPLOADS);
+        let evicted = report.maintenance_evicted - start.1.maintenance_evicted;
+        assert!(
+            evicted.abs_diff(UPLOADS) <= 8,
+            "{evicted} evicted for {UPLOADS} uploads"
+        );
+        assert!(
+            longest < MAINTAIN_PASS_US,
+            "{longest} us behind a turn that reached the stage"
+        );
+        assert!(
+            behind <= u64::from(MAINTAIN_PASS_PREPARES),
+            "{behind} retirements uncertified"
+        );
+        let under_way = 2 * MAINTAIN_PASS_PREPARES as usize + 1;
+        assert!(least >= FULL_FREE - under_way, "{least} free slots");
+        let made = report.maintained - start.1.maintained;
+        let most = took / MAINTAIN_PASS_US + UPLOADS / u64::from(MAINTAIN_PASS_PREPARES) + 1;
+        assert!(
+            made <= most,
+            "{made} calls in {took} us, for at most {most}"
+        );
+    });
+}
+
+struct Few;
+
+impl Few {
+    fn a_turn(verdicts: usize) -> Self {
+        VERDICTS_A_TURN.set(verdicts);
+        Self
+    }
+}
+
+impl Drop for Few {
+    fn drop(&mut self) {
+        VERDICTS_A_TURN.set(usize::MAX);
+    }
+}
+
+/// The holes that a client sends again at once: fragments left out below one that the receipt names and that left from the same port, eight or a multiple of eight above.
+fn shown_lost(ack: &Header) -> Vec<u32> {
+    let (base, mask) = (ack.index, ack.offset);
+    let named =
+        |index: u32| index > base && index <= base + 64 && mask >> (index - base - 1) & 1 == 1;
+    (base..base + 64)
+        .filter(|&hole| !named(hole) && (hole + 8..base + 65).step_by(8).any(named))
+        .collect()
+}
+
+/// Bursts the fragments `sent` of a body of thirty into an owner with one checking thread and takes `few` verdicts a turn. Returns the receipts of those turns.
+fn receipts_of_a_burst(
+    scene: &mut Scene<'_, '_>,
+    (upload, object): (Upload, &[u8]),
+    sent: impl Iterator<Item = u32>,
+    few: usize,
+) -> Vec<Header> {
+    let held = Held::hold();
+    for index in sent {
+        let (header, body) = piece(scene, upload, object, index);
+        scene.inject_edited(upload.peer, &header, &body, |_| {});
+    }
+    scene.turns(2);
+    scene.replies(upload.peer);
+    drop(held);
+    let _few = Few::a_turn(few);
+    let mut receipts = Vec::new();
+    let mut turns = 0;
+    let owes = |scene: &Scene<'_, '_>| scene.owner.uploads_and_hits_owed()[0].iter().sum::<u64>();
+    assert!(
+        owes(scene) > 0,
+        "premise: a checker holds fragments of the burst"
+    );
+    while owes(scene) > 0 {
+        turns += 1;
+        assert!(turns < 10_000, "the checks of the burst end");
+        scene.turns(1);
+        let replies = scene.replies(upload.peer);
+        receipts.extend(
+            replies
+                .into_iter()
+                .filter(|reply| reply.kind == Kind::PutAck),
+        );
+    }
+    receipts
+}
+
+#[test]
+fn a_receipt_shows_no_loss_of_a_fragment_that_is_here_and_waits_for_its_check() {
+    for ahead in [false, true] {
+        for few in [1, 2, 3, 5] {
+            scene_of_window(THIRTY_TWO, |mut scene| {
+                scene.owner.lend_ahead(ahead);
+                let object = payload(30 * 8_192, 4330);
+                let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+                let burst = (upload, &object[..]);
+                let receipts = receipts_of_a_burst(&mut scene, burst, 0..count, few);
+                let row = format!("lent ahead {ahead}, {few} verdicts a turn");
+                for ack in &receipts {
+                    assert_eq!(shown_lost(ack), Vec::<u32>::new(), "{row}: {ack:?}");
+                }
+                scene.turns(20);
+                assert_eq!(scene.owner.put_report().published, 1, "{row}");
+                scene.reopen(OTHER);
+                assert_eq!(scene.fetch(5), object, "{row}");
+            });
+        }
+    }
+}
+
+#[test]
+fn a_receipt_shows_a_lost_fragment_once_a_later_one_of_its_port_is_checked() {
+    const LOST: u32 = 9;
+    for ahead in [false, true] {
+        scene_of_window(THIRTY_TWO, |mut scene| {
+            scene.owner.lend_ahead(ahead);
+            let object = payload(30 * 8_192, 4331);
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            let burst = (upload, &object[..]);
+            let sent = (0..count).filter(|index| *index != LOST);
+            let receipts = receipts_of_a_burst(&mut scene, burst, sent, 2);
+            let shown: Vec<_> = receipts.iter().map(shown_lost).collect();
+            assert!(
+                shown
+                    .iter()
+                    .all(|lost| lost.iter().all(|index| *index == LOST)),
+                "{shown:?}"
+            );
+            assert_eq!(
+                shown.last(),
+                Some(&vec![LOST]),
+                "lent ahead {ahead}: {shown:?}"
+            );
+            let (header, body) = piece(&mut scene, upload, &object, LOST);
+            scene.inject_edited(OTHER, &header, &body, |_| {});
+            scene.turns(20);
+            assert_eq!(scene.owner.put_report().published, 1);
+            scene.reopen(OTHER);
+            assert_eq!(scene.fetch(5), object);
+        });
+    }
+}
+
+#[test]
+fn a_fragment_whose_check_fails_is_a_loss_in_the_receipts_behind_it() {
+    const WRONG: u32 = 9;
+    scene_of_window(THIRTY_TWO, |mut scene| {
+        scene.owner.lend_ahead(false);
+        let object = payload(30 * 8_192, 4332);
+        let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let (header, body) = piece(&mut scene, upload, &object, WRONG);
+        let sealed = scene.sealed(OTHER, &header, &body, |_| {});
+        let wrong = wrongly_tagged(&scene, OTHER, &sealed);
+        scene.nets[OTHER].borrow_mut().inject(1, &wrong);
+        let burst = (upload, &object[..]);
+        let sent = (0..count).filter(|index| *index != WRONG);
+        let receipts = receipts_of_a_burst(&mut scene, burst, sent, 2);
+        scene.turns(4);
+        let mut shown: Vec<_> = receipts.iter().map(shown_lost).collect();
+        let late = scene.replies(OTHER);
+        let late = late.iter().filter(|reply| reply.kind == Kind::PutAck);
+        shown.extend(late.map(shown_lost));
+        assert!(
+            shown
+                .iter()
+                .all(|lost| lost.iter().all(|index| *index == WRONG)),
+            "{shown:?}"
+        );
+        assert_eq!(shown.last(), Some(&vec![WRONG]), "{shown:?}");
+        scene.inject_edited(OTHER, &header, &body, |_| {});
+        scene.turns(20);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_receipt_shows_no_loss_of_a_fragment_that_the_drive_took_ahead_of_its_verdict() {
+    const LATER: u32 = 8;
+    scene_of_window(THIRTY_TWO, |mut scene| {
+        let object = payload(30 * 8_192, 4333);
+        let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        send(&mut scene, upload, &object, LATER..LATER + 1);
+        let acks = |scene: &mut Scene<'_, '_>| {
+            let replies = scene.replies(OTHER).into_iter();
+            let acks = replies.filter(|reply| reply.kind == Kind::PutAck);
+            acks.collect::<Vec<_>>()
+        };
+        let alone = acks(&mut scene);
+        assert_eq!(
+            alone.last().map(shown_lost),
+            Some(vec![0]),
+            "premise: fragment 0 has not arrived, and a later one of its port is named"
+        );
+        let before = written(&scene);
+        let held = Held::hold();
+        send(&mut scene, upload, &object, 0..1);
+        for index in 1..LATER {
+            send(&mut scene, upload, &object, index..index + 1);
+        }
+        assert!(written(&scene) > before, "premise: the drive took a piece");
+        for ack in &acks(&mut scene) {
+            assert_eq!(shown_lost(ack), Vec::<u32>::new(), "{ack:?}");
+        }
+        drop(held);
+        send(&mut scene, upload, &object, LATER + 1..count);
+        scene.turns(20);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_turn_behind_a_copied_fragment_s_verdict_leaves_the_verdicts_of_a_stream_again() {
+    scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        check_on(&mut scene, 1);
+        let (object, short) = (payload(253_888, 4520), payload(12_000, 4521));
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        assert_eq!(count, 2, "premise: the small body is two fragments");
+        inject(&mut scene, small, &short, 0..count);
+        let now = scene.turn * 100;
+        let sent = poll_with(&mut scene, None, now).0;
+        assert_eq!(
+            sent, 0,
+            "premise: the owner copies this body, so its write waits for its checks"
+        );
+        checked(&scene);
+        let (sent, taken, _) = poll_with(&mut scene, Some((stream, &object[..], 0)), now + 1);
+        assert!(
+            sent >= 1 && taken >= 2,
+            "premise: the turn takes the copied fragments' verdicts and sends their write: {sent} {taken}"
+        );
+        let left = [1, 2].map(|index| {
+            checked(&scene);
+            let piece = Some((stream, &object[..], index));
+            poll_with(&mut scene, piece, now + 1 + u64::from(index)).1
+        });
+        assert_eq!(
+            left,
+            [0, 0],
+            "no copied fragment's verdict is out, so each turn that takes a fragment of the stream leaves the verdicts"
+        );
+    });
 }

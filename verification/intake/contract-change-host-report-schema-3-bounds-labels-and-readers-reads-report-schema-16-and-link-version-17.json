@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-reads-report-schema-16-and-link-version-17",
+  "kind": "contract-change",
+  "changed": "Two records of verification/obligations.json. The invariant of host-report-schema-3-bounds-labels-and-readers spoke of a reader of report schemas 9 to 15 and link versions 10 to 16 and of a bound of 90,112 bytes. The reader takes schema 16 and version 17 as well, and the build still writes 15 and 16. A schema-16 entry is 725 bytes, the 697 of schema 15 and seven counts of 4 bytes, the commands that the device held with no answer and the refused GETs by six causes, and a report of 128 such entries is 93,163 bytes, 1,045 within a bound of 94,208. Behind the entries a schema-16 report holds one part of 706 bytes for each volume that two owners serve, and the reader refuses a part by five names. The refused example is schema 17. No producer states a count or a part. The invariant of alarm-catalog-controls-and-reference-evaluator, whose clause on the byte rows ended at schema 15, names 16 beside 13, 14 and 15 and schema 17 as the one that the reader refuses.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "A build that writes schema 15 and link version 16 reads the two later forms, so a wave between it and their writer stands. Two listed cases of form_tests hold the 28 bytes to values written by hand, each count at 0, at its most and unknown, and three hold the parts behind the entries: what the reader gives, each refusal by its name and the bound of 128. a_status_seals_its_volume_at_schema_15_with_the_members_that_its_link_version_carries holds the agent beside a later owner, a_maximum_report_seals_and_accepts_at_max_len the longest report, landed::this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_a_build_that_reads_no_report_of_its_schema the builds on both sides of the step, and a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row one ticket for one failed command at schema 16."
+  }
+}
