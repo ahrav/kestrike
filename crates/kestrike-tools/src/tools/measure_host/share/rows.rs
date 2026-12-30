@@ -250,7 +250,12 @@ impl Judged {
                     }
                 }
             }
-            Metric::Hit | Metric::Mixed => Some(self.series.workload.concurrency()),
+            Metric::Hit => {
+                let record = self.whole.first().map(|at| &self.sides(*at).1.side.record);
+                let gets = record.and_then(|record| record.number("bounds.gets").ok());
+                Some(gets.unwrap_or(self.series.workload.concurrency()))
+            }
+            Metric::Mixed => Some(self.series.workload.concurrency()),
         };
         Ok(match held {
             _ if interval.low >= DRIVE_BOUND - ROUNDING => "drive",
@@ -457,6 +462,9 @@ pub(super) fn series(judged: &Judged) -> String {
         ("clock", judged.stated("clock")),
         ("journal", judged.stated("journal")),
         ("fills_in_flight", judged.stated("fills in flight")),
+        ("bodies", judged.stated("bodies")),
+        ("bounds", judged.stated("bounds")),
+        ("recovery_share", judged.stated("recovery share")),
         ("shape_selected", judged.stated("shape selected")),
         ("queue_pairs", judged.stated("queue pairs")),
         ("run_phases", judged.stated("phases")),

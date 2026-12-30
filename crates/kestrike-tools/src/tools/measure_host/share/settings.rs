@@ -466,6 +466,9 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
         value => *value == Value::Text("unstated".to_owned()),
     };
     let fills = |value: &Value| count(value) || *value == Value::Text(UNSTATED.to_owned());
+    let object = |value: &Value| {
+        matches!(value, Value::Object(_)) || *value == Value::Text(UNSTATED.to_owned())
+    };
     let shape = |value: &Value| match value {
         Value::Object(held) => held.iter().all(|(name, value)| match name.as_str() {
             "best_fit" | "hold_full" => matches!(value, Value::Bool(_)),
@@ -491,6 +494,9 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
         ("clock", stated(record, "clock", is_text)?),
         ("journal", stated(record, "journal", is_text)?),
         ("fills in flight", stated(record, "fills_in_flight", fills)?),
+        ("bodies", stated(record, "bodies", object)?),
+        ("bounds", stated(record, "bounds", object)?),
+        ("recovery share", stated(record, "recovery_share", object)?),
         ("phases", stated(record, "run_phases", phases)?),
         ("shape selected", owners("shape_selected", selected)?),
         ("queue pairs asked", owners("queue.pairs_requested", count)?),
