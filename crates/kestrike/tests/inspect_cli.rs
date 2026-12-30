@@ -3685,7 +3685,7 @@ mod plan_word {
             (bare[1], rated[1]),
             (
                 "layout units=75628 slots=4 slot_units=14808 entries=607080 delta_blocks=16387",
-                "layout units=321388 slots=4 slot_units=14808 entries=607080 delta_blocks=262147"
+                "layout units=124780 slots=4 slot_units=14808 entries=607080 delta_blocks=65539"
             )
         );
     }
@@ -3722,7 +3722,7 @@ mod plan_word {
         assert_eq!(*ebs, format!("{asked} kind=ebs\n{figures}"));
         for (kind, text, blocks, megabytes) in [
             ("ebs", ebs, 65_539, 4_793_u64),
-            ("nvme", nvme, 262_147, 6_807),
+            ("nvme", nvme, 65_539, 6_807),
             ("hdd", hdd, 65_539, 4_839),
         ] {
             let lines: Vec<&str> = text.lines().collect();

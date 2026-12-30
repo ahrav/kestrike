@@ -1,5 +1,3 @@
-//! One session of the measuring cell's peer that writes each fill's body, digest and checksum into the owner's buffers itself: under [`Form::Laid`] ahead of the fill's planned instant, and under [`Form::Unlaid`] once the owner granted the fill.
-//!
 //! The product's `Sessions`, `KeyRing` and frame encoders make every frame.
 
 use std::collections::VecDeque;
@@ -13,8 +11,8 @@ use super::peer::{
 use crate::net::{
     Bootstrap, Caps, Direction, FLOWS, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN,
     Header, KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PeerId, Role, Sessions, Status,
-    encode, encode_with_body_crc, frame_header, mac_input_for, parse, parse_apart, put_offset,
-    put_pad, seal,
+    encode, encode_with_body_crc, formed_ahead, frame_header, mac_input_for, parse, parse_apart,
+    put_offset, put_pad, seal, sends_ahead,
 };
 use crate::storage::{Crc32c, EngineBudget};
 
@@ -113,6 +111,11 @@ pub(super) struct Put {
     lead: u8,
     ahead: u32,
     behind: u64,
+    whole: bool,
+}
+
+fn frames(whole: bool) -> [u16; 3] {
+    if whole { [3, 3, 1] } else { [1, 1, 0] }
 }
 
 impl Put {
@@ -134,6 +137,7 @@ impl Put {
             lead: 0,
             ahead: 0,
             behind: 0,
+            whole: false,
         }
     }
 
@@ -546,7 +550,7 @@ impl<'e> Ahead<'e> {
                     allocation: put.serial,
                     remaining_ms: TTL_MS,
                     count: FragmentGeometry::cut_fragments(cut, class.staged() as u64) as u32,
-                    grant: put.ahead,
+                    grant: put.ahead.max(u32::from(put.whole)),
                     offset: u64::from(FRAGMENT_LEN - cut),
                     ..shaped(Kind::PutPrepare)
                 }
@@ -617,6 +621,10 @@ impl<'e> Ahead<'e> {
             let instant = self.instant(slot);
             #[cfg(test)]
             let instant = instant.saturating_sub(self.planted(slot));
+            if self.hand_whole(slot, instant, now)? {
+                self.due.pop_front();
+                continue;
+            }
             let mut heads = [[0; HEADER_LEN]; MAX_PACKED_GETS];
             let mut made = 0;
             for &slot in &slots[..count] {
@@ -714,6 +722,102 @@ impl<'e> Ahead<'e> {
         Ok(())
     }
 
+    fn hand_whole(&mut self, slot: u16, instant: u64, now: u64) -> Result<bool, String> {
+        let place = usize::from(slot);
+        let whole = |flight: &Flight| matches!(&flight.work, Work::Put(put) if put.whole && put.early && put.sent == 0);
+        if !self.flights[place].as_ref().is_some_and(whole) {
+            return Ok(false);
+        }
+        let open = self.open_buffers();
+        let Some(Flight {
+            planned,
+            generation,
+            work: Work::Put(put),
+            ..
+        }) = &mut self.flights[place]
+        else {
+            return Ok(false);
+        };
+        let bare = (put.laid.as_ref()).is_none_or(|laid| laid.parts.is_empty());
+        if open < 2 + usize::from(bare) {
+            (put.early, put.lead) = (false, 0);
+            return Ok(false);
+        }
+        let (planned, request) = (*planned, Self::wire_id(slot, *generation));
+        let mut parts = put.laid.take().map(|laid| laid.parts).unwrap_or_default();
+        if bare {
+            parts.extend(self.lay(&planned, FRAGMENT_LEN, 0));
+        }
+        let unmade = "the session made no frame";
+        let mut heads = [[0; HEADER_LEN]; 2];
+        for (lead, head) in [2, 1].into_iter().zip(&mut heads) {
+            if let Some(Flight {
+                work: Work::Put(put),
+                ..
+            }) = &mut self.flights[place]
+            {
+                put.lead = lead;
+            }
+            let header = self.control(slot, now).ok_or(unmade)?;
+            *head = self.sealed(header).ok_or(unmade)?;
+        }
+        let part = parts.front_mut().ok_or(unmade)?;
+        let mut head = [self.headed((request, 0), &planned, (FRAGMENT_LEN, 0), part)?];
+        let [tag, ..] = self.tags(&mut head, &[0], &parts)?;
+        let mut first = [0; HEADER_LEN + HEADER_TAG_LEN];
+        first[..HEADER_LEN].copy_from_slice(&head[0]);
+        first[HEADER_LEN..].copy_from_slice(&tag);
+        let part = parts.pop_front().ok_or(unmade)?;
+        let watched = self.port.watched();
+        let opened = match watched {
+            true => None,
+            false => Some(self.wait(instant)?),
+        };
+        let Ok(mut inside) = self.port.enter() else {
+            return Ok(true);
+        };
+        let marks: [&[u16]; 2] = [&[slot], &[]];
+        for (head, marks) in heads.iter().zip(marks) {
+            let mut to = posted(&mut self.spare, &mut inside).ok_or("a posted buffer")?;
+            if watched {
+                inside.hand_at(to, head, instant, marks);
+            } else {
+                inside.write(&mut to, 0, head);
+                inside.hand(to, HEADER_LEN);
+            }
+        }
+        let mut to = part.posted;
+        if watched {
+            inside.hand_fragment_at(to, (&first, part.len), instant, slot);
+        } else {
+            inside.write(&mut to, 0, &first);
+            inside.hand(to, part.len);
+        }
+        drop(inside);
+        let at = loads::clock().unwrap_or(now);
+        let Some(flight) = &mut self.flights[place] else {
+            return Ok(true);
+        };
+        if opened.is_some_and(|opened| opened < flight.instant) {
+            let early = frames(true);
+            flight.written_ahead = flight.written_ahead.saturating_add(early[0]);
+            for (count, more) in flight.ahead.iter_mut().zip(early) {
+                *count = count.saturating_add(more);
+            }
+        }
+        flight.due = false;
+        flight.moved = at.max(instant);
+        flight.watched = watched;
+        if let Some(opened) = opened {
+            (flight.sent, flight.first_data, flight.wrote) = (at, at, opened);
+        }
+        if let Work::Put(put) = &mut flight.work {
+            (put.lead, put.sent, put.copied) = (0, 1, bare);
+            put.retry = at.max(instant) + RETRY_NS;
+        }
+        Ok(true)
+    }
+
     pub(super) fn start(
         &mut self,
         (send, planned): (usize, Planned),
@@ -753,21 +857,24 @@ impl<'e> Ahead<'e> {
                 let cut = self.cuts[usize::from(planned.class)];
                 let class = self.classes[usize::from(planned.class)];
                 let total = class.staged() as u64;
+                let fragments = FragmentGeometry::fragments(total) as u32;
+                let (whole, lengths) = sends_ahead(self.takes, fragments);
                 let stated = u32::from(self.takes >> 8).min(self.window);
                 let first = FragmentGeometry::ahead_first(self.cut_ahead, total);
                 let (cut, ahead) = match (self.prepares, first) {
-                    (Prepares::Window | Prepares::Whole, Some(first)) if stated > 1 => {
+                    (Prepares::Window | Prepares::Whole, Some(first))
+                        if stated > 1 && fragments >= 2 =>
+                    {
                         let count = FragmentGeometry::cut_fragments(first, total) as u32;
                         (first, stated.min(count))
                     }
                     _ => (cut, 0),
                 };
-                let early = FragmentGeometry::fragments(total) >= 2
-                    && (ahead > 0 || self.prepares == Prepares::Begin && self.takes == 0x0101);
                 let mut put = Put::new((Step::Begin, 0), cut, laid);
-                (put.early, put.lead) = (early, if early { 2 } else { 0 });
-                put.ahead = if early { ahead } else { 0 };
-                put.grant = put.ahead;
+                put.whole = whole;
+                put.early = whole || ahead > 0 || lengths && self.prepares == Prepares::Begin;
+                put.lead = if put.early { 2 } else { 0 };
+                (put.ahead, put.grant) = (ahead, ahead);
                 Work::Put(put)
             }
             Op::Invalidate => Work::Invalidate,
@@ -821,6 +928,7 @@ impl<'e> Ahead<'e> {
         let mut ahead = flight.ahead;
         let fill = matches!(flight.work, Work::Put(_));
         let with_prepare = matches!(&flight.work, Work::Put(put) if put.early);
+        let whole = matches!(&flight.work, Work::Put(put) if put.early && put.whole);
         if let Work::Put(put) = flight.work {
             copied = put.copied;
             let parts = put.laid.into_iter().flat_map(|laid| laid.parts);
@@ -834,11 +942,18 @@ impl<'e> Ahead<'e> {
             flight.sent
         };
         let wrote = self.port.wrote(slot);
-        let early = flight.watched && wrote != 0 && wrote < flight.instant;
-        if early && fill {
+        let first_data = match flight.first_data {
+            0 if flight.watched => self.port.fragment_left(slot),
+            at => at,
+        };
+        let early = match flight.watched && wrote != 0 && wrote < flight.instant {
+            true => frames(whole),
+            false => [0; 3],
+        };
+        if fill {
             // The watcher writes the first frame and raises the ring's count after its reading `wrote`.
-            for count in &mut ahead[..2] {
-                *count = count.saturating_add(1);
+            for (count, more) in ahead.iter_mut().zip(early) {
+                *count = count.saturating_add(more);
             }
         }
         self.ended.push((
@@ -846,16 +961,17 @@ impl<'e> Ahead<'e> {
             Answer {
                 sent,
                 wrote: if flight.watched { wrote } else { flight.wrote },
-                first_data: flight.first_data,
+                first_data,
                 end,
                 own: flight.own,
                 waited: false,
                 copied,
                 again: flight.again,
-                written_ahead: flight.written_ahead.saturating_add(u16::from(early)),
+                written_ahead: flight.written_ahead.saturating_add(early[0]),
                 ahead,
                 changed: flight.changed,
                 with_prepare,
+                with_data: whole,
                 end_kind,
             },
         ));
@@ -1033,7 +1149,8 @@ impl<'e> Ahead<'e> {
             }
             Kind::Ready => {
                 if self.sessions.on_ready(&verified).is_ok() {
-                    (self.takes, self.cut_ahead) = (header.put_ahead, header.cut_ahead);
+                    (self.takes, self.cut_ahead) =
+                        (formed_ahead(header.put_ahead), header.cut_ahead);
                 }
                 return;
             }
@@ -1076,11 +1193,11 @@ impl<'e> Ahead<'e> {
                     put.retry = took + RETRY_NS;
                     put.step = Step::Ready;
                     put.cut = FRAGMENT_LEN - header.offset as u32;
-                    if put.ahead > 0 && header.flags & PUT_AHEAD == 0 {
-                        put.again = (0..put.sent).collect();
-                    }
                     flight.ready = took;
                     self.cuts[class] = put.cut;
+                    if (put.whole || put.ahead > 0) && header.flags & PUT_AHEAD == 0 {
+                        put.again = (put.base..put.sent).collect();
+                    }
                 }
                 put.grant = put.grant.max(header.grant);
                 self.data.push_back(slot);
@@ -1294,34 +1411,11 @@ impl<'e> Ahead<'e> {
         places: &[usize],
         parts: &mut VecDeque<Part>,
     ) -> Result<(), String> {
-        let unmade = "a fragment's tag was not made";
-        let travels = (self.wire.endpoint, Direction::ClientToOwner);
-        let mut inputs = heads.iter().zip(places).map(|(head, &place)| {
-            let part = &parts[place];
-            self.ring
-                .mac_input_digested(head, part.body, travels, &part.digest)
-        });
-        let Some(first) = inputs.next() else {
-            return Ok(());
-        };
-        let mut made = [first.ok_or(unmade)?; GROUP];
-        for (to, input) in made[1..].iter_mut().zip(inputs) {
-            *to = input.ok_or(unmade)?;
-        }
-        let mut tags = [[0; HEADER_TAG_LEN]; GROUP];
-        let tags = &mut tags[..places.len()];
-        let ring = &self.ring;
-        ring.tags(OWNER, &made[..places.len()], tags)
-            .ok_or(unmade)?;
-        for (head, tag) in heads.iter_mut().zip(&*tags) {
-            seal(head, *tag);
-        }
-        ring.header_tags(OWNER, self.wire.endpoint, heads, tags)
-            .ok_or(unmade)?;
+        let tags = self.tags(heads, places, parts)?;
         let Ok(mut inside) = self.port.enter() else {
             return Ok(());
         };
-        for ((head, tag), &place) in heads.iter().zip(tags).zip(places) {
+        for ((head, tag), &place) in heads.iter().zip(&tags).zip(places) {
             let posted = &mut parts[place].posted;
             inside.write(posted, 0, head);
             inside.write(posted, HEADER_LEN, tag);
@@ -1329,11 +1423,46 @@ impl<'e> Ahead<'e> {
         Ok(())
     }
 
+    fn tags(
+        &self,
+        heads: &mut [[u8; HEADER_LEN]],
+        places: &[usize],
+        parts: &VecDeque<Part>,
+    ) -> Result<[[u8; HEADER_TAG_LEN]; GROUP], String> {
+        let unmade = "a fragment's tag was not made";
+        let travels = (self.wire.endpoint, Direction::ClientToOwner);
+        let mut inputs = heads.iter().zip(places).map(|(head, &place)| {
+            let part = &parts[place];
+            self.ring
+                .mac_input_digested(head, part.body, travels, &part.digest)
+        });
+        let mut tags = [[0; HEADER_TAG_LEN]; GROUP];
+        let Some(first) = inputs.next() else {
+            return Ok(tags);
+        };
+        let mut made = [first.ok_or(unmade)?; GROUP];
+        for (to, input) in made[1..].iter_mut().zip(inputs) {
+            *to = input.ok_or(unmade)?;
+        }
+        let (ring, to) = (&self.ring, &mut tags[..places.len()]);
+        ring.tags(OWNER, &made[..places.len()], to).ok_or(unmade)?;
+        for (head, tag) in heads.iter_mut().zip(&*to) {
+            seal(head, *tag);
+        }
+        ring.header_tags(OWNER, self.wire.endpoint, heads, to)
+            .ok_or(unmade)?;
+        Ok(tags)
+    }
+
     /// Whether work ahead of its need may take a posted buffer. A body laid ahead keeps its buffers until its turn, and a fill whose
     /// grant stands takes its own from the same ones.
     fn roomy(&mut self) -> bool {
+        self.open_buffers() > KEPT
+    }
+
+    fn open_buffers(&mut self) -> usize {
         let posted = self.port.enter().map_or(0, |inside| inside.posted());
-        posted + self.spare.len() > KEPT
+        posted + self.spare.len()
     }
 
     /// Seals fragments of the oldest fill whose serial is known, ahead of the grant that lets them go.

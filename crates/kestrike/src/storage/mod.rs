@@ -978,6 +978,8 @@ mod recovery;
 #[cfg(all(any(test, fuzzing), target_os = "linux", target_pointer_width = "64"))]
 mod recovery_judge;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod recovery_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refund_bound_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refused_unmap_retained_tests;

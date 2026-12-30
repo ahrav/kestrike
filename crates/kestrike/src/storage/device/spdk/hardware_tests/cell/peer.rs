@@ -224,7 +224,6 @@ pub(crate) enum Form {
     Client,
     /// The sessions of `ahead`, which lay each body ahead of its fill's instant.
     Laid,
-    /// The sessions of `ahead`, which lay a body once the owner has granted its fill.
     Unlaid,
 }
 
@@ -789,6 +788,7 @@ pub(super) const UNSENT: Answer = Answer {
     ahead: [0; 3],
     changed: None,
     with_prepare: false,
+    with_data: false,
     end_kind: End::Unsent,
 };
 
@@ -1302,6 +1302,8 @@ impl Turn<'_, '_> {
                 ahead: flight.ahead,
                 changed: None,
                 with_prepare: false,
+                with_data: flight.first_data != 0
+                    && (flight.ready == 0 || flight.first_data < flight.ready),
                 end_kind,
             },
         );

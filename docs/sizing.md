@@ -152,7 +152,7 @@ For an `ebs` owner whose file states its volume's two rates, give both:
 holds the delta region that the owner's start gives a new volume
 ([The delta region of a volume](#the-delta-region-of-a-volume)), and the lines
 `budgets`, `rest` and `journal` follow the rates. On 64 GiB, 600,000 keys of
-1,024 bytes take 16,387 delta blocks with no rate stated and 262,147 at
+1,024 bytes take 16,387 delta blocks with no rate stated and 65,539 at
 256,000 operations and 4,000,000,000 bytes a second. The command refuses one
 rate without the other and exits 2.
 
@@ -1422,8 +1422,8 @@ open until it holds four pages or 25 us have passed since it opened, and then
 sends it, so one slow write does not hold the owner's later pages back.
 
 The gets of this kind are counted by bytes. A get reads once its record's
-bytes fit under the 7,300,000 bytes of records that the owner's reads hold out
-at once, and while fewer than 168 reads are out. The kind's row holds the
+bytes fit under the 7,300,000 bytes of records that the drive reads for the
+owner at once, and while fewer than 168 gets hold a read. The kind's row holds the
 7,300,000 bytes for the drive, and the rule divides them among the owners that
 share the drive: 3,650,000 for each of two, 2,433,333 for each of three and
 1,460,000 for each of five. One drive of this kind, shared by three owners,
@@ -1432,12 +1432,17 @@ it read 827 with 72 gets an owner. A get
 that fits no more keeps its request slot and waits with its deadline running,
 a get of at most 16,384 bytes of record in one list and a larger one in
 another, each list in order of arrival. It starts when the reads that end
-leave it room, and a get whose record passes the whole limit starts when no
-read is out. The table's 96 commands beyond the 96 of one queue pair are read
-commands, so the 23 writes and the 23 puts are those of a table of 96. A get
-of one read command keeps one read buffer and a get of more keeps up to 3,
-and the 288 buffers hold the 168 gets with the 55 of more than one command
-that 7,300,000 bytes hold. The 32 read buffers above the 256 of the earlier
+leave it room, and a get whose record passes the whole limit starts when the
+drive reads no record. A get gives its bytes back when the drive has delivered
+its record. It keeps its place and its read buffers until its client's receipt,
+up to 500 microseconds behind the last fragment where its client is not held
+up. So a client that answers late holds places and buffers of the owner and
+none of the drive's bytes. The table's 96 commands beyond the 96 of one queue
+pair are read commands, so the 23 writes and the 23 puts are those of a table of 96. A get
+of one read command keeps one read buffer and a get of more keeps up to 3. The
+largest object is read in two commands, and the 288 buffers hold 168 gets of
+which 120 read two. A get that finds too few buffers free waits in its list as
+one that finds no bytes does. The 32 read buffers above the 256 of the earlier
 plan add 4,194,304 bytes to an owner's arena, and 12,582,912 to those of three
 owners of one drive.
 
@@ -1888,15 +1893,15 @@ alternate key by key between the two kept 0.63. One run each; no device ran.
 
 ## The delta region of a volume
 
-A new volume lays out four delta blocks a key, at least 256, up to 16,384,
-65,536 or 262,144 blocks: 16,387, 65,539 or 262,147 with the three by which
-the root's unit rounds its prefix up. On the kinds `nvme` and `hdd` the limit
-is 65,536 at the least, and on `ebs` 16,384. The figures of this page that
-name 16,387 delta blocks are those of an EBS volume.
+A new volume lays out four delta blocks a key, at least 256, up to 16,384 or
+65,536 blocks: 16,387 or 65,539 with the three by which the root's unit rounds
+its prefix up. On the kinds `nvme` and `hdd` the limit is 65,536, and on `ebs`
+it is 16,384 at the least. The figures of this page that name 16,387 delta
+blocks are those of an EBS volume.
 
-A volume takes the least of the three limits that holds the journal's blocks
-of two capture passes over its `keys_max` objects, and the greatest where
-none does. A pass gives back the blocks written ahead of its begin alone, so
+An `ebs` volume takes the lesser limit where that holds the journal's blocks
+of two capture passes over its `keys_max` objects, and the greater where it
+does not. A pass gives back the blocks written ahead of its begin alone, so
 the region holds two. A pass is counted at the kind's pressed share and 840
 nanoseconds an object beside its units, 4,250 on `nvme`. The journal is
 counted so:
@@ -1908,27 +1913,37 @@ counted so:
 - On `nvme`, at 4,800 blocks a second.
 - On `hdd`, at one full command of 256 blocks each 215 ms, 1,190 a second.
 
-Two bounds hold a limit above the kind's least. It takes at most a 64th of
-the volume, so 65,536 blocks ask 16 GiB and 262,144 ask 64 GiB. And the volume
-carries half of it in 3 s, which a planned restart reads at the most: at the
-stated bytes, at 83,886,080 a second on `ebs` where none are stated, and at
-the pressed share on the other kinds. So 65,536 blocks ask 44,739,243 stated
-bytes a second and 262,144 ask 178,956,971. On a volume of 64 GiB:
+No new volume takes more than 65,536 blocks, on any kind and at any rate. A
+start adopts the blocks behind its checkpoint, and that work grows as those
+blocks times the size of the table. So a longer region lengthens each warm
+start and each planned restart. On one `io2` volume an owner of 12,000,000
+objects was live again in 57.5 s behind 111,770 blocks, 56.1 s of them its
+adoption, and in 18.4 s over a region of 65,536: one run each. Small fills
+over many objects fill that region sooner, as the table of simulated owners
+below gives.
+A start opens a standing volume of 262,144 blocks, 262,147 with the three, on
+every kind.
 
-| A new volume | Blocks a second | 65,536 blocks from | 262,144 blocks from |
-| --- | --- | --- | --- |
-| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys | 391,686 keys |
-| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys | none |
-| `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |
-| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |
-| `nvme` | 4,800 | 16,384 keys | 1,437,356 keys |
-| `hdd` | 1,190 | 16,384 keys | none |
+Two bounds hold the greater limit on `ebs`. It takes at most a 64th of the
+volume, so 65,536 blocks ask 16 GiB. And the volume carries half of it in 3 s,
+which a planned restart reads at the most: at the stated bytes, and at
+83,886,080 a second on `ebs` where none are stated. So 65,536 blocks ask
+44,739,243 stated bytes a second. On a volume of 64 GiB:
+
+| A new volume | Blocks a second | 65,536 blocks from |
+| --- | --- | --- |
+| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys |
+| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys |
+| `ebs`, no rate stated | 3,300 | 1,566,915 keys |
+| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys |
+| `nvme` | 4,800 | 16,384 keys |
+| `hdd` | 1,190 | 16,384 keys |
 
 The start prints a line with the region, its blocks a second and the region
 that the rule asks, where that is more than the kind's least. Every other
 table and figure of this page for an EBS volume is of a volume of 16,387
 blocks. On 64 GiB of `ebs` with objects of 1,024 bytes and no rate stated the
-three regions compare so:
+two regions and that of a standing volume compare so:
 
 | `keys_max` | A start's allowance over 16,387 blocks | 65,539 | 262,147 | Blocks a second of two passes, 16,387 | 65,539 | 262,147 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1944,13 +1959,13 @@ leave more publications and removals standing
 full region. The blocks a second are a count from the pass's units and 840
 nanoseconds an object. One pass over 1.53 million objects on an EBS volume
 took 2.42 s and gave the 840: two such passes fill 16,387 blocks at 3,380
-blocks a second. The longer regions have run on no `ebs`
-device.
+blocks a second.
 
 A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000
 bytes was offered 108,000 fills a second for a minute, what one owner's thread
 takes. One run each, with 0.5 ms a unit command and 20 ms a store call, over
-the region that a new volume took by one block a command and over the rule's:
+the region that a new volume took by one block a command and over one of
+262,147 blocks, which no new volume takes:
 
 | Objects | Region | Fills a second taken | Refused | Blocks free at the least | A pass |
 | --- | --- | --- | --- | --- | --- |
@@ -2061,7 +2076,7 @@ record, so a return to that build takes a new volume, which starts cold.
   of 16,387 blocks or fewer
   and with each local volume of 4,096 keys or fewer as they are, and with a
   larger local volume only over a new one, which starts cold. A
-  build that lays out no 262,144 delta blocks refuses a volume that holds
+  build that plans no 262,144 delta blocks refuses a volume that holds
   262,147 in the same way, on every kind, and a return to it takes a new
   volume.
 
@@ -2693,9 +2708,7 @@ behind such a write:
   Those are device readings of one run each and no bound.
 
   **What the journal's region of an `nvme` owner carries.** The region is 65,536
-  blocks, or 262,144 on a new volume of 64 GiB or more from 1,437,356 keys on,
-  and two passes have to fit it here as well. The counts here are over
-  65,536. On one drive that writes
+  blocks, and two passes have to fit it here as well. On one drive that writes
   6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s a pass,
   at 24,350 fills a second and at 43,830 alike. By 17 s a pass the millions of
   objects times the blocks a second stay under 28,000:
@@ -2757,8 +2770,8 @@ behind such a write:
   its line `journal`: the blocks a second that each kind carries over a full
   table. It counts a pass's units at the kind's pressed share and nothing beside
   them, so a device carries less. The walk of the slots and the wait for each
-  unit command come on top: for 14,500,000 keys it gives 18,087 on `nvme` over
-  262,147 blocks, where the passes above leave room for 1,929 over 65,539.
+  unit command come on top: for 14,500,000 keys it gives 4,522 on `nvme`, where
+  the passes above leave room for 1,929.
 
   **A volume that clients drive to its full rate for minutes holds single
   commands back, and longer under a deeper table.** An `ebs` owner that states

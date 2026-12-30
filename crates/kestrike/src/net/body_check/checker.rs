@@ -59,7 +59,7 @@ impl<H: Held, P: Copy + Send + 'static> Checker<H, P, Std> {
         ring: &KeyRing,
         source: impl Source + Send + 'static,
     ) -> std::io::Result<Self> {
-        // SAFETY: `push` keeps each job's hold in `out` until `take` pops that job's verdict, and the checker's drop joins this thread before `out` drops. The owner of the packets writes no header and no body while a hold on it lives.
+        // SAFETY: `push` retains each job's hold in `out` until `take` pops that job's verdict. Dropping the checker joins the worker before `out` drops. Forgetting the checker preserves all outstanding holds. The owner keeps each packet's header and body unchanged while a hold on that packet lives.
         let checked = |keys: &BodyKeys, job: &Job<P>| unsafe { pass(keys, job) };
         Self::started(capacity, cpu, ring, checked, source)
     }

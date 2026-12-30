@@ -293,7 +293,7 @@ fn an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect
         assert!(!attached().contains(bdf), "{bdf}");
         assert_eq!(registration.devices(), 0, "{bdf}: no controller lease");
         assert!(
-            DeviceLock::acquire(&locks, bdf).is_ok(),
+            crate::bind::fixture::device_acquired_once_free(&locks, bdf).is_ok(),
             "{bdf}: the refusal released the device lock"
         );
     }
