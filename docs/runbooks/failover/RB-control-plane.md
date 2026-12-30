@@ -57,10 +57,12 @@
   A document whose flag reads `false` left a shard unread, and its count takes no owner of that shard: its 0
   admits no restart, so read the count in a document whose flag reads `true`. A start while the store does not
   answer publishes nothing and exits 1 until it does, where the run that stands publishes on. On this tree the
-  reconciler takes no step of the fence (the item on a stopped unit above), so a restart of its unit makes no takeover later: a
-  count that stands there goes by its ticket `owner-attach-ended` ([RB-route-recovery](RB-route-recovery.md)),
-  and the restart goes on once that ticket's record holds the count with its `tick`. A restart beside a loss of half
-  the hosts of a zone leaves the rest reading `SelfSuspect` until a person acts.
+  reconciler takes no step of the fence (the item on a stopped unit above), so a restart of its unit makes no
+  takeover later: a count that stands there goes by its ticket `owner-attach-ended`
+  ([RB-route-recovery](RB-route-recovery.md)), and the restart goes on once that ticket's record holds the count
+  with its `tick`. Read `part.volumes.lost` in the same document: where it is above 0, `volume-lost` pages again
+  for the same volume about one tick behind the start, so tell the holder of that page ahead of the restart. A restart
+  beside a loss of half the hosts of a zone leaves the rest reading `SelfSuspect` until a person acts.
   Ahead of the same restart, read `status.sealed` with the word `sealed`, as step 1 gives it. An exit 1 with
   `does not verify as a status of this run's writer (Tag)`, behind a document that counts, says that the status
   key file changed since the unit's start: the next start seals under the file's key as it stands, and a
