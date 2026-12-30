@@ -794,6 +794,35 @@ fn a_refused_run_stays_noted_behind_a_shorter_and_an_empty_note_until_a_maintena
     }
 }
 
+/// The Headroom stage of a call takes the word of an upload that found no run of two units, and the free units of this
+/// volume above its marks lie apart. The sweep ahead of that stage reports itself done, and the call still lets no turn
+/// pass. The call before it, with no such word, lets turns pass.
+#[test]
+fn a_call_that_takes_a_refused_run_s_word_lets_no_turn_pass_though_its_sweep_is_done() {
+    let storage = storage_capped(UNITS, Some(watermarks(3, 1)), crate::storage::IO_UNIT + 1);
+    for n in 1..UNITS as u8 {
+        publish_big(&storage, n);
+    }
+    for n in [2, 4, 6, 8] {
+        let removed = storage.invalidate(&key(n), 4, &mut generous()).unwrap();
+        assert!(removed.removed.is_some(), "premise");
+    }
+    let quiet = (0..8)
+        .map(|_| maintain(&storage))
+        .find(MaintainReport::lets_turns_pass)
+        .expect("a call with nothing to work for");
+    let domain = quiet.domain.unwrap();
+    assert_eq!(
+        (domain.kept_run, domain.longest_run, quiet.evicted),
+        (0, 1, 0)
+    );
+    storage.await_runs(0, 2, 1);
+    let told = maintain(&storage);
+    assert!(told.expiry.ran && told.expiry.done && told.expired == 0);
+    assert_eq!(told.domain.unwrap().kept_run, 2);
+    assert!(!told.lets_turns_pass(), "{told:?}");
+}
+
 /// With members present and zero in-flight units, the headroom step evicts one member at `low_units - 1` free
 /// units.
 #[test]
