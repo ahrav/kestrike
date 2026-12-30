@@ -4250,8 +4250,9 @@ The files:
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue`,
   `unserved_us` (the time the loop has counted with nobody serving the
   shard, `null` where it holds no count: it has not judged the shard yet,
-  30 surveys have read it served, with none between them that read it
-  down, or a directory left it out since; the count needs a source of
+  its owner has sealed 30 reports in a row on which a survey read it
+  served, with no survey between them that read it down, or a directory
+  left it out since; the count needs a source of
   host reports, and this service installs none, so every document it
   writes prints `null`),
   `unserved_past` (whether nobody serves the shard and that time is past
