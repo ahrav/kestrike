@@ -4845,18 +4845,51 @@ fn three_ends(told: &[String]) -> bool {
     ends.count() >= 3
 }
 
-/// The acts of an early end and of the start behind it: a child that writes its `Starting` status and the
-/// final status the case laid out and exits with `code`, and a successor that writes its `Starting` status
-/// and idles until it is stopped.
-fn ended_early(code: u8) -> [String; 2] {
-    [
-        format!("f=starting,f=final,b,x={code}"),
-        "t,f=starting,b,i".to_owned(),
-    ]
+/// The name of the file by which a script gives a waiting successor its word ([`word_at_the_entry`]).
+const WORD: &str = "word";
+
+/// A stop for [`sealed_run`] over an early end whose successor waits for the script's word ahead of its
+/// first status ([`ended_early`]): the script gives the word, the file [`WORD`] of the stage's directory,
+/// once it has read a report that carries an entry, and behind that the stop is `behind`'s. So the
+/// successor's first status follows a report that the script holds with its predecessor's entry in it, by
+/// the script's own sequence, and no case's verdict rests on which of the seal's timer and the backoff's
+/// comes first. A supervision whose reports carry no entry gets no word, and its successor waits for none.
+fn word_at_the_entry(
+    mut behind: impl FnMut(&Stage, &[HostReport]) -> bool + Send,
+) -> impl FnMut(&Stage, &[HostReport]) -> bool + Send {
+    let mut given = false;
+    move |stage, reports| {
+        if !given && reports.iter().any(|report| !report.entries.is_empty()) {
+            fs::write(stage.dir.join(WORD), "").unwrap();
+            given = true;
+        }
+        behind(stage, reports)
+    }
 }
 
+/// Whether the reports that carry an ended child's entry, `carried`, are the boot's second report alone,
+/// with the third behind it: the report the script read ahead of its word ([`word_at_the_entry`]), and the
+/// first report without the entry. The agent took the child's final status behind the boot's first seal,
+/// so at the third seal that status is younger than two status periods and a seal's lateness, inside the
+/// three periods for which the agent reads a status fresh (`STALE_US` of `host::agent`): the successor's
+/// first status replaced the entry, or a sealed report released it, and it did not age out.
+fn displaced(reports: &[HostReport], carried: &[u64]) -> bool {
+    carried == [2] && reports.iter().any(|report| report.sequence == 3)
+}
+
+/// The acts of an early end and of the start behind it: a child that writes its `Starting` status and the
+/// final status the case laid out and exits with `code`, and a successor that waits for the script's word
+/// ([`WORD`]), writes its `Starting` status and idles until it is stopped.
+fn ended_early(code: u8) -> [String; 2] {
+    [format!("f=starting,f=final,b,x={code}"), AWAITS.to_owned()]
+}
+
+/// The act of a successor that waits for the script's word, the file [`WORD`], ahead of its first status.
+const AWAITS: &str = "t,w=word,f=starting,b,i";
+
 /// The acts of an end that hands over no final status and of the start behind it: a child that writes its
-/// `Starting` status alone and exits with `code`, and the successor of [`ended_early`]. An end for which
+/// `Starting` status alone and exits with `code`, and a successor that writes its `Starting` status and
+/// idles until it is stopped, with no word to wait for, since no report carries an entry. An end for which
 /// its builder builds no final status ends so, and so does the plant that withholds a final status.
 fn ended_bare(code: u8) -> [String; 2] {
     [
@@ -4880,14 +4913,15 @@ fn told_of(end: &str) -> Vec<String> {
 
 /// `owner-ended-fault` fires once on the reports a supervised host sealed from a setup fault's end: a stub
 /// child writes its `Starting` status and then the final status the setup fault's own builder made for its
-/// run, and exits as a fault; the next child writes its `Starting` status and idles. The script reads each
-/// change of the report file through one reader of the report until two reports stand behind the
-/// successor's first status. Those reports are one boot's with no gap in their sequence, the entry they
-/// carry is the builder's under the label `fault`, and the catalog's test evaluator, given each report's
-/// contract view under the catalog's own row, fires once: on the first report that carries the entry. No
-/// report behind the successor's first status carries it, since that status replaced the final one in the
-/// agent's one row of the volume. The seal is a test build's, under the crate-test gate; outside the tests
-/// a lab build alone seals, and no build of a deployment does.
+/// run, and exits as a fault; the next child waits for the script's word, writes its `Starting` status and
+/// idles. The script reads each change of the report file through one reader of the report, gives its word
+/// at the first report that carries an entry, and reads on until two reports stand behind the successor's
+/// first status. Those reports are one boot's from its first seal with no gap in their sequence, the entry
+/// they carry is the builder's under the label `fault`, and it stands in the boot's second report alone
+/// ([`displaced`]): the successor's status replaced it in the agent's one row of the volume while it was
+/// fresh. The catalog's test evaluator, given each report's contract view under the catalog's own row,
+/// fires once, on that second report. The seal is a test build's, under the crate-test gate; outside the
+/// tests a lab build alone seals, and no build of a deployment does.
 ///
 /// Under the plant that withholds the end's final status the child writes its `Starting` status alone and
 /// exits as a fault all the same: the record reads the same lines, the reports carry no entry, and the
@@ -4910,7 +4944,7 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
                 "supervise-row-fault",
                 &ended_early(6),
                 &faulted,
-                two_reports_behind(successor),
+                word_at_the_entry(two_reports_behind(successor)),
             );
             let reports = &sealed.reports;
             let first = run_of(&sealed.stage.starts()[0]);
@@ -4918,15 +4952,13 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
             assert_eq!(entry.ended, Some(Ended::Fault));
             let carried = carrying(reports, |own| *own == entry);
             assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
-            let on = carried.first().copied();
+            assert!(displaced(reports, &carried), "{}", shown(reports));
             assert_eq!(
-                fired_once("owner-ended-fault", reports).map(Some),
-                Ok(on),
+                fired_once("owner-ended-fault", reports),
+                Ok(2),
                 "{}",
                 shown(reports)
             );
-            let behind = &reports[reports.len() - 2..];
-            assert_eq!(carrying(behind, |_| true), NO_REPORT, "{}", shown(reports));
             assert_eq!(sealed.told, told_of("end 1 exit=6 label=fault"));
 
             let planted = sealed_run(
@@ -5078,12 +5110,15 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
 }
 
 /// The clean twin of a fresh refusal at every start: the same refusal cured by the next start. The first
-/// stub child writes the refusal's final status ([`REFUSES_AT_ONCE`]) and exits as a rerun; the next one, a
-/// backoff of 1 s behind it, writes its `Starting` status and idles. The reports the script read,
-/// from the supervision's first to two behind the successor's first status, are one boot's with no gap in
-/// their sequence. The refusal's entry stands in one of them at the least and in fewer than three, in none
-/// behind the successor's first status, and `fresh-refused` fires on none: the row reads a refusal on three
-/// reports in a row and is silent on a first one.
+/// stub child writes the refusal's final status ([`REFUSES_AT_ONCE`]) and exits as a rerun; the next one
+/// waits for the script's word, writes its `Starting` status and idles. The script gives its word at the
+/// first report that carries an entry. The reports it read, from the supervision's first to two behind the
+/// successor's first status, are one boot's with no gap in their sequence, and the refusal's entry stands
+/// in the boot's second report alone ([`displaced`]): the successor's status replaced it while it was
+/// fresh. `fresh-refused` fires on none: the row reads a refusal on three reports in a row, and one report
+/// carried this one. A refusal that no later status replaces stands in each seal for which the agent reads
+/// it fresh, three at the most, so the row can fire on one refusal that stays unreplaced; this case holds
+/// the refusal that the next start cured.
 #[test]
 fn a_fresh_refusal_the_next_start_cured_stands_in_fewer_than_three_sealed_reports_and_fresh_refused_stays_silent()
  {
@@ -5091,20 +5126,18 @@ fn a_fresh_refusal_the_next_start_cured_stands_in_fewer_than_three_sealed_report
         "bind::supervise::tests::a_fresh_refusal_the_next_start_cured_stands_in_fewer_than_three_sealed_reports_and_fresh_refused_stays_silent",
         CHILD_DEADLINE,
         || {
-            let acts = [REFUSES_AT_ONCE, "t,f=starting,b,i"].map(str::to_owned);
+            let acts = [REFUSES_AT_ONCE, AWAITS].map(str::to_owned);
             let sealed = sealed_run(
                 "supervise-row-fresh-twin",
                 &acts,
                 &refusal_frames,
-                two_reports_behind(successor),
+                word_at_the_entry(two_reports_behind(successor)),
             );
             let reports = &sealed.reports;
             assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
             let carried = carrying(reports, refusal);
             assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
-            assert!((1..3).contains(&carried.len()), "{}", shown(reports));
-            let behind = &reports[reports.len() - 2..];
-            assert_eq!(carrying(behind, |_| true), NO_REPORT, "{}", shown(reports));
+            assert!(displaced(reports, &carried), "{}", shown(reports));
             assert_eq!(fired("fresh-refused", reports), []);
             assert_eq!(sealed.told, told_of("end 1 exit=3 label=rerun"));
         },
@@ -5119,9 +5152,10 @@ fn unsupported(entry: &VolumeEntry, phase: Phase) -> bool {
 /// One supervision over a short rise that ended held under the authority state and over the root's outcome
 /// that `risen` gives: the first stub child takes the first of `acts`, over its `Starting` status and, where
 /// the end's own builder builds one, the final status that builder made for its run, and exits as a hold;
-/// the next child writes its `Starting` status, which carries the label `held`, and idles. The script stops
-/// two reports behind the successor's first status. Returns the supervision with the entry of the builder's
-/// final status, where it builds one.
+/// the next child writes its `Starting` status, which carries the label `held`, and idles. Where the acts
+/// make that child wait for the script's word ([`ended_early`]), the script gives it at the first report
+/// that carries an entry ([`word_at_the_entry`]). The script stops two reports behind the successor's first
+/// status. Returns the supervision with the entry of the builder's final status, where it builds one.
 fn short_rise_run(
     tag: &str,
     risen: (serving::State, MetadataOutcome),
@@ -5132,7 +5166,8 @@ fn short_rise_run(
         let last = short_rise(stage, incarnation, risen).map(|status| ("final", status));
         std::iter::once(first).chain(last).collect()
     };
-    let sealed = sealed_run(tag, acts, &held, two_reports_behind(successor));
+    let stop = word_at_the_entry(two_reports_behind(successor));
+    let sealed = sealed_run(tag, acts, &held, stop);
     let first = run_of(&sealed.stage.starts()[0]);
     let entry = short_rise(&sealed.stage, first, risen)
         .as_ref()
@@ -5143,15 +5178,15 @@ fn short_rise_run(
 /// `metadata-unsupported` fires once on the reports a supervised host sealed from a short rise over an
 /// unsupported root, in each of the row's two phases: under an authority that stands the end's own builder
 /// makes a final status of phase `Recovering`, and under one that withdrew, of phase `Withdrawn`. A stub
-/// child writes its `Starting` status and that final status and exits as a hold, and the next child writes
-/// its `Starting` status and idles. The reports the script read, from the supervision's first to two
-/// behind the successor's first status, are one boot's with no gap in their sequence, the entry they carry
-/// is the builder's, and the catalog's test evaluator, given each report's contract view under the
-/// catalog's own row, fires once: on the first report that carries the entry. No report behind the
-/// successor's first status carries it: in this supervision a seal falls due within a second of the end,
-/// so one sealed report carries the entry, and the agent drops the copy it keeps of such a final status
-/// apart from its volume's row once a sealed report carried the entry (LATEST-INSTALLED of `agent` states
-/// each end of that keep); the successor's status holds the row from its receipt. The seal is a test
+/// child writes its `Starting` status and that final status and exits as a hold, and the next child waits
+/// for the script's word, writes its `Starting` status and idles. The reports the script read, from the
+/// supervision's first to two behind the successor's first status, are one boot's with no gap in their
+/// sequence, the entry they carry is the builder's, and it stands in the boot's second report alone
+/// ([`displaced`]). The catalog's test evaluator, given each report's contract view under the catalog's own
+/// row, fires once, on that second report. No later report carries the entry: the agent drops the copy it
+/// keeps of such a final status apart from its volume's row once a sealed report carried the entry
+/// (LATEST-INSTALLED of `agent` states each end of that keep), and the successor's status holds the row
+/// from its receipt, which the script's word puts behind that report. The seal is a test
 /// build's, under the crate-test gate; outside the tests a lab build alone seals, and no build of a
 /// deployment does. The plant of this case is its clean twin's supervision, whose child is this one's with
 /// the final status withheld.
@@ -5179,17 +5214,10 @@ fn a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each
                     "{name}: {}",
                     shown(reports)
                 );
-                let on = carried.first().copied();
+                assert!(displaced(reports, &carried), "{name}: {}", shown(reports));
                 assert_eq!(
-                    fired_once("metadata-unsupported", reports).map(Some),
-                    Ok(on),
-                    "{name}: {}",
-                    shown(reports)
-                );
-                let behind = &reports[reports.len() - 2..];
-                assert_eq!(
-                    carrying(behind, |_| true),
-                    NO_REPORT,
+                    fired_once("metadata-unsupported", reports),
+                    Ok(2),
                     "{name}: {}",
                     shown(reports)
                 );
@@ -5245,10 +5273,11 @@ fn a_short_rise_over_open_metadata_leaves_no_entry_in_the_sealed_reports_and_met
 
 /// The control of phase `closing`: the short rise over an unsupported root where the authority reads
 /// closed, for which the end's own builder makes a final status of phase `Closing`. A stub child writes its
-/// `Starting` status and that final status and exits as a hold, and the next child writes its `Starting`
-/// status and idles. The reports the script read, from the supervision's first to two behind the
-/// successor's first status, are one boot's with no gap in their sequence, and one of them at the least
-/// carries the builder's entry, which reads `unsupported` in phase `closing`. No report row of the shipped
+/// `Starting` status and that final status and exits as a hold, and the next child waits for the script's
+/// word, writes its `Starting` status and idles. The reports the script read, from the supervision's first
+/// to two behind the successor's first status, are one boot's with no gap in their sequence, and the
+/// builder's entry, which reads `unsupported` in phase `closing`, stands in the boot's second report alone
+/// ([`displaced`]). No report row of the shipped
 /// catalog fires on them: `metadata-unsupported` reads the phases `recovering` and `withdrawn` alone, and no
 /// other row reads this entry.
 #[test]
@@ -5267,7 +5296,7 @@ fn control_an_unsupported_root_under_a_closed_authority_seals_a_closing_entry_an
             assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
             let carried = carrying(reports, |own| *own == entry);
             assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
-            assert!(!carried.is_empty(), "{}", shown(reports));
+            assert!(displaced(reports, &carried), "{}", shown(reports));
             let catalog = catalog();
             let rows = catalog["rows"].as_array().expect("the catalog's rows");
             let of_reports = rows.iter().filter(|row| row["source"] == "report");
