@@ -353,7 +353,9 @@ provider detaches the former's volume ahead of the successor's start.
 | `foreign` | the second host of the pair preempts the former, which submits nothing behind its loss |
 | `refused` | as `foreign`, but the former then writes once more to each named extent |
 
-A former's tenure runs alike under the three words. No command here runs the former's last write of `refused`.
+A former's tenure runs alike under the three words but for two things: under `foreign` and `refused` its pending
+records list its store, and under `refused` its disk tries each named extent once more at the hand-back
+([`late`](#late)).
 
 **The second host's start.** For `foreign` and `refused` the successor is the second host's: `successor_start` and its
 owner take the two words as the gated `start` and owner take the three, for the same shape, and `successor_start` hands
