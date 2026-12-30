@@ -189,7 +189,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let at = (page.start - run.start) as usize;
         let bytes = &mut buffer.bytes_mut()[at..at + IO_UNIT];
-        let pushed = page.rows.push(&self.record, bytes, word, tail);
+        let pushed = page.rows.push(bytes, word, tail);
         if !pushed {
             self.tails.newest = None;
         }
@@ -298,7 +298,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let at = (page.start - run.start) as usize;
         let identity = page_identity(page.place, self.session);
         let bytes = &mut buffer.bytes_mut()[at..at + IO_UNIT];
-        page.rows.seal(self.crc, &self.record, &identity, bytes);
+        page.rows.seal(self.crc, &identity, bytes);
     }
 
     pub(super) fn held_page(&self) -> Option<u32> {
@@ -306,7 +306,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let run = &self.runs[index as usize];
         let page = run.page.as_ref().filter(|_| run.state == RunState::Open)?;
         let due = page.since_us.saturating_add(self.page_wait_us);
-        let waits = self.tails.now_us < due && !page.rows.is_full(&self.record);
+        let waits = self.tails.now_us < due && !page.rows.is_full();
         (waits && self.open_runs.back() == Some(&index)).then_some(index)
     }
 

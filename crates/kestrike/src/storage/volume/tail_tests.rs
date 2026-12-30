@@ -136,21 +136,21 @@ fn stored(
 fn stored_of(
     storage: &Storage<TestPlatform>,
     control: &SimControl,
-    (n, id, session): (u8, AllocationId, u64),
+    (_, id, session): (u8, AllocationId, u64),
     len: u8,
 ) -> Vec<u8> {
     let slot = id.slot_index();
     let place = storage.pool().tail_places().get(slot);
     let place = place.expect("the member's slot names its page");
     let page = control.device(page_byte(storage, place), UNIT);
-    let member = RecordIdentity {
-        key: key(n),
-        allocation: id.record_tag(),
+    let tail = open_row(
+        Crc32c::detect(),
+        &page,
+        place,
+        id.record_tag(),
         session,
-        version: 0,
-    };
-    let checks = (Crc32c::detect(), &storage.record);
-    let tail = open_row(checks, &page, place, (&member, session, len));
+        len,
+    );
     let locator = storage.pool().records()[slot].locator();
     let units = locator.len_units() as usize * UNIT;
     let mut stored = control.device(device_byte(storage, locator), units);

@@ -384,6 +384,23 @@ impl ValidRecordConfig {
         Ok(layout)
     }
 
+    #[inline]
+    pub(crate) fn claimed_whole(
+        &self,
+        bytes: &[u8],
+        (index, len_units): (u32, u32),
+        lengths: Option<(u32, u32)>,
+    ) -> Result<RecordLayout, HeaderMismatch> {
+        if let Some(start) = bytes.get(..HEADER_CRC) {
+            let found = read_u32(start, VERSION);
+            let ours = u64::from_le_bytes(field(start, MAGIC)) == HEADER_MAGIC;
+            if ours && found & 0xFFFF == COMPACT_VERSION {
+                return Err(HeaderMismatch::Version { found });
+            }
+        }
+        self.claimed_layout(bytes, index, len_units, lengths)
+    }
+
     pub(crate) fn other_format(&self, bytes: &[u8]) -> bool {
         bytes.get(..CHUNK_TABLE).is_some_and(|fixed| {
             let ours = match read_u32(fixed, VERSION) {
@@ -405,13 +422,6 @@ impl ValidRecordConfig {
     /// # Errors
     ///
     /// `claimed_apart` returns `Truncated` if `bytes.len() < HEADER_CRC` and `Magic` if the magic field differs from `HEADER_MAGIC`. After those checks, it propagates errors from [`claimed_compact`](Self::claimed_compact), including `Version` for version 3.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the read of a record whose last bytes stand in a tail page's row calls it"
-        )
-    )]
     pub(crate) fn claimed_apart(
         &self,
         bytes: &[u8],
@@ -430,6 +440,19 @@ impl ValidRecordConfig {
         }
         let version = read_u32(start, VERSION);
         self.claimed_compact(bytes, version, (0, len_units), None, Some(tail))
+    }
+
+    pub(crate) fn claimed_past(
+        &self,
+        bytes: &[u8],
+        len_units: u32,
+    ) -> Result<RecordLayout, HeaderMismatch> {
+        let whole = u64::from(len_units) * IO_UNIT as u64;
+        let tail = framing(bytes)
+            .and_then(|(_, _, metadata_len, body_len)| self.compact_layout(metadata_len, body_len))
+            .and_then(|layout| layout.record_len().checked_sub(whole))
+            .and_then(|tail| u8::try_from(tail).ok());
+        self.claimed_apart(bytes, len_units, tail.unwrap_or(0))
     }
 
     /// A compact header describes a single-extent object. `claimed_compact` returns `Lengths` when the object lengths require a second extent.

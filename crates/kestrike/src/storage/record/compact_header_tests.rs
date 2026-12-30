@@ -4,8 +4,8 @@ use super::fuzz_tests::crc32c as bitwise;
 use super::header::{claim_header, header_crc};
 use super::vector_tests::IDENTITY;
 use super::{
-    Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordLayout,
-    ValidRecordConfig, check_header, encode_header, verify_header,
+    Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
+    RecordLayout, ValidRecordConfig, check_header, encode_header, verify_header,
 };
 
 const UNIT: usize = 4096;
@@ -62,20 +62,31 @@ fn seal(record: &mut [u8], header: usize) {
 }
 
 fn laid(metadata_len: u32, body_len: u32, chunk: u32) -> (Vec<u8>, usize) {
-    let len = (metadata_len + body_len) as usize;
+    let bytes = payload((metadata_len + body_len) as usize);
+    laid_as(&IDENTITY, metadata_len, &bytes, chunk)
+}
+
+pub(in crate::storage) fn laid_as(
+    identity: &RecordIdentity,
+    metadata_len: u32,
+    bytes: &[u8],
+    chunk: u32,
+) -> (Vec<u8>, usize) {
+    let len = bytes.len();
+    let body_len = len as u32 - metadata_len;
     let count = chunk_count(len, chunk as usize);
     let header = TABLE + 4 * count;
     let mut record = vec![0; (header + len).div_ceil(UNIT).max(1) * UNIT];
     put(&mut record, 0, b"IMGCREC1");
     let word = 4 | (chunk / UNIT as u32) << 16;
     put(&mut record, WORD, &word.to_le_bytes());
-    put(&mut record, KEY, &IDENTITY.key);
-    put(&mut record, ALLOCATION, &IDENTITY.allocation.to_le_bytes());
-    put(&mut record, SESSION, &IDENTITY.session.to_le_bytes());
-    put(&mut record, CACHE_VERSION, &IDENTITY.version.to_le_bytes());
+    put(&mut record, KEY, &identity.key);
+    put(&mut record, ALLOCATION, &identity.allocation.to_le_bytes());
+    put(&mut record, SESSION, &identity.session.to_le_bytes());
+    put(&mut record, CACHE_VERSION, &identity.version.to_le_bytes());
     put(&mut record, METADATA_LEN, &metadata_len.to_le_bytes());
     put(&mut record, BODY_LEN, &body_len.to_le_bytes());
-    put(&mut record, header, &payload(len));
+    put(&mut record, header, bytes);
     for index in 0..count {
         let start = (index * chunk as usize).max(header);
         let end = ((index + 1) * chunk as usize).min(header + len);
