@@ -158,7 +158,9 @@ fn opening(text: &str) -> &str {
 ///
 /// The case rejects three implementations that take a help word as an operand: one that makes a
 /// directory of the word's name and starts a fetch into it, one that hands the word to the build it
-/// starts, and one that takes the word as a name and reads standard input to its end.
+/// starts, and one that takes the word as a name and reads standard input to its end. For a tool
+/// outside the tables it rejects a fourth, which answers the word as a usage fault, on standard
+/// error or at a failing status.
 #[test]
 fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage() {
     let scratch = Scratch::within(scratch_root(), "first-contact");
@@ -169,11 +171,12 @@ fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage(
     let mut failures = Vec::new();
     for tool in NAMES {
         let mut at_zero = true;
+        let mut ended = true;
         for word in WORDS {
             let answer = asked(&scratch.0, tool, word);
             if answer.code.is_none_or(|code| code == CUT) {
                 failures.push(format!("{tool} {word}: no end inside {LIMIT} s"));
-                at_zero = false;
+                ended = false;
                 continue;
             }
             at_zero &= answer.code == Some(0) && states_usage(&answer.out);
@@ -195,6 +198,9 @@ fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage(
                 )),
                 _ => {}
             }
+        }
+        if !ended {
+            continue;
         }
         match (at_zero, NOT_AT_ZERO.contains(tool), unanswered(tool)) {
             (false, false, false) => failures.push(format!(
