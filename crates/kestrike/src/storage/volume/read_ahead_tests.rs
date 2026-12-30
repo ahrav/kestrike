@@ -648,7 +648,7 @@ fn kept(volume: &TestVolume<'_, '_>, op: ReadOp) -> bool {
     volume
         .reads
         .get(op.slot, op.generation)
-        .is_some_and(|record| record.granted)
+        .is_some_and(|record| record.granted())
 }
 
 /// Whether a command remains for the read `op` to submit.

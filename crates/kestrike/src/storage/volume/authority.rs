@@ -925,6 +925,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         operation: Operation,
         token: Option<Token>,
     ) -> Result<Token, serving::Denial> {
+        #[cfg(test)]
+        SAMPLE_ASKS.set(SAMPLE_ASKS.get() + 1);
         self.authority.admit_at_sample(operation, token)
     }
 
@@ -2122,6 +2124,11 @@ mod clock_tests {
             assert!(host.read(&clock).is_some(), "readings within one tick");
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SAMPLE_ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

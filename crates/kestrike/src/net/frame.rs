@@ -613,6 +613,19 @@ pub fn parse(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Frame<'_>, Fr
     checked(crc, bytes, truncated)
 }
 
+/// The PUT DATA frame of a header copied from a datagram that passed [`parse`], and of the bytes behind that datagram's header. It repeats no check of `parse`. `None` for a header of another kind, or where `rest` ends inside the frame's lead.
+#[inline]
+pub(super) fn accepted_put_data<'b>(
+    head: &'b [u8; HEADER_LEN],
+    rest: &'b [u8],
+) -> Option<Frame<'b>> {
+    let kind = Kind::PutData;
+    let whole = head[KIND_AT] == kind as u8 && rest.len() >= lead_len(kind, head);
+    whole.then_some(Frame { kind, head, rest })
+}
+
+/// The frame of a header that stands apart from the bytes behind it, for a cell's client that takes a DATA frame in pieces.
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn parse_apart<'b>(
     crc: Crc32c,
     head: &'b [u8; HEADER_LEN],

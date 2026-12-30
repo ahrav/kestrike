@@ -15,7 +15,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
 use crate::failover::standbys::tests::{report_of, roomy};
-use crate::failover::standbys::{Attach, Census, Closed, Need, Population, own_entry_closed};
+use crate::failover::standbys::{Attach, Census, Closed, Need, Population, Zone, own_entry_closed};
 use crate::failover::takeover::tests::{c_host, c_pair};
 use crate::failover::zone_loop::config::{Fraction, ZoneBounds};
 use crate::failover::zone_loop::directory::{
@@ -306,6 +306,7 @@ impl Scene {
         let shards = (self.shards.iter())
             .map(|records| ShardView {
                 shard: records.record.shard,
+                owner: Some(records.record.owner),
                 records: Ok(Some(records.clone())),
             })
             .collect();
@@ -7490,15 +7491,26 @@ fn warm_up_lasts_until_every_source_completes_after_the_settle_time() {
 fn warm_up_lasts_over_records_whose_live_attaches_bind_no_instance_of_the_directory() {
     let config = roomy_fixture(6, 2).zone.bounds.config().clone();
     let settle = (2 * config.report_period_us).max(config.attach_settle_us);
-    // The instance each shard's live attach entry binds, and whether warm-up ends once the settle time passed.
+    // Each case gives the instance each shard's live attach entry binds, the directory's optional host instance from
+    // another zone, and whether warm-up ends after the settle time.
     let cases = [
-        ([Some(900), Some(901)], false),
-        ([Some(900), None], false),
-        ([Some(900), Some(2)], true),
-        ([None, None], true),
+        ([Some(900), Some(901)], None, false),
+        ([Some(900), None], None, false),
+        ([Some(900), Some(901)], Some(900), false),
+        ([Some(900), Some(2)], Some(900), true),
+        ([Some(900), Some(2)], None, true),
+        ([None, None], None, true),
     ];
-    for (bound, ends) in cases {
+    for (bound, elsewhere, ends) in cases {
         let mut fixture = roomy_fixture(6, 2);
+        if let Some(of) = elsewhere {
+            let mut other = HostEntry {
+                instance: instance(of),
+                ..entry(8, 1)
+            };
+            other.placement.zone = Zone(2);
+            fixture.listing.as_mut().unwrap().hosts.push(other);
+        }
         for (number, of) in (1..=2).zip(bound) {
             let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
             let read = client.read::<VolumeRecord>(Key::Volume(volume(number)));
@@ -7537,7 +7549,7 @@ fn warm_up_lasts_over_records_whose_live_attaches_bind_no_instance_of_the_direct
         let mut listing = fixture.listing.clone().unwrap();
         listing.version += 1;
         let gone = HostEntry {
-            instance: instance(900),
+            instance: instance(bound[1].unwrap_or(900)),
             state: DirectoryState::Retired,
             ..entry(7, 1)
         };

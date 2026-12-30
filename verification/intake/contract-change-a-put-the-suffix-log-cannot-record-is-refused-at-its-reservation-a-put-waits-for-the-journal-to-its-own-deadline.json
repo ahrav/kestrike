@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation-a-put-waits-for-the-journal-to-its-own-deadline",
+  "kind": "contract-change",
+  "changed": "The invariant of a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation states anew how long a PUT of one extent waits for the journal's room and when it asks again. The wait ended with the run wait, 60 ms for an owner started from the plan. It ends one run wait behind the last PREPARE that the client sent, and 3 ms ahead of the PUT's own deadline where the client goes on asking, with the same status and the same counts. The PUT asked for the room at each progress pass. It asks behind a change of the log's published word or the end of a PUT that held a grant. A PUT that waits under a log that closes behind its open, or that reaches its tenure's bound with less than one widest record left, ended at the end of its run wait or at its publication. It ends ObjectPressure at the claim of the next poll. The wait for a free run keeps the run wait and starts when the journal's room has come. The other states of the record stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation",
+    "reason": "On an EBS volume the pass that frees the journal's room can publish later than the 60 ms of a run wait, so each upload that waited was refused ahead of the room. In the plan harness over a simulated device and store, 224 small PUTs in flight over a journal at its capacity were refused 5,824 times in 3.5 s for want of its room, and are refused none under the longer wait."
+  }
+}
