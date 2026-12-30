@@ -193,9 +193,13 @@ pub(crate) enum Inconclusive {
     /// that the cut can hold, beside one that it cannot; or what excuses
     /// the missing restore of a label supplies no use of it, beside a
     /// witnessed publication behind the capture that no load holds: damage
-    /// excuses a required entry, the capture names no publication, or
+    /// excuses a required entry, the capture names no publication behind
+    /// no acknowledged invalidation with no version, or
     /// visibility ends or an eviction behind the tenure's first restore
-    /// alone name the label. The key model lands a label once and the joint
+    /// alone name the label; or behind such an excuse a cancelled or
+    /// timed-out publication without the witness alone could supply the
+    /// use, and no row shows that a load brought it. The key model lands a
+    /// label once and the joint
     /// order is asked inside one activation, so no one legal order says
     /// which publication a row of the label names, and the key's captured
     /// entries are neither required nor live-only.
