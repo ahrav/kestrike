@@ -239,3 +239,26 @@ fn a_stop_with_reads_out_keeps_the_buffer_of_each_until_its_own_end() {
         }
     }
 }
+
+#[test]
+fn a_helper_that_fails_with_reads_landed_ends_the_load_and_the_next_start_loads_the_same_record() {
+    use super::super::super::helpers::PANIC;
+    use crate::storage::recovery::checkpoint::CHUNKS_REFUSED;
+    let (store, named, suffix, _) = wide_tenure();
+    let tenure = (&store, named, suffix);
+    let before = store.borrow().clone();
+    let (whole, _) = loaded(tenure, AHEAD);
+    assert_eq!(whole.outcome, MetadataOutcome::Open, "premise");
+    for (failure, plant) in [
+        ("a helper's panic", &PANIC),
+        ("a refused allocation", &CHUNKS_REFUSED),
+    ] {
+        plant.with(|plant| plant.set(true));
+        let (failed, most) = loaded(tenure, AHEAD);
+        plant.with(|plant| plant.set(false));
+        assert_eq!(most, 12, "premise: {failure} with twelve reads out");
+        assert_eq!(failed.outcome, MetadataOutcome::MetadataFailed, "{failure}");
+        assert!(store.borrow()[..] == before[..], "{failure}: the media");
+        assert_eq!(loaded(tenure, AHEAD).0, whole, "the start behind {failure}");
+    }
+}
