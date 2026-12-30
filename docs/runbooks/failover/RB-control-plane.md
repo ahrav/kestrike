@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 111 |
+| Revision | 112 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2468,7 +2468,8 @@ directory and the host disagree on, after a key change on one side, or a report 
   ([reading the reconciler status](README.md#reading-the-reconciler-status)): read both on the documents of
   this step, and record them beside the `verdicts` reading.
 - **Timeout:** from the edit's end, two report periods for a new refusal to count and three for the acceptance to
-  show, since the first accepted report after the key change sets the baseline alone and can come a tick late.
+  show, 20 s and 30 s at a report period of 10 s, since the first accepted report after the key change sets the
+  baseline alone and can come a tick late.
 - **Deviation:** the report refused again: escalate to `{escalation_security}`. The edit itself refused: take
   [the repair of a refused edit](README.md#the-repair-of-a-refused-edit) under the same `{directory_lock}`, to that
   repair's own end.
