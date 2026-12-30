@@ -339,6 +339,7 @@ impl Scene {
             dropped: 0,
             refused: Vec::new(),
             absent: Vec::new(),
+            undecoded: Vec::new(),
         }
     }
 

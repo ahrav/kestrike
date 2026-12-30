@@ -1165,9 +1165,12 @@ fn unstarted_over(
     std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
     let stop = AtomicBool::new(false);
     let asked = RefCell::new(Vec::new());
+    let cell = StatusCell::default();
+    let read = RefCell::new(Vec::new());
     let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool, status: RawFd| {
         let mut asked = asked.borrow_mut();
         asked.push((incarnation.get(), ended));
+        read.borrow_mut().push(cell.unstarted());
         if asked.len() == 2 {
             fs::remove_file(&program).unwrap();
         }
@@ -1191,11 +1194,17 @@ fn unstarted_over(
         },
         policy: policy(),
         time: &Source::INITIAL,
-        cell: &StatusCell::default(),
+        cell: &cell,
         stop: &stop,
         err,
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    let unsent: Vec<bool> = (0..starts).map(|ended| ended >= 3).collect();
+    assert_eq!(
+        read.into_inner(),
+        unsent,
+        "the starts that ended with no status"
+    );
     (stage, asked.into_inner())
 }
 
@@ -2349,8 +2358,6 @@ fn a_withdrawn_status_whose_entry_is_not_its_own_writes_its_phase_line_with_no_c
     );
 }
 
-/// Before each `end` line the shell writes a `counts` line with `reports_late` of that child's last status, or
-/// `none` where the child sent no status or its last status holds no count.
 #[test]
 fn the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_end() {
     exact_child::run(
@@ -2362,6 +2369,7 @@ fn the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_e
             let laid = |incarnation: Incarnation, _: Option<Ended>| {
                 let counted = |late: Option<u32>| Status {
                     entry: Some(VolumeEntry {
+                        shard: Shard::new(1).unwrap(),
                         reports_late: late,
                         ..bare("vol-0a", RecordedRole::Owner)
                     }),
@@ -2408,6 +2416,74 @@ fn the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_e
                 "end 5 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+#[test]
+fn the_record_counts_the_late_reports_of_an_entry_that_is_the_status_s_own_alone() {
+    exact_child::run(
+        "bind::supervise::tests::the_record_counts_the_late_reports_of_an_entry_that_is_the_status_s_own_alone",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-foreign-late-reports");
+            let cell = StatusCell::default();
+            let tenure = |epoch: u32| {
+                let epoch = ActivatedEpoch::new(epoch).unwrap();
+                Some((ShardGeneration::new(1).unwrap(), epoch))
+            };
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                let serving = |entry: Option<VolumeEntry>| Status {
+                    tenure: tenure(2),
+                    entry,
+                    ..status(incarnation, Phase::Serving, None)
+                };
+                let counted = |volume: &str, shard: u32, epoch: u32, late: u32| {
+                    serving(Some(VolumeEntry {
+                        shard: Shard::new(shard).unwrap(),
+                        tenure: tenure(epoch),
+                        reports_late: Some(late),
+                        ..bare(volume, RecordedRole::Owner)
+                    }))
+                };
+                vec![
+                    ("own", counted("vol-0a", 1, 2, 3)),
+                    ("volume", counted("vol-0b", 1, 2, 41)),
+                    ("shard", counted("vol-0a", 7, 2, 42)),
+                    ("tenure", counted("vol-0a", 1, 4, 43)),
+                    ("bare", serving(None)),
+                ]
+            };
+            let acts = [
+                "f=volume,b,x=3",
+                "f=shard,b,x=3",
+                "f=tenure,b,x=3",
+                "f=volume,f=shard,f=tenure,f=own,b,x=3",
+                "f=own,f=volume,b,x=3",
+                "f=own,f=shard,b,x=3",
+                "f=own,f=tenure,b,x=3",
+                "f=own,f=bare,b,x=3",
+                "serve",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                until("the ninth start", || stage.starts().get(8).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let mut told = stage.told();
+            told.retain(|line| line.starts_with("counts "));
+            let counts = [
+                "counts 1 reports_late=none",
+                "counts 2 reports_late=none",
+                "counts 3 reports_late=none",
+                "counts 4 reports_late=3",
+                "counts 5 reports_late=3",
+                "counts 6 reports_late=3",
+                "counts 7 reports_late=3",
+                "counts 8 reports_late=3",
+                "counts 9 reports_late=none",
+            ];
+            assert_eq!(told, counts);
         },
     );
 }
@@ -2669,6 +2745,153 @@ fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+#[test]
+fn a_report_counts_its_supervised_owner_from_the_third_start_in_a_row_that_sends_no_status_to_the_next_status()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_report_counts_its_supervised_owner_from_the_third_start_in_a_row_that_sends_no_status_to_the_next_status",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-unstarted-report");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("starting", starting(&stage, incarnation, ended))]
+            };
+            let read = OnceLock::new();
+            let acts = [
+                "b,w=go-0,x=10",
+                "b,w=go-1,x=10",
+                "b,w=go-2,x=10",
+                "t,b,w=go-3,f=starting,b,i",
+            ];
+            let (ended, _) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let mut counted = Vec::new();
+                for at in 0..acts.len() {
+                    until("a start", || stage.starts().get(at).cloned());
+                    let ahead = sealed(stage).map_or(0, |report| report.sequence);
+                    let behind = |report: &HostReport| report.sequence > ahead + 1;
+                    let report = until("a report of that start", || sealed(stage).filter(behind));
+                    counted.push(report.host.unstarted_owners);
+                    stage.make(&format!("go-{at}"));
+                }
+                let served = |report: &HostReport| report.host.unstarted_owners == Some(0);
+                until("a report behind the status", || {
+                    sealed(stage).filter(served)
+                });
+                read.set(counted).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let counted = read.into_inner().expect("the counts the script read");
+            assert_eq!(counted, [Some(0), Some(0), Some(0), Some(1)]);
+        },
+    );
+}
+
+fn unstarted_at_each_start(tag: &str, acts: &[&str]) -> (Vec<bool>, bool, Result<Stopped, Failed>) {
+    let stage = Stage::new(tag);
+    let cell = StatusCell::default();
+    let read = Mutex::new(Vec::new());
+    let laid: Vec<String> = (acts.iter().enumerate())
+        .map(|(at, act)| act.replace('?', &format!("b,w=go-{at}")))
+        .collect();
+    let acts: Vec<&str> = laid.iter().map(String::as_str).collect();
+    let (ended, _) = staged(&stage, &acts, &cell, &tenure, |stage| {
+        for (at, act) in acts.iter().enumerate() {
+            let began = until("a start", || stage.starts().get(at).cloned());
+            if ["f=starting", "f=serving"]
+                .iter()
+                .any(|frame| act.starts_with(frame))
+            {
+                let incarnation = format!("incarnation={} ", began.incarnation);
+                let sent =
+                    |line: &String| line.starts_with("status ") && line.contains(&incarnation);
+                until("its first status", || stage.record().into_iter().find(sent));
+            }
+            read.lock().unwrap().push(cell.unstarted());
+            stage.make(&format!("go-{at}"));
+        }
+        if !acts[acts.len() - 1].ends_with('i') {
+            until("the supervision's own return", || {
+                let free = Record::open(&stage.state, VolumeId::new("vol-0a").unwrap());
+                free.ok().flatten().map(drop)
+            });
+        }
+    });
+    (read.into_inner().unwrap(), cell.unstarted(), ended)
+}
+
+#[test]
+fn an_owner_reads_unstarted_from_its_third_start_in_a_row_that_ends_ahead_of_a_status() {
+    exact_child::run(
+        "bind::supervise::tests::an_owner_reads_unstarted_from_its_third_start_in_a_row_that_ends_ahead_of_a_status",
+        CHILD_DEADLINE,
+        || {
+            let killed = "f=serving,?,s";
+            let serves = "f=serving,t,?,i";
+            let rows: [(&str, &[&str], &[bool]); 7] = [
+                ("one-lift", &[killed, "?,x=10", serves], &[false; 3]),
+                (
+                    "refused-then-lifted",
+                    &[killed, "?,x=10", "?,x=10", serves],
+                    &[false; 4],
+                ),
+                (
+                    "refused",
+                    &[killed, "?,x=10", "?,x=10", "?,x=10", "?,x=10", serves],
+                    &[false, false, false, false, true, false],
+                ),
+                (
+                    "no-pages",
+                    &["?,x=1", "?,x=1", "?,x=1", "?,x=1", "t,?,i"],
+                    &[false, false, false, true, true],
+                ),
+                (
+                    "signals",
+                    &["?,s", "?,s", "?,s", "t,?,i"],
+                    &[false, false, false, true],
+                ),
+                (
+                    "a-status-between",
+                    &[
+                        "?,x=10",
+                        "?,x=10",
+                        "f=starting,?,x=7",
+                        "?,x=10",
+                        "?,x=10",
+                        "t,?,i",
+                    ],
+                    &[false; 6],
+                ),
+                (
+                    "a-later-link-version-between",
+                    &[
+                        "?,x=10",
+                        "?,x=10",
+                        "f=later,?,x=7",
+                        "?,x=10",
+                        "?,x=10",
+                        "t,?,i",
+                    ],
+                    &[false; 6],
+                ),
+            ];
+            for (name, acts, expected) in rows {
+                let (read, _, ended) = unstarted_at_each_start(name, acts);
+                assert_eq!(read, expected, "{name}");
+                assert!(matches!(ended, Ok(Stopped::Requested)), "{name}: {ended:?}");
+            }
+            for (name, acts) in [
+                ("last-at-once", &["?,x=9"][..]),
+                ("last", &[killed, "f=serving,?,x=9"]),
+            ] {
+                let (read, resting, ended) = unstarted_at_each_start(name, acts);
+                assert_eq!((read, resting), (vec![false; acts.len()], true), "{name}");
+                assert!(matches!(ended, Ok(Stopped::Last(9))), "{name}: {ended:?}");
+            }
         },
     );
 }
@@ -6090,6 +6313,7 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
         rows(&[
             ("crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs", 1),
             ("crates/kestrike/src/host/duties_roll.rs", 2),
+            ("crates/kestrike/src/host/range_serves.rs", 1),
             ("crates/kestrike/src/host/serve.rs", 1),
         ])
     );

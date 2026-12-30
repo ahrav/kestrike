@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-creation-model-takes-the-first-creation-of-two-shards-over-one-volume",
+  "kind": "contract-change",
+  "changed": "quint/creation.qnt, which no obligation record cites. The model gains the operation createFirst, the first creation of shard 1 or shard 2 over the one volume as Reconciler::create_first makes it: a read of the shard record, one conditional create of the volume record, fresh with its owner's attach event and the shard's name, and then the shard creation's requests on that shard's record and pages; a refused volume create ends the operation with the volume recorded and reads no record. The model gains a second shard record with its two pages, the shard's name on the volume record, and the scheduler first, which takes createFirst in the place of createShard. ShardNamesItsVolume and OneShardPerVolume are new and speak of a history of first. PagesBeforeTheShard speaks of both shard records. createShard, provision, attach and the four earlier properties stand as they were under the scheduler step, and the 26 replay traces take the steps they took.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/creation.qnt",
+    "reference": "ShardNamesItsVolume",
+    "reason": "The reconciler creates a shard's first volume record in one conditional write, fresh with its attach and the shard's name, ahead of the pages and the shard record. The model's only volume create stored a provisioning record, and its shard creation asked for no volume, so no property said that a shard record names a volume whose own record names that shard, or that two shards never name one volume. Three controls stand on the two properties: a first creation that goes on behind a refused volume create breaks OneShardPerVolume, and one that makes no volume create, or stores the volume record provisioning, breaks ShardNamesItsVolume."
+  }
+}

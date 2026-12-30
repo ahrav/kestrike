@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-shard-naming-model-a-first-volume-that-names-its-shard",
+  "kind": "contract-change",
+  "changed": "The transition and the invariant of loss-shard-naming-model in verification/obligations.json, with quint/loss.qnt. The model gains the action named, the first action of a history whose first volume records the create of a shard's first records stored: each names its shard and stands provisioned, short of active. A flip's read of the record it displaces then owes that record a write where it names the flip's shard short of active, as Reconciler::flip_over writes a displaced record that stands below active or names another shard, and the write leaves it active. The record stated that a first volume's record names no shard until a flip of its shard displaces it. It states both kinds of history. The graph of step from the model's own start, its fifteen roots, their counts and the replay's traces stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-shard-naming-model",
+    "reason": "displacedLeftActive over a first volume that names its shard is the added statement. Every first volume of the code names its shard from its create and stands below active, and the model's first volume records named none, so ShardFromRecords and RetireUnderNamedShard spoke of records an earlier build stored. With the name set and the flip owing no write to a named record, the flip would leave a named, provisioned volume below active. One search holds safety behind named, one witness is reached, one directed run reaches its end, and a flip that owes a named record no write commits over a first volume left provisioned and breaks displacedLeftActive."
+  }
+}

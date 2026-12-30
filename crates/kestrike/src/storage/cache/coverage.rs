@@ -2731,6 +2731,21 @@ impl Fencing {
         Ok(Some(self.issue(page, write)))
     }
 
+    /// Call `cover_reread` before retrying a write to `page` that returned [`Cover::Unresolved`].
+    ///
+    /// # Errors
+    ///
+    /// `cover_reread` returns the latched `Withdraw` before checking `self.complete()`.
+    pub fn cover_reread(&mut self, page: u16) -> Result<Option<PageRequest>, Withdraw> {
+        if let Some(withdraw) = self.withdrawn {
+            return Err(withdraw);
+        }
+        if !self.complete() {
+            return Ok(None);
+        }
+        Ok(Some(self.issue(page, Op::Reread { saturate: false })))
+    }
+
     /// The second half of [`Fencing::cover_page`]: applies `reply`, the reply to the request the fencing awaits,
     /// from [`Fencing::cover_begin`] or an earlier [`Cover::Next`]. It returns [`Cover::Done`] only on the
     /// acknowledged success of the step's write, and adopts the committed value as the page's known value
