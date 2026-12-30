@@ -501,16 +501,22 @@ configuration match that declaration and the run meets the
 [registry and kill rules](#registry-counts-and-kill-rules), among them each
 completing case's count pin and each kill case's mutated step.
 
-The pinned jar is an exact copy of the tlaplus `v1.8.0` build of 2026-10-06
-(tlaplus commit `94d0c50`). Upstream replaces its `v1.8.0` asset on every
-master build, so the declaration names a copy, an asset of an earlier
-repository of this name. That address answers no longer and stays, since the
-lane reads it as an address; the pin is the jar's `sha256`, so a host takes the
-jar from its cache by that digest, in the entry of `~/.cache/kestrike-tlc/`
-that `lane-read tlc-prefix` prints, and the lane refuses any other bytes. Where
-the entry is absent, the lane asks the address through the GitHub API with
-`GH_TOKEN` and fails there. The workflow passes the job's
-read-only token to the TLC step. Locally, export `STABLE` with the value pinned in
+The pinned jar was built from tlaplus commit `52a6ba2d8259` on 2026-12-27 and
+is the `tla2tools.jar` inside the editor extension's archive
+`tlaplus.vscode-ide-2026.12.270157.vsix` at open-vsx.org. It holds the tlaplus
+commit `bfe0877b3a40`: ahead of that commit TLC can pass a temporal property
+that a cycle of states violates, since the scan of the liveness check's graph
+could meet a table that was resized under it. The declaration names an asset
+of this repository's release `tlc-660e7b331afb`, since upstream replaces its
+own `v1.8.0` asset on every master build. The pin is the jar's `sha256`: a
+host takes the jar from its cache by that digest, in the entry of
+`~/.cache/kestrike-tlc/` that `lane-read tlc-prefix` prints, and the lane
+refuses any other bytes. Where the entry is absent, the lane asks the address
+through the GitHub API with `GH_TOKEN`. The `quint` lane takes the same jar
+from the same entry for its temporal cases. The workflow passes the job's
+read-only token to the TLC step and none to the Quint step, so before the
+workflow is switched on its Quint step takes the same `GH_TOKEN` line.
+Locally, export `STABLE` with the value pinned in
 `.github/workflows/agent-checks.yml`, then run
 `GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the
 pin, publish a new release asset and update the declaration's URL, digest

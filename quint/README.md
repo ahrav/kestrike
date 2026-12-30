@@ -242,6 +242,20 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
+A case with a temporal property also needs `TLA_TOOLS_JAR`, the path of the
+jar that `verification/tlc/expected.json` declares
+([tla/README.md](../tla/README.md#running-and-retaining-evidence)). Quint
+starts TLC as `java -cp <Apalache's jar> tlc2.TLC`, and the TLC inside
+Apalache 0.62.1 can pass a temporal property that does not hold, a fault that
+tlaplus commit `bfe0877b3a40` cures. So the runner starts Quint with a `java`
+of the case's own `bin` ahead on `PATH`, which puts that jar ahead of
+Apalache's on the class path of a `tlc2.TLC` start. Apalache's jar stays
+behind it for the modules `Apalache` and `Variants`. Such a case fails ahead
+of its start where the variable names no regular file. The runner compares no
+digest; the `quint` lane compares the jar with its declaration ahead of its
+run. A case with no temporal property runs under the TLC inside Apalache and
+reads no such variable.
+
 Ahead of its first case the runner holds the program behind `--quint` and
 the `java` on `PATH` to `verification/quint/expected.json`, the registry
 where the lane's judge has its declared versions:
