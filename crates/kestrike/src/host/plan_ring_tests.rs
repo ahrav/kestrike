@@ -708,10 +708,10 @@ fn restarted(end: End) -> Restarted {
     let (config, mut plan, volume) = single_reach(64);
     let mut stepping = LAB;
     let paged = matches!(end, End::Page(_) | End::PageLate(..));
-    if paged {
-        plan.configured.volume.shared_tails = true;
-        plan.storage = (plan.configured.validate()).expect("the plan's storage with shared tails");
-    }
+    assert!(
+        plan.shares_tails(),
+        "the plan of a local drive has the tables"
+    );
     if end == End::Resting {
         (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (300_000_000, 150_000_000);
         stepping.pass_run = Some(1);

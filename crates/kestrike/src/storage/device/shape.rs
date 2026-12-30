@@ -889,8 +889,16 @@ impl AttachShape {
         }
     }
 
-    /// Whether an owner of a local drive writes tail pages that several objects share. The plan sizes the storage by
-    /// it and the deploy gate's format table declares it, so no owner writes a form that its build does not declare.
+    /// Whether the plan of a drive of `kind` holds the tables of shared tail pages where its engine budget has room for
+    /// them. A storage with the tables serves each object on such a page. An owner writes such a page only under
+    /// [`shares_tails`](Self::shares_tails).
+    pub(crate) const fn reads_tails(kind: DeviceKind) -> bool {
+        matches!(kind, DeviceKind::Nvme | DeviceKind::Hdd)
+    }
+
+    /// Whether an owner of a local drive writes tail pages that several objects share. The attach
+    /// permits it by this constant and the deploy gate's format table declares it, so no owner writes a form that its
+    /// build does not declare.
     pub(crate) const SHARES_TAILS: bool = false;
 
     pub(crate) const fn shares_tails(kind: DeviceKind) -> bool {

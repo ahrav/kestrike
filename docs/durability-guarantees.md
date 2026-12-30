@@ -623,8 +623,8 @@ returned a version that an acknowledged INVALIDATE covers. No device ran for the
 `crates/kestrike/src/host/plan_ring_tests.rs` cut the power over the log as it stands and hold each acknowledged removal; they count no lost fill.
 
 On an NVMe device whose volume shares tail pages, an upload whose last 1 to 128 bytes lie in such a page is answered
-ahead of that page's write (`Volume::answer_row` in `crates/kestrike/src/storage/volume/tail.rs`). No plan sets
-`shared_tails`, so no owner started from a plan answers an upload this way. The object then stands in memory alone
+ahead of that page's write (`Volume::answer_row` in `crates/kestrike/src/storage/volume/tail.rs`). No owner of
+this build has the right to write such a page (`AttachShape::shares_tails`), so none answers an upload this way. The object then stands in memory alone
 until its INSERT is durable in the journal: at the most 112,250 microseconds. That is 250 for the page's wait
 behind its first row, 4,000 for its write, 50,000 in which an INSERT that a busy mutex or the suffix refuses is tried
 again, 50,000 for the rest of the journal's open block and 8,000 for two journal writes. The sum rests on four
@@ -1208,7 +1208,7 @@ form once its identity, its chunk checksum and, on an area of the `Sealed` verdi
 also where that unit then fails its own content check alike on both reads; a unit whose two reads differ
 counts no form, and neither does a data unit that names any other form, which fails its content check under
 row `unit-data-content`. No build of today writes a slot of two forms:
-one encode writes every unit of its slot in one form. That form is 2 where the pool's slots share tail pages, which no plan sets
+one encode writes every unit of its slot in one form. That form is 2 where an object of the cut lies on a shared tail page, or where the owner has the right to write one, which no owner of this build has
 (`encode_counted` of the same file as the next place, named with no quotation, since it stands behind the commit the other places were read at), and else form 0
 (`crates/kestrike/src/storage/recovery/checkpoint.rs`, the module's documentation:
 "form 1, one row per extent of an entry, entries in capture order and extents in sequence order. The encode",

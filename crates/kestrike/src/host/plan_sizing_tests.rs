@@ -437,6 +437,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
 
     let (objects, volumes) = page.table();
     assert_eq!(objects, [4096, 20_000, 65_536, EXTENT_PAYLOAD - 64]);
+    let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
+    let config = configured(64 * GIB, 978_469, 4_096, ENGINE_BYTES).expect("the values");
+    let absent = Plan::of(&config, CpuSet::empty(), Some(&entry)).expect("a local drive's plan");
+    let (kept, slots) = absent.kept_tails().expect("the plan keeps tails");
+    page.states(&format!(
+        "At 978,469 keys of 4,096 bytes on 64 GiB the absent `engine_bytes` gives {} of {} slots a place, and an \
+         `engine_bytes` of {} gives each slot one.",
+        grouped(kept as u64),
+        grouped(slots as u64),
+        grouped(absent.every_place())
+    ));
     let delta = sized(GIB, 4096, 4096).delta_blocks;
     assert_eq!(sized(GIB, 1 << 20, 4096).delta_blocks, delta);
     for (volume, counts) in &volumes {

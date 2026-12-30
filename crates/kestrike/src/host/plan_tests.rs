@@ -13767,6 +13767,24 @@ fn the_plan_asks_eight_payload_parts_for_nvme_and_one_for_each_other_kind_and_fo
 }
 
 #[test]
+fn the_plan_of_a_local_drive_and_of_a_rotating_disk_reads_shared_tail_pages_and_writes_none() {
+    let kinds = [
+        (DeviceKind::Nvme, true),
+        (DeviceKind::Hdd, true),
+        (DeviceKind::Ebs, false),
+    ];
+    for (kind, reads) in kinds {
+        let plan = planned_on(&configured(), kind).expect("the configuration plans");
+        let tables = (plan.shares_tails(), plan.storage.volume().shared_tails);
+        assert_eq!(
+            (tables, plan.writes_tails()),
+            ((reads, reads), false),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
 fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_at_its_charge() {
     let keyed = |engine_bytes| {
         let config = Config {
@@ -13796,7 +13814,31 @@ fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_a
     let edge = keyed(without as u64).expect("a plan at the charge it had with no place");
     assert_eq!(edge.kept_tails(), Some((0, slots)));
     assert_eq!(edge.configured.volume.kept_tails, 0);
-    let under = keyed(without as u64 - 1).expect("one byte under that charge plans");
+    let reads = |plan: &Plan| (plan.shares_tails(), plan.writes_tails());
+    assert_eq!([&ample, &edge].map(reads), [(true, false); 2]);
+    let unshared = keyed(without as u64 - 1).expect("one byte under that charge plans");
+    assert_eq!(
+        (reads(&unshared), unshared.layout()),
+        ((false, false), ample.layout()),
+        "a budget with no room for the tables of shared pages plans without them"
+    );
+    let named = [unshared.every_place(), ample.every_place()];
+    assert_eq!(
+        named, [named[1]; 2],
+        "the figure of the plan that shares pages"
+    );
+    let short = |plan: &Plan| {
+        let volume = plan.storage.volume();
+        assert_eq!(volume.tails_short, plan.configured.volume.tails_short);
+        volume.tails_short
+    };
+    assert_eq!([&ample, &edge, &unshared].map(short), [None, None, Some(1)]);
+    let less = keyed(without as u64 - 4_097).expect("4,097 bytes under that charge plans");
+    assert_eq!((less.shares_tails(), short(&less)), (false, Some(4_097)));
+    let mut bare = unshared.configured;
+    bare.volume.kept_tails = 0;
+    let least = total(&bare.validate().unwrap());
+    let under = keyed(least as u64 - 1).expect("one byte under that charge plans");
     assert_eq!(
         under.layout(),
         laid(1_000_000, 65_536),

@@ -1215,6 +1215,7 @@ pub struct Plan {
     spread_unit_ns: u64,
     rest: Rest,
     keeps: bool,
+    writes_tails: bool,
     every_place: u64,
     charged: u64,
     region: (Form, AskedRegion),
@@ -1424,8 +1425,8 @@ impl Plan {
         Ok(plan)
     }
 
-    /// TAILS-IF-THEY-FIT: where the engine budget has no room for the tables of shared pages, the plan shares none.
-    /// So each configuration that planned under a build that shares none plans under this one.
+    /// TAILS-IF-THEY-FIT: where the engine budget has no room for the tables of shared pages, the plan holds none. So
+    /// each configuration that planned under a build with no tables plans under this one.
     fn with_free(
         config: &Config,
         recovery: CpuSet,
@@ -1435,7 +1436,7 @@ impl Plan {
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let plan = |tails| Self::with_tails(config, recovery, mapped, form, (free, tails));
-        match AttachShape::shares_tails(kind) {
+        match AttachShape::reads_tails(kind) {
             true => plan((true, None)).or_else(|_| {
                 let ample = Config {
                     engine_bytes: AMPLE_ENGINE,
@@ -1773,6 +1774,7 @@ impl Plan {
             spread_unit_ns,
             rest,
             keeps,
+            writes_tails: shared_tails && AttachShape::shares_tails(kind),
             every_place,
             charged: total as u64,
             region: (form, AskedRegion::of(config, mapped)),
@@ -2029,6 +2031,11 @@ impl Plan {
 
     pub fn shares_tails(&self) -> bool {
         self.configured.volume.shared_tails
+    }
+
+    /// Whether an owner of this plan writes shared tail pages, beside reading them.
+    pub fn writes_tails(&self) -> bool {
+        self.writes_tails
     }
 
     pub fn lends(&self) -> bool {

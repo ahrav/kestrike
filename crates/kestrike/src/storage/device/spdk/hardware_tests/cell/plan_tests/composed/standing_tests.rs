@@ -410,6 +410,6 @@ fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_t
     let refused = check("cell").map(drop).unwrap_err();
     assert_eq!(
         refused,
-        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 852390"
+        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 753826"
     );
 }
