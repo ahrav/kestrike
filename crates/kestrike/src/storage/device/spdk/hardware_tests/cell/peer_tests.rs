@@ -1286,6 +1286,7 @@ fn told() -> Told {
         hashed: (0, 0),
         evicted: 0,
         record_waits: 0,
+        command_waits: 0,
         journal_least_room: None,
         dropped_by: json!({}),
         work: json!({}),

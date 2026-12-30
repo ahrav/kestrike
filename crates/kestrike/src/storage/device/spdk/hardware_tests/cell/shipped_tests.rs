@@ -400,10 +400,11 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.stood,
             &report.commands,
             &report.record_waits,
+            &report.command_waits,
             &report.journal_least_room,
             &report.dropped_by,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 11], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 12], "{report:?}");
         for (least, ends) in report.journal_least_room.iter().zip(&report.journal) {
             let free = ["/begin/blocks_free", "/end/blocks_free"].map(|end| ends.pointer(end)?.as_u64());
             let free = free.map(|free| free.expect("the free blocks of an open log"));

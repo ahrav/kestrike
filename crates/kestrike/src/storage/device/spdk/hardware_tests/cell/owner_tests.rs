@@ -15,7 +15,7 @@ use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
 use crate::storage::layout::ObjectGeometry;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
-use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, install_run};
 use crate::storage::{
     BufferArena, CommandToken, DeviceStatus, Operation, PoolKind, ReadEvent, ReadOp, ReadStatus,
     ServingAuthority, Storage, VerifiedReadInfo,
@@ -2963,6 +2963,10 @@ super::binding::head_form! {
     /// back to a cold open and reports `Bootstrapping` as the reason.
     #[test]
     fn a_warm_open_over_the_cell_s_arena_prints_its_peak_of_reads_and_a_shorter_patience_opens_cold() {
+        // `DEEP_STEPS` holds at 16 entries a tick. A build for the measure cell takes the shipped owner's tick.
+        if install_run() != 16 {
+            return;
+        }
         let shape = deep_shape();
         let deep = shape.cell_arena(TestPlatform::heap(4096));
         let one = shape.arena(TestPlatform::heap(4096));

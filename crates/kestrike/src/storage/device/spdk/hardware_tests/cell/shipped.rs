@@ -664,6 +664,8 @@ pub(super) struct Report {
     pub commands: Vec<serde_json::Value>,
     /// For each phase, the fills that began to wait for a fill record: the growth of the owner's `PutReport::record_waits`.
     pub record_waits: Vec<serde_json::Value>,
+    /// For each phase, the growth of the owner's `PutReport::command_waits`.
+    pub command_waits: Vec<serde_json::Value>,
     /// For each phase, the fewest free blocks of the owner's log, as [`Room`] read them.
     pub journal_least_room: Vec<serde_json::Value>,
     /// For each phase, the datagrams the owner dropped, by the name of each `DropReason` that grew.
@@ -1662,6 +1664,8 @@ where
     let (rooms, mut room) = (RefCell::new(Vec::new()), Room::default());
     let waits = RefCell::new(Vec::new());
     let mut waits_before = 0_u64;
+    let held = RefCell::new(Vec::new());
+    let mut held_before = 0_u64;
     let drops = RefCell::new(Vec::new());
     let mut drops_before = [0_u64; DropReason::COUNT];
     let live_us = Cell::new(None::<u64>);
@@ -1793,12 +1797,15 @@ where
                         );
                         evicted_before = evicted;
                     }
-                    let waited = owner.put_report().record_waits;
+                    let puts = owner.put_report();
+                    let (waited, without) = (puts.record_waits, puts.command_waits);
                     if phase != 0 {
                         let share = waited.saturating_sub(waits_before);
                         placed(phase as usize - 1, share.into(), &mut waits.borrow_mut());
+                        let share = without.saturating_sub(held_before);
+                        placed(phase as usize - 1, share.into(), &mut held.borrow_mut());
                     }
-                    waits_before = waited;
+                    (waits_before, held_before) = (waited, without);
                     let dropped = owner.report().dropped_by;
                     if phase != 0 {
                         let grown = DROPS.iter().filter_map(|&reason| {
@@ -2031,6 +2038,7 @@ where
         hits_hashed: hashed.take(),
         evicted: evictions.take(),
         record_waits: waits.take(),
+        command_waits: held.take(),
         journal_least_room: rooms.take(),
         dropped_by: drops.take(),
         passes: passes.take(),
