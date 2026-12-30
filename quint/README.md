@@ -6800,7 +6800,10 @@ upload stays ready with both ranges written. `publish` is the publication
 on a later turn, which asks the revocation again and ends a revoked upload
 `Contended`. `step` holds the nine choices it held, in which the owner
 publishes inside the terminal's step; `stepWaits` adds `endRevoked`,
-`terminalWaits` and `publish`.
+`terminalWaits` and `publish`. `endRevoked` stands in `stepWaits` and not in
+`step` because a tenth choice of `step` changes the seeded traces `step_a`
+and `step_b` of the replay, whose states that replay's cases name; the
+replay takes `endRevoked` from its two recipes.
 
 Abstractions:
 
