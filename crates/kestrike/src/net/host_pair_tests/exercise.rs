@@ -1509,16 +1509,18 @@ fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
 
 /// Tries `attempt` toward each of `owners` in turn until one gives a result, handing each attempt what the
 /// one ahead of it handed back: the walk of `check` over the owners it is given, whose attempt opens a
-/// session toward one owner and whose handed state is the port between two sessions. Gives the first
+/// session toward one owner and whose handed state is the port between two sessions. Each attempt is
+/// told beside its owner how many owners stand behind it, by its place in `owners` and not by its
+/// address: the last attempt is the one told 0. Gives the first
 /// result, `None` where no attempt gave one, and what the last attempt handed back.
 fn walked<O: Copy, S, T>(
     owners: &[O],
     ahead: S,
-    mut attempt: impl FnMut(O, S) -> (Option<T>, S),
+    mut attempt: impl FnMut((O, usize), S) -> (Option<T>, S),
 ) -> (Option<T>, S) {
     let mut handed = ahead;
-    for owner in owners {
-        let (found, back) = attempt(*owner, handed);
+    for (at, owner) in owners.iter().enumerate() {
+        let (found, back) = attempt((*owner, owners.len() - 1 - at), handed);
         handed = back;
         if found.is_some() {
             return (found, handed);
@@ -1534,7 +1536,8 @@ fn walked<O: Copy, S, T>(
 /// `carried` is what the case read ahead of its bring-up: the client's principal and key, the open line
 /// and, for a takeover's check, the former owner's files. It writes nothing to a standard
 /// stream: the close report goes to `kept` and the result to `result`, the case's own, ahead of the
-/// port's stop ([`kept_ahead`]). It hands back the port behind its stop with what that stop gave, which
+/// last session's hand-back to the port and of the port's stop ([`kept_ahead`]). It hands back the port
+/// behind its stop with what that stop gave, which
 /// the case reads behind its runner.
 fn check_the_keys<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
@@ -1560,10 +1563,16 @@ fn check_the_keys<'e>(
         corpus: Corpus::new(),
     };
     let (found, port) = match accepted(line) {
-        Err(found) => (found, transport.into_port()),
+        // Each result stands in the case's place ahead of the hand-back to the port behind it, as ahead
+        // of the port's stop: a hand-back that unwinds leaves it there.
+        Err(found) => {
+            let port = kept_ahead(result, found.clone(), || transport.into_port());
+            (found, port)
+        }
         Ok(open) => {
             let ahead = (Some(transport), None::<EnaPort<'e>>);
-            let (found, (_, port)) = walked(owners, ahead, |owner, (built, port)| {
+            let no_session = || Checked::failed(Some(open.0.open()), "session", None);
+            let (found, (_, port)) = walked(owners, ahead, |(owner, left), (built, port)| {
                 let (local, peer) = stations(mappings, CLIENT_PORT, &[owner])
                     .expect("the owner's station, as the bring-up read it");
                 let burst = match built {
@@ -1581,19 +1590,22 @@ fn check_the_keys<'e>(
                             checked(open, former, &mut client, &mut pump, load, WAIT_US, kept);
                         let (report, burst) = client.close(pump.now_us());
                         kept.push(format!("close {report:?}"));
-                        (Some(found), (None, Some(burst.into_port())))
+                        let port = kept_ahead(result, found.clone(), || burst.into_port());
+                        (Some(found), (None, Some(port)))
                     }
-                    // The reclaim stands ahead of a burst toward the pair's other owner.
                     Err((mut burst, cause)) => {
                         kept.push(format!("check: {}", unopened(cause)));
-                        if owners.len() > 1 {
+                        if left > 0 {
+                            // The reclaim stands ahead of a burst toward the pair's other owner.
                             burst.reclaim();
+                        } else {
+                            // No owner is left to try: the result stands ahead of the last hand-back.
+                            *result = Some(no_session());
                         }
                         (None, (None, Some(burst.into_port())))
                     }
                 }
             });
-            let no_session = || Checked::failed(Some(open.0.open()), "session", None);
             (
                 found.unwrap_or_else(no_session),
                 port.expect("the port, behind the last session"),
@@ -2970,7 +2982,10 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
 /// no session, with what the first attempt handed back; no owner is tried behind one that gave a result;
 /// and where none gives one the walk ends with no result and the last hand-back. A walk that stopped at
 /// the first owner, as a check of one owner does, fails the first row, and one that tried every owner
-/// whatever the first gave fails the second.
+/// whatever the first gave fails the second. Each attempt is told how many owners stand behind it, 1
+/// and then 0, by its place: over one owner named twice the second attempt is still the one told 0,
+/// behind which `check` keeps its result and reclaims nothing. A walk that told an attempt its place by
+/// its owner's address fails that row.
 #[test]
 fn a_check_tries_the_pair_s_second_owner_behind_a_first_that_opens_no_session() {
     let rows = [
@@ -2979,13 +2994,25 @@ fn a_check_tries_the_pair_s_second_owner_behind_a_first_that_opens_no_session() 
         ("no owner opens", 'c', (None, 2), "ab"),
     ];
     for (row, opens, ended, order) in rows {
-        let mut tried = String::new();
-        let found = walked(&['a', 'b'], 0, |owner, handed| {
+        let (mut tried, mut behind) = (String::new(), Vec::new());
+        let found = walked(&['a', 'b'], 0, |(owner, left), handed| {
             tried.push(owner);
+            behind.push(left);
             ((owner == opens).then_some(owner), handed + 1)
         });
         assert_eq!((found, tried.as_str()), (ended, order), "{row}");
+        assert_eq!(behind, [1, 0][..order.len()], "{row}");
     }
+    let mut behind = Vec::new();
+    let twice = walked(&['a', 'a'], (), |(_, left), ()| {
+        behind.push(left);
+        (None::<char>, ())
+    });
+    assert_eq!(
+        (twice.0, behind),
+        (None, vec![1, 0]),
+        "one owner named twice"
+    );
 }
 
 /// The digest of a registrant file is the `local=` word of its one line: a file with no line feed, a line
