@@ -382,7 +382,7 @@ fn compiled(
             };
         }
     };
-    let found = faults(row, &String::from_utf8_lossy(&read));
+    let found = faults(row, &place.tree, &String::from_utf8_lossy(&read));
     if found.is_empty() {
         return match ended {
             Ok(ended) if ended.success() => Outcome::Compiles,

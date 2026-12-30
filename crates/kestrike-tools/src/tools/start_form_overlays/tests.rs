@@ -736,6 +736,80 @@ fn a_broken_row_and_a_row_with_no_verdict_give_both_lines_and_exit_1_in_either_o
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
+/// The tool brings each path that a compiler message names to one form ahead of every match, so
+/// a file is known by where it stands and not by its path's text: a path that enters a laid
+/// directory and leaves it by `..` is outside the laid files, and a laid file behind `./` or
+/// behind the start tree's own path is laid. The exchanged file is named by the start form's path
+/// behind the same form, a call site goes through it as a primary span does, and a path that `..`
+/// leads out of the start tree keeps the compiler's words and is outside. The stand-in for Cargo
+/// prints the start tree's path from its working directory, and the expected tree is the working
+/// directory it recorded.
+#[test]
+fn an_error_s_path_is_brought_to_one_form_ahead_of_every_match() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    // A failing build whose messages name the start tree's path as `$tree`.
+    let ran = |messages: &[String]| {
+        let plan = format!(
+            "tree=$(pwd)\ncat <<MESSAGES\n{}\nMESSAGES\nexit 101\n",
+            messages.join("\n")
+        );
+        fixture.plan("one", &plan);
+        fixture.run(&rows)
+    };
+    let gone =
+        |at: &str, line: u64| message("E0425", "cannot find value gone", Some((at, line)), None);
+    let ring =
+        |at: &str, line: u64| message("E0599", "no method named ring", Some((at, line)), None);
+
+    let left = ran(&[gone("src/kind/../volume.rs", 3)]);
+    let outside = "one: no verdict: an error outside the laid files: src/volume.rs:3: \
+                   error[E0425]: cannot find value gone\n";
+    assert_eq!(
+        left,
+        (NO_VERDICT, outside.to_owned(), String::new()),
+        "a path that leaves a laid directory by .."
+    );
+    let laid = "one: src/kind/measure.rs:4: error[E0599]: no method named ring\n";
+    for at in ["./src/kind/measure.rs", "$tree/src/kind/measure.rs"] {
+        let found = ran(&[ring(at, 4)]);
+        assert_eq!(found, (BROKEN, laid.to_owned(), String::new()), "{at}");
+    }
+    let exchanged = "one: src/kind/form.start.rs:7: error[E0599]: no method named ring\n";
+    assert_eq!(
+        ran(&[ring("src/kind/deep/../form.rs", 7)]),
+        (BROKEN, exchanged.to_owned(), String::new()),
+        "the exchanged file behind .."
+    );
+    let expanded = message(
+        "E0560",
+        "struct has no field named rest",
+        Some(("src/cell.rs", 2)),
+        Some(("./src/kind/measure.rs", 12)),
+    );
+    let site = "one: src/kind/measure.rs:12: error[E0560]: struct has no field named rest\n";
+    assert_eq!(
+        ran(&[expanded]),
+        (BROKEN, site.to_owned(), String::new()),
+        "a call site behind ./"
+    );
+    let found = ran(&[gone("$tree/../beside.rs", 1)]);
+    let cwd = fixture.recorded("cargo.cwd");
+    let tree = cwd.lines().last().expect("the build started");
+    let beside = format!(
+        "one: no verdict: an error outside the laid files: {tree}/../beside.rs:1: \
+         error[E0425]: cannot find value gone\n"
+    );
+    assert_eq!(
+        found,
+        (NO_VERDICT, beside, String::new()),
+        "a path that .. leads out of the start tree"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
 /// A row whose start commit tracks no lock takes `HEAD`'s, which Cargo adapts once. A lock that
 /// leaves a package of `HEAD`'s out builds, and one that adds a package, or holds one at another
 /// version, refuses the row ahead of its build.

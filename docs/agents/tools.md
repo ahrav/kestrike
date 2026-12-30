@@ -4757,7 +4757,11 @@ One line a row goes to standard output, in the table's order, and each notice to
 `ERROR` is `error[CODE]: MESSAGE`, or `error: MESSAGE` where the compiler gives no code. A row's line
 stays one line: a character that is no printing one is written escaped. An error's place is one of its
 primary spans, or the call site of a macro expansion one of them reports: a laid place of any of them
-makes the row broken.
+makes the row broken. The tool brings each path the compiler names to one form ahead of that match:
+the start tree's own path goes from its front, and `.` and `..` are taken out by the path's members,
+with no read of the disk. So a path that enters a laid directory and leaves it by `..` is outside the
+laid files, a laid file behind `./` or behind the tree's path is laid, and a row's line prints the
+path inside the tree. A path outside the start tree keeps the compiler's words.
 Exit 1 goes ahead of exit 3: a run with one broken row and one row without a verdict prints both rows'
 lines and exits 1. A row with an error in a laid file and one outside prints both lines and counts as
 broken. A recorded signal goes ahead of both, and of exit 120. A standard output that is closed when the
@@ -4854,6 +4858,8 @@ What a pass does not show:
   build. A line under `cfg(not(debug_assertions))` is read by no run of the check; neither directory
   holds one.
 - It judges `HEAD`, and only where someone runs it.
+- It resolves no link of a path the compiler names: a laid file that a message names through a link
+  inside the start tree is read by the name the compiler wrote.
 - Two more start forms stand under the hardware tests and have no row:
   `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_duties/host_form.start.rs`, whose lay
   over the start commit of `io2` no tool makes, and
@@ -4869,7 +4875,9 @@ limit behind an error, messages that were not read behind a failed build, behind
 limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row
-with no verdict in both orders, a configured target of another platform, of the host's own and in a
+with no verdict in both orders, a path that leaves a laid directory by `..`, a laid file behind `./`
+and behind the start tree's path, at a primary span and at a call site, and a path led out of the
+tree, a configured target of another platform, of the host's own and in a
 list, a configuration and a host that do not read, the lock, a lock with an unknown table or with no
 package and the two tables that add no package, each refused lay, a declared path that `HEAD` lacks, a link
 above a file that a patch changes, over a start commit of the case's own that tracks the link, each scratch directory the tool refuses, a
