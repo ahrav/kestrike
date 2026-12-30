@@ -166,8 +166,7 @@ while [ ! -f "$state/cell-receipt" ]; do
 done
 sleep 4
 old=$(sha256sum < "$state/cell-samples" | cut -d' ' -f1)
-{ cat "$state/cell-samples" && echo; } > "$dir/swap-report" || exit 1
-cat "$dir/swap-report" > "$state/cell-samples" || exit 1
+echo >> "$state/cell-samples" || exit 1
 new=$(sha256sum < "$state/cell-samples" | cut -d' ' -f1)
 sed "s/$old/$new/" "$state/cell-receipt" > "$dir/swap-receipt" || exit 1
 cat "$dir/swap-receipt" > "$state/cell-receipt" || exit 1
