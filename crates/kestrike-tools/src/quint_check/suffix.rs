@@ -8,9 +8,9 @@
 //!
 //! A trace of a recipe's length plus one states holds the initial state and the state after each action.
 //!
-//! The replay case comes last and binds one committed trace for each run, the recipe as the unchanged model
-//! takes it under the run's settings. The replay against the suffix log and its store steps drives each trace's
-//! leading steps.
+//! The replay case comes last and binds one committed trace for each run of [`RUNS`] and [`HANDOFF_RUNS`], the
+//! recipe as the unchanged model takes it under the run's settings. The replay against the suffix log and its store
+//! steps drives each trace's leading steps.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -343,6 +343,17 @@ const SUFFIX_REPLAYED: &str = concat!(
     "and base.map(r => r.id) == Set(1) and recovered.map(r => r.id) == Set(2) and excludedIds == Set(1)"
 );
 
+/// The exit publishes X at cut 1 and seals X's REMOVE above it in block 1, whose write is pending.
+const DRAIN_PUBLISHED: &[&str] = &[
+    FILL_X,
+    "seal",
+    COMPLETE,
+    "stopFills",
+    "publish",
+    EVICT_X,
+    "seal",
+];
+
 #[rustfmt::skip]
 const CERTIFIED_BEHIND_STOP: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", "extend", COMPLETE,
     "stopFills", "publish", EVICT_X, "seal", "stopMutations", COMPLETE, "certify"];
@@ -352,7 +363,7 @@ const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "handoffRecover" and recovered == prior._1 and recovered.size() == 1 and recovered.forall(r => r.key == 2) and not(damage) and excludedIds == Set(1)"#),
     ("handoffCutDamageReported", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
      r#"ev == "handoffRecover" and damage and recovered != prior._1"#),
-    ("handoffLostDuringDrain", &[&[FILL_X, "seal", COMPLETE, "stopFills", "publish", EVICT_X, "seal", "lose", "recover"]],
+    ("handoffLostDuringDrain", &[DRAIN_PUBLISHED, &["lose", "recover"]],
      r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.key == 1)"#),
     ("handoffResumeAdmitsFill", &[&["stopFills", "resumeDrain", FILL_X]],
      r#"ev == "fill" and phase == "serving" and open.length() == 1"#),
@@ -427,6 +438,11 @@ const LOWERS_STANDING_CUT: Pairs = &[(
 /// The dropped suffix ends at or below the cut, so a recovery would skip it even if kept and load the same membership.
 /// The model alone hands such a chain over: the code runs a pass of its own over a predecessor's checkpoint.
 const DROPS_CHAIN: Pairs = &[(KEEPS_RECORD, transfer_writes!("[]", "cut", "base"))];
+/// The fallback asks for no damage.
+const DROPS_UNDAMAGED: Pairs = &[(
+    r#"named, damaged, tick("fallBack")"#,
+    r#"named, tick("fallBack")"#,
+)];
 const CERTIFY_MOVES_SEALED_CUT: Pairs = &[(
     r#"tick("certify"), phase' = phase, sameLog, sameRecord,"#,
     concat!(
@@ -477,6 +493,11 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("transfer-drops-chain", "TransferKeepsRecord",
      &[DRAIN_ROOT, &["fill(2, 2, true)", "seal", "publish", "lose", "recover"], STOPPED, &["transfer"]], DROPS_CHAIN),
     ("certify-moves-sealed-cut", "TransferKeepsRecord", &[CERTIFIED_BEHIND_STOP], CERTIFY_MOVES_SEALED_CUT),
+    ("drain-loss-drop-without-damage", "DrainLossAccountsDamage", &[DRAIN_PUBLISHED, &["lose", "fallBack"]],
+     DROPS_UNDAMAGED),
+    ("drain-loss-drop-behind-older-damage", "DrainLossAccountsDamage",
+     &[DRAIN_PUBLISHED, &["corrupt(0)", "lose", "fallBack"]], DROPS_UNDAMAGED),
+    ("drain-loss-with-open-block", "DrainLossAccountsDamage", &[UNSEALED, &["lose", "recover"]], &[SEALS_OPEN]),
 ];
 
 const CHAIN: &str = "suffix-chain-";
@@ -620,6 +641,16 @@ const COMMAND_RUNS: &[(&str, Recipe, &str)] = &[
              "and blockAt(1).command == 0 and chain[0].certified == 0 and before.size() == 1 and gone == Set(1, 2)")),
 ];
 
+/// A fault damages X's certified REMOVE and the host is lost behind the exit's own publish: the successor drops the
+/// record, and the next incarnation opens cold. [`replayed`] asks no committed trace of a run in this table.
+#[rustfmt::skip]
+const DRAIN_LOSS_RUNS: &[(&str, Recipe, &str)] = &[
+    ("handoffLostDuringDrainDamaged",
+     &[DRAIN_PUBLISHED, &[COMPLETE, "certify", "corrupt(1)", "lose", "fallBack", "recover"]],
+     concat!(r#"ev == "coldOpen" and recovered == Set() and live == Set() and not(named) "#,
+             r#"and drainLoss.phase == "published""#)),
+];
+
 const RING_TURNS: usize = 7;
 const RING_WITNESSES: &[&str] = &["witnessTurned", "witnessSettledRaise"];
 
@@ -637,6 +668,7 @@ const HANDOFF_WITNESSES: &[&str] = &[
     "witnessHandoffRecovered",
     "witnessHandoffDamage",
     "witnessHandoffSuffixReplayed",
+    "witnessDrainLostDamaged",
 ];
 
 const CLOSED: &str = "suffix-closed-";
@@ -701,8 +733,8 @@ pub(super) const SUFFIX: Family = Family {
 /// A run that a trace replays: its name, its recipe and the settings its case binds.
 type Replayed = (&'static str, Vec<&'static str>, Settings);
 
-/// Each run with its settings, which [`recipe_settings`] checks as it does the registered run's: one replay trace a
-/// run.
+/// Each run of [`RUNS`] and [`HANDOFF_RUNS`] with its settings, which [`recipe_settings`] checks as it does the
+/// registered run's: one replay trace a run. The other tables' runs have none.
 fn replayed() -> Result<Vec<Replayed>, Refusal> {
     let runs = RUNS.iter().chain(HANDOFF_RUNS);
     runs.map(|&(name, recipe, _)| {
@@ -889,7 +921,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     closed_cases(&mut cases)?;
     cases.extend(attempt::cases()?);
     ring_cases(&mut cases)?;
-    for &(name, recipe, outcome) in COMMAND_RUNS {
+    for &(name, recipe, outcome) in COMMAND_RUNS.iter().chain(DRAIN_LOSS_RUNS) {
         cases.extend(run_cases(name, &recipe.concat(), outcome, &[])?);
     }
     let replay = CaseFields {
