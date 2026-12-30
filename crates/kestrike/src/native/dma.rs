@@ -74,7 +74,8 @@ impl fmt::Display for OpenRoad {
         let unread = "lift that cause and start where the kernel's own";
         let why = |error| match error {
             io::ErrorKind::Other => {
-                "a mount covers its file, or that file or the mount table does not read whole"
+                "a mount covers its file, or that file or the mount table cannot be read, or the \
+                 table fails its check"
                     .to_owned()
             }
             io::ErrorKind::InvalidData => "its text is malformed or past its bound".to_owned(),
