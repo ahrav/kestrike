@@ -14,7 +14,7 @@ use crate::failover::identity::Exhid;
 use crate::failover::route::HighWater;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{ClientConfig, ClientError, PollReport, SessionState};
-use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
+use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, SessionPolicy,
@@ -22,7 +22,7 @@ use crate::net::driver::{
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, OtherVersion, Status, VERSION};
-use crate::net::link::{Faults, LinkEnd, Net, network};
+use crate::net::link::{Counts, Faults, LinkEnd, Net, network};
 use crate::net::memory::sources;
 use crate::net::owner_tenure_tests::{
     install_deposed_view_of, install_flipped_view_of, install_retired_view_of,
@@ -3225,6 +3225,28 @@ fn the_hub_behind_its_turns() {
     assert_eq!(hub.borrow().strangers(), 0);
     // Behind the turn's end each port still gives the draws of the hub's two receives, three datagrams over the two links, whichever port was handed them: the ports' own receives and the hub's `finish` left the count. The ports are read directly; the count's helper holds the hub's transport itself in the owner's scenes.
     assert_eq!(ports.each_ref().map(Datagrams::rx_drawn), [3, 3]);
+}
+
+#[test]
+fn each_port_hands_the_transport_the_count_of_a_datagram_s_earlier_sends() {
+    let packets = test_arena(16, 16384);
+    let kind = crate::storage::PoolKind::PacketReceive;
+    let receive = PacketPool::new(&packets, kind, 8).unwrap();
+    let hub = Hub::new(Counts::default(), &receive, 8, 2);
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &[0; 64],
+        payload: [Payload::EMPTY, Payload::EMPTY],
+    };
+    for at in [0, 1] {
+        let sent = Port::new(&hub, PeerId(at)).send_counted(&[datagram; 2], &[0, 3]);
+        assert_eq!(sent, Ok(2));
+    }
+    let seen = Hub::into_transport(hub).0;
+    assert_eq!(
+        seen,
+        [(0, 0), (0, 3), (1, 0), (1, 3)].map(|(peer, resend)| (PeerId(peer), resend))
+    );
 }
 
 #[test]

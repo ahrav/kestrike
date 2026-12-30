@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,14 +51,14 @@ use crate::native::{Link, RecoveryStage, RecoveryWatch};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
-use crate::net::link::rx_drawn_stands;
+use crate::net::link::{Counts, rx_drawn_stands};
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
     EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
-    PacketPool, Received, Releases, SessionObserved, SessionState, Sessions, ShardRoutes,
-    SourceSlot, SourcesError, Status,
+    PacketPool, Payload, PeerId, Received, Releases, SessionObserved, SessionState, Sessions,
+    ShardRoutes, SourceSlot, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
@@ -333,7 +334,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         self.tx_returns();
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.end.egress_exceeded()
     }
 
@@ -6336,4 +6337,17 @@ fn an_environment_s_refusal_asks_the_function_s_stop_once_and_only_behind_its_pr
             "{refused:?} behind {release:?}"
         );
     }
+}
+
+#[test]
+fn the_loan_hands_the_transport_the_count_of_a_datagram_s_earlier_sends() {
+    let mut counts = Counts::default();
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &[0; 64],
+        payload: [Payload::EMPTY, Payload::EMPTY],
+    };
+    let sent = (&OnLoan::new(&mut counts)).send_counted(&[datagram; 2], &[0, 3]);
+    assert_eq!(sent, Ok(2));
+    assert_eq!(counts.0, [(PeerId(0), 0), (PeerId(0), 3)]);
 }

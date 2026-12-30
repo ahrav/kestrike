@@ -576,6 +576,13 @@ impl Operation {
         self.pending() && matches!(self.engine, Engine::Put { starved: true, .. })
     }
 
+    #[cold]
+    pub(super) fn supply_ahead<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
+        if self.starved() && !self.cancelled {
+            let _ = self.progress(client);
+        }
+    }
+
     /// Whether `invalidated` acknowledges this pending invalidate: it names the request field the engine's call returned, with the key and the interval that call sent, and its record carries the epoch of the session that sent the INVALIDATE.
     pub(super) fn acknowledged_by(&self, invalidated: &Invalidated) -> bool {
         let Request::Invalidate { low, high } = self.request else {
@@ -599,6 +606,30 @@ impl Operation {
         let held = !matches!(self.engine, Engine::Idle);
         let admission = self.admitted_under(turn.generation)?;
         (self.pending() && held && admission.accepted == turn.accepted).then_some(admission.now_us)
+    }
+
+    pub(super) fn rests(&self, unheard: Option<u64>) -> Option<u64> {
+        let rests = unheard.is_none() && self.pending() && self.get().is_some();
+        rests.then_some(self.deadline_us)
+    }
+
+    pub(super) fn put_rests(&self, unheard: Option<u64>) -> Option<(RequestId, u64)> {
+        let Engine::Put {
+            id, starved: false, ..
+        } = self.engine
+        else {
+            return None;
+        };
+        let rests = unheard.is_none() && self.pending() && !self.cancelled;
+        rests.then_some((id, self.deadline_us))
+    }
+
+    #[cfg(test)]
+    pub(super) fn put(&self) -> Option<(RequestId, u32)> {
+        match self.engine {
+            Engine::Put { id, supplied, .. } => Some((id, supplied)),
+            _ => None,
+        }
     }
 
     /// Ends a pending invalidate `Acknowledged` at `now_us`.

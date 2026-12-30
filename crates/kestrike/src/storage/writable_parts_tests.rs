@@ -1,4 +1,4 @@
-//! A record over half the join on an `ebs` volume whose configuration states a `write_cut`: its parts, their order, and the ends of a fill between two parts.
+//! These tests check record parts, their order, and fill boundaries between parts when the record exceeds half of `JOIN` and the `ebs` volume uses shorter read buffers than write buffers.
 
 use super::*;
 use crate::storage::owner_fixture::{held_units, write_holds};
@@ -8,7 +8,7 @@ const LARGE: usize = 253_888;
 /// The record of `LARGE` bytes fills 63 units, so a cut of 65,536 bytes leaves 15 units to its fourth part.
 const LAST: u32 = 15 * IO_UNIT as u32;
 
-/// `joining` at the join of the `ebs` row, with a `write_cut` of `part` bytes.
+/// For the `ebs` row, `parted` pairs `part`-byte read buffers with `JOIN`-byte write buffers.
 fn parted(
     part: u32,
 ) -> (
@@ -20,10 +20,9 @@ fn parted(
         ..wide_config(8, 512)
     };
     config.volume.write_join = JOIN;
-    config.volume.write_cut = part;
     let buffers = super::super::volume_fixture::pools_on(
         TestPlatform::heap(4096),
-        (72, BUFFER),
+        (72, part),
         (6, JOIN),
         super::super::volume_fixture::maintenance_len(),
     );
@@ -122,7 +121,7 @@ fn a_large_record_s_part_leaves_with_its_own_last_fragment_checked_and_the_heade
     ];
     let two: Leaves = &[(32, &[(1, 31 * 4096), (0, 131_072)])];
     let one: Leaves = &[(32, &[(0, 63 * 4096)])];
-    for (part, leaves) in [(PART, four), (131_072, two), (JOIN, one), (0, one)] {
+    for (part, leaves) in [(PART, four), (131_072, two), (JOIN, one)] {
         for ahead in [false, true] {
             let what = format!("a cut of {part}, ahead {ahead}");
             let (storage, buffers) = parted(part);
@@ -440,5 +439,73 @@ fn a_record_at_half_the_join_keeps_its_joined_command_beside_a_cut() {
         assert!(dev.read(&lease) == payload, "{len} bytes");
         drop(lease);
         retire_all(&storage, &[k]);
+    }
+}
+
+#[test]
+fn each_read_command_ends_where_a_write_command_of_its_record_does_at_every_buffer_and_transfer() {
+    let _nvme = super::super::failed_read_leaves_tests::held(crate::bind::DeviceKind::Nvme);
+    const KIB: u32 = 1_024;
+    const RECORD: u32 = 80 * KIB;
+    const BODY: usize = RECORD as usize - 152;
+    let spans = |cut: u32| -> Vec<(u64, u32)> {
+        (0..RECORD)
+            .step_by(cut as usize)
+            .map(|at| (u64::from(at), cut.min(RECORD - at)))
+            .collect()
+    };
+    for (read, receive, transfer, (write_cut, read_cut)) in [
+        (16, 32, 32, (16, 16)),
+        (32, 32, 20, (16, 16)),
+        (64, 32, 48, (32, 32)),
+        (64, 32, 64, (32, 64)),
+        (32, 32, 32, (32, 32)),
+    ] {
+        for lent in [false, true] {
+            let what = format!("{read} {receive} {transfer} KiB, lent {lent}");
+            let mut config = StorageConfig {
+                body_cap: BODY,
+                ..wide_config(8, 512)
+            };
+            config.volume.write_join = 16 * KIB;
+            let storage = wide_from(3, &config);
+            let buffers = super::super::volume_fixture::pools_on(
+                TestPlatform::heap(4096),
+                (24, read * KIB),
+                (6, receive * KIB),
+                super::super::volume_fixture::maintenance_len(),
+            );
+            let mut dev = Device::granting(&storage, &buffers, (transfer * KIB, 8));
+            let (k, payload) = (key(1), bytes(BODY, 88));
+            let mut fill = reserve(&storage, &k, 0, BODY).unwrap();
+            let at = start_of(&storage, &fill);
+            dev.control.clear_capture();
+            let packets = match lent {
+                true => lend_frames(&mut dev, &buffers, &mut fill, &payload, AROUND),
+                false => {
+                    dev.fill(&mut fill, &payload);
+                    Vec::new()
+                }
+            };
+            settle(&mut dev.volume, &dev.control);
+            let in_record = |ranges: Vec<(u64, u32)>| -> Vec<(u64, u32)> {
+                let mut ranges: Vec<_> = (ranges.iter())
+                    .map(|&(start, len)| (start - at, len))
+                    .collect();
+                ranges.sort_unstable();
+                ranges
+            };
+            let writes = in_record(write_ranges(&dev.control));
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            dev.control.clear_capture();
+            assert!(dev.read(&lease) == payload, "{what}");
+            let reads = in_record(ranges_of(&dev.control, Operation::Read));
+            assert_eq!(writes, spans(write_cut * KIB), "{what}: the writes");
+            assert_eq!(reads, spans(read_cut * KIB), "{what}: the reads");
+            drop((lease, packets));
+            retire_all(&storage, &[k]);
+        }
     }
 }

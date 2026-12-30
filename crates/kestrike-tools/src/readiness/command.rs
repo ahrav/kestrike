@@ -563,13 +563,20 @@ fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<Option<Stri
         )));
     }
     let changed = modified_files(root, environ)?;
-    if !changed.is_empty() {
-        let listed = Value::Array(changed.into_iter().map(Value::String).collect());
+    if changed.left_out > 0 || !changed.names.is_empty() {
+        let mut listed: Vec<String> = Vec::new();
+        if !changed.names.is_empty() {
+            let names = changed.names.into_iter().map(Value::String).collect();
+            listed.push(python::repr(&Value::Array(names)));
+        }
+        if changed.left_out > 0 {
+            listed.push(format!("{} left out of the work tree", changed.left_out));
+        }
         return Err(Refusal::refused(text!(
             "tracked files of this checkout differ from commit ",
             head.as_str(),
             " or are hidden from git's comparison: ",
-            python::repr(&listed),
+            listed.join(" and "),
             ": judge reads the revision's own bytes"
         )));
     }

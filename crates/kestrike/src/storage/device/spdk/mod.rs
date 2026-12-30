@@ -33,7 +33,7 @@
 //!   Namespace List by a request of its own, which the same polls advance:
 //!   SPDK leaves that list unread, so a namespace notice would stay
 //!   uncleared and the controller would report no later one. A list that
-//!   names the driver's namespace or every namespace, or a read that fails,
+//!   names the driver's namespace or every namespace
 //!   turns the driver gone. A terminal staged during the service call's admin poll turns
 //!   the driver gone. A failed poll, a failed
 //!   controller, a terminal staged outside a healthy poll, or a Command Abort
@@ -177,8 +177,8 @@ pub(crate) use disk::held;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{
-    Call, Scripted, calls, pause, refuse_submit_as_gone, scripted_answers, scripted_freed,
-    scripted_medium, scripted_registrants, scripted_reservations, scripted_writes,
+    Call, Scripted, ScriptedAdmin, calls, pause, refuse_submit_as_gone, scripted_answers,
+    scripted_freed, scripted_medium, scripted_registrants, scripted_reservations, scripted_writes,
 };
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -204,6 +204,8 @@ pub(crate) use outstanding_tests::{
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
 pub use statistics::{
-    EbsStatistics, LatencyBin, LatencyHistogram, Reading, StatisticsError, StatisticsFailure,
-    StatisticsHandle, StatisticsReceipt,
+    DeviceNotes, EbsCounters, EbsStatistics, Grown, LatencyBin, LatencyHistogram, Reading,
+    StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt,
 };
+#[cfg(test)]
+pub(crate) use statistics_tests::page as statistics_page;

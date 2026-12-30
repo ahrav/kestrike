@@ -197,16 +197,13 @@
 //!   A flip activates only a spare whose record names its shard, and names its shard on no spare
 //!   (NAME-UNDER-NAMED-SHARD), and a record keeps the shard it names.
 //!   If a flip activated a volume whose record names the step's shard, the flip belonged to that shard.
-//!   A shard's first volume can have its shard unset while the shard record names the volume active
-//!   (SHARD-FROM-RECORDS).
+//!   A record with its shard unset can belong to a volume that a shard record names active.
 //!   Such a record leaves open which shard record names the volume active.
 //!   A retirement step reads the record of its own shard alone.
 //!   The step therefore treats a record with its shard unset as a volume that another shard may serve.
 //!   The spare slot of the step's shard is weaker evidence than the name on the volume record.
 //!   [`Reconciler::add_spare`] writes the slot for a volume record that names the shard.
 //!   A writer of the shard record that skips the volume read can write the slot over another shard's first volume.
-//!   The caller of [`Reconciler::create_shard`] must supply a newly provisioned active volume
-//!   (ONE-TENURE-PER-VOLUME).
 //!   A spare slot needs no premise about its writer. Where a slot that a writer other than
 //!   [`Reconciler::add_spare`] wrote names another shard's first volume, the volume record's shard is unset:
 //!   `retire_spare` returns `ForeignVolume` for it, and a flip of the slot's shard returns `ForeignVolume` before
@@ -1441,7 +1438,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// Creates the shard's `B` empty coverage pages and then its shard record, each by conditional create. The
     /// caller runs it under the shard-provisioning principal; the long-running reconciler principal is denied the
-    /// first page create. The caller names a newly provisioned volume active, whose record the provisioning
+    /// first page create. `first` identifies the newly provisioned active volume, whose record the provisioning
     /// principal cannot read. A call that finds the shard record returns it without a page write, so a retry after an
     /// unknown outcome makes only what the first call left absent.
     ///
@@ -1551,6 +1548,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
+    /// `provision` creates a record for `volume` that names `shard`. With [`Reach::Shared`], a retry also names
+    /// `shard` on a stored record that names none and otherwise equals the new one.
+    ///
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] for an existing record of another value.
@@ -4383,7 +4383,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if reading != PageZero::Unfenced {
             return Ok(reading);
         }
-        if tenure.value().spare != Some(spare) {
+        if tenure.value().spare != Some(spare) || tenure.value().standby.is_some() {
             return Err(ReconcileError::Conflict);
         }
         let receipt = self.unheld(shard, after.active)?;

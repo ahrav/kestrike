@@ -1615,21 +1615,6 @@ const PHASES: [(&str, RecoveryPhase); RECOVERY_PHASES] = [
     ("fill-readiness", RecoveryPhase::FillReadiness),
 ];
 
-/// The recovery record line of `owner`'s tenure once its first-safe-hit span has closed, as the report stands at
-/// this call:
-///
-/// ```text
-/// recovery g <g> a <a> <phase> <start>..<end> operations <n> rows <n> ... installed <n> omitted <n>
-/// failed-units <n> unread-units <n> suffix-damage <n> suffix-tails <n> suffix-dropped <n> suffix-unread <n>
-/// slot-superseded <n> slot-withheld <n> failed-reads <n> failed-read-units <unit>,<unit>...
-/// ```
-///
-/// on one line. `(g, a)` is the tenure. The phases follow in the order initialization, adoption, replay,
-/// first-safe-hit, retained-readiness, fill-readiness, each with its span and its own counts. A span's ticks are
-/// the `now()` values the owner's polls took, on the caller's timeline, and `-` stands for a tick the report does
-/// not hold at this call: a phase still open then, such as a fill readiness that follows the first hit, prints
-/// `-`.
-///
 /// `recovery_line` inlines into its caller as the read of the span's end; the line is formatted out of line.
 #[inline(always)]
 pub fn recovery_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
@@ -1652,7 +1637,6 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ) -> String {
     let report = owner.recovery_report();
     let (generation, epoch) = owner.authority_report().tenure;
-    // One allocation holds the line: its labels take about 370 bytes, and its 37 numbers the rest.
     let mut line = String::with_capacity(1024);
     let _ = write!(line, "recovery g {} a {}", generation.get(), epoch.get());
     let at = |tick: Option<u64>| tick.map_or_else(|| "-".to_owned(), |tick| tick.to_string());
@@ -1671,7 +1655,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let _ = write!(
         line,
         " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
-         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} failed-reads {} \
+         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} omitted-places {} failed-reads {} \
          failed-read-units {}",
         warm.installed,
         warm.omitted,
@@ -1684,6 +1668,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.suffix_unread,
         warm.slot_superseded,
         warm.slot_withheld,
+        warm.omitted_places,
         warm.failed_reads.count(),
         warm.failed_reads
     );
