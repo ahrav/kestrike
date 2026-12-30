@@ -55,6 +55,7 @@ pub struct VolumeConfig {
     pub block_roots: usize,
     /// Places of the kept-bytes table; validation requires at most `slot_count`.
     pub kept_tails: usize,
+    pub shared_tails: bool,
     /// Clean reserve `R` in [`IO_UNIT`](super::super::IO_UNIT)s: a claim of `C` charged units requires at least `C + R + U` free units, where `U` is the escrow of units promised to builders, and otherwise refuses `CleanReserve`, so every claim leaves `R` free beside the promised units. Validation requires `R >= 1`, `R + Cmax <= P` for the largest object's charged units `Cmax` and the payload units `P = V - metadata_units`, and with maintenance `R + Cmax <= low_units`.
     pub reserve_units: u64,
     /// Budgeted maintenance's headroom watermarks, or `None` for a storage that runs no maintenance, whose `maintain` refuses `NotConfigured` while admission is open and delegates to the close service after close.
@@ -358,6 +359,7 @@ pub(crate) fn test_volume_on(
         feed: TEST_FEED,
         block_roots: 0,
         kept_tails: 0,
+        shared_tails: false,
         reserve_units: 1,
         record: super::super::record::RecordConfig { chunk_len: 8192 },
         nodes: super::super::placement::NodeMask::from_nodes(&[0]).expect("node zero fits"),

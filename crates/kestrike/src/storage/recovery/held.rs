@@ -5,17 +5,19 @@ use crate::index::Key;
 
 use super::super::portable::recovery::absent;
 use super::super::prefetch::hint_read;
+use super::super::tail_page::Member;
 use super::checkpoint::LANDED_READS;
 use super::delta::{
     COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, PART_HEADER, Part, REMOVE_LEN, UNIT_LEN,
     removes_a_block, room, span,
 };
 use super::delta_replay::{Bucketed, Fields, Patch, SuffixReport, fields, replayed};
-use super::load_guard::{LoadLimits, fingerprint, key_high, sort_high};
+use super::load_guard::{LoadLimits, apart_in_bounds, fingerprint, key_high, sort_high};
 
 const CHUNK: usize = 1 << 10;
 const GONE: u32 = 1 << 31;
 const FREE: u32 = u32::MAX;
+const LEFT: u32 = 1;
 
 const LOCATOR: usize = size_of::<u64>();
 /// `HELD` is the per-entry byte allowance in the suffix replay bound.
@@ -31,6 +33,10 @@ const EXCLUDED: usize = size_of::<Gone>() + size_of::<Fields>() + 2 * size_of::<
 const WAITING: usize = 3 * size_of::<Identity>();
 const WIDE: usize = 1 << 18;
 const A_BLOCK: usize = 192;
+const _: () = assert!(
+    EXTENT >= LOCATOR + size_of::<Member>(),
+    "a place is charged as an extent, with what the load's places hold of it"
+);
 const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
 
 const _: () = assert!(size_of::<Held>() == 96 && size_of::<Gone>() == 64);
@@ -42,6 +48,7 @@ pub struct Bound {
     pub slots: usize,
     pub entries: usize,
     pub extents: usize,
+    pub tails: bool,
 }
 
 impl Bound {
@@ -57,6 +64,7 @@ impl Bound {
             slots: limits.slot_count,
             entries: limits.n_max,
             extents: limits.extents,
+            tails: limits.tails,
         })
     }
 
@@ -72,9 +80,9 @@ impl Bound {
 
     /// `pool` bounds the bytes that suffix replay can retain.
     fn pool(&self) -> Option<usize> {
-        let held = self.extents.checked_mul(EXTENT)?.checked_add(HELD)?;
-        let insert =
-            (self.extents.checked_mul(LOCATOR)?).checked_add(PART_HEADER + INSERT_FIXED)?;
+        let words = self.extents.checked_add(usize::from(self.tails))?;
+        let held = words.checked_mul(EXTENT)?.checked_add(HELD)?;
+        let insert = (words.checked_mul(LOCATOR)?).checked_add(PART_HEADER + INSERT_FIXED)?;
         let later = self.slots.checked_mul(self.levels.saturating_sub(1))?;
         let mut kinds = [
             (EXTENT, LOCATOR, WIDE),
@@ -141,6 +149,22 @@ struct Held {
 impl Held {
     fn paired(&self) -> bool {
         !absent((self.deadline_ns, self.lifetime_ms))
+    }
+
+    fn place(&self) -> Option<u64> {
+        match self.run.as_slice() {
+            &[_, place] if apart_in_bounds(1, self.tail) => Some(place),
+            _ => None,
+        }
+    }
+
+    fn extents(&self) -> &[u64] {
+        let words = self.run.as_slice();
+        &words[..words.len() - usize::from(self.place().is_some())]
+    }
+
+    fn stands(&self) -> bool {
+        self.order != FREE
     }
 }
 
@@ -274,7 +298,7 @@ impl Table {
         }
     }
 
-    pub fn insert(&mut self, new: &Inserted<'_>) -> Placed {
+    pub fn insert(&mut self, new: &Inserted<'_>, place: Option<u64>) -> Placed {
         let bucket = bucket_of(&new.identity, self.buckets.len());
         let (mut behind, mut node) = (0, self.buckets[bucket]);
         while node & GONE != 0 {
@@ -286,13 +310,13 @@ impl Table {
         }
         let extents = new.extents();
         self.count += 1;
-        self.spans += extents.len();
+        self.spans += extents.len() + usize::from(place.is_some());
         if self.past() || self.order == FREE - 1 {
             return Placed::Past;
         }
-        let run = match extents.len() {
-            1 => Run::One(extents.fold(0, |_, bits| bits)),
-            _ => Run::Many(extents.collect()),
+        let run = match (extents.len(), place) {
+            (1, None) => Run::One(extents.fold(0, |_, bits| bits)),
+            _ => Run::Many(extents.chain(place).collect()),
         };
         let entry = Held {
             identity: new.identity,
@@ -304,6 +328,11 @@ impl Table {
             tail: new.tail,
         };
         self.order += 1;
+        self.hang(bucket, behind, entry);
+        Placed::Held
+    }
+
+    fn hang(&mut self, bucket: usize, behind: u32, entry: Held) {
         let at = match self.free {
             0 => self.held.push(entry),
             free => {
@@ -314,7 +343,6 @@ impl Table {
             }
         };
         self.link(bucket, behind, at + 1);
-        Placed::Held
     }
 
     fn link(&mut self, bucket: usize, behind: u32, node: u32) {
@@ -366,17 +394,20 @@ impl Table {
 
     pub fn settle(self, ends: &[u32], extents: usize, report: &mut SuffixReport) -> (Live, Patch) {
         let Self {
-            held, gone, count, ..
+            mut held,
+            gone,
+            count,
+            ..
         } = self;
         let named = gone.iter().map(|(_, gone)| fields(gone.identity));
         let excluded = Bucketed::new(gone.len, named, |fields| &fields.0);
         drop(gone);
         let (fate, slots, spans) = fates(&held, ends);
-        let entries = || held.iter().filter(|(_, entry)| entry.order != FREE);
+        let entries = || held.iter().filter(|(_, entry)| entry.stands());
         let mut levels = vec![false; ends.len()];
         let mut words: Vec<u64> = Vec::new();
         for (at, entry) in entries() {
-            let wide = entry.run.as_slice().len() > extents;
+            let wide = entry.extents().len() > extents;
             match fate[at as usize] {
                 0 if wide => report.wide += 1,
                 0 => {
@@ -391,7 +422,11 @@ impl Table {
             }
             report.paired += u64::from(entry.paired());
         }
+        for (at, &fate) in fate.iter().enumerate() {
+            held.at_mut(at as u32).next = if fate == 0 { 0 } else { LEFT };
+        }
         drop(fate);
+        let entries = || held.iter().filter(|(_, entry)| entry.stands());
         let withheld = (0..levels.len()).filter(|&level| levels[level]);
         report.withheld_suffixes.extend(withheld);
         let mut aux = Vec::new();
@@ -416,7 +451,7 @@ const WITHHELD: u8 = 1;
 const SUPERSEDED: u8 = 2;
 
 fn fates(held: &Slab<Held>, ends: &[u32]) -> (Vec<u8>, Vec<u64>, Vec<u64>) {
-    let entries = || held.iter().filter(|(_, entry)| entry.order != FREE);
+    let entries = || held.iter().filter(|(_, entry)| entry.stands());
     let order = |at: u32| held.at(at).order;
     let mut fate = vec![0; held.len];
     let sorted = |mut words: Vec<u64>| {
@@ -467,13 +502,7 @@ fn fates(held: &Slab<Held>, ends: &[u32]) -> (Vec<u8>, Vec<u64>, Vec<u64>) {
         start << 7 | (end - start)
     };
     let claims = || {
-        entries().flat_map(|(at, entry)| {
-            entry
-                .run
-                .as_slice()
-                .iter()
-                .map(move |bits| (packed(bits), at))
-        })
+        entries().flat_map(|(at, entry)| entry.extents().iter().map(move |bits| (packed(bits), at)))
     };
     let end = |claim: u64| (claim >> 7) + (claim & 127);
     let spans = sorted(claims().map(|claim| claim.0).collect());
@@ -533,6 +562,17 @@ impl Live {
         self.order.len()
     }
 
+    pub fn members(&self) -> impl Iterator<Item = (Identity, u64)> + '_ {
+        let held = self.order.iter().map(|&at| self.held.at(at));
+        held.filter_map(|entry| Some((entry.identity, entry.place()?)))
+    }
+
+    pub fn left(&self) -> impl Iterator<Item = u64> + '_ {
+        let left = self.held.iter().map(|(_, entry)| entry);
+        let left = left.filter(|entry| entry.stands() && entry.next == LEFT);
+        left.filter_map(Held::place)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = LiveEntry<'_>> {
         self.order.iter().enumerate().map(|(place, &at)| {
             if let Some(&ahead) = self.order.get(place + 16) {
@@ -544,7 +584,7 @@ impl Live {
                 deadline_ns: entry.deadline_ns,
                 lifetime_ms: entry.lifetime_ms,
                 tail: entry.tail,
-                extents: entry.run.as_slice(),
+                extents: entry.extents(),
             }
         })
     }
@@ -569,7 +609,7 @@ impl LiveEntry<'_> {
 #[cfg(test)]
 impl Table {
     pub fn drop_key(&mut self, key: &Key) {
-        let entries = self.held.iter().filter(|(_, entry)| entry.order != FREE);
+        let entries = self.held.iter().filter(|(_, entry)| entry.stands());
         let earlier = entries.filter(|(_, entry)| entry.identity.key == *key);
         let earlier: Vec<Identity> = earlier.map(|(_, entry)| entry.identity).collect();
         for identity in earlier {

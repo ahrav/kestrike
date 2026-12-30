@@ -236,7 +236,7 @@ fn each_damage_class_is_reported_and_a_damaged_record_hides_no_later_one() {
     let (clean, offsets) = image();
     let mixed = offsets[3] as usize;
     let cases = [
-        ("version", mixed + 8, 4),
+        ("version", mixed + 8, 5),
         ("version one", mixed + 8, 1),
         ("version two", mixed + 8, 2),
         ("forged key", mixed + 16, 0x77),
@@ -270,7 +270,7 @@ fn each_damage_class_is_reported_and_a_damaged_record_hides_no_later_one() {
             continue;
         };
         match (name, found.verdict) {
-            ("version", Verdict::Header(HeaderMismatch::Version { found: 4 })) => {}
+            ("version", Verdict::Header(HeaderMismatch::Version { found: 5 })) => {}
             ("version one", Verdict::Header(HeaderMismatch::Version { found: 1 })) => {}
             ("version two", Verdict::Header(HeaderMismatch::Version { found: 2 })) => {}
             (
@@ -1082,7 +1082,7 @@ fn a_record_of_another_header_version_names_the_version_read_and_what_the_scan_l
             [3, 0, 0, 0],
             "premise: a golden record of header version 3"
         );
-        image[at] = 4;
+        image[at] = 5;
     }
     let scan = scan(&image, 0, image.len() as u64);
     assert_eq!(
@@ -1092,7 +1092,7 @@ fn a_record_of_another_header_version_names_the_version_read_and_what_the_scan_l
     for finding in &scan.findings {
         let line = finding.to_string();
         assert!(
-            line.ends_with(" failed header version expected 3 found 4"),
+            line.ends_with(" failed header version expected 3 found 5"),
             "{line}"
         );
     }

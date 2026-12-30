@@ -359,13 +359,13 @@ fn run_failures() -> Vec<String> {
 #[test]
 fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_the_reader_of_longer_commands()
  {
-    let reads = (0, 4);
+    let reads = (0, 5);
     let writes = (2, 3);
     let this = with_row(FormatSet::current(), RUN, Versions { reads, writes });
     assert_eq!(
         FormatSet::current(),
         this,
-        "this build reads run forms 0 to 4 and writes forms 2 and 3"
+        "this build reads versions 0 to 5 and writes 2 and 3"
     );
     assert!(!RUN.loop_rule());
     let long = run_row((0, 3), 3);
@@ -526,18 +526,16 @@ fn page_pairs() -> Vec<Pair> {
 }
 
 #[test]
-fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_its_reader_stands_beside_both()
+fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_this_reader_stands_beside_both()
  {
     let [unread, reader, writer] = page_builds();
-    assert_eq!(FormatSet::current(), unread);
-    assert_eq!(FormatSet::current().sharing(true, false), reader);
-    assert_eq!(FormatSet::current().sharing(true, true), writer);
+    let this = FormatSet::current();
     assert_eq!(unrefused(&page_pairs(), UNREAD_PAGE), Vec::<String>::new());
     for (present, target, pair) in [
-        (unread, reader, "the reader over a build that reads none"),
-        (reader, unread, "a build that reads none over the reader"),
-        (reader, writer, "the writer over the reader"),
-        (writer, reader, "the reader over the writer"),
+        (this, writer, "the writer over this build"),
+        (writer, this, "this build over the writer"),
+        (unread, this, "this build over a build that reads none"),
+        (this, unread, "a build that reads none over this build"),
     ] {
         for (command, kind) in commands() {
             let (outcome, installed) = decided(command, present, target);
@@ -546,6 +544,7 @@ fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_
             assert!(installed, "{kind}: {pair}");
         }
     }
+    assert_eq!((this, this.sharing(true, true)), (reader, writer));
 }
 
 #[test]

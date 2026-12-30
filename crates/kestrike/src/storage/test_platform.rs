@@ -770,7 +770,7 @@ impl super::Storage<TestPlatform> {
         let replayed = patch(
             atomic,
             reader,
-            (layout, &limits),
+            (layout, &limits, None),
             record.cut,
             ancestry,
             read,

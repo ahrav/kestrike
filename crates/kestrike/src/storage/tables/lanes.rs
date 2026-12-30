@@ -34,7 +34,7 @@ use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY, VISITED};
-use super::Tables;
+use super::{TAIL_BITS, Tables};
 
 /// One lane's share of the slot tables for slots `[start, end)`.
 pub(crate) struct Lane<'t> {
@@ -400,7 +400,7 @@ impl Lane<'_> {
         record.set_locator(restored.locator);
         record.set_fingerprint(restored.fingerprint);
         record.set_expires_at_s(restored.expires_at_s);
-        self.tails[local] = restored.tail;
+        self.tails[local] = restored.tail & TAIL_BITS;
         self.generations[local].store(restored.session, Ordering::Relaxed);
         self.versions[local].store(restored.version, Ordering::Relaxed);
         assert_eq!(

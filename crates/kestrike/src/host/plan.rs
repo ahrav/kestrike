@@ -728,6 +728,7 @@ fn warm_terms(
         n_max: entries,
         record_chunk_len: CHUNK,
         extents: EXTENTS,
+        tails: false,
     };
     let named = NamedCheckpoint {
         units: layout.slot_units,
@@ -1559,6 +1560,7 @@ impl Plan {
             // one the storage holds objects of one extent and refuses a fill of more at its reservation.
             block_roots: 0,
             kept_tails: 0,
+            shared_tails: false,
             reserve_units: RESERVE_UNITS,
             record: RecordConfig { chunk_len: CHUNK },
             nodes: node_zero(),

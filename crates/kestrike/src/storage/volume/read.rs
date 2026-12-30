@@ -532,6 +532,26 @@ pub(super) enum Tail {
     Device,
     Open,
     Kept,
+    /// The command reads the extent's whole units, and [`Row`] says where the record's bytes past them come from.
+    Apart(Row),
+    /// The command reads the tail page that the record's place names.
+    Page,
+}
+
+/// The source of the bytes that a record keeps past its extent's whole units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Row {
+    /// The bytes arrive with the record's tail page.
+    Wanted,
+    Kept(u8),
+    /// The tail page's row follows the command's bytes in the buffer.
+    Read,
+}
+
+impl Tail {
+    pub(super) fn apart(self) -> bool {
+        matches!(self, Self::Apart(_))
+    }
 }
 
 /// An object of several extents a read moves through in order. The read's right keeps the sequence's block and its extents fixed.
@@ -571,6 +591,8 @@ pub(super) struct Places<'a> {
     slots: [Option<Ahead<'a>>; MAX_READ_AHEAD as usize],
     /// Entry `i` identifies the extent `i + 1` past the current extent. Each new extent reached requires a command ahead in that extent, so [`MAX_READ_AHEAD`] entries cover the full reach.
     next: [Option<Extent>; MAX_READ_AHEAD as usize],
+    /// `spare` holds the buffer for a tail-page command awaiting submission.
+    spare: Option<Buffer<'a>>,
 }
 
 impl Places<'_> {
@@ -578,6 +600,7 @@ impl Places<'_> {
         Box::new(Self {
             slots: [const { None }; MAX_READ_AHEAD as usize],
             next: [None; MAX_READ_AHEAD as usize],
+            spare: None,
         })
     }
 }
@@ -637,8 +660,24 @@ impl<'a> Aheads<'a> {
         let mut places = self.slots.0.take()?;
         places.slots = [const { None }; MAX_READ_AHEAD as usize];
         places.next = [None; MAX_READ_AHEAD as usize];
+        places.spare = None;
         self.len = 0;
         Some(places)
+    }
+
+    pub(super) fn spare(&mut self, buffer: Buffer<'a>) {
+        let Some(places) = self.slots.0.as_mut() else {
+            unreachable!("a page's buffer waits in the places its read borrowed")
+        };
+        places.spare = Some(buffer);
+    }
+
+    pub(super) fn take_spare(&mut self) -> Option<Buffer<'a>> {
+        self.slots.0.as_mut()?.spare.take()
+    }
+
+    pub(super) fn page(&self) -> Option<&Ahead<'a>> {
+        self.iter().find(|ahead| ahead.command.tail == Tail::Page)
     }
 
     /// The extent `ahead` extents past the current one, `ahead >= 1`, once a command ahead was planned into it.
@@ -775,6 +814,7 @@ impl<'a> Aheads<'a> {
 
     /// Drops every command ahead whose terminal arrived, returning its bytes uninspected, and clears the recorded outcome of the rest, so an ending read keeps only the commands whose terminals it still awaits.
     pub(super) fn keep_outstanding(&mut self) {
+        drop(self.take_spare());
         let len = usize::from(self.len);
         let mut kept = 0;
         for at in 0..len {
@@ -928,9 +968,29 @@ impl ReadRecord<'_> {
     }
 
     pub(super) fn newest(&self) -> &Command {
-        self.ahead
-            .last()
-            .map_or(&self.command, |ahead| &ahead.command)
+        match self.ahead.last() {
+            Some(ahead) if !self.command.tail.apart() => &ahead.command,
+            _ => &self.command,
+        }
+    }
+
+    pub(super) fn owes_page(&self) -> bool {
+        self.command.tail == Tail::Apart(Row::Wanted)
+            && matches!(self.stage, Stage::Reading | Stage::Verifying(_))
+            && !self.unmapped
+            && self.ahead.page().is_none()
+    }
+
+    pub(super) fn row_arrived(&self) -> bool {
+        self.command.tail == Tail::Apart(Row::Wanted)
+            && self.layout.is_some()
+            && (self.ahead.page()).is_some_and(|page| page.arrived.is_some())
+    }
+
+    fn awaits_page(&self, closed: bool) -> bool {
+        self.command.tail == Tail::Apart(Row::Wanted)
+            && self.layout.is_some()
+            && (self.ahead.page()).map_or(!closed, |page| page.arrived.is_none())
     }
 
     /// Whether a command remains for the read to submit after the ones it holds, in any extent from the current one on.
@@ -1040,7 +1100,14 @@ impl ReadRecord<'_> {
         self.expected.lengths = None;
         self.layout = None;
         self.next_chunk = 0;
-        self.command = Command::default();
+        let tail = match self.command.tail.apart() {
+            true => Tail::Apart(Row::Wanted),
+            false => Tail::Device,
+        };
+        self.command = Command {
+            tail,
+            ..Command::default()
+        };
         self.stage = Stage::Next;
         self.grants = 1;
     }
@@ -1053,6 +1120,7 @@ impl ReadRecord<'_> {
     /// The set a tick leaves the operation in: the ready set for bytes to verify, an outcome to deliver or, once the volume `closed`, a next command to end `Quiesced`; the waiting set for a kept grant whose command found no room. A `Stage::Next` record whose submit unwound waits for the proven stop.
     pub(super) fn place(&self, closed: bool) -> Place {
         match self.stage {
+            Stage::Verifying(_) if self.awaits_page(closed) => Place::Outside,
             Stage::Verifying(_) | Stage::Verified(_) | Stage::Ending(_) => Place::Ready,
             Stage::Ended if self.lends() => Place::Ready,
             Stage::Next if self.unmapped => Place::Outside,
