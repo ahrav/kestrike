@@ -881,7 +881,9 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
 /// The table's own open refuses, ahead of every request, a configuration the store client's own takes no
 /// endpoint or deadline from: a Region outside the form of a Region's label, a request deadline of zero,
 /// and one at the class's short deadline of an asked write, 250,000 us, which the lab host's 4,000 us
-/// stand under. Each refusal names the table, the Region and the request's deadline. The loader holds a
+/// stand under. The Region's refusal names the table and the Region, and the request's names the table,
+/// the request and the floor of 250,000 us it stands at or under, so a file with a sound Region and a
+/// short request reads its own cause. The loader holds a
 /// file to the Region's form and to a request above zero; the open judges the values it is given again, and
 /// builds no client over a refused one.
 ///
@@ -930,12 +932,12 @@ fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does
         ..asking(400_000)
     };
     let refused = |config: &Config| crate::table::opened(config).map(drop);
-    let region = "the table kestrike-lab: the store client takes no Region US_EAST_1 with a request of 400000 us";
+    let region = "the table kestrike-lab: the store client takes no Region US_EAST_1";
     assert_eq!(refused(&unformed), Err(region.to_owned()));
     for request in [0, 4_000, 250_000] {
         let line = format!(
-            "the table kestrike-lab: the store client takes no Region us-east-1 with a request of \
-             {request} us"
+            "the table kestrike-lab: the store client takes no request of {request} us, which stands \
+             at or under its floor of 250000 us"
         );
         assert_eq!(refused(&asking(request)), Err(line));
     }

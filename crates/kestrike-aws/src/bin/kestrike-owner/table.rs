@@ -20,7 +20,7 @@
 
 use kestrike::host::config::Config;
 use kestrike::storage::store::dynamo::Dynamo;
-use kestrike_aws::{Client, DYNAMODB, Https, Role, SystemClock, Table};
+use kestrike_aws::{ASK, Client, DYNAMODB, Https, Role, SystemClock, Table};
 
 /// The store the process's own invocation opens.
 pub(crate) type Store = Dynamo<Table<Https, SystemClock>>;
@@ -33,17 +33,22 @@ pub(crate) type Store = Dynamo<Table<Https, SystemClock>>;
 ///
 /// # Errors
 ///
-/// As the text its caller prints to its operator: a request deadline at or under the class's short
-/// deadline, zero among them, or a Region the AWS client's configuration refuses, which names both behind
-/// the table's name.
+/// As the text its caller prints to its operator, each behind the table's name: a request deadline at or
+/// under the class's short deadline, zero among them, which names the request and that floor, read from
+/// `kestrike_aws::ASK`; then a Region the AWS client's configuration refuses, which names the Region.
 pub(crate) fn settings(config: &Config) -> Result<(kestrike_aws::Config, &str), String> {
     let (table, region) = (&config.table, &config.region);
-    let service = DYNAMODB.within(config.store_request_deadline_us);
-    let aws = service.and_then(|service| kestrike_aws::Config::new(service, region));
-    let aws = aws.ok_or_else(|| {
-        let request = config.store_request_deadline_us;
-        format!("the table {table}: the store client takes no Region {region} with a request of {request} us")
+    let request = config.store_request_deadline_us;
+    let service = DYNAMODB.within(request).ok_or_else(|| {
+        let floor = ASK.as_micros();
+        format!(
+            "the table {table}: the store client takes no request of {request} us, which stands at or \
+             under its floor of {floor} us"
+        )
     })?;
+    let aws = kestrike_aws::Config::new(service, region);
+    let aws =
+        aws.ok_or_else(|| format!("the table {table}: the store client takes no Region {region}"))?;
     Ok((aws, table))
 }
 
