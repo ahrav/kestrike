@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run. The frame bounds what a start keeps as well: once the puts it keeps stand at the frame's length, every status reads `check:frame`, and a `put` is then refused ahead of its submit with that code, so neither the kept fact nor the objects it published grow further. A frame has one bound for all its reads or writes: at the service a request's frame from its accept and a reply's line from its first write, and on the asking side one bound for the whole exchange, the connect, the request's line and the reply. A word connects only to an entry it read through the directory it holds, with no link followed, that is a socket of root's or of its own user's and that neither its group nor others can write; and it takes a reply as passed only where its first word is `ok`, whole.
-//! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit. The word `put` is beside that a caller that puts again by its own decision, as a service does behind an owner change: behind an attempt that ended otherwise than `Published`, `Stopped` or `Contained` it rests [`REST`] and submits the same key, version and bytes as a new write, until one attempt ends `Published` or the step's limit leaves no time for a further one ([`again`]). An attempt is one call of [`settled`], which offers again every [`AGAIN`] what did not start, and the word rests between two attempts. Neither the driver nor the handle sends a put again. The service is the one writer of its keys and sends the same bytes each time, so its new write has no other writer to be ordered with.
+//! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit. The word `put` is beside that a caller that puts again by its own decision, as a service does behind an owner change: behind an attempt that ended otherwise than `Published`, `Stopped` or `Contained` it rests [`REST`] and submits the same key, version and bytes as a new write ([`again`]), and so it does behind an attempt that ended `Published` under a session it did not read, until one attempt ends `Published` with one session at both of the word's reads of it or the step's limit leaves no time for a further one ([`put_again`]). An attempt is one call of [`settled`], which offers again every [`AGAIN`] what did not start, and the word rests between two attempts. Neither the driver nor the handle sends a put again. The service is the one writer of its keys and sends the same bytes each time, so its new write has no other writer to be ordered with.
 //! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss. One `Missing` passes a `get`: once the service saw an owner change, a put published by another endpoint, under another owner boot nonce or under another tenure than the put before it, the step passes where each object put from that change on reads exact, at each place of the walk it stands at, and each other object, the fill set among them, reads exact or `Missing`. A cache's owner that starts cold holds nothing an earlier tenure held, and such a miss costs a read of the origin and loses nothing; every other ending, and other bytes, fail the step as before.
 //! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give. The owner behind a put is no word of the check either: the service reads it for each put it published, from the put's deciding endpoint and that endpoint's row, where the session is read ahead of the submit of the request that published and behind its completion, and its status states it for the last two such puts, which the check under an event arm holds to the owner change its arm names.
 //! - A LOADED STOP REPLIES BEHIND THE END RECORD: the word `loaded-stop` publishes one object for its gets to read, then submits its load, one put and then its gets, keeps their tickets, waits for no terminal of the load, and hands the tickets to the start, which stops its runtime by the one stop. The reply goes out once the release ran and the start made its attempt at the end record, with each request's outcome, whether its admission was published, and the three counts the start took; where the engine had not counted each get's first send ahead of the stop, the reply fails with `check:sent`, and where that attempt published no record, or the record's verdict is not `ok`, it fails with `check:end`. Where the stop returned on a containment's notice with no release, as where the port's stop stays unproven and the start's supervisor is asked, the start attempts no end record: the reply is the contained one, and it goes out ahead of the starter's park with no attempt at that record ahead of it. Where the stop joined its polling thread and its release shows no proven stop, the runtime is contained as well: the reply is the contained one, behind the start's attempt at its end record. Where the network function also stayed in reach there, the starter parks behind that attempt and ahead of the reply. One input takes the reply of a stop that returned on the notice away as well: a turn that unwound contained the runtime while the `serve` was up, and the release behind that unwind left the function read in reach, so the polling thread armed the starter's half of the hold. The loaded stop's stop then returns on the containment's notice, and the starter parks inside it with that half's notice, so the asker reads no reply.
@@ -38,6 +38,8 @@ thread_local! {
     pub(crate) static ACCEPTS: std::cell::RefCell<std::collections::VecDeque<std::io::Result<UnixStream>>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
     /// What a case runs on the calling thread behind the next attempt of the word `put` that ended `Published`, ahead of the word's second read of the rows: the seam through which a case lets a session's activation fall between a put's reply and that read.
     pub(super) static PUBLISHED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// What a case runs on the calling thread behind each read of the rows that the word `put` makes ahead of a submit, ahead of that submit's lend: the seam through which a case lets a session's activation fall between that read and the table's taking of the submit.
+    pub(super) static READ: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The state directory's entry a served start listens at.
@@ -332,7 +334,7 @@ fn settled(
     }
 }
 
-/// Whether the word `put` submits its object again behind an attempt that ended as `outcome`. THE WORDS HOLD NO REQUEST LOGIC: a put that is `Published` is done, and a runtime that stopped or was contained takes no further request, so the word ends on each of the three; behind every other ending the caller decides on a new write, a failed put of any status and a put that may have published among them.
+/// Whether the word `put` submits its object again behind an attempt by that attempt's ending alone, which is `outcome`. THE WORDS HOLD NO REQUEST LOGIC: a put that is `Published` asks no new write by its ending, and a runtime that stopped or was contained takes no further request, so by its ending the word ends on each of the three; behind every other ending the caller decides on a new write, a failed put of any status and a put that may have published among them. Behind a `Published` attempt [`put_again`] decides by the session it read.
 fn again(outcome: Outcome) -> bool {
     match outcome {
         Outcome::Published | Outcome::Stopped | Outcome::Contained => false,
@@ -358,9 +360,13 @@ fn sessions(handle: &Handle) -> Vec<Seen> {
     handle.peers_with(|rows| rows.iter().map(seen).collect())
 }
 
-/// The word `put`: puts `object` through [`settled`], and behind each attempt whose ending [`again`] names rests [`REST`] and puts it again, the same key, version and bytes under the step's one deadline, while that leaves time ahead of `deadline_us`. Returns the last attempt's ending, the first `Published` where one came, with the owner that published it, the count of attempts, each one call of [`settled`], and for a put that did not publish the owner's status of the latest attempt that ended `Failed`: an attempt behind it can end undecided at the step's limit. A submit the table refused for another cause than `Busy` ends the word, as it ends a step.
+/// The word `put`: puts `object` through [`settled`], and rests [`REST`] and puts it again, the same key, version and bytes under the step's one deadline, behind each attempt whose ending [`again`] names and behind each attempt that ended `Published` under a session the word did not read, while that leaves time ahead of `deadline_us`. An attempt is one call of [`settled`], also one whose every submit the table refused, and the rest stands between two attempts whatever the first of them ended as. Returns the ending of its last attempt that ended `Published`, where one did, with the owner that published it, and else the last attempt's ending, so the ending it returns need not be its last attempt's; the count of attempts; and for a put that did not publish the owner's status of the latest attempt that ended `Failed`: an attempt behind it can end undecided at the step's limit. A submit the table refused for another cause than `Busy` ends the word, as it ends a step.
 ///
 /// The session is read ahead of the submit of the request that published and behind its completion: the rows are read ahead of each submit of an attempt, of which the last reading is kept, and again behind a `Published` completion. [`settled`] offers a put again while the table refuses it `Busy` or it ends `OwnerUnavailable`, so the request that publishes can be a later submit than the attempt's first, and a session can be activated between two of them: the reading ahead is the one of the submit that was sent. [`Publisher::of`] states a session only where both readings hold the same one: a row read behind the reply alone can be of a later session than the one that published.
+///
+/// Where the two readings differ the put is published and the word did not read its session, as where one was activated between the read ahead and the table's taking of the submit, or behind the reply. A start that keeps such a put sees no owner change at its endpoint ([`Publisher::changed`]), and its `get` behind an owner relaunched there fails on what the cold owner misses. So the word puts the object again, until one attempt holds one session at both of its reads, and states that attempt's owner, which answered that attempt's request. A further attempt is a new write. Where it publishes, it costs the rest and one more put of the object: an owner publishes a put of a key and version that it published, and where the session came behind the reply, the attempt is the first write of the object to that session's owner. It need not publish: an owner can refuse it, as one whose index shard's fill serials are spent does, and the word then puts again until its step's limit and returns the attempt that published. More than one further attempt can publish, where a session is activated inside a later attempt as well. And the session that both reads hold in the end need not be another owner's than the one whose put the word read no session for: a READY of the same owner activates a session too.
+///
+/// The word still returns a put that published with no session read, and the start then sees no owner change at its endpoint, where the word ends ahead of an attempt that publishes with one session at both reads: at an attempt that ends `Stopped` or `Contained`, at a submit the table refuses for another cause than `Busy`, and at the step's limit. The word makes no further attempt where its rest of 5 ms would reach the deadline, so at the limit that asks a limit that ends within the rest behind the word's second read of the attempt, or ahead of the first later attempt that publishes with one session at both reads.
 fn put_again(
     handle: &Handle,
     object: Object,
@@ -368,37 +374,53 @@ fn put_again(
 ) -> (Ended, Option<Publisher>, u32, Option<u16>) {
     let rest_us = u64::try_from(REST.as_micros()).unwrap_or(u64::MAX);
     let (mut attempts, mut refused) = (0_u32, None);
+    // The latest attempt that ended `Published` under a session the word did not read, with its owner.
+    let mut unread = None;
     loop {
         attempts = attempts.saturating_add(1);
         let mut ahead = Vec::new();
         let ended = settled(handle, deadline_us, || {
             ahead = sessions(handle);
+            #[cfg(test)]
+            READ.with_borrow_mut(|act| act.iter_mut().for_each(|act| act()));
             lend_put(handle, object, deadline_us)
         });
-        if let Some(Ok(published)) = &ended
-            && published.outcome() == Outcome::Published
-        {
-            #[cfg(test)]
-            if let Some(act) = PUBLISHED.take() {
-                act();
+        let publisher = match &ended {
+            Some(Ok(published)) if published.outcome() == Outcome::Published => {
+                #[cfg(test)]
+                if let Some(act) = PUBLISHED.take() {
+                    act();
+                }
+                Some(Publisher::of(published, &ahead, &sessions(handle)))
             }
-            let publisher = Publisher::of(published, &ahead, &sessions(handle));
-            return (ended, Some(publisher), attempts, None);
-        }
+            _ => None,
+        };
         if let Some(Ok(failed)) = &ended
             && failed.outcome() == Outcome::Failed
         {
             refused = failed.status().or(refused);
         }
-        let more = matches!(&ended, Some(Ok(completion)) if again(completion.outcome()));
-        if !more || handle.now_us().saturating_add(rest_us) >= deadline_us {
-            return (ended, None, attempts, refused);
+        // A put that published under a session the word did not read is put again, as one whose ending `again` names.
+        let more = match publisher {
+            Some(publisher) => publisher.session.is_none(),
+            None => matches!(&ended, Some(Ok(completion)) if again(completion.outcome())),
+        };
+        if more && handle.now_us().saturating_add(rest_us) < deadline_us {
+            std::thread::sleep(REST);
+            // A sleep that ran late gives no leave to submit at or behind the deadline.
+            if handle.now_us() < deadline_us {
+                if let Some(publisher) = publisher {
+                    unread = Some((ended, publisher));
+                }
+                continue;
+            }
         }
-        std::thread::sleep(REST);
-        // A sleep that ran late gives no leave to submit at or behind the deadline.
-        if handle.now_us() >= deadline_us {
-            return (ended, None, attempts, refused);
-        }
+        // An attempt that published stands ahead of each later one that did not.
+        return match (publisher, unread) {
+            (Some(publisher), _) => (ended, Some(publisher), attempts, None),
+            (None, Some((published, publisher))) => (published, Some(publisher), attempts, None),
+            (None, None) => (ended, None, attempts, refused),
+        };
     }
 }
 
@@ -506,7 +528,7 @@ struct Publisher {
 }
 
 impl Publisher {
-    /// The owner behind `published`, the completion of a put that ended `Published`: the endpoint whose reply decided the put, and that endpoint's session. The session is read ahead of the submit of the request that published and behind its completion: `ahead` and `behind` are the rows at those two readings. A turn writes the rows ahead of the terminals it decided, so the row behind is of the completion's turn or of a later one, and a later one can hold the session of a successor that published nothing of this put. So the session is stated only where the endpoint's count of activations and its active session are the same at both reads; where they differ, as where a session was activated between the submit's read and the table's taking of that submit, or a read holds no row of the endpoint, the session was not read.
+    /// The owner behind `published`, the completion of a put that ended `Published`: the endpoint whose reply decided the put, and that endpoint's session. The session is read ahead of the submit of the request that published and behind its completion: `ahead` and `behind` are the rows at those two readings. A turn writes the rows ahead of the terminals it decided, so the row behind is of the completion's turn or of a later one, and a later one can hold the session of a successor that published nothing of this put. So the session is stated only where the endpoint's count of activations and its active session are the same at both reads; where they differ, as where a session was activated between the submit's read and the table's taking of that submit, or a read holds no row of the endpoint, the session was not read, and [`put_again`] decides on a further put.
     fn of(published: &Completion, ahead: &[Seen], behind: &[Seen]) -> Self {
         let endpoint = published.endpoint();
         let row = |rows: &[Seen]| rows.get(endpoint? as usize).copied();
@@ -608,7 +630,7 @@ impl Service {
         (passed, Record::default().with(fact, text).with("us", us))
     }
 
-    /// Keeps `object`, which a put of this service published at `publisher`, the put's word taken at `took_us`: the object joins the published ones and the last two puts the status states, and where `publisher` shows an owner change against the one that published the put before it ([`Publisher::changed`]), this object is the first put from an owner change on and the time to the first hit counts from `took_us`. A restart whose session was not read stays unseen: its endpoint does not differ, and the put behind such a put shows no change at that endpoint either.
+    /// Keeps `object`, which a put of this service published at `publisher`, the put's word taken at `took_us`: the object joins the published ones and the last two puts the status states, and where `publisher` shows an owner change against the one that published the put before it ([`Publisher::changed`]), this object is the first put from an owner change on and the time to the first hit counts from `took_us`. A restart whose session was not read stays unseen: its endpoint does not differ, and the put behind such a put shows no change at that endpoint either. The word `put` hands on a put with no session read where it ended ahead of an attempt that published with one session at both of its reads: at a stop, a containment, a submit that the table refused for another cause than `Busy`, or its step's limit ([`put_again`]).
     fn kept(&mut self, object: Object, publisher: Publisher, took_us: u64) {
         let before = self.last.last().map(|(_, before)| *before);
         if before.is_some_and(|before| before.changed(publisher)) {
