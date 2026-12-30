@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use super::super::dataplane_tests::BOOT;
 use super::super::pci_tests::{command_at, function_files};
 use super::*;
-use crate::net::ena_hardware_tests::{Unexpected, stopped_or_held};
+use crate::net::ena_hardware_tests::{Edges, Unexpected, stopped_or_held};
 
 /// The notice a parked thread of the runner attempts, as the hold is given it.
 const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
@@ -466,6 +466,103 @@ fn the_runner_claims_the_network_function_alone_over_an_owner_s_inventory() {
             let left: Owned = (ended, network, Some(LIVE), false);
             assert_eq!(told, Ok(Ok(left)), "{row}");
         }
+    });
+}
+
+const EDGED: &str = concat!(
+    "native::bringup_tests::runner::",
+    "the_page_edge_wrapper_hands_the_bring_up_its_role_s_refused_claim_ahead_of_every_stage",
+);
+
+/// The runner through the page-edge wrapper, as the hardware cases' roles start it, with a stage that claims its controller, as an owner's stage does, over an owner's inventory. Another device took the recorded address: the PCI pair that the host of the stage's claim shows there is not the recorded one. The stage's claim refuses, and the wrapper hands the bring-up that refusal: the runner's call ends with the start's error of a refused claim and a release of no stage. No stage of the script ran, so the environment's stage was given no address; no stop of the network function is asked, and its command register reads as the fixture made it; nothing was reserved; and the stage holds no claim. With the recorded pair at the address the same start passes its claim and ends where the script refuses it, at the registration, behind the one ask for the network function's stop, which reads back, and the stage holds its claim: the first start's refusal is the pair's and not the scene's. Through the wrapper that second start's stage also hears of the arena's and the environment's stages, each behind its completion and in that order, and gets its one call between the finish and the arena's release, which tells it of no view. Each start runs on the child's own thread, over a fresh scripted process.
+///
+/// The case rejects a wrapper that keeps the trait's default claim, which claims nothing: the first start then runs the arena's and the environment's stages and ends with the registration's refusal in the claim's place, and the second start's stage holds no claim. It rejects a wrapper that asks the stage's claim and drops its refusal, and one that asks the stage's claim at its attach, behind the arena, the environment and the registration: under each the first start ends with the registration's refusal. It rejects a wrapper that keeps the trait's default of `completed` or of `ahead_of_arena_release`: the second start's stage then hears of no completed stage or gets no call ahead of the arena's release.
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn the_page_edge_wrapper_hands_the_bring_up_its_role_s_refused_claim_ahead_of_every_stage() {
+    run_in_scratch(EDGED, CHILD, || {
+        let inventory = mappings(true);
+        let recorded = inventory.nvme.clone();
+        let nvme = recorded.expect("an owner's inventory records the volume");
+        // One start through the wrapper over a fresh process, whose stage claims its controller on a host of its own, which shows `pair` at the recorded address: the panic's text where the runner's call unwound, and the process as the start left it, with the host its stage claims on. The script refuses the registration, so a start that passes its claim ends ahead of the page-edge check.
+        let edged = |pair: (u16, u16)| {
+            let mut process = Process::new();
+            let controller = process.stages.host.0.pci(&nvme.bdf);
+            bound(&process.stages.host.0, &nvme.bdf, VFIO);
+            function_files(&controller, LIVE, Some(false));
+            process.script.volume.set(true);
+            process.inventory = inventory.clone();
+            let owner = crate::bind::authority_tests::Setup::new();
+            let function = owner.host().pci(&nvme.bdf);
+            std::fs::write(function.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
+            std::fs::write(function.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
+            process.caller.claiming = Some((owner.host().clone(), nvme.clone()));
+            process.script.fail.set(Some(Stage::Registration));
+            let supervisor: Arc<dyn Supervisor> = process.supervisor.clone();
+            // The script keeps no mock over the start's arena behind the call, however the call ends.
+            let stages = Uncached(&mut process.stages);
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                stopped_or_held(
+                    &mut *stages.0,
+                    &config(),
+                    (&process.inventory, None),
+                    supervisor,
+                    TestPlatform::heap(4096),
+                    &mut Edges(&mut process.caller),
+                    |dataplane, _| (Returned::Transport(dataplane.transport), SERVED),
+                )
+            }));
+            drop(stages);
+            let ended = ended.map_err(|panic| panic.downcast_ref::<String>().cloned());
+            (ended, process, owner)
+        };
+        let (ended, process, _owner) = edged((nvme.pci.0, nvme.pci.1 ^ 0x0100));
+        let claim: StartError<Refused> = StartError::CallerClaim(Refused);
+        let refused = format!("the start failed at {claim:?}: Ok(ReleaseReport {{ stages: [] }})");
+        assert_eq!(
+            ended,
+            Err(Some(refused)),
+            "another pair at the recorded address: the call ends with the claim's refusal"
+        );
+        assert_eq!(process.script.counted.read(), (0, 0), "no stage ran");
+        assert_eq!(
+            left(&process),
+            (0, Some(LIVE)),
+            "no stop is asked, and the function reads as the fixture made it"
+        );
+        assert!(!process.latched(), "the start reserved nothing");
+        assert!(process.caller.claimed.is_none(), "the stage holds no claim");
+        let (ended, process, _owner) = edged(nvme.pci);
+        let released = "Ok(ReleaseReport { stages: [PortStop, EnvironmentFinish, ArenaRelease] })";
+        let refusal = planted(Stage::Registration);
+        let refused = format!("the start failed at {refusal:?}: {released}");
+        assert_eq!(
+            ended,
+            Err(Some(refused)),
+            "the recorded pair: the call ends with the registration's refusal"
+        );
+        assert_eq!(
+            left(&process),
+            (1, Some(QUIET)),
+            "the one ask for the function's stop reads back"
+        );
+        assert!(
+            process.caller.claimed.is_some(),
+            "the stage holds its claim"
+        );
+        assert_eq!(
+            process.script.reached.take(),
+            [Stage::Arena, Stage::Environment],
+            "the stage hears of each stage that completed, in the start's order"
+        );
+        assert_eq!(
+            process.script.arena_next.take(),
+            [false],
+            "the stage's one call ahead of the arena's release, told of no view"
+        );
     });
 }
 

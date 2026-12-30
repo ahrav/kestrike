@@ -920,13 +920,16 @@ keeps a final held status until it takes a later status of the volume, with
 one exception: a `Starting` status of a later child that carries the label
 `held` and no entry leaves it for up to the restart grace of 60 s from that
 status. An agent that is given a sync keeps it only while the records of its
-last sync support it. The supervisor also tells its agent of each child's
+last sync support it. The supervisor's agent drops it, with each other status
+it holds of the volume, where the supervisor's record file reads shorter than
+its own appends left it, as a `reset` leaves it
+([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)). The supervisor also tells its agent of each child's
 first status that it refuses for its link version, and that status starts the
 same grace; neither a later `Starting` status nor a later refused one starts
 it again. So behind a child whose statuses are all refused the entry of a
 child before it stands in a report for 60 s at most, counted from the first of
-them, and for as long as no later child publishes or writes a status it stands
-in each. The volume has no entry where no held status stands for it, its last
+them, and for as long as no later child publishes or writes a status and the
+supervisor reads no cut of its record file, it stands in each. The volume has no entry where no held status stands for it, its last
 status is stale or carries no entry, as a child's first `Starting` status
 does, and the agent keeps no status of the volume for one more report. It
 keeps two for that: the last status of a tenure, where a later status replaced
@@ -1599,7 +1602,7 @@ step that needs one stops.
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
 | `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
-| `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2 and in step K2 of [RB-attach-slots](RB-attach-slots.md). | site |
+| `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2, in step K2 of [RB-attach-slots](RB-attach-slots.md) and in step 5 of [RB-retirement](RB-retirement.md). | site |
 | `{store_poll}`, `{zone_hold_review}`, `{held_owner_review}` | Three intervals: between the reads of RB-store-degraded's step 2, between the reviews of a zone hold, and between the reads of a shard whose owner holds, in step H1 of [RB-blocker](RB-blocker.md) and in the row `load-refused` of [RB-route-recovery](RB-route-recovery.md). | site |
 | `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
 | `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. The site sets `{wave_window_us}` above the longest time that an owner of its own is out at a restart ([RB-wave](RB-wave.md#what-the-code-does)). | site |
