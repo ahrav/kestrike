@@ -3,9 +3,9 @@
 use serde_json::{Value, json};
 
 use super::super::ops::{Op, Outcome};
+use super::super::owner_tests::Scratch;
 use super::preempt::{Beside, Preempt, rows_of};
 use super::{Excluded, Last, Record, Silent};
-use crate::bind::fixture::temp_base;
 
 /// `MARKED` fixes the bytes of a record as `mark` leaves it behind the former's end.
 pub(crate) const MARKED: &str = concat!(
@@ -163,7 +163,8 @@ fn a_member_of_a_preempt_s_record_outside_its_form_is_refused() {
 /// The opening bytes are the reading's only by their length, their digest and an end at a row's end.
 #[test]
 fn the_opening_rows_of_a_ledger_are_counted_only_where_the_bytes_are_the_reading_s() {
-    let dir = crate::scratch::own_dir(&temp_base(), "opening-rows", 0o700);
+    let scratch = Scratch::new();
+    let dir = scratch.path();
     let path = dir.join("ledger");
     let text = "header\nrow 0\nrow 1\nrow 2\n";
     std::fs::write(&path, text).unwrap();
@@ -183,5 +184,4 @@ fn the_opening_rows_of_a_ledger_are_counted_only_where_the_bytes_are_the_reading
     assert_eq!(rows((19, of(13).1)), None, "another digest");
     assert_eq!(rows(of(0)), None, "no header");
     assert!(rows_of(&dir.join("absent"), &of(7)).is_err());
-    std::fs::remove_dir_all(&dir).unwrap();
 }

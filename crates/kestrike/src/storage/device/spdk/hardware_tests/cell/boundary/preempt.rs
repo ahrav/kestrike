@@ -171,7 +171,7 @@ const FIRST_HOST: &str = "1";
 /// Limit: neither cause shows a preempt by itself. The owner gives the first for each request to retire its volume, a
 /// recorded modification of the volume among them, and the second for a store client that withdrew as well.
 pub(super) fn deposed(cause: &str, session: u64, beside: &Beside) -> bool {
-    let kinds = [
+    let events = [
         ControllerEvent::Reset,
         ControllerEvent::Abort,
         ControllerEvent::QueueDelete,
@@ -184,7 +184,7 @@ pub(super) fn deposed(cause: &str, session: u64, beside: &Beside) -> bool {
     let refused = beside.refused.then_some(WITHDRAWN);
     let behind = (cause.strip_prefix(&own)).or_else(|| cause.strip_prefix(refused?));
     behind.is_some_and(|word| {
-        word.is_empty() || kinds.iter().any(|kind| word == format!(": {kind:?}"))
+        word.is_empty() || events.iter().any(|event| word == format!(": {event:?}"))
     })
 }
 
