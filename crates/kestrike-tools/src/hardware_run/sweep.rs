@@ -236,7 +236,10 @@ fn names_kill(case: &Value) -> Option<bool> {
 /// host module's reader: without a wait for a FIFO's writer, as a regular file alone and within
 /// its budget of a receipt. A path whose last component is empty or `.` names no regular file,
 /// and `sent_kill` reads none for it: the reader opens a path's pure form, which drops such a
-/// component, and would read the file ahead of it. It returns
+/// component, and would read the file ahead of it. One limit stands with that form: a printed
+/// path longer than the kernel takes, which only its pure form shortens, is read by that form,
+/// where the read of the path as printed failed and held the host. The lane prints no such
+/// path. It returns
 /// `false` only when the file contains valid UTF-8 JSON, its `hardware.cases` iterates, and
 /// [`names_kill`] is `Some(false)` for each case. Every other output and receipt returns `true`,
 /// which holds the host: a receipt the reader does not return and one past the budget among them.

@@ -420,10 +420,11 @@ fn receipt_line(log: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Optio
     scanned.ok()?
 }
 
-/// The most bytes of a receipt's path behind [`RECEIPT_LINE`] that the scan takes as a path, and
-/// the most it keeps of a line. The kernel takes a path of at most 4,095 bytes: its `PATH_MAX`
-/// of 4,096 counts the path's terminating byte. So the constant admits one byte more than the
-/// kernel takes, and every longer line names no file.
+/// The most bytes of a receipt's path behind [`RECEIPT_LINE`] that the scan takes as a path. Of
+/// a line the scan keeps the prefix, that many bytes of path and one byte more, as
+/// [`last_receipt`] states. The kernel takes a path of at most 4,095 bytes: its `PATH_MAX` of
+/// 4,096 counts the path's terminating byte. So the constant admits one byte more than the
+/// kernel takes, and every longer path names no file.
 const RECEIPT_PATH_BYTES: usize = 4096;
 
 /// A line ends at `\n` or `\r`, and `line` holds the bytes of one line at a time, at most one

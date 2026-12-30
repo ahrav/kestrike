@@ -647,8 +647,9 @@ impl Log {
     /// terminal's open leaves the process's controlling terminal as it was. The opened descriptor
     /// decides what stands there: a directory is refused with `EISDIR` and every other entry that
     /// is no regular file, a FIFO among them, with `ESPIPE`. An open with `O_NONBLOCK` fails at
-    /// once with `EWOULDBLOCK` where another process holds a lease on the file, where a blocking
-    /// open waited for the lease to break.
+    /// once with `EWOULDBLOCK` where another process holds a lease on the file that the open
+    /// conflicts with, where a blocking open waited for the lease to break: a write lease
+    /// conflicts with every open, and a read lease lets an open for reading alone through.
     fn open(&self, options: &mut OpenOptions) -> io::Result<File> {
         let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
         let file = options.custom_flags(flags).open(&self.path)?;

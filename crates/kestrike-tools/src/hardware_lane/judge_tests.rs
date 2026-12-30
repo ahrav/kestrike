@@ -5525,8 +5525,9 @@ fn a_receipt_is_read_from_a_regular_file_alone_and_its_open_waits_for_no_writer(
 /// added bytes are no line, and names the log by the bytes behind its last line. The three
 /// budgets are the host module's, which the lane and the fault controller read by. The whole
 /// `judge` hands the receipt's read the budget of a receipt: a receipt of one byte more than
-/// 16,777,216, a hole, is a rejected input by the sentence with that number, where a judge whose
-/// call names another bound reads the hole whole and refuses it as no JSON document.
+/// 16,777,216, a hole, is a rejected input by the sentence with that number. A judge whose call
+/// names a larger bound, or none, reads the hole whole and refuses it as no JSON document, and
+/// one whose call names a smaller bound prints another number.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_of_a_run_past_the_judge_s_budget_is_a_defect_and_no_part_of_it_is_judged() {
