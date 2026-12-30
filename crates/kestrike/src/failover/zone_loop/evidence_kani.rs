@@ -10,8 +10,6 @@
 //!   for the impaired dwell, or absent from `max(1, absent_ticks)` complete listings. An absence counted over zero
 //!   complete listings is no instance evidence and reads `Unknown`, fresh advance or not. Silence with a running
 //!   instance whose checks show no impaired dwell, and silence without instance evidence, are never `Lost`.
-//! - A volume is `Lost` exactly when its listing shows state `error` for at least
-//!   `max(loss_ticks, LOSS_TICKS_MIN)` consecutive observations.
 //!
 //! Bounds: both verdicts are loop-free and the proofs run at Kani's default unwinding over one call each. Every
 //! window, dwell, silence, tick count and loss count is any value of its type, so the host proof covers rules that
@@ -314,9 +312,6 @@ mod verification {
         }
     }
 
-    /// Over one call with every listed condition or none, error run and loss count: `volume_health` returns the
-    /// reference health, and a `Lost` verdict requires at least `max(2, loss_ticks)` consecutive `error`
-    /// observations. Bounds: one loop-free call at the default unwinding.
     #[kani::proof]
     fn the_volume_verdict_answers_as_the_reference_predicate() {
         let condition = kani::any::<bool>().then(|| VolumeCondition {

@@ -1106,6 +1106,7 @@ enum Step {
     Fill(u8),
     Refill(u8),
     Expiring(u8),
+    LentExpiring(u8),
     Invalidate(u8),
     Cut,
     Seal,
@@ -1158,14 +1159,17 @@ fn run_steps(stage: &mut Stage<'_>, steps: &[Step]) -> Ran {
             let waits = duties.open != Open::Opened || owner.awaits_publish();
             let step = steps.get(at.get()).filter(|_| !waits);
             let done = match step.copied() {
-                Some(Step::Fill(n) | Step::Refill(n) | Step::Expiring(n)) => {
-                    let (body, until) = match step {
-                        Some(Step::Refill(_)) => (0x99, u64::MAX),
-                        Some(Step::Expiring(_)) => (n, LIVE_NS),
-                        _ => (n, u64::MAX),
+                Some(
+                    Step::Fill(n) | Step::Refill(n) | Step::Expiring(n) | Step::LentExpiring(n),
+                ) => {
+                    let (bytes, until) = match step {
+                        Some(Step::Refill(_)) => (content(n, 0x99), u64::MAX),
+                        Some(Step::Expiring(_)) => (content(n, n), LIVE_NS),
+                        Some(Step::LentExpiring(_)) => (lent_body(n), LIVE_NS),
+                        _ => (content(n, n), u64::MAX),
                     };
                     id = filling.as_ref().map(|(fill, _)| fill.id()).or(id);
-                    let payload = (n, &content(n, body)[..]);
+                    let payload = (n, &bytes[..]);
                     let outcome = fill_bytes_until(owner, storage, &mut filling, payload, until);
                     if let Some(outcome) = outcome {
                         assert_eq!(outcome, Ok(()), "the FILL of object {n}");
@@ -1299,7 +1303,7 @@ fn saved(((store, media), _): &Left, durable: u64) -> [Vec<(u8, bool)>; 2] {
     let inserts = records.iter().filter_map(|record| match record {
         SuffixRecord::Insert(entry) => Some(pair(entry)),
         SuffixRecord::Replace { new, .. } => Some(pair(new)),
-        SuffixRecord::Remove { .. } => None,
+        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) => None,
     });
     [rows.iter().map(pair).collect(), inserts.collect()]
 }
@@ -6009,7 +6013,11 @@ fn a_pass_writes_into_the_units_the_last_pass_kept_and_a_withdrawal_frees_them()
                 exit
             },
         );
-        assert_eq!(served.exit, Exit::Stopped);
+        assert!(
+            matches!(&served.exit, Exit::Fault(fault) if fault.starts_with(crate::host::serve::TAIL_LEFT)),
+            "the withdrawn tenure seals no block, so the stop leaves its pending records: {:?}",
+            served.exit
+        );
         assert_eq!(stages.len(), 2);
         assert!(!stages[0].is_empty());
         assert_eq!(
@@ -8080,6 +8088,11 @@ impl Drop for LentCaps {
     }
 }
 
+fn lent_body(n: u8) -> Vec<u8> {
+    let body = (4..LENT_BODY).map(|at| (at % 251) as u8 ^ n);
+    object_key(n)[..4].iter().copied().chain(body).collect()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct LentCommands {
     names_another_tenure: bool,
@@ -8106,23 +8119,26 @@ fn lend_piece<'w>(
     (packet, refused.err().map(|(_, refusal)| refusal))
 }
 
-fn lent_commands(left: &Left, behind_the_publish: bool) -> LentCommands {
+fn lent_commands(
+    left: &Left,
+    reading: Reading,
+    behind_the_publish: bool,
+) -> (LentCommands, (u64, u32), Left) {
     let ((store, media), registry) = left;
     let volume = (store.clone(), media.clone());
-    staged_reading_on(volume, registry.clone(), TRUSTED, |staged| {
+    staged_reading_on(volume, registry.clone(), reading, |staged| {
         let mut stage = staged.unwrap_or_else(|short| panic!("the restart held: {short:?}"));
         let mut duties = capture_duties_under(&stage, policy_every(20_000_000));
         let (storage, arena) = (stage.storage, stage.arena);
         let (control, store) = (stage.rounds.control.clone(), stage.store.clone());
-        let payload: Vec<u8> = (object_key(60)[..4].iter().copied())
-            .chain((4..LENT_BODY).map(|at| (at % 251) as u8))
-            .collect();
+        let payload = lent_body(60);
         let crc = Crc32c::detect();
         let mut pieces: Vec<(std::ops::Range<usize>, u32)> = Vec::new();
         let (mut fill, mut packets) = (None, Vec::new());
         let (mut asked, mut turns, mut before) = (false, 0, 0);
         let (mut lent, mut sent, mut offers) = (Vec::new(), Vec::new(), Vec::new());
         let (mut names, mut ahead, mut behind) = (false, 0, 0);
+        let mut units = (0, 0);
         let mut published = None;
         let done = Cell::new(false);
         let (ending, _) = stage.serve_until(
@@ -8157,6 +8173,7 @@ fn lent_commands(left: &Left, behind_the_publish: bool) -> LentCommands {
                     let mut reserved =
                         reserve_at(storage, &object_key(60), version, 4, LENT_BODY - 4)
                             .expect("premise: an opened tenure reserves the fill");
+                    units = held_units(storage, reserved.id());
                     let layout = reserved.layout();
                     let record = layout.record();
                     pieces = (0..record.chunk_count())
@@ -8216,7 +8233,7 @@ fn lent_commands(left: &Left, behind_the_publish: bool) -> LentCommands {
             },
         );
         assert_eq!(ending.exit, Exit::Stopped);
-        LentCommands {
+        let seen = LentCommands {
             names_another_tenure: names,
             lent,
             sent,
@@ -8224,7 +8241,8 @@ fn lent_commands(left: &Left, behind_the_publish: bool) -> LentCommands {
             ahead_of_the_count: ahead,
             behind_the_count: behind,
             published: published.expect("the fill ended"),
-        }
+        };
+        (seen, units, left_by(&stage))
     })
 }
 
@@ -8234,7 +8252,7 @@ fn a_lent_fill_sends_no_command_ahead_of_its_count_until_the_record_names_the_te
     let _caps = LentCaps::hold();
     let (second, _, _) = present_tail();
     assert_eq!(
-        lent_commands(&second.left, false),
+        lent_commands(&second.left, TRUSTED, false).0,
         LentCommands {
             names_another_tenure: true,
             lent: vec![None, None, None, None, Some(ReceiveError::Owed)],
@@ -8248,7 +8266,7 @@ fn a_lent_fill_sends_no_command_ahead_of_its_count_until_the_record_names_the_te
     );
     let (second, _, _) = present_tail();
     assert_eq!(
-        lent_commands(&second.left, true),
+        lent_commands(&second.left, TRUSTED, true).0,
         LentCommands {
             names_another_tenure: false,
             lent: vec![None; 5],
@@ -8259,5 +8277,37 @@ fn a_lent_fill_sends_no_command_ahead_of_its_count_until_the_record_names_the_te
             published: Ok(()),
         },
         "behind the tenure's first Publish the three commands leave with the pieces that end them"
+    );
+}
+
+#[test]
+fn a_lent_fill_ahead_of_the_first_publish_takes_no_unit_of_an_expired_omitted_entry_and_the_old_object_reads_whole_under_an_earlier_reading()
+ {
+    let _caps = LentCaps::hold();
+    let (left, first) = fresh(TRUSTED, &[Step::LentExpiring(9), Step::Cut]);
+    assert_eq!(saved(&left, first.durable), [vec![(9, true)], vec![]]);
+    let old = first.filled[0].1;
+    let (lent, units, left) = lent_commands(&left, LATER, false);
+    assert_eq!(
+        (
+            lent.names_another_tenure,
+            lent.behind_the_count,
+            lent.published
+        ),
+        (true, 3, Ok(())),
+        "premise: the fill wrote its three commands while the record named the earlier tenure's checkpoint"
+    );
+    let ancestry = shard_record(&left.0.0).ancestry;
+    let own = ancestry
+        .as_slice()
+        .last()
+        .expect("the second start's suffix");
+    let at = block_unit(own.start) as usize * IO_UNIT;
+    left.0.1.borrow_mut()[at..at + IO_UNIT].fill(0);
+    let third = opened(&left, TRUSTED, &[Step::Get(9)]);
+    assert_eq!(
+        third.ran.served,
+        [(9, Fetched::Complete, lent_body(9))],
+        "object 9 lay in {old:?} and the fill in {units:?}"
     );
 }

@@ -756,6 +756,10 @@ impl<P: Platform> Storage<P> {
             tables: &mut tables,
             pool: live,
             freed: &self.returns.freed,
+            behind: (
+                self.returns.behind.load(Ordering::Relaxed),
+                self.returns.behind_from.load(Ordering::Relaxed),
+            ),
             // A call that walks reads the certificate once. It only grows,
             // and every release below is judged against this value: a pass
             // raised later on another thread is seen by the next call, which
@@ -804,6 +808,8 @@ impl<P: Platform> Storage<P> {
         // poisons the volume, and nothing reads a poisoned volume's counter.
         let released = walk.released;
         let left = walk.left;
+        self.returns.behind.store(walk.behind.0, Ordering::Relaxed);
+        (self.returns.behind_from).store(walk.behind.1, Ordering::Relaxed);
         // The slots the waiting set marked before the pass wait as the ones
         // the pass met do, less the marked ones it took from the order.
         report.awaiting_journal = if live.journal_words().halted.load(Ordering::Relaxed) {
@@ -1106,6 +1112,8 @@ struct Walk<'w, 't> {
     pool: &'w Pool,
     /// One past the LSN of the highest recorded removal whose slot service returned.
     freed: &'w AtomicU64,
+    /// [`behind`](super::recovery::ReturnWords::behind) and its lowest block, which the call writes back.
+    behind: (u64, u64),
     /// The certificate the call loaded with acquire.
     certified: u64,
     /// The largest extent's work bound, which every visit covers
@@ -1268,6 +1276,19 @@ impl Walk<'_, '_> {
             && position != NO_RECORD
             && reusable(0, position, self.under, self.closed)
             && (position > self.stands || self.tables.stands(slot))
+    }
+
+    /// Whether `slot` is an evicted one that names a block and stands outside the order, which it leaves once that
+    /// block is certified. Its eviction is on its way until a reader's grace ends.
+    #[inline(always)]
+    fn is_behind(&mut self, slot: usize) -> bool {
+        let current = self.tables.word(slot);
+        let position = self.tables.journal().position(slot);
+        word::state(current) == SlotState::Retired
+            && current & EVICTED != 0
+            && position != NO_RECORD
+            && position != UNSTAGED
+            && !self.tables.stands(slot)
     }
 
     #[inline(always)]
@@ -1751,6 +1772,12 @@ impl PassCohort<'_, '_, '_, '_> {
             self.walk
                 .visit(Pass::Retired, slot, self.records, sighted, None, self.tally);
             self.room = self.tally.room;
+            if self.walk.is_behind(slot) {
+                let (held, lowest) = self.walk.behind;
+                let block = position >> LSN_SHIFT;
+                let lowest = if held == 0 { block } else { lowest.min(block) };
+                self.walk.behind = (held + 1, lowest);
+            }
         }
         true
     }
@@ -1776,9 +1803,13 @@ impl Cohort for PassCohort<'_, '_, '_, '_> {
             return true;
         }
         (self.tally.room, self.tally.probes) = (self.room, self.probes);
+        let behind = self.walk.behind.0 != 0 && self.walk.is_behind(slot);
         self.walk
             .visit(self.pass, slot, self.records, sighted, next, self.tally);
         self.room = self.tally.room;
+        if behind && !self.walk.is_behind(slot) {
+            self.walk.behind.0 -= 1;
+        }
         true
     }
 }
