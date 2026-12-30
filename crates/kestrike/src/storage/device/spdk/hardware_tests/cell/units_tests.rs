@@ -5,6 +5,7 @@ use std::process::ExitStatus;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use super::super::gated::crash::Signals;
 use super::exercise::{
     Ended, end_record, end_status, open_record, open_row, opening, pending_end_record, record_name,
     start_record, started, tenure_record,
@@ -3992,15 +3993,69 @@ fn unmanaged() -> Option<String> {
     }
 }
 
+/// The stand-in of a case under the service manager, by its unit's name. `end` sends the unit one kill through
+/// `kill`, and the drop sends it where the case came to no `end`: a case that fails ahead of its own end leaves no
+/// unit that a stop cannot end.
+struct StandIn<K: FnMut(&str) -> Result<(), String>> {
+    unit: String,
+    kill: K,
+    ended: bool,
+}
+
+impl<K: FnMut(&str) -> Result<(), String>> StandIn<K> {
+    fn of(unit: &str, kill: K) -> Self {
+        Self {
+            unit: unit.to_owned(),
+            kill,
+            ended: false,
+        }
+    }
+
+    fn end(&mut self) -> Result<(), String> {
+        self.ended = true;
+        (self.kill)(&self.unit)
+    }
+}
+
+impl<K: FnMut(&str) -> Result<(), String>> Drop for StandIn<K> {
+    fn drop(&mut self) {
+        if !self.ended {
+            let _ = self.end();
+        }
+    }
+}
+
+/// A case that unwinds ahead of its own end sends its stand-in's unit one kill by its name, and a case that ended
+/// its stand-in itself sends no second one.
+#[test]
+fn a_stand_in_takes_one_kill_by_its_unit_s_name_where_its_case_fails_early_or_ends_it_itself() {
+    let kills = RefCell::new(Vec::new());
+    let kill = |unit: &str| {
+        kills.borrow_mut().push(unit.to_owned());
+        Ok(())
+    };
+    let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _stand_in = StandIn::of("cell-early-1", kill);
+        std::panic::resume_unwind(Box::new("the case fails ahead of its own end"));
+    }));
+    assert!(early.is_err());
+    assert_eq!(*kills.borrow(), ["cell-early-1"]);
+    let mut stand_in = StandIn::of("cell-whole-1", kill);
+    assert_eq!(stand_in.end(), Ok(()));
+    drop(stand_in);
+    assert_eq!(*kills.borrow(), ["cell-early-1", "cell-whole-1"]);
+}
+
 /// Under the system's service manager, a stop of a unit that was launched under the launch's own words reaches
 /// the command's limit over a main process that takes the stop signal and does not end. The stop fails inside
 /// that limit with the words of a stop at its limit and calls no release. The process took the stop signal once,
 /// is the unit's main process as before and runs, so no signal ended it. The census reads the unit as live,
-/// deactivating. The case then ends its own stand-in by the process ID it read, and only while the manager still
-/// names that ID as the unit's main process, and waits for the unit's row to go.
+/// deactivating. The case then ends its own stand-in and waits for the unit's row to go.
 ///
-/// The stand-in is a shell under the unit name of a run that this process alone names. Where a premise is not
-/// met, the case prints one `skipped:` line that names it and shows nothing.
+/// The stand-in is a shell under the unit name of a run that this process alone names. It ends one way, on every
+/// path of the case: SIGKILL to each process of that unit, by the unit's name, through the service manager
+/// ([`StandIn`]). The case sends no signal by a process ID. Where a premise is not met, the case prints one
+/// `skipped:` line that names it and shows nothing.
 #[test]
 fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_keeps_its_unit_listed()
 {
@@ -4031,6 +4086,9 @@ fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_kee
     let shell = ["/bin/sh", "-c", counting, "sh", signals.to_str().unwrap()];
     words.extend(shell.map(str::to_owned));
     let mut units = Systemd::new(base.limit_s);
+    let mut stand_in = StandIn::of(&unit, |unit: &str| {
+        Signals::kill(&mut Systemd::new(base.limit_s), unit, u64::MAX)
+    });
     assert_eq!(units.run(&words), Ok(()), "the launch: {words:?}");
     let told = || std::fs::read_to_string(&signals).unwrap_or_default();
     let began = Instant::now();
@@ -4058,13 +4116,7 @@ fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_kee
     let (still, taken) = (main(&mut units), told());
     // SAFETY: signal 0 sends nothing: the call reads whether a process of this ID exists.
     let runs = unsafe { libc::kill(owner, 0) } == 0;
-    // The case signals `owner` only while the manager names that ID as the unit's main process. An ID that the
-    // unit no longer holds may name another process, and the case runs as root.
-    let ended = (still == owner).then(|| {
-        // SAFETY: the manager shows `owner` as the main process of the unit of this case's own name, a shell
-        // that this case launched.
-        unsafe { libc::kill(owner, libc::SIGKILL) }
-    });
+    let ended = stand_in.end();
     let began = Instant::now();
     let gone = loop {
         match units.active(&cycle, u64::MAX) {
@@ -4098,6 +4150,6 @@ fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_kee
         Ok(vec![deactivating]),
         "the unit's row behind the stop"
     );
-    assert_eq!(ended, Some(0), "the case ended its own stand-in");
+    assert_eq!(ended, Ok(()), "the case ended its own stand-in");
     assert_eq!(gone, Ok(()), "the unit's row behind the stand-in's end");
 }

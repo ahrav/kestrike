@@ -3500,6 +3500,9 @@ fn concluded(
 
 /// `Signals` are the cycle's units with the act of `kill`: SIGKILL to every process of a unit.
 pub(crate) trait Signals: Units {
+    /// # Errors
+    ///
+    /// `kill` returns the reason of every outcome but a signal that went out and that the kill counts.
     fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String>;
 }
 
@@ -3521,18 +3524,27 @@ impl Signals for Systemd {
     }
 }
 
-/// What the units of a `kill` noted: the units that took the signal, and the count of live units in the last
-/// listing.
+/// What the units of a `kill` noted: the units that took a signal that counts, the reason of each unit whose
+/// kill came to another outcome, and the count of live units in the last listing.
 #[derive(Default)]
 struct Killed {
     units: Vec<String>,
+    uncounted: Vec<String>,
     live: Option<usize>,
 }
 
 /// `Killing` stands for the cycle's units inside the standing stop. Where the stop ends a unit, `Killing` kills
-/// it and records its name. The standing stop waits for the unit to end after `Killing::stop` returns
-/// `Stopped::Ended`. The stop asks `Killing` whether a unit was launched over the state directory it holds, and
-/// `Killing` answers with the read of the units it wraps, so a unit that this read refuses takes no signal.
+/// it, and records its name behind a signal that counts and the kill's reason behind every other outcome: a
+/// signal that failed, a unit the kill refused, an owner that had ended ahead of the signal, one that ended
+/// behind it with a status that counts no kill, and one that outlived the kill's own wait.
+///
+/// `Killing::stop` returns `Stopped::Ended` for each of them, so the standing stop lists the units again to its
+/// limit whatever the signal did. The signal's outcome decides what `kill` tells, and the listing alone decides
+/// what it releases: the release runs behind a listing that shows no unit of the state directory, and nothing
+/// is released where a unit's row stays to the limit.
+///
+/// The stop asks `Killing` whether a unit was launched over the state directory it holds, and `Killing` answers
+/// with the read of the units it wraps, so a unit that this read refuses takes no signal.
 struct Killing<'k, S> {
     units: S,
     killed: &'k RefCell<Killed>,
@@ -3546,8 +3558,10 @@ impl<S: Signals> Units for Killing<'_, S> {
     }
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
-        self.units.kill(unit, limit_us)?;
-        self.killed.borrow_mut().units.push(unit.to_owned());
+        match self.units.kill(unit, limit_us) {
+            Ok(()) => self.killed.borrow_mut().units.push(unit.to_owned()),
+            Err(why) => self.killed.borrow_mut().uncounted.push(why),
+        }
         Ok(Stopped::Ended)
     }
 
@@ -3679,14 +3693,19 @@ fn compared(state: &Path, held: Option<&str>) -> Result<(), String> {
 /// record that stands and does not read as the cycle's, and for one of another serial than a mappings file
 /// that reads records. Behind
 /// `own` come the stop's wait for each unit's end, its release and its
-/// final scan of the start history ([`commands::stopped`]). `kill_run` selects its path by that one read, and
+/// final scan of the start history ([`commands::stopped_by`]). That wait lists again behind each unit's kill,
+/// whatever its signal did ([`Killing`]), and the release runs behind a listing that shows no unit of the
+/// directory. The release is skipped where a unit is still listed at the limit, where a listing failed and
+/// where a row names no unit: nothing is released under an owner that may still run. `kill_run` tells the
+/// reason of each kill that came to another outcome than a signal that counts, as a cut. `kill_run` selects
+/// its path by that one read, and
 /// the release runs on the identified path alone. Where no identity record stands,
 /// `kill_run` holds the lock while waiting for each unit's end ([`ended`]). Like the
 /// standing stop, `kill_run` exits 2 on this path when no unit took the signal, the wait passed and the standing
 /// custody rule ([`commands::custody_exit`]) keeps 2; every other outcome of this path is a cut.
 /// On the identified path the release answers with its result beside the device and inode of the directory that
 /// its settle step admitted under the owner lock, `None` where the step admitted none, and `kill_run` hands that
-/// pair to [`commands::stopped`], which returns an error where it is another than `held`'s: the kill is a cut
+/// pair to [`commands::stopped_by`], which returns an error where it is another than `held`'s: the kill is a cut
 /// then, behind a release that ran.
 ///
 /// The standing stop exits 1 behind a start that left no clean end record, as every killed start does, so
@@ -3884,7 +3903,8 @@ where
         (killed.live != Some(0)).then(|| "a unit stayed live behind the signal".to_owned()),
         unsaid,
     ];
-    let cuts: Vec<String> = (cuts.into_iter().chain(custody)).flatten().collect();
+    let uncounted = killed.uncounted.into_iter().map(Some);
+    let cuts: Vec<String> = (uncounted.chain(cuts).chain(custody)).flatten().collect();
     for why in &cuts {
         told(format_args!("{why}"));
     }

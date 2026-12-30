@@ -601,7 +601,17 @@ fn started_on_record() -> (Bound, super::inputs::Base) {
     (bound, base)
 }
 
-fn held_through_a_stop_of_its_unit(by: By) {
+/// The words of the owner's launch that a case hands the stand-in of the service manager.
+#[derive(Debug, Clone, Copy)]
+enum Launch {
+    /// The launch's own words: no stop timeout, and no kill from the manager.
+    Own,
+    /// The launch's words with a stop timeout of half the case's limit in the place of its two stop properties.
+    /// The stand-in kills at that timeout, and only the owner's asks move it.
+    Finite,
+}
+
+fn held_through_a_stop_of_its_unit(by: By, launch: Launch) {
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let (bound, base) = started_on_record();
     let (state, pair) = (bound.state.as_path(), bound.mappings.pair());
@@ -622,9 +632,28 @@ fn held_through_a_stop_of_its_unit(by: By) {
         (CASE, super::subcommands::Started::Case),
     )
     .unwrap();
+    let words: Vec<String> = match launch {
+        Launch::Own => words,
+        Launch::Finite => {
+            let finite = format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(LIMIT_S));
+            let timed = |word: String| match word.as_str() {
+                "--property=TimeoutStopSec=infinity" => finite.clone(),
+                _ => word,
+            };
+            let kept = words
+                .into_iter()
+                .filter(|word| word != "--property=SendSIGKILL=no");
+            kept.map(timed).collect()
+        }
+    };
     let root = state.parent().unwrap();
     let launched = Manager::launched(unit, &words, root, &mut read_over);
     let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
+    assert_eq!(
+        manager.timeout.is_some(),
+        matches!(launch, Launch::Finite),
+        "{launch:?}: the stand-in's stop timeout"
+    );
     let held = |manager: &mut Manager| owner_told(&manager.said.text).is_some();
     manager.awaited(held, "the owner reaches its hand-back");
     let custody = (Some(boot), false);
@@ -726,13 +755,22 @@ fn held_through_a_stop_of_its_unit(by: By) {
 fn an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device() {
     match std::env::var_os(ROOT) {
         Some(root) => owner_held(Path::new(&root)),
-        None => held_through_a_stop_of_its_unit(By::Start),
+        None => held_through_a_stop_of_its_unit(By::Start, Launch::Own),
     }
 }
 
 #[test]
 fn an_owner_held_behind_an_unwritten_mark_outlives_the_stop_command_and_keeps_its_device() {
-    held_through_a_stop_of_its_unit(By::Stop);
+    held_through_a_stop_of_its_unit(By::Stop, Launch::Own);
+}
+
+/// Under a stop timeout the service manager kills the owner at that timeout unless the owner's asks move it. The
+/// launch's own words state no timeout, so under them no ask moves anything and a held owner outlives the stop
+/// with or without its asks. Here the launch states half the case's limit: the owner outlives the stop command,
+/// unkilled, by its asks alone.
+#[test]
+fn an_owner_held_behind_an_unwritten_mark_outlives_a_finite_stop_timeout_by_its_asks_alone() {
+    held_through_a_stop_of_its_unit(By::Stop, Launch::Finite);
 }
 
 const TOOK: &str = "TOOK-THE-STOP-SIGNAL";

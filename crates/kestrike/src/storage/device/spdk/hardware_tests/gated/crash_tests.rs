@@ -13276,12 +13276,16 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         ["kill", "--signal=SIGKILL", "--", "cell-1.service"]
     );
     let (held, launched) = opened(dir);
+    let releases = Cell::new(0_u32);
     let run = |units: Signalled,
                (released, no_iommu): (bool, bool),
                clock: &mut dyn FnMut() -> Option<u64>| {
         let mut out = Vec::new();
         let custody = (Some(FIRST_BOOT), no_iommu);
-        let release = |_: &str, _: u64, _: &mut Vec<u8>| answered(dir, released);
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| {
+            releases.set(releases.get() + 1);
+            answered(dir, released)
+        };
         let own = || Ok(release);
         let exit = kill_run(base, &held, units, clock, own, custody, &mut out);
         (exit, String::from_utf8(out).unwrap())
@@ -13311,10 +13315,15 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         now += 20_000_000;
         Some(now)
     };
-    let lingering = Signalled(vec![unit.clone()], false, launched.clone());
+    // The exit of a `kill` beside the calls of the release that it made.
+    let mut lingers = |custody: (bool, bool)| {
+        let lingering = Signalled(vec![unit.clone()], false, launched.clone());
+        releases.set(0);
+        (run(lingering, custody, &mut stepped).0, releases.get())
+    };
     assert_eq!(
-        run(lingering, (true, false), &mut stepped).0,
-        1,
+        lingers((true, false)),
+        (1, 0),
         "a unit that stays listed behind the signal: the release does not run"
     );
     taken(dir, 1, FIRST_BOOT, true).unwrap();
@@ -13352,11 +13361,10 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         taken(dir, 2, FIRST_BOOT, true).is_err(),
         "a start in the same boot behind such a kill is refused by the custody rule"
     );
-    let lingering = Signalled(vec![unit.clone()], false, launched.clone());
     assert_eq!(
-        run(lingering, (false, true), &mut stepped).0,
-        1,
-        "no IOMMU allowed and a unit that stayed live"
+        lingers((false, true)),
+        (1, 0),
+        "no IOMMU allowed and a unit that stayed live: the release does not run"
     );
     let other = Cycle::new();
     let start = start_record(other.base(), 1, FIRST_BOOT, (1_000_000, None, None), true);
@@ -13434,8 +13442,9 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
     );
 }
 
-/// Units whose signal fails: `kill` returns the error of `systemctl kill`, and the unit leaves the listing all the
-/// same, as one that ended by itself beside the signal does.
+/// Units whose signal fails: `kill` returns the error of `systemctl kill`. The unit leaves the listing all the
+/// same where the units it wraps drop a signalled unit, as one that ended by itself beside the signal does, and
+/// stays listed where they keep it.
 struct Unsignalled(Signalled);
 
 impl Units for Unsignalled {
@@ -13477,24 +13486,44 @@ fn kill_names_no_unit_whose_signal_failed_and_exits_1_though_the_unit_left_the_l
     let unit = super::super::cell::units::unit_name(base, 1);
     let (held, launched) = opened(dir);
     let custody = (Some(FIRST_BOOT), false);
-    let released = |_: &str, _: u64, _: &mut Vec<u8>| released_in(dir, Ok(()));
+    let releases = Cell::new(0_u32);
+    let released = |_: &str, _: u64, _: &mut Vec<u8>| {
+        releases.set(releases.get() + 1);
+        released_in(dir, Ok(()))
+    };
     let live = || Signalled(vec![unit.clone()], true, launched.clone());
     let killed = |out: Vec<u8>| tagged(&String::from_utf8(out).unwrap(), "KILL");
     let mut out = Vec::new();
     let own = || Ok(released);
     let exit = kill_run(base, &held, live(), &mut clock_us, own, custody, &mut out);
     assert_eq!(
-        (exit, killed(out)),
-        (0, Some(json!({"unit": unit, "signal": "SIGKILL"}))),
+        (exit, killed(out), releases.get()),
+        (0, Some(json!({"unit": unit, "signal": "SIGKILL"})), 1),
         "a unit that took the signal and ended is named, and the kill passes"
     );
     let (units, mut out) = (Unsignalled(live()), Vec::new());
+    releases.set(0);
     let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
     assert_eq!(
-        (exit, killed(out)),
-        (1, None),
-        "a unit whose signal failed took no signal: no KILL line names it, and the kill is a cut though \
-         the unit left the listing and the device was released"
+        (exit, killed(out), releases.get()),
+        (1, None, 1),
+        "a unit whose signal failed took no signal: no KILL line names it and the kill is a cut; the unit \
+         left the listing, so the device was released"
+    );
+    let listed = Signalled(vec![unit.clone()], false, launched.clone());
+    let (units, mut out) = (Unsignalled(listed), Vec::new());
+    let mut now = 0;
+    let mut stepped = || {
+        now += 20_000_000;
+        Some(now)
+    };
+    releases.set(0);
+    let exit = kill_run(base, &held, units, &mut stepped, own, custody, &mut out);
+    assert_eq!(
+        (exit, killed(out), releases.get()),
+        (1, None, 0),
+        "a unit whose signal failed and that stays listed to the limit: the kill is a cut and nothing is \
+         released"
     );
 }
 

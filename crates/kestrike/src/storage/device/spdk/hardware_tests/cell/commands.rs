@@ -3003,13 +3003,19 @@ pub(crate) fn stopped(
 /// that stop expects for `base.state`. `stopped_by` returns an error if the device or inode of the directory
 /// admitted by `release`'s settle step differs from the corresponding value in `state`.
 ///
-/// `stopped_by` releases nothing under an owner that may still run. It calls `release(limit)` exactly when the
-/// second `window` call returns `Some(limit)` and `quiesced` either succeeded or failed with no unit of the state
-/// directory left unended and no end unread ([`Unended::may_run`]): behind units that were set aside as another
-/// directory's, and behind a listing that came late and held no unit. It makes no call of `release` where a unit
-/// was not seen ended, where a listing failed, where a row named no unit, or where the clock gave no window for
-/// the wait. The unit's row decides, and the owner lock alone never does: an owner runs without that lock ahead
-/// of its take and behind its own release.
+/// `stopped_by` releases nothing under an owner that `quiesced` read as one that may still run
+/// ([`Unended::may_run`]). It calls `release(limit)` exactly when the second `window` call returns `Some(limit)`
+/// and `quiesced` either succeeded or failed with no unit of the state directory left unended and no end unread:
+/// behind units that were set aside, and behind a listing that came late and held no unit. It makes no call of
+/// `release` where a unit was not seen ended, where a listing failed, where a row named no unit, or where the
+/// clock gave no window for the wait. The unit's row decides, and the owner lock alone never does: an owner runs
+/// without that lock ahead of its take and behind its own release.
+///
+/// One unit stands outside that rule. `quiesced` sets a unit aside wherever [`Units::launched_over`] refuses it:
+/// for a launch over another directory, and for a launch that could not be read, as where `systemctl show` fails
+/// or prints an environment that states no state directory. A unit of this directory whose launch was unread
+/// takes no stop request, and `stopped_by` calls `release` behind it while it may run. The failure names that
+/// unit with its reason ([`Unended::aside`]).
 pub(crate) fn stopped_by(
     base: &Base,
     state: (u64, u64),

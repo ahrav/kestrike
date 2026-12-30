@@ -1832,8 +1832,8 @@ pub(super) fn behind_launch(exit: i32, exercise: &Exercise, crash: &Given) -> i3
 /// so the start finds it standing and counts it as written where it reads as the record this start writes.
 ///
 /// It exits 0 behind the record and for a start that was given no instant. Where the record is not confirmed it
-/// exits 1 and tells that it did not stop the owner's unit, which stays active with its instant until `stop` or
-/// `kill` ends it.
+/// exits 1 and tells that it did not stop the owner's unit, which stays active with its instant until `kill` ends
+/// it, or until `stop` does while the owner still answers the stop signal.
 pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
     if crash.instant.is_none() {
         return 0;
@@ -1853,7 +1853,7 @@ pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
                 _ => unit_name(base, ordinal),
             };
             told(format_args!(
-                "the armed record of the owner's unit {unit} is not confirmed and this start did not stop the unit: it stays active with its instant until stop or kill ends it"
+                "the armed record of the owner's unit {unit} is not confirmed and this start did not stop the unit: it stays active with its instant until kill ends it, or until stop does while the owner still answers the stop signal"
             ));
             1
         }

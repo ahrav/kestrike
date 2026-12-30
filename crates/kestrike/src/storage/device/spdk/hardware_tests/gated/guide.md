@@ -1957,7 +1957,10 @@ signal to a unit, to a group or by a bare process ID. It then prints, in order:
   ended and that its status was collected ahead of the read, as it is where the owner was ending by
   itself as the signal went out. A cycle that counts a kill takes the status 9;
 - `KILL`, as the crash exercise's `kill` prints it, behind a status of 9 alone;
-- `RELEASE`, as the same `kill` prints it, behind every status, once the device's release has run;
+- `RELEASE`, as the same `kill` prints it, once the device's release has run. Whatever the signal did, the
+  command lists the cycle's units again, to its limit, and the listing alone decides: the release runs
+  behind a listing that shows no unit of the state directory, and where the owner's unit is still listed at
+  the limit the command releases nothing and prints no `RELEASE`;
 - `CUSTODY` as its last line where the device stays bound under this boot's stop mark, with
   `"next_bind":"the host's next boot"`.
 
@@ -1965,13 +1968,20 @@ It exits 2, with no signal sent, for a record that is missing, of another form, 
 cycle, ordinal or boot, with other members or other text than its one line, for a unit whose `MainPID`
 is unread, zero or another number than the record's process ID, for a process ID that names
 no process, for a process of another start time than the record's, and for a process that the same read of
-its `stat` file shows ended by itself, in state `Z` or `X`. Where one unit of the cycle is refused so and
+its `stat` file shows ended by itself, in state `Z` or `X`. It prints no `PROCESS` line behind these, since
+it read no status. It lists the units again all the same: behind an owner that had ended by itself the
+unit's row goes, and the command prints `RELEASE` once the device's release has run behind that listing;
+behind a refused unit whose owner runs on, the row stays to the limit and nothing is released.
+Where one unit of the cycle is refused so and
 another took the signal, the command prints `KILL` for the unit that took it and exits 1, since the refused
 unit is a cut; the exits 3 and 4 below stand ahead of that 1. It exits 1 where the process
 outlives the limit behind the signal. It exits 3, with `PROCESS` and no `KILL`, where the process took the
 signal while it was ending by itself: the low seven bits of its wait status then name another signal than 9,
 as 6 or 134 for an abort, or no signal, for an owner that exited. It exits 4, with `PROCESS` and no `KILL`, where the wait status reads `null`:
-no status shows which signal ended the process, and the cell runs the cycle again.
+no status shows which signal ended the process, and the cell runs the cycle again. Behind the exits 1, 3 and
+4 the release is the listing's as well: the command lists the units again to its limit, releases the device
+behind a listing that shows no unit, as behind a counted kill, and releases nothing where the unit's row
+stays.
 
 `KESTRIKE_CELL_LIMIT_S` on `kill` bounds each of its two waits: the unit's end and the release. On a host
 with no IOMMU the device's kernel node does not return behind a kill, and the release waits one whole

@@ -991,8 +991,12 @@ pub(crate) struct Unended {
 }
 
 impl Unended {
-    /// Whether an owner of the caller's state directory may still run: a unit was not seen ended, or the end of
-    /// a unit was not read.
+    /// Whether `quiesced` read an owner of the caller's state directory as one that may still run: a unit that it
+    /// took as launched over that directory was not seen ended, or the end of a unit was not read.
+    ///
+    /// It is false behind units that were set aside alone, and a unit whose launch could not be read is set aside
+    /// with those of another directory ([`Unended::aside`]). Such a unit may be this directory's owner, and this
+    /// reading does not say so.
     pub(crate) fn may_run(&self) -> bool {
         !self.alive.is_empty() || self.unread.is_some()
     }

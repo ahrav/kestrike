@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
@@ -10,10 +10,10 @@ use serde_json::Value;
 
 use super::super::super::super::gated::authority::based;
 use super::super::super::super::gated::commands::{Cased, crash_alone, worded};
-use super::super::super::super::gated::crash::Signals;
+use super::super::super::super::gated::crash::{Signals, kill_by};
 use super::super::super::super::gated::instants::{Given, line};
 use super::super::super::commands::{Owner, Var};
-use super::super::super::exercise::record_name;
+use super::super::super::exercise::{record_name, start_record};
 use super::super::super::inputs::{Base, Reader};
 use super::super::super::measure::{Steps, clock_us};
 use super::super::super::owner::FORM;
@@ -914,4 +914,192 @@ fn the_owner_holds_the_instant_it_arms_from_to_the_words_of_a_disk_that_one_host
         (7, 1),
         "the lookups of the instant's word"
     );
+}
+
+/// The units of one owner under a `kill`: its unit stands in the next `rows` listings, and `main` is its main
+/// process.
+struct OneUnit {
+    unit: String,
+    main: u32,
+    rows: u32,
+}
+
+impl Mained for OneUnit {
+    fn main_pid(&mut self, _: &str, _: u64) -> Result<u32, String> {
+        Ok(self.main)
+    }
+}
+
+impl Units for OneUnit {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let listed = self.rows > 0;
+        self.rows = self.rows.saturating_sub(1);
+        let live = Live {
+            unit: self.unit.clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        Ok(listed.then_some(live).into_iter().collect())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        panic!("the kill stops {unit} through no unit command");
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// One `kill` of the kinds `nvme` and `hdd` through `kill_by`, over an identified state directory whose one
+/// start launched `owner`. The owner's unit stands in the next `rows` listings with `main` as its main process,
+/// and the kill reads the owner's `stat` file under `proc`. The answer is the command's exit, what it printed
+/// and the calls of the release.
+fn killed_by_record(owner: &Sleeper, proc: &Path, (main, rows): (u32, u32)) -> (i32, String, u32) {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let mut base = base(scratch.path());
+    base.limit_s = 1;
+    let dir = base.state.as_path();
+    assert_eq!(owner.process(&base, 1).lodged(dir), Ok(()));
+    let identity = super::super::super::record::identity(&base, "AWS1F2E3D4C5B6A7980", "nvme1n1");
+    state::publish(
+        dir,
+        super::super::super::record::IDENTITY,
+        identity.as_bytes(),
+    )
+    .unwrap();
+    let start = start_record(&base, 1, BOOT, (1, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let held = std::fs::File::open(dir).unwrap();
+    let meta = held.metadata().unwrap();
+    let noted = RefCell::new(Noted::default());
+    let units = ByRecord {
+        units: OneUnit {
+            unit: unit_name(&base, 1),
+            main,
+            rows,
+        },
+        base: base.clone(),
+        boot: Some(BOOT.to_owned()),
+        proc,
+        noted: &noted,
+    };
+    let releases = Cell::new(0_u32);
+    let release = |_: &str, _: u64, line: &mut Vec<u8>| {
+        releases.set(releases.get() + 1);
+        line.extend_from_slice(b"\nRELEASE {\"released\":true}\n");
+        (Ok(()), Some((meta.dev(), meta.ino())))
+    };
+    let compared = |_: &Path, _: Option<&str>| Ok(());
+    let mut printed = Vec::new();
+    let exit = kill_by(
+        &base,
+        &held,
+        units,
+        &mut clock_us,
+        (compared, || Ok(release)),
+        (Some(BOOT), false),
+        &mut Lined(&noted, &mut printed),
+    );
+    let exit = exit_of(&noted.into_inner(), exit);
+    (exit, String::from_utf8(printed).unwrap(), releases.get())
+}
+
+/// The tags of the lines that a `kill` printed, in their order.
+fn tags(printed: &str) -> Vec<&str> {
+    let tagged = printed.lines().filter(|line| !line.is_empty());
+    tagged
+        .map(|line| line.split(' ').next().unwrap_or(line))
+        .collect()
+}
+
+/// A `kill` whose owner ended behind the signal with a status that the service manager collected counts no
+/// kill, and the owner has ended all the same. The kill lists again: where the unit's row is gone it releases
+/// the device and prints `RELEASE` behind `PROCESS`, and where the row stays to the limit it releases nothing.
+/// Its exit is the unread status's on both rows.
+#[test]
+fn a_kill_behind_a_collected_status_releases_once_its_unit_s_row_is_gone_and_not_while_it_stays() {
+    // The `stat` file reads a running process of the record's start time ahead of the signal and behind the
+    // process's end, so the read behind the end finds no status.
+    let collected = |rows: u32| {
+        let (owner, proc) = (Sleeper::started(), Scratch::new());
+        let pid = owner.0.id();
+        let started = started_at(Path::new("/proc"), pid).unwrap();
+        let entry = proc.path().join(pid.to_string());
+        std::fs::create_dir_all(&entry).unwrap();
+        let zeros = |count: usize| vec!["0"; count].join(" ");
+        let running = format!("{pid} (sleep) S {} {started} {} 0\n", zeros(18), zeros(29));
+        std::fs::write(entry.join("stat"), running).unwrap();
+        killed_by_record(&owner, proc.path(), (pid, rows))
+    };
+    let (exit, printed, releases) = collected(1);
+    assert_eq!(
+        releases, 1,
+        "the release behind a row that is gone: {printed}"
+    );
+    assert_eq!(tags(&printed), ["PROCESS", "RELEASE"], "{printed}");
+    assert!(printed.contains("\"wait_status\":null"), "{printed}");
+    assert_eq!(exit, UNREAD_STATUS);
+    let (exit, printed, releases) = collected(u32::MAX);
+    assert_eq!(
+        releases, 0,
+        "the release behind a row that stays: {printed}"
+    );
+    assert_eq!(tags(&printed), ["PROCESS"], "{printed}");
+    assert_eq!(exit, UNREAD_STATUS);
+}
+
+/// A `kill` whose first read shows the owner ended by itself sends no signal and prints no `PROCESS` line, and
+/// the owner has ended all the same. The kill lists again as behind a signal: where the unit's row is gone it
+/// releases the device and prints `RELEASE`, and where the row stays to the limit it releases nothing. It exits
+/// 2 on both rows, since no unit took the signal.
+#[test]
+fn a_kill_of_an_owner_ended_by_itself_releases_once_its_unit_s_row_is_gone_and_not_while_it_stays()
+{
+    // The `stat` file reads a process of the record's start time that has ended and is not collected.
+    let gone = |rows: u32| {
+        let (mut owner, proc) = (Sleeper::started(), Scratch::new());
+        let pid = owner.0.id();
+        let started = started_at(Path::new("/proc"), pid).unwrap();
+        let entry = proc.path().join(pid.to_string());
+        std::fs::create_dir_all(&entry).unwrap();
+        let zeros = |count: usize| vec!["0"; count].join(" ");
+        let ended = format!("{pid} (sleep) Z {} {started} {} 0\n", zeros(18), zeros(29));
+        std::fs::write(entry.join("stat"), ended).unwrap();
+        let answer = killed_by_record(&owner, proc.path(), (pid, rows));
+        assert!(owner.runs(), "the kill sent no signal");
+        answer
+    };
+    let (exit, printed, releases) = gone(1);
+    assert_eq!(
+        releases, 1,
+        "the release behind a row that is gone: {printed}"
+    );
+    assert_eq!(tags(&printed), ["RELEASE"], "{printed}");
+    assert_eq!(exit, 2);
+    let (exit, printed, releases) = gone(u32::MAX);
+    assert_eq!(
+        releases, 0,
+        "the release behind a row that stays: {printed}"
+    );
+    assert_eq!(tags(&printed), Vec::<&str>::new(), "{printed}");
+    assert_eq!(exit, 2);
+}
+
+/// A `kill` that refuses its unit, since the unit's main process is another than the record's, sends no signal.
+/// The owner runs on and its unit's row stays to the limit, so the kill releases nothing. It exits 2, since no
+/// unit took the signal.
+#[test]
+fn a_kill_that_refuses_its_unit_releases_nothing_while_the_unit_s_row_stays() {
+    let mut owner = Sleeper::started();
+    let other = (std::process::id(), u32::MAX);
+    let (exit, printed, releases) = killed_by_record(&owner, Path::new("/proc"), other);
+    assert!(owner.runs(), "the kill sent no signal");
+    assert_eq!(
+        releases, 0,
+        "the release behind a row that stays: {printed}"
+    );
+    assert_eq!(tags(&printed), Vec::<&str>::new(), "{printed}");
+    assert_eq!(exit, 2);
 }
