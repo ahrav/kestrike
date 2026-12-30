@@ -371,7 +371,7 @@ later record that closed either. With no such record, or where one of the reads 
     ([RB-activation step 6](RB-activation.md#step-6-registrant-room)).
   - `entries.withdrawal` `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`: the cause the
     label names. Nothing in the product sets the modification mark of a volume record: provisioning writes it
-    absent (`provision_naming` in `failover/reconcile.rs`), each later write keeps it as read, and outside test
+    absent (`provisioning` in `failover/reconcile.rs`), each later write keeps it as read, and outside test
     code the record's codec alone constructs its two values (`failover/records.rs`), so `modification` shows a
     record that a writer outside the product marked.
   - `entries.metadata` `foreign-format` while `entries.serving` reads a state other than `withdrawn` or `closed`, on a
