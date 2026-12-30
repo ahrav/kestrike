@@ -2264,6 +2264,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .ok_or(ControlRefusal::Stale)
     }
 
+    /// A live `op` returns `true` if another command remains to submit beyond those it holds. A stale `op` returns `false`.
+    pub(crate) fn more_to_read(&self, op: ReadOp) -> bool {
+        (self.reads.get(op.slot, op.generation)).is_some_and(ReadRecord::more_to_read)
+    }
+
     /// Whether the read `op`, admitted by this volume, holds no command and no record any longer, so no device transfer of it can still touch a buffer, its right or the extent.
     ///
     /// True once the handle's slot holds no record or a later generation: a record frees only after its `Done` was delivered and its last command reached its terminal, or, for a command whose submit unwound, at the first tick after the proven stop.

@@ -5135,7 +5135,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// Binds the read `op` the volume started to request `id`.
     fn bind(&mut self, id: RequestId, op: ReadOp, cost: Cost) {
         self.serve.read_started(&mut self.requests, id);
-        if self.serve.wants_grant(&self.requests, id) {
+        let exhausted = !self.volume.more_to_read(op);
+        if !exhausted && self.serve.wants_grant(&self.requests, id) {
             set_slot(&mut self.wanting, id.slot());
             self.regrant = true;
         }
@@ -5144,7 +5145,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             request: id,
             op,
             done: false,
-            exhausted: false,
+            exhausted,
             cancelled: false,
         });
         self.by_op[op.slot as usize] = Some(id.slot());
@@ -5580,8 +5581,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 },
                                 now_us,
                             );
-                            *regrant = true;
-                            set_slot(wanting, id.slot());
+                            if bound[usize::from(id.slot())].is_some_and(|read| !read.exhausted) {
+                                *regrant = true;
+                                set_slot(wanting, id.slot());
+                            }
                         }
                         None => report.discarded += 1,
                     }

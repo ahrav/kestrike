@@ -9875,7 +9875,7 @@ fn two_requests_ended_in_one_turn_each_have_their_running_read_cancelled() {
 
 #[test]
 fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
-    let object = payload(900, 31);
+    let object = payload(20_000, 31);
     let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
     let buffers = arena(12);
     let receive = pool();
@@ -9941,6 +9941,58 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
         |clients| clients[0].outcome(gets[1].0).is_some(),
     );
     assert_eq!(client.outcome(gets[1].0), Some(Outcome::Complete));
+}
+
+#[test]
+fn a_whole_read_draws_no_grant_visit() {
+    let object = payload(900, 31);
+    let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
+    let buffers = arena(12);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    for _ in 0..3 {
+        let id = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            200,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        assert_eq!(client.outcome(id), Some(Outcome::Complete));
+        assert_eq!(bytes, object);
+        assert!(client.retire(id));
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            20,
+            |_| false,
+        );
+    }
+    assert_eq!(owner.pass_visits().1, 0, "each read's one command holds it");
 }
 
 /// Microseconds the owner lets a GET wait: 50 turns of 100 us.
