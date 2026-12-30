@@ -429,9 +429,11 @@ pub struct Ended<'a, D: Disk> {
 pub enum Recovery<'a, P: Platform, D: Disk> {
     Tenure(Box<Tenure<'a, P, D>>),
     Ended(Box<Ended<'a, D>>),
-    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure: `recover` read nothing, and the fencer it took held
-    /// no device. That fencer released [`Release::Unconnected`] where its connect had not run, and
-    /// [`Release::Refused`], which the call dropped, where its connect had already returned an attach error.
+    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure. The call returns this where the time namespace's
+    /// check passed, the fencer it took held no device and nothing it dropped unwound: it ran no sequence, made
+    /// no store request and read no host-local record. That fencer's release, which the call dropped, was
+    /// [`Release::Unconnected`] where its connect had not run, or had unwound at an earlier start that its
+    /// caller contained, and [`Release::Refused`] where its connect had already returned an attach error.
     Waits,
 }
 
