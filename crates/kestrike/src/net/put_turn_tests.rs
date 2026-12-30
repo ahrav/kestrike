@@ -4366,6 +4366,27 @@ fn a_longer_body_that_stops_defers_the_maintenance_stage_for_32_us_from_its_read
     }
 }
 
+/// An owner follows a largest body from its PUT READY to its end and no further, with one checking thread and with
+/// none. A form that lets go of a body only where it asks for its write commands follows it for good on the owner with
+/// none, which asks for them in no turn.
+#[test]
+fn an_owner_follows_a_longer_body_no_further_than_its_end() {
+    for threads in [0, 1] {
+        scene_of_whole_grants(threads, |mut scene| {
+            let object = payload(253_888, 4607);
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            assert!(scene.owner.follows_body(), "{threads} threads: premise");
+            for from in (0..count).step_by(4) {
+                inject(&mut scene, upload, &object, from..from + 4);
+                scene.turns(1);
+            }
+            scene.turns(10);
+            assert_eq!(scene.owner.put_report().published, 1, "{threads} threads");
+            assert!(!scene.owner.follows_body(), "{threads} threads");
+        });
+    }
+}
+
 /// Four fragments a turn: the stage waits until the turn that sends the body's last write command, which is the
 /// eighth. A form with the bound of four turns alone reaches it in the fourth.
 #[test]

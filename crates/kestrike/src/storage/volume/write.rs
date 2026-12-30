@@ -956,7 +956,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Joins the one-unit segment of `set` to the open run that it follows, with the bytes that `lay` writes to the page
     /// behind that run, and returns whether it joined. The page is part of the run from the join on, so behind `Ok(false)`
-    /// and behind an `Err` of `lay` the volume and the set stand as they stood. `Ok(false)` where the segment follows no
+    /// the volume and the set stand as they stood, and so do the set and the run's bytes behind an `Err` of `lay`. That
+    /// run can then hold a receive-write buffer in the place of its small one. `Ok(false)` where the segment follows no
     /// open run and where [`write_at`](Self::write_at) would refuse it: the caller sends the segment from a buffer of its
     /// own, and that call names the refusal.
     ///

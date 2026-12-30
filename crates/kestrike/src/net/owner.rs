@@ -7875,6 +7875,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.maintain_passed
     }
 
+    /// Whether the turns ask for the write commands of a longer body.
+    #[cfg(test)]
+    pub(super) fn follows_body(&self) -> bool {
+        self.put.follows_body()
+    }
+
     /// The key epoch of this owner's ring, which every frame it seals names.
     #[cfg(test)]
     pub(super) fn key_epoch(&self) -> u32 {
