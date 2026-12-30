@@ -174,8 +174,9 @@ struct Seen {
     lsn: Option<u64>,
     /// The owner's session.
     session: u64,
-    /// The owner's turns over the loop of rounds, ahead of its kind's script, by the tenure's round counter. Each arm
-    /// of a pick holds them to the pick's rounds.
+    /// The fixture's calls of `Serving::step` over the loop of rounds, ahead of its kind's script, by the count that
+    /// each call raises. The count says nothing of what the owner did in a call. Each arm of a pick holds it to the
+    /// pick's rounds.
     ahead: u64,
     /// Whether the store's record names the capturing tenure's checkpoint at the history's end.
     named: bool,
@@ -1231,9 +1232,8 @@ fn control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention
 /// count. Each pick's three arms pass their kind's judgment, and on each payload pick the control ends in its rule:
 /// 40 picks by three arms and 8 controls, 128 histories, which the test counts as they start. The judgments' texts
 /// name 40 distinct picks, 16 of the journal kind, 16 of the checkpoint kind and 8 of the payload kind: two writes
-/// that came to one block or one unit would print one text. A text states the owner's turns over the loop of rounds,
-/// ahead of its kind's script, which each run reads from the tenure's round counter: each arm of a pick and
-/// its control served the pick's rounds.
+/// that came to one block or one unit would print one text. A text states the fixture's calls of `Serving::step` over
+/// the loop of rounds, ahead of its kind's script: each arm of a pick and its control made the pick's.
 #[test]
 fn each_pick_a_root_can_reach_passes_its_arms_and_the_control_fails_on_each_payload_pick() {
     let before = RUNS.get();
