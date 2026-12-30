@@ -6851,7 +6851,8 @@ What the model does not say of a boot's change:
 - A function that leaves its address takes its driver state with it, and
   the device that stands there afterwards is on its kernel driver with its
   override as found. The model takes this from the kernel's removal of the
-  function, and no run of this repository shows it.
+  function, and no run of this repository shows it; the row
+  LEFT-FUNCTION-STATE of `docs/storage-assumptions.md` states it.
 - A function leaves only while no call names its address, and once under one
   record of this boot that names the address. A function that leaves under
   a call meets the marks that the bind and the release compare ahead of
@@ -10027,6 +10028,33 @@ Abstractions:
   acknowledged, so its flip record counts only a receipt read after the
   fence.
 
+What the model does not say of three steps the reconciler takes:
+
+- A shard's first volume record names its shard from its create and stands
+  below active, and a flip writes the record it displaces where that record
+  stands below active or names another shard (`Reconciler::flip_over`). The
+  model's first volume records name no shard, so `ShardFromRecords` and
+  `RetireUnderNamedShard` speak of first volumes as an earlier build stored
+  them, and no run displaces a named first volume that stands below active.
+- The zone loop withdraws an attempt whose created volume is healthy, named
+  spare or not: where the active volume reads healthy again for the loss
+  run's count of ticks behind the stage's bound (`withdraws` in
+  `failover/zone_loop/replace.rs`), and where an unsealed exit over a record
+  that names a standby ended (`Exit::Ended` in
+  `failover/zone_loop/observe.rs`). It takes a named spare out of the shard
+  record ahead of the retirement (`Reconciler::retire_spare`). The model
+  abandons a created volume only where the control plane reported it lost,
+  ends an abandon over a named spare with nothing written, and keeps a lost
+  volume lost. `retiredIsLost` is false of such a withdrawal: the mutant
+  `abandon-ignores-loss` plants the step the code takes. `advanceIsTerminal`
+  and `namedActiveNotRetired` state what holds of it, and no run of the
+  model takes it.
+- An operator retires or abandons one volume by hand, of any health
+  (`acts::retire` and `acts::abandon` in `failover/acts.rs`). The model's
+  operator releases a hold and runs the typed steps, and its typed
+  retirement takes a volume of the other shard or the shard's own lost first
+  volume alone.
+
 `safety` conjoins thirteen invariants. Ten of them conjoin named statements,
 31 statements in all, and each statement has witnesses that reach the states
 it constrains and mutations that must violate it by name:
@@ -10706,6 +10734,18 @@ shard, whose receipt steps are the loss model's own. The model holds:
   started beside a living owner. A step that reads the seal goes on to the
   detach whatever it read of the owner, so a flip that failed behind the
   seal is retried until it stands.
+- The end of the exit as a volume loss. A reconciler whose loop holds no
+  release of the exit starts its step beside a lost active volume
+  (`loopBeginLost`; `lost_alone` in `failover/zone_loop/plan.rs`). Over an
+  unfenced page 0 it reads its receipt, ends on a held one, and writes the
+  receipt with the cause of a volume loss in the place of the seal
+  (`Reconciler::end_exit`, which the loop's `conclude` calls). It then asks
+  for the detach with no seal, takes the two listings, reads the shard
+  record again and flips. Behind that write the receipt is a loss receipt,
+  for which `Reconciler::sealed` answers true with no read of page 0, and
+  every step goes on from its page read to the detach whatever page 0
+  holds. No seal orders the first owner's fence against that flip, so the
+  fence can land ahead of it.
 - The spare of the step's flip. A reconciler withdraws it once in a run, in
   two writes: ahead of a seal it replaces page 0 with the value it read,
   which raises the page's version, and then it retires the spare; behind a
@@ -10751,15 +10791,34 @@ refuses one wrong order:
 |---|---|---|---|---|
 | `AckedKept` (`ackedOnPage`, `ackedCovered`) | No INVALIDATE that an owner acknowledged is lost: each stands in page 0's entries and in the coverage of the owner whose session is the page's fence. | A seal that lands over a cover it did not read. | `witnessSealed`, `witnessSuccessorServes` | `seal-ignores-version`, `seal-drops-entries` |
 | `ServesOwnVolume` | No owner serves from a volume that is detached or displaced; an owner on a volume that reads lost is excepted. | A fence of page 0 that lands behind the step's read of the page and ahead of the detach or the flip. | `witnessFenceBehindSeal`, `witnessSealWithdraws`, `witnessReturnBehindDetach` | `step-skips-seal`, `seal-below-next-generation` |
-| `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, and no step replaces a generation a session of which fenced page 0. | A flip behind a fence of the generation it replaces. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation` |
+| `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, `lossEndNeedsLost`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, no step replaces a generation a session of which fenced page 0 under a receipt that kept the exit's cause, and the write that ends the exit as a volume loss stands only where the active volume of the generation it ends reads lost, with the loss road's flip behind the detach of that volume. | A flip behind a fence of the generation it replaces, under a receipt of the exit; an end written beside a volume that reads healthy. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation`, `end-ignores-volume-loss` |
 | `exitReplacesRead` | Every committed flip of the step replaced a record of the generation its shard read showed. | A flip behind another flip of the same read. | `witnessFlipBehindBump`, `witnessBumpBehindFlip`, `witnessSealFound` | `flip-ignores-version` |
-| `SealOrder` (`detachBehindSeal`, `sealBehindBarrier`, `sealReadsNoMove`, `sealReadsSpare`) | No step asks for the detach of the generation's volume ahead of a seal, no seal whose step read page 0 ahead of a withdrawal's page write commits behind it, and no step goes on to its seal from a page read under a move on the spare's host or over a record that names no spare. | A step that takes the loss road's detach where the active volume reads lost; a seal that lands behind a withdrawal it did not read; a seal written while a move holds the flip; a seal whose page read follows the spare's retirement. | `witnessSealedRespared`, `witnessOwnerReturnsUnderMove` | `step-detaches-unsealed-beside-lost-volume`, `withdrawal-keeps-page-version`, `seal-ignores-move`, `seal-ignores-withdrawn-spare` |
+| `SealOrder` (`detachBehindSeal`, `sealBehindBarrier`, `sealReadsNoMove`, `sealReadsSpare`) | No step asks for the detach of the generation's volume ahead of a seal or of the write that ends the exit as a volume loss, no seal whose step read page 0 ahead of a withdrawal's page write commits behind it, and no step goes on to its seal from a page read under a move on the spare's host or over a record that names no spare. | A step that takes the loss road's detach where the active volume reads lost and the receipt still holds the exit's cause; a seal that lands behind a withdrawal it did not read; a seal written while a move holds the flip; a seal whose page read follows the spare's retirement. | `witnessSealedRespared`, `witnessOwnerReturnsUnderMove` | `step-detaches-unsealed-beside-lost-volume`, `withdrawal-keeps-page-version`, `seal-ignores-move`, `seal-ignores-withdrawn-spare` |
 | `SealOrHold` | Of a seal and a hold of the step's receipt, at most one commits. | A seal that commits behind a hold it did not read; a hold that commits behind a seal it did not read. | `witnessHoldStopsSeal`, `witnessSealStopsHold` | `seal-writes-no-receipt-back`, `hold-writes-no-page-back` |
 
 A seal whose page read falls between a withdrawal's page write and the
 spare's retirement commits, ahead of that retirement or behind it, and
 stands over a record with no spare. The model admits that state, and
 `witnessSealedRespared` reaches the flip onto the next attempt's spare.
+
+Behind an end by loss the statement `exitNeedsUnfenced` does not speak:
+the loss road's flip can replace a generation that the first owner fenced
+behind the step's read of page 0. `lossEndNeedsLost` takes its place there,
+with `ServesOwnVolume`, which excepts an owner on a volume that reads lost,
+and `AckedKept`. The run `loss-unfenced-run-loss-road-behind-a-fence`
+reaches that flip: the first owner's fence lands between the step's page
+read and its end, the flip commits behind the detach with no seal, and
+generation 3's owner fences and serves with the acknowledged INVALIDATE in
+its coverage.
+
+What the model does not say of that end: a hold of the receipt, a
+withdrawal of the spare and a move on the spare's host beside it have no
+searched history, since the roots that search them start no step of a loop
+with no release beside a lost volume; `end_exit`'s own reread of page 0,
+which refuses over a seal, is no step, so the model's end also commits
+behind a seal that landed after the step's page read; and a step of such a
+loop that reads a fenced page ends with nothing written, where the code
+ends that exit as well.
 
 The reconciler names the write-back of page 0 PAGE-BARRIER.
 `Reconciler::bar_seal` replaces a page 0 that reads unfenced with the value
@@ -10791,11 +10850,13 @@ volume the step displaces holds no acknowledged INVALIDATE and no fill.
 ### Cases
 
 [The loss family](../crates/kestrike-tools/src/quint_check/loss_unfenced.rs)
-lists the module's 50 cases behind the loss model's own. The module
+lists the module's 56 cases behind the loss model's own. The module
 declares no constant, so a case's frame imports it whole and its `rooted`
-wrapper bounds the free turns. Twelve roots search `safety`, each a fixed
+wrapper bounds the free turns. Thirteen roots search `safety`, each a fixed
 prefix and every free action behind it, with the root's stand checked at
-the prefix's last turn. The free actions are the step's and the owners';
+the prefix's last turn. The free actions are the step's and the owners',
+the step of a loop with no release among them, which starts only beside a
+lost active volume and a lost owner;
 the root `spared` adds the withdrawal of the spare, its retirement, the
 next spare and the move, and the root `holding` adds the hold's two
 writes:
@@ -10813,11 +10874,15 @@ writes:
 | `dueling` | both reconcilers at their flip writes | 51 | 12 | 62,818 |
 | `spared` | the owner lost, with the spare's actions free | 34 | 14 | 3,525,855 |
 | `holding` | the owner lost, with the hold's two writes free | 34 | 14 | 1,170,644 |
-| `lossy` | the owner lost and the active volume read lost | 35 | 12 | 51,595 |
+| `lossy` | the owner lost and the active volume read lost | 35 | 12 | 150,158 |
+| `dying` | the first owner at its fence write, then the active volume read lost | 42 | 14 | 2,014,901 |
 
-Eighteen witnesses are reached, each as the inverted invariant under the
-root the family names for it. Two directed runs are checked with their
-reach twins: `loss-unfenced-run-whole`, in which generation 1's owner
+Nineteen witnesses are reached, each as the inverted invariant under the
+root the family names for it; `witnessExitEnded`, under the root `dying`,
+is the end written with no seal on page 0. Three directed runs are checked
+with their reach twins: `loss-unfenced-run-loss-road-behind-a-fence`, which
+the statements above describe; `loss-unfenced-run-whole`, in which
+generation 1's owner
 acknowledges an INVALIDATE, the step seals, detaches and flips, and
 generation 3's owner fences over the seal, holds that INVALIDATE in its
 coverage and acknowledges one of its own; and
@@ -10825,8 +10890,14 @@ coverage and acknowledges one of its own; and
 lands between the step's second shard read and its flip, the flip is
 refused, and a second step finds the seal and flips.
 
-Fifteen mutations each break the statement the table names. Fourteen are
+Seventeen mutations each break the statement the table names. Sixteen are
 found by the search of their root, from a state that meets the root's stand.
+`end-ignores-volume-loss` and `end-displaces-served-volume` are one
+replacement, a step of a loop with no release that starts beside a healthy
+volume: from the `fencing` root the end is written beside a volume that
+reads healthy, which breaks `lossEndNeedsLost`, and the first owner's fence
+then commits and the detach takes effect under a serving owner, which
+breaks `ServesOwnVolume`.
 `step-skips-seal` is the step without the seal: it goes from its read of
 page 0 to the detach. From the `fencing` root the first owner's fence then
 commits behind that read and the detach takes effect under a serving owner.
@@ -10850,21 +10921,24 @@ the hold's receipt write then commits at the version it read.
 reads the page and writes the receipt back, the hold reads the receipt
 behind that and commits, and the seal commits at the page version it read.
 
-The 50 cases took 658 case-seconds, the sum of the cases' own times, in
+The 56 cases took 740 case-seconds, the sum of the cases' own times, in
 one run at eight workers, one case at a time, on a 32-vCPU Graviton4
-(Neoverse V2) host that also built and tested this tree during the run,
+(Neoverse V2) host with nothing beside it,
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
 Node.js v24.22.3 and Temurin 21.0.12.1; `loss-unfenced-safety-replaced`
-took 73 seconds of them. The whole loss family, 267 cases, ran once ahead
+took 74 seconds of them. The whole loss family, 267 cases, ran once ahead
 of the statement `sealReadsSpare` and its mutation, in 6,230 case-seconds;
 the cases of its other two modules read no text of this one. The string
 Quint hands Apalache holds 19.9 million characters for the largest case,
-the run `refused-flip-retried` (19,889,301), against the
+the run `loss-road-behind-a-fence` (19,909,507, the length of
+what `quint compile --target json` writes for the case), against the
 bound of 20,000,000 the loss model's section states,
-since each case carries both modules. These are finite checks at the
-stated bounds. They check the order of the step's requests against the
-owner's; the store's contract and the listing's settle period are outside
-them. The cases of
+since each case carries both modules. An added expression of the type of
+either module's state costs about 10,000 characters in each case, so the
+flip's writes read the loss model's records through its named definitions.
+These are finite checks at the stated bounds. They check the order of the
+step's requests against the owner's; the store's contract and the
+listing's settle period are outside them. The cases of
 `crates/kestrike/src/failover/unfenced_exit_tests.rs` run the same orders
 over the simulated store with `Reconciler::seal`, `Reconciler::flip_to`,
 `Fresh::run`, the restart sequence and the coverage fence.
@@ -10872,9 +10946,12 @@ over the simulated store with `Reconciler::seal`, `Reconciler::flip_to`,
 ### Replay against the reconciler
 
 `crates/kestrike/src/failover/unfenced_replay_tests.rs` replays the traces
-of the two directed runs, from the model's host loss on, against
+of the directed runs `whole` and `refused-flip-retried`, from the model's
+host loss on, against
 `Reconciler::seal`, `Reconciler::flip_to` and the fresh acquisition over
-the simulated store. The traces stand under
+the simulated store. The run `loss-road-behind-a-fence` has no trace there:
+its end is `Reconciler::end_exit`, which that replay does not call. The
+traces stand under
 `crates/kestrike/src/failover/unfenced_replay_fixtures`, one ITF file a
 run, written by the pinned Quint's simulator from the frame
 `quint-check cases --case NAME` prints for the run, with the run's recipe
@@ -11127,6 +11204,14 @@ an adoption; the units of the zone's loop; and the wait of a new generation,
 whose order against the former owner's last admission the configuration `W` of
 [the overlap model](#former-owner-overlap-model) checks. The label stands in
 the mark, where the model compares it.
+
+What the model does not say of a claim on a live host: a loop's disk list
+never changes, and a loop gives up its created disk only where it sees the
+disk's host lost (`look` with `live` false needs the disk in `down`). The
+code also gives the disk up on a live host, where the disk list omits it on
+a second tick (`ZoneView::dropped`, which `failover/zone_loop/succession.rs`
+reads): S back, V retired and the next attempt, the rows A1 to A3. The guards of A1, A2 and W7 read no
+liveness, and no run shows the statements over that road.
 
 ### Checks
 
@@ -11627,20 +11712,34 @@ implementation is claimed.
 ## Reconciler creation model
 
 [creation.qnt](creation.qnt) models the reconciler's creation steps over the
-store: `Reconciler::create_shard`, `provision` and `record_attach` in
-`crates/kestrike/src/failover/reconcile.rs`, with the store client's
-shard creation, one store request per step. It restates the creation rules
+store: `Reconciler::create_first`, `create_shard`, `provision` and
+`record_attach` in `crates/kestrike/src/failover/reconcile.rs`, with the
+store client's shard creation, one store request per step. It restates the creation rules
 that merged commits `c7e99c60b` and `8862ec7ce` (write-shard-record-volume) and that module's
 documentation state (ACKNOWLEDGED-ONLY, WRITE-ORDER) and claims nothing
 stronger.
 
-The finite instance has one shard record, which is absent or records one of
-two creations, its two coverage pages, one volume record (absent,
-provisioning, or fresh with one host's attach event), two hosts and two
-processes. `begin` starts an operation on an idle process and `request`
+The finite instance has two shard records, each absent or recording one of
+two creations, the two coverage pages of each, one volume record (absent,
+provisioning, or fresh with one host's attach event, and naming the shard
+whose first creation made it), two hosts and two processes. Host `n` owns
+shard `n`. `begin` starts an operation on an idle process and `request`
 performs its next store request:
 
-- `createShard` reads the shard record and returns it when it records the
+- `createFirst` is the first creation of shard 1 or shard 2, each over the
+  one volume, as `Reconciler::create_first` makes it. It reads its shard
+  record and returns it when it records the same creation, or refuses a
+  record of another. Otherwise it creates the volume record in one
+  conditional write: fresh, with its owner's attach event and the shard's
+  name. A refused create ends the operation with the volume recorded and
+  reads no record, so a volume record that stands is never judged as a
+  replay. Behind the acknowledged create it makes the requests of
+  `createShard` on its own shard's record and pages.
+
+- `createShard` is the shard creation of shard 1 behind a witness of a
+  volume that the model does not hold, the requests that
+  `Reconciler::create_shard` makes for a caller that holds its witness. It
+  reads the shard record and returns it when it records the
   same creation, or refuses a record of another. Otherwise it creates page
   0 and page 1, reading a page whose create refused and going on only when
   that page is empty at its first version, creates the shard record, and
@@ -11656,8 +11755,13 @@ performs its next store request:
 A create commits only on an absent record and an exact-version write only at
 its version. `unknown` ends an operation at its next write with no reply:
 the write commits, is lost, or is held, and `release` delivers the one held
-write later. `fence` is the owner's fence of a page once the shard record
-exists.
+write later. `fence` is the owner's fence of a page of shard 1 once its
+record exists.
+
+The model has two schedulers. `step` takes `createShard`, `provision` and
+`attach`, and `first` takes `createFirst` in the place of `createShard`: in
+a history of `first` each shard record is made by its first creation, and
+`ShardNamesItsVolume` and `OneShardPerVolume` speak of such a history.
 
 Abstractions:
 
@@ -11679,7 +11783,9 @@ Abstractions:
 | `WitnessMeansRecorded` | An attach witness exists only for the host whose attach event the fresh volume record holds. |
 | `OneAttachForLife` | The volume record takes the attach event of one host. |
 | `CreationReturnsItsOwnRecord` | A shard creation returns a record only when the stored shard record records its creation. |
-| `PagesBeforeTheShard` | The shard record exists only with both pages. |
+| `PagesBeforeTheShard` | A shard record exists only with both of its pages. |
+| `ShardNamesItsVolume` | In a history of `first`, a shard record exists only over a volume record that is fresh, names that shard and holds its owner's attach event. |
+| `OneShardPerVolume` | In a history of `first`, at most one of the two shard records, which name the one volume, exists. |
 
 [The creation family](../crates/kestrike-tools/src/quint_check/creation.rs) checks `safety`, the conjunction of
 the four, with the free scheduler at `BOUND = 14` steps. Twenty-one
@@ -11729,9 +11835,41 @@ check that accepts any held record (`CreationReturnsItsOwnRecord`); and a
 shard record created before its pages (`PagesBeforeTheShard`). These are
 finite checks at the stated bounds.
 
+Twelve cases hold the first creation. `creation-first-safety` checks
+`firstSafety`, the four properties with `ShardNamesItsVolume` and
+`OneShardPerVolume`, under `first` at `BOUND = 14` steps: 470,503 distinct
+states, in 53 seconds with eight workers on a 32-vCPU Graviton4 (Neoverse V2)
+host with nothing beside it, under Quint 0.33.0 and Apalache 0.62.1 with
+that host's aarch64 builds of Temurin 21.0.12.1 and Node.js v24.22.3. Six
+witnesses under `first`, each a `creation-first-reach-` case, reach a
+first creation of each shard, a first read that finds the creation's own
+record, the second shard refused at the volume create beside the first
+shard's record, a rerun that meets the volume record its own earlier create
+left, and an attach that returns its witness over a volume record that a
+first creation made. `creation-first-run-two-shards-one-volume`, with its
+reach twin, runs the first creation of shard 1 to its end and the first
+creation of shard 2 to its refused volume create. Three mutations each
+break the property named at their recipe's last action:
+
+| Mutant | Breaks |
+|---|---|
+| `refused-volume-create-judged-as-a-replay` | `OneShardPerVolume`: a first creation that goes on behind a refused volume create makes the second shard's record over the first shard's volume. |
+| `shard-creation-ahead-of-its-volume` | `ShardNamesItsVolume`: a first creation that makes the shard creation's requests with no volume create ahead makes a shard record over no volume record. |
+| `first-volume-provisioning` | `ShardNamesItsVolume`: a first creation whose create stores the volume record provisioning, with no attach event, makes a shard record over a volume record that is not fresh. |
+
+What the model does not say of a first creation: `step` and `first` share no
+history, so a shard creation behind a held witness beside a first creation
+of the same shard has no state; the owner fences the pages of shard 1 alone;
+14 steps hold two whole first creations only where the second goes on behind
+its refused create, as the first mutant does; and no trace of `first`
+replays against the reconciler, where the cases of
+`failover::create_first_tests` hold the request order, the rerun and another
+shard's act over the same volume.
+
 `crates/kestrike/src/failover/creation_replay_tests.rs` replays the
-committed traces against `Reconciler::create_shard`, `provision` and
-`record_attach` over the simulated store.
+committed traces, which take the actions of `step`, against
+`Reconciler::create_shard`, `provision` and `record_attach` over the
+simulated store.
 `failover::reconcile_tests::creation_replay::committed_creation_traces_replay_and_reach_every_step_choice`
 compares each request, each result and the stored shard record, pages and
 volume record with the model's at every state. A success takes its model
@@ -12182,6 +12320,24 @@ Abstractions:
   or, for a release, a volume read that shows no live attach. The witnesses
   name a move by those grounds. That host is the one the write replaces or
   drops, because the write commits only at the version it read.
+
+What the model does not say of two steps the code takes:
+
+- A suspicion never ends: `suspect` adds a host to `suspicions` and no
+  action takes one back, and the root of `standbys-safety` allows one
+  suspicion. So no searched history moves a slot from a host to another and
+  back while all three live. The zone loop ends a slot's failure once its
+  age passes the bound (`Slots::expire` in `failover/zone_loop/slot.rs`) and
+  gives a shard's census slot back to the named standby it suspected
+  before, once that standby waits again and the slot host failed its own
+  clock. `SlotMovesOnlyOnEvidence` and `NewerDesignationStands` are checked
+  without that history.
+- An enrollment of a pair that the volume record already holds makes no
+  volume write (`enrollChecks`). The code writes the volume record again
+  where the standby's stated limits changed, and then writes the shard
+  record back (`enroll_standby` with `VolumeRecord::enroll_stating`). That
+  write adds no pair and raises the volume record's version, which refuses
+  a write that read the earlier version.
 
 The model takes these obligations from its caller as guards, with the
 host role limit (D29) among them:

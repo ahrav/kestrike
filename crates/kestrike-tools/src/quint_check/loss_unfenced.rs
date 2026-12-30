@@ -209,6 +209,15 @@ fn roots() -> Vec<Root> {
                 idle!()
             ),
         ),
+        root(
+            "dying",
+            [lost(), owner(2, 6), vec!["lossLoseActive".into()]].concat(),
+            14,
+            concat!(
+                r#"own(2).pc == "fence" and ex.activated.contains(2) and activeLost and "#,
+                idle!()
+            ),
+        ),
     ]
 }
 
@@ -231,6 +240,7 @@ const WITNESSES: &[(&str, &str)] = &[
     ("witnessOwnerReturnsUnderMove", "spared"),
     ("witnessHoldStopsSeal", "holding"),
     ("witnessSealStopsHold", "holding"),
+    ("witnessExitEnded", "dying"),
 ];
 
 const SEALS: &str = concat!(
@@ -245,8 +255,13 @@ const LOSS_ROAD: &str = concat!(
 );
 const SKIPS_SEAL: (&str, &str) = (SEALS, r#"else on(p, {...l, pc: "detach"})"#);
 const FENCED: &str = concat!(
-    "      if (fencedAt(ex.page.fence, l.gen)) rest(p, \"fenced\")\n",
+    "      if (fencedAt(ex.page.fence, l.gen) and not(marked(\"ended\"))) rest(p, \"fenced\")\n",
     "      else if (ex.page.fence == sealOver"
+);
+
+const UNLOST: (&str, &str) = (
+    r#"all { activeLost, ownerLost, began(p, "lost") }"#,
+    r#"all { ownerLost, began(p, "lost") }"#,
 );
 
 type Mutant = (
@@ -362,10 +377,10 @@ const MUTANTS: &[Mutant] = &[
         "holding",
         (
             concat!(
-                "      else stepped(remarked(if (marked(\"holding\")) Set(\"outrun\") else Set(), ",
-                "Set(), \"\"), p, {...l, pc: \"seal\"}, \"\")"
+                "      else stepped(remarked(written(l.pc == \"end\"), Set(), \"\"), p,\n",
+                "        {...l, pc: if (l.pc == \"end\") \"detach\" else \"seal\"}, \"\")"
             ),
-            "      else on(p, {...l, pc: \"seal\"})",
+            "      else on(p, {...l, pc: if (l.pc == \"end\") \"detach\" else \"seal\"})",
         ),
     ),
     (
@@ -379,6 +394,18 @@ const MUTANTS: &[Mutant] = &[
             ),
             "stored(remarked(Set(\"holding\"), Set(), \"hold\"), \"kept\", 0)",
         ),
+    ),
+    (
+        "end-ignores-volume-loss",
+        "lossEndNeedsLost",
+        "fencing",
+        UNLOST,
+    ),
+    (
+        "end-displaces-served-volume",
+        "ServesOwnVolume",
+        "fencing",
+        UNLOST,
     ),
 ];
 
@@ -428,6 +455,26 @@ fn fenced_behind_read() -> Vec<String> {
     .concat()
 }
 
+/// The exit ends as a volume loss between the first owner's page read and its fence: the step of a loop with no
+/// release reads an unfenced page, the first owner's fence lands, and the end, the detach and the flip follow
+/// with no seal. Generation 3's owner then fences and serves with the acknowledged INVALIDATE in its coverage.
+fn loss_road() -> Vec<String> {
+    let step = |requests| reps("loopRequest(1)", requests);
+    [
+        lost(),
+        vec!["ownerRequest(1)".into()],
+        owner(2, 6),
+        vec!["lossLoseActive".into(), "loopBeginLost(1)".into()],
+        step(2),
+        vec!["ownerRequest(2)".into()],
+        step(2),
+        vec!["leave(2)".into()],
+        step(4),
+        owner(3, 7),
+    ]
+    .concat()
+}
+
 fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
     vec![
         (
@@ -445,6 +492,14 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
             concat!(
                 "record.g == 3 and ex.exits == Set({read: 2, over: 2}) and ex.page.fence == sealOver(2) ",
                 "and ex.ten == {g: 2, e: 1, ck: false} and not(ex.fenced.contains(2))"
+            ),
+        ),
+        (
+            "loss-unfenced-run-loss-road-behind-a-fence",
+            loss_road(),
+            concat!(
+                "record.g == 3 and marked(\"ended\") and not(marked(\"sealed\")) and own(2).held ",
+                "and own(3).serving and own(3).cov == Set(1) and ex.acked == Set(1)"
             ),
         ),
     ]
