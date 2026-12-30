@@ -893,8 +893,21 @@ roles and reads nothing of what a role takes. Each role can come to be an
 owner's: a takeover makes an owner of a standby, and no step of the loop moves
 an owner back. In a simulated zone of 10 hosts that owned 4 shards each, a
 restart of one host after another left two hosts with 10 owners and four with
-none. So set `host_roles_max` no
-higher than each of the five allows on the host:
+none. A higher bound does not spread the owners. Eight weekly restarts of
+that zone, each in the same order of hosts, left at most 10 owners on one host
+at a bound of 10, and up to 13 at bounds of 12 to 20: each host's owners move
+to the hosts that came back ahead of it. At the bound of 10 a choice of a
+standby had one host left with room in 98 of 100 cases.
+
+The order of the hosts is a choice of whoever restarts them. With each host
+drained first, taking the host that owns the fewest shards next made half as
+many handoffs as the fixed order. It left the shards without a standby 2.7
+times as long at a bound of 10, and half as long at a bound of 8, since a host
+that owns nothing holds the most standbys. Going up the hosts in one round and
+down in the next made nearly two thirds as many handoffs, and at the bound of
+10 left the shards without a standby 1.6 times as long.
+
+So set `host_roles_max` no higher than each of the five allows on the host:
 
 - the network interfaces of the instance type, less the one the host keeps
   for itself;
