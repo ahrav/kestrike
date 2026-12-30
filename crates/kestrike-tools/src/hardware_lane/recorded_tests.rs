@@ -45,11 +45,14 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// `hosted-client-containment` and `end-to-end` added, with the input `KESTRIKE_FIS_EXPECTED_VOLUME`
 /// behind the last input of the one case of `fis-read`, of
 /// `fis-write` and of `fis-stop`, with the values of the envelope of the row `x86_64-nitro-ebs`,
-/// and with the profiles `prerequisites` and `ena-failed-start` reading `pending` on that row. The
-/// recorded rows read neither text, name no role of an added profile, sum a role's seconds
-/// from no input of a case and from no disposition, and write every field of that envelope
-/// themselves where they read the row as supported, so they replay over these bytes.
-pub(crate) const REPLAYED: &str = "cbb5df26531c908afbf6c5c4f48cc728f065f685";
+/// with the profiles `prerequisites` and `ena-failed-start` reading `pending` on that row, and
+/// with the two gated cases of the arena's fork advice in the role `host` of the profile
+/// `prerequisites`. The recorded rows read neither text, name no role of an added profile, sum a
+/// role's seconds from no input of a case and from no disposition, and write every field of that
+/// envelope themselves where they read the row as supported, so they replay over these bytes; the
+/// one row of the role `host` of `prerequisites` is a sum of seconds, and the case that holds it
+/// adds what the two cases count.
+pub(crate) const REPLAYED: &str = "3894d1975960df9e5ef16961a5671a5ece76e8a8";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =
