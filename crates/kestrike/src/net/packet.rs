@@ -330,6 +330,7 @@ impl<'a> PacketPool<'a> {
     /// # Panics
     ///
     /// `hold_edged` panics as [`hold`](Self::hold) does.
+    #[inline]
     pub unsafe fn hold_edged(
         &self,
         lease: &mut PacketLease<'_>,
@@ -346,6 +347,7 @@ impl<'a> PacketPool<'a> {
     /// # Errors
     ///
     /// As [`hold`](Self::hold).
+    #[inline]
     pub fn hold_inner(
         &self,
         lease: &mut PacketLease<'_>,
@@ -354,6 +356,7 @@ impl<'a> PacketPool<'a> {
         self.ranged(lease, range).hold_inner()
     }
 
+    #[inline]
     fn span(&self, lease: &PacketLease<'_>, range: &std::ops::Range<usize>) -> (usize, usize) {
         assert!(
             lease.belongs_to(self) && range.start <= range.end && range.end <= lease.len,
@@ -363,17 +366,16 @@ impl<'a> PacketPool<'a> {
         (first + range.start, first + range.end)
     }
 
+    #[inline]
     fn zero_back(&self, lease: &mut PacketLease<'_>, range: &std::ops::Range<usize>) {
         let (_, end) = self.span(lease, range);
         let unit = end.next_multiple_of(IO_UNIT);
         if end < unit && lease.padded != end {
-            if lease.buffer.bytes()[end..unit] != ZEROS[..unit - end] {
-                lease.buffer.bytes_mut()[end..unit].fill(0);
-            }
-            lease.padded = end;
+            lease.pad(end..unit);
         }
     }
 
+    #[inline]
     fn ranged<'s>(
         &self,
         lease: &'s PacketLease<'_>,
@@ -423,6 +425,14 @@ impl<'a> PacketPool<'a> {
 }
 
 impl PacketLease<'_> {
+    #[inline(never)]
+    fn pad(&mut self, back: std::ops::Range<usize>) {
+        if self.buffer.bytes()[back.clone()] != ZEROS[..back.len()] {
+            self.buffer.bytes_mut()[back.clone()].fill(0);
+        }
+        self.padded = back.start;
+    }
+
     #[inline]
     pub fn buffer_mut(&mut self) -> &mut [u8] {
         let layout = self.pool.layout;

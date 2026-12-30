@@ -698,16 +698,46 @@ impl<'m> Lane<'m> {
 }
 
 /// `Copied` carries a CRC32C when the caller has verified it against the offered bytes. `Lent` carries a whole fragment and its verified CRC32C.
-enum Piece<'b, 'a> {
+enum Piece<'b, 'm, 'a> {
     Copied(&'b [u8], Option<u32>),
     Lent(NicHold<'a>, u32),
-    Offered(
-        &'b mut dyn Iterator<Item = (NicHold<'a>, u32)>,
-        &'b mut usize,
-    ),
+    Offered(Offer<'b, 'm, 'a>, &'b mut usize),
 }
 
-impl Piece<'_, '_> {
+struct Offer<'b, 'm, 'a> {
+    receive: &'b PacketPool<'a>,
+    ring: &'b mut [Option<PacketLease<'m>>],
+    at: usize,
+    left: u32,
+}
+
+impl<'a> Iterator for Offer<'_, '_, 'a> {
+    type Item = (NicHold<'a>, u32);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let window = self.ring.len();
+        let packet = self.ring[self.at].as_mut().filter(|_| self.left > 0)?;
+        let checksum = raw_body_crc(packet.bytes());
+        self.at = if self.at + 1 == window {
+            0
+        } else {
+            self.at + 1
+        };
+        self.left -= 1;
+        let body = HEADER_LEN + HEADER_TAG_LEN..packet.len();
+        // SAFETY: `body` and `checksum` are values, and no reference into the packet's bytes is live.
+        let hold = unsafe { self.receive.hold_edged(packet, body, 0) }.ok()?;
+        Some((hold, checksum))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.left as usize))
+    }
+}
+
+impl Piece<'_, '_, '_> {
     fn len(&self) -> usize {
         match self {
             Self::Copied(bytes, _) => bytes.len(),
@@ -4152,7 +4182,7 @@ impl<'m> PutCore<'m> {
         put: &mut Put<'s, 'a, P>,
         volume: &mut Volume<'s, 'a, P, D>,
         commands: usize,
-        piece: Piece<'_, 'a>,
+        piece: Piece<'_, 'm, 'a>,
     ) -> Result<(usize, Option<Wait>), ReceiveError> {
         let lent = Lent(&mut put.stage);
         let Some(Stage::Filling(_, fill)) = &mut *lent.0 else {
@@ -4323,15 +4353,13 @@ impl<'m> PutCore<'m> {
                 let end = (index + 1..most).find(|&next| !holds(next)).unwrap_or(most);
                 let mut taken = 0;
                 let result = {
-                    let mut pieces = (index..end).map_while(|fragment| {
-                        let packet = ring[place(fragment)].as_mut()?;
-                        let (at, end) = (put_body_at(packet.bytes()), packet.len());
-                        let checksum = raw_body_crc(packet.bytes());
-                        // SAFETY: Both `packet.bytes()` borrows end before `hold_edged`; `at`, `end`, and `checksum` are values.
-                        let hold = unsafe { receive.hold_edged(packet, at..end, 0) }.ok()?;
-                        Some((hold, checksum))
-                    });
-                    let offer = Piece::Offered(&mut pieces, &mut taken);
+                    let pieces = Offer {
+                        receive,
+                        ring: &mut ring,
+                        at,
+                        left: end - index,
+                    };
+                    let offer = Piece::Offered(pieces, &mut taken);
                     self.receive(put, volume, commands, offer)
                 };
                 let held = &mut self.lanes[lane];
