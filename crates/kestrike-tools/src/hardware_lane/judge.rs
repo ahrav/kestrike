@@ -318,8 +318,9 @@ const OPTIONS: [Opt; 5] = [
 /// under the first run's episode whose roles append to the first run's log is not told apart
 /// where the other attempt left no start and no exit event of a judged role and case and no
 /// `end` event of a judged role; a whole
-/// pair whose log holds another attempt's start or exit event of such a case, or its `end` event
-/// of such a role, is refused, so a role that was refused ahead of its first start and started
+/// pair whose log holds an exit or a start event of such a case that does not equal the
+/// recorded one, or two `end` events of such a role that do not equal each other, is refused, so
+/// a role whose refusal ahead of its first start left an `end` event and that started
 /// again under the same episode earns no credit beside a peer's receipt; nor is a
 /// log written or joined by hand told apart; and a receipt handed over beside a copy of the log
 /// that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
@@ -327,8 +328,9 @@ const OPTIONS: [Opt; 5] = [
 /// receipts record to each log and does not show that a role's transcripts came from the run of
 /// those events, so a receipt of another run that is given this run's start and exit events as
 /// its own is not told apart. Two runs whose recorded exit events equal each other in every
-/// member, as the same readings behind two boots of one host would give them, are not told
-/// apart. A profile that the receipts' own values
+/// member, as the same readings behind two boots of one host would give them, are told apart
+/// only by start events that differ or, within one log, by `end` events that differ. A profile
+/// that the receipts' own values
 /// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:

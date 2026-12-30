@@ -88,9 +88,11 @@ pub enum ObserverError {
     Node(io::Error),
     /// Writing the event's line failed; the line may stand in part or not at all.
     Write(io::Error),
-    /// The unlock or the close failed behind an append's write: the event's whole line stands in
-    /// the log. It holds the failed step's error, [`ObserverError::Lock`] for the unlock and
-    /// [`ObserverError::Write`] for the close, and is written by that error's words.
+    /// The unlock or the close failed behind an append's write, which took every byte of the
+    /// event's line with its line feed. It says nothing of a sync, and the line stands alone only
+    /// behind a log that a line feed ended. It holds the failed step's error,
+    /// [`ObserverError::Lock`] for the unlock and [`ObserverError::Write`] for the close, and is
+    /// written by that error's words.
     Written(Box<ObserverError>),
     /// A field nests arrays and objects so deep that the event's line would pass [`json::MAX_DEPTH`],
     /// which a read refuses; nothing is written.
@@ -298,8 +300,8 @@ impl Observer {
     ///
     /// [`ObserverError::Depth`], the directory, the open, the lock, the read,
     /// [`ObserverError::Undecodable`], [`ObserverError::Line`] for the first nonblank line that is no
-    /// JSON value, the clock, [`NODE`]'s read, the write, and [`ObserverError::Written`] behind the
-    /// write, where the whole line stands in the log: over [`ObserverError::Lock`] for a failed
+    /// JSON value, the clock, [`NODE`]'s read, the write, and [`ObserverError::Written`] behind a
+    /// write that took the whole line: over [`ObserverError::Lock`] for a failed
     /// unlock, which returns ahead of the close, and over [`ObserverError::Write`] for a failed
     /// close.
     ///

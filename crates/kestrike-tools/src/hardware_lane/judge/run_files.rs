@@ -133,7 +133,9 @@
 //! event in the whole run,
 //! takes the whole run's credit; its `end` event behind the last exit event
 //! of a run that ended otherwise, or left no `end` event, names another exit event and credits
-//! no such run. A receipt that is
+//! no such run, where no two events of the log hold one `ordinal`: an observer numbers an event
+//! one past the log's nonblank lines under the log's lock, and the reads do not check that a
+//! log's ordinals are unique. A receipt that is
 //! given every event of another run as its own is not told from that run's.
 //!
 //! They hold three more events to the log for one kind of case: a case that is a release by its
@@ -224,9 +226,11 @@
 //! start event the case records, or, where it records none, no two start events of the case
 //! that do not equal each other, as an attempt that was cut ahead of its exit event leaves its
 //! start event alone. Nor may it hold two `end` events of the episode, profile and role of such
-//! a receipt that do not equal each other: one attempt of a role appends one `end` event, so an
+//! a receipt that do not equal each other: one attempt of a role appends at most one `end`
+//! event, so an
 //! attempt that the lane refused ahead of its first start, which leaves no start and no exit
-//! event, is told by its `end` event. A receipt whose own files leave a defect takes no part.
+//! event, is told by its `end` event where it left one. A receipt whose own files leave a defect
+//! takes no part.
 //! Receipts under one directory read one log, which holds each one's own exit events by the reads
 //! above, so a set under one directory is judged by those reads alone where each recorded exit
 //! event holds its host and its clock reading and reads no clock ahead of its case's start
@@ -240,8 +244,9 @@
 //! where the other attempt left no start and no exit event of a judged role and case and no
 //! `end` event of a judged role, as an attempt that was killed ahead of its first start leaves
 //! none; a whole
-//! pair whose log holds another attempt's start or exit event of such a case, or its `end` event
-//! of such a role, is refused, so a role that was refused ahead of its first start and started
+//! pair whose log holds an exit or a start event of such a case that does not equal the
+//! recorded one, or two `end` events of such a role that do not equal each other, is refused, so
+//! a role whose refusal ahead of its first start left an `end` event and that started
 //! again under the same episode earns no credit beside a peer's receipt, though the run that
 //! followed was whole; nor is a
 //! log written or joined by hand told apart; and a receipt handed over beside a copy of the log
@@ -250,8 +255,8 @@
 //! receipts record to each log and does not show that a role's transcripts came from the run of
 //! those events, so a receipt of another run that is given this run's start and exit events as
 //! its own is not told apart. Two runs whose recorded exit events equal each other in every
-//! member, as the same readings behind two boots of one host would give them, are not told
-//! apart.
+//! member, as the same readings behind two boots of one host would give them, are told apart
+//! only by start events that differ or, within one log, by `end` events that differ.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -569,7 +574,8 @@ impl Judgment {
     /// 6. Two events of kind `end` in that log, each on a line that a line feed ends, that carry
     ///    the `episode`, the `profile` and the `role` of the exit event that the first case of
     ///    any such receipt records, and that do not equal each other: one attempt of a role
-    ///    appends one `end` event, so the log holds more than one attempt of that role, also
+    ///    appends at most one `end` event, so the log holds more than one attempt of that role,
+    ///    also
     ///    where the other attempt was refused ahead of its first start and left no start and
     ///    no exit event. Events that equal each other, as a repeated line does, are one
     ///    attempt, and two that differ in a clock reading alone are two.
@@ -594,8 +600,9 @@ impl Judgment {
     /// under the first run's episode whose roles append to the first run's log is not told apart
     /// where the other attempt left no start and no exit event of a judged role and case and no
     /// `end` event of a judged role; a whole
-    /// pair whose log holds another attempt's start or exit event of such a case, or its `end`
-    /// event of such a role, is refused, so a role that was refused ahead of its first start and
+    /// pair whose log holds an exit or a start event of such a case that does not equal the
+    /// recorded one, or two `end` events of such a role that do not equal each other, is refused,
+    /// so a role whose refusal ahead of its first start left an `end` event and that
     /// started again under the same episode earns no credit beside a peer's receipt; nor
     /// is a log written or joined by hand told apart; and a receipt handed over beside a copy of
     /// the log that does not hold another role's exit event, as a copy cut ahead of it or kept to
@@ -604,7 +611,8 @@ impl Judgment {
     /// from the run of those events, so a receipt of another run that is given this run's start
     /// and exit events as its own is not told apart. Two runs whose recorded exit events equal
     /// each other in every member, as the same readings behind two boots of one host would give
-    /// them, are not told apart.
+    /// them, are told apart only by start events that differ or, within one log, by `end` events
+    /// that differ.
     pub(super) fn apart(&self) -> Vec<Text> {
         let mut whole: Vec<&Whole> = self.whole.iter().collect();
         let lone = whole.len() < 2;
@@ -676,8 +684,8 @@ impl Judgment {
                 }
             };
             let Some((role, case)) = recorded().find(|(_, case)| restarted(case)) else {
-                // One attempt of a role appends one `end` event, so two of a judged role that do
-                // not equal each other are of two attempts.
+                // One attempt of a role appends at most one `end` event, so two of a judged role
+                // that do not equal each other are of two attempts.
                 let again = |other: &&&Whole| {
                     let own = |event: &&Value| {
                         let named = ["episode", "profile", "role"];
@@ -1185,7 +1193,7 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
         ));
     }
     // The lane writes the ordinal of the role's last exit event into its `end` event, so an
-    // `end` event that names another exit event, or none, is of another run of the role.
+    // `end` event that names another exit event, or none, is not credited as this run's.
     let last = events.exits.iter().find(|(place, _)| *place == exit);
     let ordinal = last.map(|(_, event)| member(event, "ordinal"));
     let named = matches!(

@@ -509,7 +509,10 @@ impl Execution<'_> {
     /// the words of a case that was not killed at its declared point, where the entry holds no
     /// `killed`, where the case's status is not -9, and where what the lane stored of its kill
     /// holds `ended`: the leader had then ended ahead of the lane's send, as by a SIGKILL of its
-    /// own, and the kill at the declared point did not end it.
+    /// own, and the kill at the declared point did not end it. An entry that holds custody
+    /// beside its `killed` fails by its group's outliving the kill, in those words' place, and
+    /// the words are the role's first failure only where no earlier one stands, as a kill that
+    /// could not be recorded leaves one.
     #[expect(clippy::too_many_arguments)]
     fn after_case(
         &mut self,

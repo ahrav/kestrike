@@ -557,8 +557,10 @@ fn unread(entry: &Object) -> bool {
 /// an object with the member `unrecorded`, where the send succeeded and that append reported
 /// an error; and null, where the lane runs with no observer log and its kill found the leader
 /// running. That exit
-/// is the lane's own act and no death the test caused, whether or not the lane read the case's
-/// result. An entry with no `killed` member is none: the lane withheld its kill, or sent none.
+/// is read as the lane's own act and as no death the test caused, whether or not the lane read
+/// the case's result: a leader that another SIGKILL ended between the lane's last read of its
+/// status and the lane's send is not told from one that the lane's kill ended. An entry with no
+/// `killed` member is none: the lane withheld its kill, or sent none.
 /// Nor is a `killed` that holds the member `ended`, the status of a leader that had ended at
 /// the lane's last read ahead of its send: that leader did not end by the lane's kill. The
 /// event and the object of a kill that could not be recorded hold the member beside their own,
