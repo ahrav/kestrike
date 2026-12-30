@@ -4803,8 +4803,8 @@ struct Sealed {
     /// The time the record gives the first status line behind that end, which is the successor's first in
     /// the record a case expects.
     followed_us: Option<u64>,
-    /// The longest span between the readings ahead of two successive looks of the script at the file, the
-    /// reading behind its last look among them.
+    /// The longest span between two successive readings of the boot clock among the one ahead of the
+    /// supervision, the one ahead of each look of the script at the file, and the one behind its last look.
     idle_us: u64,
     /// The reading behind the script's last look at the file.
     stopped_us: u64,
@@ -4813,13 +4813,15 @@ struct Sealed {
 /// One supervision of a keyed stage under the shell's own policy ([`POLICY`]), a first backoff of 1 s that
 /// doubles to 8 s, read for an alarm row: each start's child takes the next act of `acts`, and the last act
 /// again behind them, over the frames `frames` lays out for that start. The script looks at the report
-/// file again and again, with a sleep of 2 ms between two looks, gives each change of its bytes to one
-/// reader of the report ([`Taken`]), and stops the supervision once `done` returns true for the stage and
-/// the reports accepted so far; `done` is called behind each read and may act on the stage, as the case
-/// that ends a child by a signal does. The supervision ends on that stop and the shell says nothing. Each
-/// look at the file stands behind a reading of the boot clock: where a look adds a report, the reading
-/// ahead of the look before it is kept for that report, and the longest span between two successive
-/// readings is kept ([`stalled`]).
+/// file again and again, with a sleep of 2 ms between two looks, gives the file's bytes to one reader of
+/// the report wherever a look finds them changed ([`Taken`]), so that a seal which the next one replaced
+/// between two looks reaches no reader, and stops the supervision once `done` returns true for the stage
+/// and the reports accepted so far; `done` is called behind each read and may act on the stage, as the
+/// case that ends a child by a signal does. The supervision ends on that stop and the shell says nothing.
+/// The script reads the boot clock ahead of the supervision, ahead of each look and behind the last one.
+/// Where a look adds a report, the reading ahead of the look before it is kept for that report, and for a
+/// report the first look adds, the reading ahead of the supervision; the longest span between two
+/// successive readings is kept as well ([`stalled`], [`skipped`]).
 fn sealed_run(
     tag: &str,
     acts: &[String],
@@ -5058,8 +5060,8 @@ fn displaced(sealed: &Sealed, carried: &[u64]) -> bool {
 }
 
 /// Why `sealed` decided nothing of what [`displaced`] reads, and `None` for a supervision that decided.
-/// Each of the four is a comparison of readings of the boot clock, which paces the seals: the ordinals
-/// choose the second and the third report and tell a skipped report, and no ordinal stands in for a reading.
+/// Each of the three is a comparison of readings of the boot clock, which paces the seals: the ordinals
+/// choose the second and the third report, and no ordinal stands in for a reading.
 ///
 /// - The first child's final status reached the cell ahead of the time the record gives that child's end:
 ///   the shell takes a child's last frames ahead of the wait that returns its end and reads the end's time
@@ -5073,23 +5075,19 @@ fn displaced(sealed: &Sealed, carried: &[u64]) -> bool {
 /// - The script read the third report inside the three periods for which the agent reads a status fresh,
 ///   counted from ahead of the first start: the first child's final status was fresh at the third seal, so
 ///   an entry that the third report lacks did not leave by age.
-/// - Where the reports the script read skip a sequence number, no two successive looks of the script stood
-///   more than a third of a report period apart. A report that no look showed was installed, and the one
-///   behind it, between the reads of two successive looks, and two installs stand a report period apart
-///   less the work of the first. Each read stands between the reading ahead of its look and the next
-///   reading, so one of two successive spans passed half of that distance, which is more than a third of a
-///   period while an install's work stays under a third of one. With no stall two looks stand a few
-///   milliseconds apart. A sequence that skips between looks that stood close is the writer's, and fails
-///   the case.
 ///
-/// A supervision in which one of the four fails is run again ([`decided`]): the host ran a stub child, the
-/// shell's thread or the script's too late for a seal, or as near to one as two looks of the script are
-/// apart, and its reports tell nothing of the shell or its agent. A reading the supervision could not
-/// take, as that of a report the script never read, fails nothing by itself. A shell that seals the first
-/// child's entry a report late fails the second reading in each supervision, since the script's word, and
-/// with it the successor's status, then follows the third report. A supervision that meets all four is
-/// decided, and reports that are not what a case wants then fail that case, as those of an agent that
-/// keeps a row whose status was replaced.
+/// A supervision in which one of the three fails is run again ([`decided`]): a status reached the cell too
+/// late for a seal, or as near to one as two looks of the script are apart, or the script read the third
+/// report too late, and the reports then do not tell an agent that keeps a replaced row from one that was
+/// given the status late. The readings do not say who was late, the host or the shell: a shell that is
+/// late in each supervision fails the case at the third. One that seals the first child's entry a report
+/// late is such a shell, and fails the second reading, since the script's word, and with it the
+/// successor's status, then follows the third report. The first reading is taken where the script read the
+/// second report, and the other two where it read the third. A reading the supervision could not take
+/// fails nothing by itself: [`displaced`] holds for no supervision whose script read no third report, and
+/// [`skipped`] reads whether the script missed a report by a stall of its own. A supervision that meets
+/// all three is decided, and reports that are not what a case wants then fail that case, as those of an
+/// agent that keeps a row whose status was replaced.
 fn stalled(sealed: &Sealed) -> Option<String> {
     let installed = |sequence: u64| {
         let at = (sealed.reports.iter()).position(|report| report.sequence == sequence)?;
@@ -5100,23 +5098,52 @@ fn stalled(sealed: &Sealed) -> Option<String> {
         (at_us.zip(seal_us)).is_some_and(|(at_us, seal_us)| at_us >= seal_us)
     };
     let aged = (sealed.aged_us).is_some_and(|aged_us| aged_us > crate::host::agent::STALE_US);
-    let skips = |pair: &[HostReport]| pair[1].sequence > pair[0].sequence + 1;
-    let idle = sealed.idle_us > STATUS_US / 3 && sealed.reports.windows(2).any(skips);
     let late = late(sealed.ended_us, second_us) || late(sealed.followed_us, third_us);
-    (aged || idle || late).then(|| {
+    (aged || late).then(|| {
         format!(
             "the first child's end at {:?} and the second report behind {second_us:?}, the successor's \
              first status at {:?} and the third report behind {third_us:?}, read {:?} us behind the first \
-             start, and two looks {} us apart",
-            sealed.ended_us, sealed.followed_us, sealed.aged_us, sealed.idle_us
+             start",
+            sealed.ended_us, sealed.followed_us, sealed.aged_us
         )
     })
 }
 
-/// The supervision that `run` makes under the tag it is given, run again while `undecided` reads that the
-/// host decided nothing, three times at the most, as [`handed_over_early`] runs its history again. The
-/// reading is the caller's, since the premise is its case's: [`stalled`] for a supervision that reads an
-/// ended child's entry leave the reports, [`lapsed`] for one of refusals at every start.
+/// Why the reports of `sealed` may lack a report that its script missed and the report's writer sealed,
+/// and `None` where the script read every report or the gap is the writer's. The report file holds the
+/// latest seal alone, so a script that stood still across two seals reads reports that skip a sequence
+/// number, or a first report that is not the boot's first, whose sequence is 1. The missed report and the
+/// one behind it were then both installed between the reads of two successive looks, or between the
+/// reading ahead of the supervision and the first look's read, and two installs stand a report period
+/// apart or more, less the work of the first. Each read stands between the reading ahead of its look and
+/// the next reading, so of the two successive spans around those installs one is half of that distance at
+/// the least, which is more than a third of a period while an install's work stays under a third of one.
+/// With no stall two readings stand a few milliseconds apart. The span kept is the supervision's longest,
+/// wherever it stood. A gap in a supervision whose readings all stood close is the writer's: that
+/// supervision is decided, and fails a case that holds its reports to a run with no gap from the boot's
+/// first.
+fn skipped(sealed: &Sealed) -> Option<String> {
+    let skips = |pair: &[HostReport]| pair[1].sequence > pair[0].sequence + 1;
+    let begun = (sealed.reports.first()).is_some_and(|report| report.sequence > 1);
+    let idle = sealed.idle_us > STATUS_US / 3 && (begun || sealed.reports.windows(2).any(skips));
+    idle.then(|| {
+        let apart_us = sealed.idle_us;
+        format!("the reports lack a sequence number, and two readings stood {apart_us} us apart")
+    })
+}
+
+/// The reading of a supervision whose case holds no premise of its own: only a report that its script
+/// missed leaves it undecided ([`decided`]).
+fn no_premise(_: &Sealed) -> Option<String> {
+    None
+}
+
+/// The supervision that `run` makes under the tag it is given, run again while it decided nothing, three
+/// times at the most, as [`handed_over_early`] runs its history again. A supervision decided nothing
+/// where its script may have missed a report ([`skipped`]), which every case reads, since each holds its
+/// reports to a run with no gap, or where `undecided` reads that the supervision missed the case's own
+/// premise: [`stalled`] for a supervision that reads an ended child's entry leave the reports, [`lapsed`]
+/// for one of refusals at every start, [`no_premise`] for every other.
 ///
 /// # Panics
 ///
@@ -5129,7 +5156,7 @@ fn decided(
     let mut readings = Vec::new();
     for supervision in 1..=3 {
         let sealed = run(&format!("{tag}-{supervision}"));
-        match undecided(&sealed) {
+        match skipped(&sealed).or_else(|| undecided(&sealed)) {
             None => return sealed,
             Some(stall) => readings.push(stall),
         }
@@ -5246,12 +5273,9 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
             );
             assert_eq!(sealed.told, told_of("end 1 exit=6 label=fault"));
 
-            let planted = sealed_run(
-                "supervise-row-fault-withheld",
-                &ended_bare(6),
-                &faulted,
-                two_reports_behind(successor),
-            );
+            let planted = decided("supervise-row-fault-withheld", no_premise, |tag| {
+                sealed_run(tag, &ended_bare(6), &faulted, two_reports_behind(successor))
+            });
             assert_eq!(carrying(&planted.reports, |_| true), NO_REPORT);
             assert_eq!(
                 fired_once("owner-ended-fault", &planted.reports),
@@ -5285,18 +5309,22 @@ fn a_child_a_signal_ends_leaves_no_entry_in_the_sealed_reports_and_owner_ended_f
                 vec![("starting", starting(stage, incarnation, ended))]
             };
             let acts = ["f=starting,b,i", "t,f=starting,b,i"].map(str::to_owned);
-            let mut behind = two_reports_behind(successor);
-            let mut signalled = false;
-            let killed = move |stage: &Stage, reports: &[HostReport]| {
-                // The record numbers a status 1 only once its start stands first among the stage's starts.
-                let running = (stage.told().iter()).any(|told| told == "status 1 phase=Starting");
-                if !signalled && running {
-                    kill(stage.starts()[0].pid);
-                    signalled = true;
-                }
-                behind(stage, reports)
-            };
-            let sealed = sealed_run("supervise-row-fault-twin", &acts, &started, killed);
+            let sealed = decided("supervise-row-fault-twin", no_premise, |tag| {
+                labels.lock().unwrap().clear();
+                let (mut behind, mut signalled) = (two_reports_behind(successor), false);
+                let killed = move |stage: &Stage, reports: &[HostReport]| {
+                    // The record numbers a status 1 only once its start stands first among the stage's
+                    // starts.
+                    let running =
+                        (stage.told().iter()).any(|told| told == "status 1 phase=Starting");
+                    if !signalled && running {
+                        kill(stage.starts()[0].pid);
+                        signalled = true;
+                    }
+                    behind(stage, reports)
+                };
+                sealed_run(tag, &acts, &started, killed)
+            });
             let reports = &sealed.reports;
             assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
             assert_eq!(carrying(reports, |_| true), NO_REPORT, "{}", shown(reports));
@@ -5400,8 +5428,9 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
             assert!(three_reruns(&sealed.told), "{:?}", sealed.told);
 
             let acts = ["f=starting,b,x=3".to_owned()];
-            let stop = two_reports_behind(three_ends);
-            let planted = sealed_run("supervise-row-fresh-withheld", &acts, &refusal_frames, stop);
+            let planted = decided("supervise-row-fresh-withheld", no_premise, |tag| {
+                sealed_run(tag, &acts, &refusal_frames, two_reports_behind(three_ends))
+            });
             assert_eq!(carrying(&planted.reports, |_| true), NO_REPORT);
             assert_eq!(
                 fired_once("fresh-refused", &planted.reports),
@@ -5455,8 +5484,9 @@ fn unsupported(entry: &VolumeEntry, phase: Phase) -> bool {
 /// the end's own builder builds one, the final status that builder made for its run, and exits as a hold;
 /// the next child writes its `Starting` status, which carries the label `held`, and idles. Where the acts
 /// make that child wait for the script's word ([`ended_early`]), the script gives it at the first report
-/// that carries an entry ([`word_at_the_entry`]), and the supervision is run again while the host decided
-/// nothing ([`decided`]). The script stops once it has read two reports behind its first look after the
+/// that carries an entry ([`word_at_the_entry`]), and the supervision's own premise is the one [`stalled`]
+/// reads; with no such wait it holds none. Either is run again while it decided nothing ([`decided`]).
+/// The script stops once it has read two reports behind its first look after the
 /// one that found the successor's first status in the record ([`two_reports_behind`]). Returns the
 /// supervision with the entry of the builder's final status, where it builds one.
 fn short_rise_run(
@@ -5473,10 +5503,11 @@ fn short_rise_run(
         let stop = word_at_the_entry(two_reports_behind(successor));
         sealed_run(tag, acts, &held, stop)
     };
-    let sealed = match acts[1] == AWAITS {
-        true => decided(tag, stalled, run),
-        false => run(tag),
+    let reading: fn(&Sealed) -> Option<String> = match acts[1] == AWAITS {
+        true => stalled,
+        false => no_premise,
     };
+    let sealed = decided(tag, reading, run);
     let first = run_of(&sealed.stage.starts()[0]);
     let entry = short_rise(&sealed.stage, first, risen)
         .as_ref()
