@@ -23,7 +23,7 @@ use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
     AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
-    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, QuiesceStatus, RefusalReason,
+    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, KeptBytes, QuiesceStatus, RefusalReason,
     ReservationCommand, ReservationLimits, ServingAuthority, SubmitRefusal, TickConfig,
     ValidatedBufferConfig, Volume,
 };
@@ -59,13 +59,33 @@ pub(crate) struct Values {
     /// A zero `write_join` preserves the six-member JSON form.
     #[serde(skip_serializing_if = "is_zero")]
     pub(crate) write_join: u32,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) best_fit: bool,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) hold_full: bool,
     /// The buffers of the read and the write pool, where the host's plan states them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) write_buffers: Option<u32>,
+    /// The read pool uses the host plan's `read_buffer_bytes` value when present and `buffer_bytes` otherwise.
+    #[serde(skip)]
+    pub(crate) read_buffer_bytes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<u32>,
+    #[serde(skip_serializing)]
+    pub(crate) gets: Option<u32>,
+    #[serde(skip_serializing)]
+    pub(crate) packets: Option<u32>,
+    /// `kept_tails` reports whether the host's plan configures kept tails for the volume's kind, regardless of the place count.
+    #[serde(skip)]
+    pub(crate) kept_tails: bool,
+    #[serde(skip)]
+    pub(crate) kept_bytes: KeptBytes,
+}
+
+fn is_unset(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -82,9 +102,16 @@ impl Values {
             table_depth: TABLE_DEPTH,
             metadata_commands: METADATA_COMMANDS,
             write_join: 0,
+            best_fit: false,
+            hold_full: false,
             read_buffers: None,
             write_buffers: None,
+            read_buffer_bytes: None,
             fills: None,
+            gets: None,
+            packets: None,
+            kept_tails: false,
+            kept_bytes: KeptBytes::NONE,
         }
     }
 
@@ -137,12 +164,19 @@ impl Values {
             count,
             buffer_len,
         };
+        let read_len = self.read_buffer_bytes.unwrap_or(self.buffer_bytes);
         let pools = [
-            pool(PoolKind::ReadResponse, slots, self.buffer_bytes),
+            pool(PoolKind::ReadResponse, slots, read_len),
             pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
             pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
+            pool(
+                PoolKind::PacketReceive,
+                self.packets.unwrap_or(0),
+                BUFFER_BYTES,
+            ),
         ];
+        let pools = &pools[..pools.len() - usize::from(self.packets.is_none())];
         let nodes = match mask_of(node) {
             Ok(nodes) => nodes,
             Err(refused) => return Some(Err(format!("arena: {refused}"))),
@@ -150,7 +184,7 @@ impl Values {
         let config = BufferConfig {
             hugepage: crate::storage::os::HugepageSize::TwoMiB,
             nodes,
-            pools: &pools,
+            pools,
         };
         let validated = config.validate();
         Some(validated.map_err(|error| format!("arena config: {error:?}")))
@@ -159,6 +193,10 @@ impl Values {
 
 pub(crate) fn mask_of(node: u32) -> Result<NodeMask, String> {
     NodeMask::from_nodes(&[node as usize]).ok_or_else(|| format!("node {node}"))
+}
+
+pub(crate) fn share_json(share: crate::storage::HostShare) -> Value {
+    json!({"bytes": share.bytes, "interval": share.interval, "owners": share.owners})
 }
 
 pub(crate) fn arena_pages(pools: &ValidatedBufferConfig) -> u64 {
@@ -172,6 +210,12 @@ pub(crate) struct Record {
     sha256: String,
     values: Values,
     tick: TickConfig,
+    journal: Option<u64>,
+    /// The most delta blocks of the journal's region on the volume's kind, where the volume holds a journal.
+    region: Option<u64>,
+    share: Option<crate::storage::HostShare>,
+    parts: Option<u32>,
+    budget: Option<usize>,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -205,7 +249,7 @@ impl Record {
                     table_depth,
                     metadata_commands,
                 ],
-                [write_join],
+                [write_join, best_fit, hold_full],
             ) = Field::root(&root).members_with(
                 [
                     "read_ops",
@@ -215,7 +259,7 @@ impl Record {
                     "table_depth",
                     "metadata_commands",
                 ],
-                ["write_join"],
+                ["write_join", "best_fit", "hold_full"],
             )?;
             Ok(Values {
                 read_ops: whole(&read_ops, u32::MAX)?,
@@ -225,9 +269,16 @@ impl Record {
                 table_depth: whole(&table_depth, u16::MAX)?,
                 metadata_commands: whole(&metadata_commands, u32::MAX)?,
                 write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
+                best_fit: best_fit.map_or(Ok(false), |field| field.boolean())?,
+                hold_full: hold_full.map_or(Ok(false), |field| field.boolean())?,
                 read_buffers: None,
                 write_buffers: None,
+                read_buffer_bytes: None,
                 fills: None,
+                gets: None,
+                packets: None,
+                kept_tails: false,
+                kept_bytes: KeptBytes::NONE,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -235,7 +286,46 @@ impl Record {
             sha256: sha256_of(bytes),
             values,
             tick: TICK,
+            journal: None,
+            region: None,
+            share: None,
+            parts: None,
+            budget: None,
         })
+    }
+
+    fn absent(concurrency: u32) -> Self {
+        Self {
+            sha256: String::new(),
+            values: Values::absent(concurrency),
+            tick: TICK,
+            journal: None,
+            region: None,
+            share: None,
+            parts: None,
+            budget: None,
+        }
+    }
+
+    pub(crate) fn journaled(record: Option<Self>, concurrency: u32, kind: &str) -> Self {
+        Self {
+            journal: Some(super::binding::paced(kind)),
+            region: Some(super::binding::region(kind)),
+            ..record.unwrap_or_else(|| Self::absent(concurrency))
+        }
+    }
+
+    /// The bytes a second of a capture pass where the volume holds a journal.
+    pub(crate) fn journal(&self) -> Option<u64> {
+        self.journal
+    }
+
+    pub(crate) fn parts(&self) -> Option<u32> {
+        self.parts
+    }
+
+    pub(crate) fn region(&self) -> Option<u64> {
+        self.region
     }
 
     /// The shape, the storage poll and the buffers of the host's plan for a volume of `kind`, at the rates and under the limits of `rated` where the run states its volume's rates.
@@ -248,12 +338,21 @@ impl Record {
         let read = |members: Value| Self::parse(members.to_string().as_bytes());
         let record = members.map(read).transpose()?;
         let (read_buffers, write_buffers) = super::binding::buffers(kind, rated)?.unzip();
+        let read_buffer_bytes = super::binding::read_buffer(kind, rated)?;
         let tick = super::binding::tick(kind, rated)?;
+        let kept_tails = super::binding::keeps(kind, rated)?;
+        let (best_fit, hold_full) = super::binding::fit(kind);
         Ok(record.map(|record| Self {
+            parts: Some(super::binding::parts(kind)),
             tick,
             values: Values {
                 read_buffers,
                 write_buffers,
+                read_buffer_bytes,
+                kept_tails,
+                kept_bytes: super::binding::kept_bytes(kind, KeptBytes::NONE),
+                best_fit,
+                hold_full,
                 ..record.values
             },
             ..record
@@ -275,8 +374,48 @@ impl Record {
         }
     }
 
+    pub(crate) fn lending(record: Option<Self>, concurrency: u32, packets: u32) -> Self {
+        let record = record.unwrap_or_else(|| Self::absent(concurrency));
+        let values = Values {
+            packets: Some(packets),
+            ..record.values
+        };
+        Self { values, ..record }
+    }
+
+    /// The storage of a plan over the record validates under `bytes`, where a plan over any other takes [`ENGINE_BUDGET`].
+    pub(crate) fn budgeted(record: Option<Self>, concurrency: u32, bytes: usize) -> Self {
+        Self {
+            budget: Some(bytes),
+            ..record.unwrap_or_else(|| Self::absent(concurrency))
+        }
+    }
+
+    pub(crate) fn budget(&self) -> Option<usize> {
+        self.budget
+    }
+
+    pub(crate) fn hitting(&self, gets: u32) -> Self {
+        let values = Values {
+            gets: Some(gets),
+            ..self.values
+        };
+        Self {
+            values,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn tick(&self) -> TickConfig {
         self.tick
+    }
+
+    pub(crate) fn shared(self, share: Option<crate::storage::HostShare>) -> Self {
+        Self { share, ..self }
+    }
+
+    pub(crate) fn share(&self) -> Option<crate::storage::HostShare> {
+        self.share
     }
 
     pub(crate) fn json(&self) -> Value {
@@ -426,6 +565,8 @@ unsafe impl Disk for Dry {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.facts.as_ref()
     }
+
+    super::binding::dry_ring!();
 }
 
 pub(crate) struct Planner {
@@ -448,6 +589,7 @@ pub(crate) fn planned(
     session: Session,
 ) -> Result<usize, String> {
     let storage = shape.storage(true)?;
+    storage.platform.returning();
     let specs: Vec<PoolSpec> = (PoolKind::ALL.into_iter())
         .map(|kind| pools.pool(kind))
         .filter(|spec| spec.count > 0)
@@ -589,7 +731,9 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
         return planned((planner, &pools), &disk, (shape, layout), &file, session);
     }
     let storage = shape.storage(false)?;
+    storage.platform.returning();
     let arena = unbudgeted_arena(&pools, shape.platform())?;
+    arena.platform().returning();
     let authority = ServingAuthority::fixture_limits_under(limits, session);
     let charged = Volume::attach_charge(
         &storage,
@@ -635,7 +779,12 @@ pub(crate) fn held(shape: &Shape, budget: usize, arena: Arena) -> Result<(), Str
 fn weighed(shape: &Shape, arena: Arena) -> Result<usize, String> {
     let read_ops = shape.values().read_ops;
     let refused = |why: String| format!("{REFUSED}: {why}");
-    if read_ops < shape.concurrency {
+    if let Some(gets) = shape.values().gets.filter(|&gets| read_ops < gets) {
+        return Err(refused(format!(
+            "read_ops {read_ops} is below the {gets} gets in flight"
+        )));
+    }
+    if shape.values().gets.is_none() && read_ops < shape.concurrency {
         let floor = shape.concurrency;
         return Err(refused(format!(
             "read_ops {read_ops} is below rates.concurrency {floor}"

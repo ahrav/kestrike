@@ -423,131 +423,319 @@ fn a_refused_or_unanswered_pending_write_holds_with_no_device_write() {
 
 const OTHER: FormatId = FormatId([0x5a; 16]);
 
-fn polled(owner: &mut Serving<'_, '_, '_>, control: &SimControl, world: &World) {
-    for _ in 0..8 {
-        world.clock.set(world.now() + STEP);
+fn polled(owner: &mut Serving<'_, '_, '_>, control: &SimControl) {
+    for turn in 1..=8 {
         control.tick(64);
-        owner.poll(world.now());
+        owner.poll(BEHIND_US + turn * 100);
     }
 }
 
-fn read_of(
-    session: &crate::storage::Session,
-    label: Option<Label>,
+const BEHIND_US: u64 = 1_000_000;
+
+fn stored(
+    store: &crate::storage::store::sim::Shared,
+    edit: impl FnOnce(ShardRecord) -> ShardRecord,
 ) -> crate::storage::store::Read<ShardRecord> {
-    crate::storage::store_tests::labeled_read(session, label)
+    crate::failover::takeover::tests::rewrite(store, edit);
+    crate::storage::store_tests::client(store)
+        .read::<ShardRecord>(key())
+        .expect("the shard record")
+}
+
+fn held_owner<S: crate::storage::store::Store, R>(
+    store: &crate::storage::store::sim::Shared,
+    device: &Media,
+    through: S,
+    then: impl FnOnce(&mut Serving<'_, '_, '_>, &Renewal<'_>, &SimControl) -> R,
+) -> R {
+    use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::host::serve::tests::turns;
+    let arena = arena_with(16, 9);
+    let (recovery, control) = recovered(store, (device, true), &arena);
+    let tenure = tenure(recovery);
+    let log = crate::storage::store::sim::MemLog::default();
+    let mut client = crate::storage::store::Client::open(through, log).expect("a client");
+    let mut renewal = Renewal::new(&mut client);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let brought = inline(|| {
+        crate::host::serve::bring_up(
+            (&gate, &Source::INITIAL),
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+            turns(&control),
+            crate::host::serve::tests::unread(&crate::host::link::Link::default()),
+        )
+    });
+    let mut unbrought = match brought {
+        Ok(owner) => panic!(
+            "premise: the bring-up holds, and it read {:?}",
+            owner.readiness()
+        ),
+        Err(unbrought) => unbrought,
+    };
+    assert!(
+        matches!(unbrought.exit, Exit::Held { .. }),
+        "premise: the bring-up holds, and it ended {:?}",
+        unbrought.exit
+    );
+    let crate::host::serve::Custody::Owner(owner) = &mut unbrought.custody else {
+        panic!("premise: a held bring-up hands its owner back");
+    };
+    then(owner, &renewal, &control)
+}
+
+fn refusing(
+    store: &crate::storage::store::sim::Shared,
+    writes: &[Option<Outcome>],
+) -> super::Timed {
+    let timed = World::over(store.clone()).timed;
+    timed.fail.borrow_mut().extend(writes.iter().copied());
+    timed
 }
 
 #[test]
 fn the_owner_of_a_held_bring_up_formats_only_under_a_read_of_its_tenure_s_pending_label() {
+    let store = single_store();
     let device = media(MEDIA);
-    let fail = [Some(Outcome::NotCommitted(Refusal::Condition))];
-    started_over(
-        &device,
-        (None, 0),
-        (&fail, 0),
-        |owner, control, gate, renewal, (world, _)| {
-            let run = inline(|| rise_to_end(owner, control, gate, renewal, world));
-            assert!(
-                held_short(&run) && run.outcome == MetadataOutcome::Unformatted && run.writes == 0,
-                "premise: the bring-up ends held on an unformatted volume: {run:?}"
+    let through = refusing(&store, &[Some(Outcome::NotCommitted(Refusal::Condition))]);
+    held_owner(&store, &device, through, |owner, renewal, control| {
+        assert_eq!(
+            (
+                owner.volume_metadata_outcome(),
+                control.accepted(Operation::Write)
+            ),
+            (MetadataOutcome::Unformatted, 0),
+            "premise: the bring-up holds on an unformatted volume"
+        );
+        let unlabeled = renewal.enrolled().expect("the handle's enrolled read");
+        let elsewhere = stored(&store, |record| ShardRecord {
+            label: label(LabelState::Pending, OTHER),
+            attempts: record.attempts + 1,
+            ..record
+        });
+        let committed = stored(&store, |record| ShardRecord {
+            label: label(LabelState::Committed, OTHER),
+            attempts: record.attempts - 1,
+            ..record
+        });
+        let pending = stored(&store, |record| ShardRecord {
+            label: label(LabelState::Pending, OTHER),
+            ..record
+        });
+        let tenure = owner.tenure();
+        assert!(
+            unlabeled.names_tenure(tenure) && unlabeled.value().label.is_none(),
+            "premise: the handle's read names the tenure with no label"
+        );
+        assert!(
+            !elsewhere.names_tenure(tenure)
+                && committed.names_tenure(tenure)
+                && pending.names_tenure(tenure),
+            "premise: one stored read names another tenure, and two name the owner's"
+        );
+        let before = device.borrow().clone();
+        let unformatted = Err(MetadataOutcome::Unformatted);
+        assert_eq!(owner.format(), unformatted, "with no read");
+        assert_eq!(
+            owner.format_from(fixture_format),
+            unformatted,
+            "under an ID that a closure fills"
+        );
+        assert_eq!(
+            owner.format_under(unlabeled),
+            unformatted,
+            "under the handle's read, which states no label"
+        );
+        assert_eq!(
+            owner.format_under(&elsewhere),
+            unformatted,
+            "under another tenure's pending label"
+        );
+        assert_eq!(
+            owner.format_under(&committed),
+            unformatted,
+            "under the tenure's committed label"
+        );
+        polled(owner, control);
+        assert_eq!(
+            (
+                owner.volume_metadata_outcome(),
+                control.accepted(Operation::Write)
+            ),
+            (MetadataOutcome::Unformatted, 0),
+            "a refused format stages no RESET"
+        );
+        assert!(
+            *device.borrow() == before,
+            "both root slots keep their bytes"
+        );
+        assert_eq!(owner.format_under(&pending), Ok(()));
+        polled(owner, control);
+        assert_eq!(
+            (owner.volume_format_id(), control.accepted(Operation::Write)),
+            (Some(OTHER), 2),
+            "the format under the tenure's pending label writes both roots under the read's ID"
+        );
+    });
+    assert_eq!(
+        enrolled(&rerun(&store, &cut_with(&device, None))),
+        OTHER,
+        "the next start admits the roots under the label its store holds and commits that label"
+    );
+}
+
+#[test]
+fn the_owner_of_a_held_bring_up_begins_replay_only_under_a_read_of_its_tenure_s_committed_label() {
+    let store = single_store();
+    let device = media(MEDIA);
+    let refused = Some(Outcome::NotCommitted(Refusal::Condition));
+    let through = refusing(&store, &[None, refused]);
+    held_owner(&store, &device, through, |owner, renewal, _| {
+        let id = owner
+            .volume_format_id()
+            .expect("premise: the roots carry a format ID");
+        let pending = renewal.enrolled().expect("the handle's enrolled read");
+        assert_eq!(
+            (
+                owner.readiness(),
+                pending.value().label,
+                shard_now(&store).1.label
+            ),
+            (
+                Readiness::Loaded,
+                label(LabelState::Pending, id),
+                label(LabelState::Pending, id)
+            ),
+            "premise: the bring-up holds at Loaded, and the handle's read states the store's pending label of the roots' ID"
+        );
+        let unlabeled = stored(&store, |record| ShardRecord {
+            label: None,
+            ..record
+        });
+        let elsewhere = stored(&store, |record| ShardRecord {
+            label: label(LabelState::Committed, id),
+            attempts: record.attempts + 1,
+            ..record
+        });
+        let foreign = stored(&store, |record| ShardRecord {
+            label: label(LabelState::Committed, OTHER),
+            attempts: record.attempts - 1,
+            ..record
+        });
+        let committed = stored(&store, |record| ShardRecord {
+            label: label(LabelState::Committed, id),
+            ..record
+        });
+        let tenure = owner.tenure();
+        assert!(
+            pending.names_tenure(tenure)
+                && unlabeled.names_tenure(tenure)
+                && !elsewhere.names_tenure(tenure)
+                && foreign.names_tenure(tenure)
+                && committed.names_tenure(tenure),
+            "premise: one stored read names another tenure, and every other read names the owner's"
+        );
+        let feed = owner.storage().feed_contract();
+        let not_ready = Err(crate::storage::ReadinessError::NotReady);
+        assert_eq!(owner.begin_replay(feed, 0), not_ready, "with no read");
+        assert_eq!(
+            owner.begin_replay_under(pending, feed, 0),
+            not_ready,
+            "under the handle's read, which states the label pending"
+        );
+        assert_eq!(
+            owner.begin_replay_under(&unlabeled, feed, 0),
+            not_ready,
+            "under a read that states no label"
+        );
+        assert_eq!(
+            owner.begin_replay_under(&elsewhere, feed, 0),
+            not_ready,
+            "under another tenure's committed label of the volume's format ID"
+        );
+        assert_eq!(
+            owner.begin_replay_under(&foreign, feed, 0),
+            not_ready,
+            "under the tenure's committed label of another format ID"
+        );
+        assert_eq!(owner.complete_replay(), not_ready);
+        assert_eq!(owner.readiness(), Readiness::Loaded);
+        assert_eq!(
+            owner.begin_replay_under(&committed, feed, 0),
+            Ok(Readiness::Live),
+            "the replay under the tenure's committed label of the volume's format ID"
+        );
+    });
+}
+
+#[test]
+fn an_unanswered_label_write_leaves_the_handle_no_enrolled_read() {
+    use crate::storage::store::sim::Arm;
+    let unanswered =
+        |store: &crate::storage::store::sim::Shared, device: &Media, arm| AtShardWrites {
+            inner: store.clone(),
+            media: Rc::clone(device),
+            seen: Rc::default(),
+            arm: Some(arm),
+        };
+    for commit in [true, false] {
+        let store = single_store();
+        let arm = Some((1, Arm::Timeout { commit: true }));
+        let first = enroll_through(&store, &media(MEDIA), arm);
+        let earlier = first.label.expect("premise: the first start's label");
+        assert_eq!(
+            (earlier.state, first.writes),
+            (LabelState::Pending, 0),
+            "premise: the first start leaves a pending label and a blank volume"
+        );
+        let device = media(MEDIA);
+        let through = unanswered(&store, &device, (1, Arm::Timeout { commit }));
+        held_owner(&store, &device, through, |owner, renewal, control| {
+            let held = shard_now(&store).1.label.expect("the stored label");
+            assert_eq!(
+                (held.state, held.id != earlier.id),
+                (LabelState::Pending, commit),
+                "premise: the store holds the restart's pending ID where its unanswered write committed"
             );
-            let other = crate::storage::session_at(1, 7);
-            let unlabeled = renewal.enrolled().expect("the handle's enrolled read");
-            assert!(
-                unlabeled.names_tenure(owner.tenure())
-                    && unlabeled.value().label.is_none()
-                    && !read_of(&other, None).names_tenure(owner.tenure()),
-                "premise: the enrolled read names the tenure with no label, and the other read another tenure"
-            );
-            let refused = [
-                read_of(&other, label(LabelState::Pending, OTHER)),
-                read_of(owner.tenure(), label(LabelState::Committed, OTHER)),
-                unlabeled.clone(),
-            ];
-            let before = device.borrow().clone();
-            let unformatted = Err(MetadataOutcome::Unformatted);
-            assert_eq!(owner.format(), unformatted);
-            assert_eq!(owner.format_from(fixture_format), unformatted);
-            for read in &refused {
-                assert_eq!(owner.format_under(read), unformatted, "{read:?}");
-            }
-            polled(owner, control, world);
             assert_eq!(
                 (
                     owner.volume_metadata_outcome(),
                     control.accepted(Operation::Write)
                 ),
                 (MetadataOutcome::Unformatted, 0),
-                "a refused format stages no RESET"
+                "premise: the restart holds on an unformatted volume"
             );
-            assert!(
-                *device.borrow() == before,
-                "both root slots keep their bytes"
-            );
-            let pending = read_of(owner.tenure(), label(LabelState::Pending, OTHER));
-            assert_eq!(owner.format_under(&pending), Ok(()));
-            polled(owner, control, world);
             assert_eq!(
-                (owner.volume_format_id(), control.accepted(Operation::Write)),
-                (Some(OTHER), 2),
-                "the format under the tenure's pending label writes both roots under the read's ID"
+                renewal.enrolled(),
+                None,
+                "{commit}: behind an unanswered pending write the handle states no label"
             );
-        },
-    );
-}
-
-#[test]
-fn the_owner_of_a_held_bring_up_begins_replay_only_under_a_read_of_its_tenure_s_committed_label() {
-    let device = media(MEDIA);
-    let fail = [None, Some(Outcome::NotCommitted(Refusal::Condition))];
-    started_over(
-        &device,
-        (None, 0),
-        (&fail, 0),
-        |owner, control, gate, renewal, (world, _)| {
-            let run = inline(|| rise_to_end(owner, control, gate, renewal, world));
-            let id = run.format.expect("premise: the roots carry a format ID");
-            assert!(
-                held_short(&run)
-                    && run.readiness == Readiness::Loaded
-                    && run.label == label(LabelState::Pending, id),
-                "premise: the bring-up ends held at Loaded under its pending label: {run:?}"
-            );
-            let other = crate::storage::session_at(1, 7);
-            let pending = renewal.enrolled().expect("the handle's enrolled read");
-            assert!(
-                pending.names_tenure(owner.tenure())
-                    && pending.value().label == run.label
-                    && !read_of(&other, None).names_tenure(owner.tenure()),
-                "premise: the enrolled read names the tenure with its pending label, and the other read another tenure"
-            );
-            let refused = [
-                pending.clone(),
-                read_of(owner.tenure(), label(LabelState::Committed, OTHER)),
-                read_of(&other, label(LabelState::Committed, id)),
-                read_of(owner.tenure(), None),
-            ];
-            let feed = owner.storage().feed_contract();
-            let not_ready = Err(crate::storage::ReadinessError::NotReady);
-            assert_eq!(owner.begin_replay(feed, 0), not_ready);
-            for read in &refused {
-                assert_eq!(
-                    owner.begin_replay_under(read, feed, 0),
-                    not_ready,
-                    "{read:?}"
-                );
-            }
-            assert_eq!(owner.complete_replay(), not_ready);
-            assert_eq!(owner.readiness(), Readiness::Loaded);
-            let committed = read_of(owner.tenure(), label(LabelState::Committed, id));
+        });
+    }
+    for commit in [true, false] {
+        let store = single_store();
+        let device = media(MEDIA);
+        let through = unanswered(&store, &device, (2, Arm::Timeout { commit }));
+        held_owner(&store, &device, through, |owner, renewal, _| {
             assert_eq!(
-                owner.begin_replay_under(&committed, feed, 0),
-                Ok(Readiness::Live),
-                "the replay under the tenure's committed label of the volume's format ID"
+                owner.readiness(),
+                Readiness::Loaded,
+                "premise: the bring-up holds behind its format"
             );
-        },
-    );
+            assert_eq!(
+                renewal.enrolled(),
+                None,
+                "{commit}: behind an unanswered commit the handle states no label"
+            );
+        });
+    }
 }
 
 #[test]
@@ -2460,7 +2648,7 @@ fn an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_commit
     let client_wire = Wire::new();
     let client_pool = client_wire.pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let client = RefCell::new(sourced_client(
         0,
         &client_pool,
@@ -2604,6 +2792,10 @@ impl crate::storage::store::Store for AtShardWrites {
             }
         }
         self.inner.write(key, write)
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

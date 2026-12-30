@@ -129,6 +129,9 @@
    "crates/kestrike/src/failover/zone_loop/directory.rs",
    "crates/kestrike/src/failover/zone_loop/evidence.rs"
   ],
+  "crates/kestrike/src/geometry_kani.rs": [
+   "crates/kestrike/src/net/mod.rs"
+  ],
   "crates/kestrike/src/host/fallback_kani.rs": [
    "crates/kestrike/src/failover/serving.rs",
    "crates/kestrike/src/failover/serving/record_window_kani.rs",
@@ -171,6 +174,10 @@
    "crates/kestrike/src/net/datagram.rs"
   ],
   "crates/kestrike/src/net/driver/policy.rs": [],
+  "crates/kestrike/src/net/driver/rekey.rs": [
+   "crates/kestrike/src/net/requests.rs",
+   "crates/kestrike/src/net/session.rs"
+  ],
   "crates/kestrike/src/net/driver/table_kani.rs": [
    "crates/kestrike/src/net/driver/operation.rs",
    "crates/kestrike/src/net/driver/table.rs",
@@ -364,6 +371,9 @@
   ],
   "crates/kestrike/src/failover/serving/report_window_kani.rs": [
    "crates/kestrike/src/storage/volume/fence.rs"
+  ],
+  "crates/kestrike/src/geometry_kani.rs": [
+   "crates/kestrike/src/net/geometry.rs"
   ],
   "crates/kestrike/src/host/fallback_kani.rs": [
    "crates/kestrike/src/storage/recovery/layout.rs",

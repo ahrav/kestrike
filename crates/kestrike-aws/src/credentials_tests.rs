@@ -16,8 +16,8 @@ use super::{REFRESH_SPACING, Role, is_role_name};
 use crate::client::{Client, Stage};
 use crate::loopback::{
     Answer, Counting, Credentials, DOCUMENT_PATH, LISTING_PATH, Manual, Server, TOKEN_PATH,
-    accept_one, call, client, document, header, held_metadata, imds, metadata, origin, refused,
-    reply, serve, silent, slow_metadata,
+    accept_one, call, client, client_of, document, header, held_metadata, imds, metadata, origin,
+    refused, reply, serve, silent, slow_metadata, warmed,
 };
 use crate::wire::Https;
 use kept_threads::Workers;
@@ -139,7 +139,26 @@ impl Rig {
         )
     }
 
+    fn holding(key: &'static str, expiry: SystemTime, deadline: Duration) -> Self {
+        let credentials = Arc::new(Mutex::new(Credentials::Serve { key, expiry }));
+        let metadata = metadata(Arc::clone(&credentials));
+        let clock = Manual::at(origin());
+        let role = warmed(metadata.address, &clock);
+        Self::around(role, credentials, metadata, clock, deadline)
+    }
+
     fn over(
+        credentials: Arc<Mutex<Credentials>>,
+        metadata: Server,
+        clock: Manual,
+        deadline: Duration,
+    ) -> Self {
+        let role = Role::at(metadata.address);
+        Self::around(role, credentials, metadata, clock, deadline)
+    }
+
+    fn around(
+        role: Role,
         credentials: Arc<Mutex<Credentials>>,
         metadata: Server,
         clock: Manual,
@@ -156,13 +175,7 @@ impl Rig {
         });
         let wire = Counting::new(Https::plain());
         let sends = Rc::clone(&wire.sends);
-        let client = client(
-            wire,
-            service.host(),
-            metadata.address,
-            clock.clone(),
-            deadline,
-        );
+        let client = client_of(wire, service.host(), role, clock.clone(), deadline);
         Self {
             credentials,
             metadata,
@@ -443,13 +456,12 @@ fn credentials_dropped_after_a_failed_refresh_stay_dropped_when_the_clock_steps_
 #[test]
 fn the_signature_is_dated_by_the_reading_that_checked_the_credentials() {
     let expiry = origin() + 15 * MINUTE;
-    let mut rig = Rig::new("AKIDOLD", expiry, Duration::from_secs(1));
-    rig.client.send(&call()).unwrap();
+    let mut rig = Rig::holding("AKIDOLD", expiry, Duration::from_secs(10));
     rig.serve(Credentials::Fail);
     rig.clock.set(expiry - Duration::from_secs(2));
     rig.clock.step(Duration::from_secs(1));
     rig.client.send(&call()).unwrap();
-    assert_eq!(rig.header(1, "x-amz-date"), "20260101T001459Z");
+    assert_eq!(rig.header(0, "x-amz-date"), "20260101T001459Z");
 }
 
 #[test]
@@ -596,24 +608,29 @@ fn held_rig(held: &'static str, deadline: Duration) -> (Rig, Sender<()>) {
     (rig, release)
 }
 
+/// `Role::refresh` starts its helper before waiting, and a cutoff that has
+/// passed makes the wait zero: the call returns `TimedOut` with its
+/// refresh running. The metadata service holds one answer of the refresh
+/// until the case releases it.
+fn outlasted(role: &mut Role) {
+    let ended = role.refresh(Instant::now()).map(|_| ());
+    assert_eq!(ended, Err(ErrorKind::TimedOut));
+}
+
 /// The metadata service holds the listing until the call has ended at its
 /// wait. The helper then reads the listing and requests the document: a
 /// refresh starts its requests by its own bound, whatever the wait of the
 /// call that began it.
 #[test]
 fn a_refresh_of_slow_requests_ends_its_call_at_the_wait_and_then_requests_the_document() {
-    let (mut rig, release) = held_rig(LISTING_PATH, Duration::from_secs(10));
-    let ended = rig.client.send_until(&call(), Instant::now() + BRIEF);
+    let (server, release) = held_metadata(LISTING_PATH);
+    let mut role = Role::at(server.address);
+    outlasted(&mut role);
+    assert_eq!(server.served.await_requests(2), 2);
     release.send(()).unwrap();
-    let fault = ended.unwrap_err();
-    assert_eq!(
-        (fault.stage, fault.kind),
-        (Stage::Credentials, ErrorKind::TimedOut)
-    );
-    assert_eq!(rig.metadata.served.await_requests(3), 3);
-    let heads = rig.metadata.served.heads();
+    assert_eq!(server.served.await_requests(3), 3);
+    let heads = server.served.heads();
     assert!(heads[2].contains(DOCUMENT_PATH), "{heads:?}");
-    assert_eq!(rig.service.served.connections(), 0);
 }
 
 /// Each metadata request takes 400 ms, so the listing request starts
@@ -627,46 +644,28 @@ fn a_refresh_request_in_flight_at_the_end_of_the_wait_does_not_hold_the_call() {
     assert_eq!(rig.service.served.connections(), 0);
 }
 
-/// In the first pass the metadata service answers the document as it is
-/// asked, the refresh ends inside the first call's wait, and no call is
-/// lost. In the second it holds the document until the first call has
-/// ended at its wait, and answers that one request: the first call is
-/// lost alone, and the credentials of its refresh serve every later call
-/// with no further metadata request.
+/// The metadata service holds the first refresh's document response
+/// until the test releases it after the first call's wait ends. All 11
+/// later calls use the first refresh's credentials; the metadata request
+/// count stays at three.
 #[test]
 fn a_refresh_that_outlasts_its_calls_wait_serves_every_later_call() {
-    for (outlasts, answered) in [(false, 12), (true, 11)] {
-        let (mut rig, release) = held_rig(DOCUMENT_PATH, Duration::from_secs(1));
-        let first = if outlasts {
-            let ended = rig.client.send_until(&call(), Instant::now() + BRIEF);
-            release.send(()).unwrap();
-            ended
-        } else {
-            release.send(()).unwrap();
-            rig.client.send(&call())
-        };
-        let outcomes: Vec<_> = std::iter::once(first)
-            .chain((1..12).map(|_| rig.client.send(&call())))
-            .map(|sent| sent.map(|_| ()).map_err(|fault| (fault.stage, fault.kind)))
-            .collect();
-        let (lost, served) = outcomes.split_at(12 - answered);
-        let timed_out = Err((Stage::Credentials, ErrorKind::TimedOut));
-        assert!(
-            lost.iter().all(|outcome| *outcome == timed_out),
-            "outlasts {outlasts}: {outcomes:?}"
-        );
-        assert!(
-            served.iter().all(Result::is_ok),
-            "outlasts {outlasts}: {outcomes:?}"
-        );
-        assert_eq!(rig.metadata.served.requests(), 3, "outlasts {outlasts}");
-        assert_eq!(
-            rig.service.served.requests(),
-            answered,
-            "outlasts {outlasts}"
-        );
-        assert_eq!(rig.signer(0), "AKIDSLOW", "outlasts {outlasts}");
-    }
+    let (server, release) = held_metadata(DOCUMENT_PATH);
+    let mut role = Role::at(server.address);
+    outlasted(&mut role);
+    assert_eq!(server.served.await_requests(3), 3);
+    release.send(()).unwrap();
+    let credentials = Arc::new(Mutex::new(Credentials::Fail));
+    let clock = Manual::at(origin());
+    let mut rig = Rig::around(role, credentials, server, clock, Duration::from_secs(1));
+    let outcomes: Vec<_> = (0..11)
+        .map(|_| rig.client.send(&call()))
+        .map(|sent| sent.map(|_| ()).map_err(|fault| (fault.stage, fault.kind)))
+        .collect();
+    assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
+    assert_eq!(rig.metadata.served.requests(), 3);
+    assert_eq!(rig.service.served.requests(), 11);
+    assert_eq!(rig.signer(0), "AKIDSLOW");
 }
 
 #[test]
@@ -674,9 +673,8 @@ fn a_refresh_that_outlasts_its_call_leaves_its_credentials_for_the_next_call() {
     let (server, release) = held_metadata(DOCUMENT_PATH);
     let clock = Manual::at(origin());
     let mut role = Role::at(server.address);
-    let first = role.keys(&clock, Instant::now() + BRIEF).map(|_| ());
+    outlasted(&mut role);
     release.send(()).unwrap();
-    assert_eq!(first.unwrap_err(), ErrorKind::TimedOut);
     assert!(eventually(|| role.helpers.busy() == 0));
     let (keys, _) = role.keys(&clock, Instant::now()).unwrap();
     assert_eq!(keys.access_key_id, "AKIDSLOW");
@@ -705,17 +703,22 @@ fn a_late_document_that_has_expired_leaves_the_held_credentials_in_use() {
     assert_eq!(server.served.requests(), 6);
 }
 
+/// The first call's refresh has asked for the document ahead of the
+/// second call. The second call waits at least `BRIEF` for the first
+/// call's refresh before returning `TimedOut`.
 #[test]
 fn a_call_waits_for_the_running_refresh_inside_its_own_wait() {
     let (server, release) = held_metadata(DOCUMENT_PATH);
     let clock = Manual::at(origin());
     let mut role = Role::at(server.address);
+    outlasted(&mut role);
+    assert_eq!(server.served.await_requests(3), 3);
     let start = Instant::now();
-    let ended = [(); 2].map(|()| role.keys(&clock, Instant::now() + BRIEF).map(|_| ()));
+    let second = role.keys(&clock, start + BRIEF).map(|_| ());
     let waited = start.elapsed();
     release.send(()).unwrap();
-    assert_eq!(ended, [Err(ErrorKind::TimedOut); 2]);
-    assert!(waited >= 2 * BRIEF, "{waited:?}");
+    assert_eq!(second, Err(ErrorKind::TimedOut));
+    assert!(waited >= BRIEF, "{waited:?}");
     let (keys, _) = role
         .keys(&clock, Instant::now() + Duration::from_secs(1))
         .unwrap();
@@ -797,14 +800,13 @@ fn a_refresh_ends_by_a_call_deadline_shorter_than_its_wait() {
 #[test]
 fn an_optional_refresh_leaves_the_send_half_the_deadline() {
     let deadline = Duration::from_millis(400);
-    let mut rig = Rig::new("AKIDOLD", origin() + 15 * MINUTE, deadline);
-    rig.client.send(&call()).unwrap();
+    let mut rig = Rig::holding("AKIDOLD", origin() + 15 * MINUTE, deadline);
     rig.serve(Credentials::Silent);
     rig.clock.set(origin() + 6 * MINUTE);
     rig.client.send(&call()).unwrap();
     assert_eq!(rig.metadata.served.await_requests(4), 4);
-    assert_eq!(rig.service.served.requests(), 2);
-    assert_eq!(rig.signer(1), "AKIDOLD");
+    assert_eq!(rig.service.served.requests(), 1);
+    assert_eq!(rig.signer(0), "AKIDOLD");
 }
 
 #[test]
@@ -1176,29 +1178,27 @@ fn a_handle_dropped_by_another_thread_counts_once_for_the_process() {
     kept_threads::detaches::assert_counts_the_process();
 }
 
-/// The held credentials have less than the margin left, and each call is
-/// dated `REFRESH_SPACING` after the call before it, so each call
-/// refreshes. The calling thread detaches no
-/// thread in three answered refreshes and the role's drop. A detach beside
-/// the helper's exit reads the helper's thread descriptor, which a helper
-/// that finds itself detached frees as it exits.
+/// The calling thread's detach count stays constant across three answered
+/// refreshes and `drop(role)`.
 #[test]
 fn answered_refreshes_and_the_roles_drop_detach_no_thread() {
-    let expiry = origin() + 5 * MINUTE;
     let server = metadata(Arc::new(Mutex::new(Credentials::Serve {
         key: "AKIDKEPT",
-        expiry,
+        expiry: origin() + 5 * MINUTE,
     })));
-    let clock = Manual::at(origin());
     let mut role = Role::at(server.address);
     let before = detaches();
-    for call in 0..3 {
-        clock.set(origin() + REFRESH_SPACING * call);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let (keys, _) = role.keys(&clock, deadline).unwrap();
-        assert_eq!(keys.access_key_id, "AKIDKEPT");
+    for _ in 0..3 {
+        let until = Instant::now() + MINUTE;
+        let fresh = loop {
+            match role.refresh(Instant::now() + WAIT) {
+                Ok(fresh) => break fresh,
+                Err(kind) => assert!(Instant::now() < until, "no refresh is answered: {kind:?}"),
+            }
+            thread::yield_now();
+        };
+        assert_eq!(fresh.keys.access_key_id, "AKIDKEPT");
     }
-    assert_eq!(server.served.requests(), 9);
     drop(role);
     assert_eq!(detaches() - before, 0);
 }

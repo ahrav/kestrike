@@ -98,8 +98,8 @@ pub fn named_failure_kills(fixture: &Fixture) {
         assert_eq!(
             string(get(entry, "command")),
             format!(
-                "RUSTFLAGS=\"--cfg loom\" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo +{stable} test -p \
-                 kestrike --lib --release {test} -- --exact"
+                "RUSTFLAGS=\"--cfg loom\" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+                 CARGO_PROFILE_RELEASE_LTO=false cargo +{stable} test -p kestrike --lib --release {test} -- --exact"
             )
         );
         let output = string(get(entry, "output"));
@@ -184,12 +184,13 @@ fn a_named_failure_at_another_assertion_is_no_verdict() {
     );
 }
 
-/// The four variables the lane sets on each `cargo` call of a run in the fixture's `work` directory.
+/// The five variables the lane sets on each `cargo` call of a run in the fixture's `work` directory.
 fn lane_variables(fixture: &Fixture) -> BTreeMap<String, String> {
     let target = fixture.resolved("work/target-loom").display().to_string();
     [
         ("CARGO_BUILD_BUILD_DIR", target.as_str()),
         ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
+        ("CARGO_PROFILE_RELEASE_LTO", "false"),
         ("CARGO_TARGET_DIR", target.as_str()),
         ("RUSTFLAGS", "--cfg loom"),
     ]
@@ -235,6 +236,7 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
         ("CARGO_BUILD_BUILD_DIR", &elsewhere),
         ("RUSTDOCFLAGS", "--cfg x"),
         ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1"),
+        ("CARGO_PROFILE_RELEASE_LTO", "fat"),
     ]);
     ambient.push(("CARGO_BUILD_JOBS", None));
     let ran = fixture.run_with(
@@ -250,14 +252,18 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
         &Value::Null
     );
     let wanted = lane_variables(&fixture);
-    // The one profile variable a loom build runs under is the lane's unit count, whatever count the
-    // operator's environment names.
+    // The two profile variables a loom build runs under are the lane's unit count and LTO setting,
+    // whatever values the operator's environment names.
     for held in recorded_variables(&fixture) {
         assert_eq!(held, wanted);
     }
     assert_eq!(
         string(get(get(ran.report(), "pins"), "release codegen units")),
         "16"
+    );
+    assert_eq!(
+        string(get(get(ran.report(), "pins"), "release LTO")),
+        "false"
     );
 }
 

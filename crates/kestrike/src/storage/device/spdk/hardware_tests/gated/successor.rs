@@ -3,6 +3,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{
@@ -18,7 +19,9 @@ use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
 use super::super::cell::units::{Systemd, Units};
 use super::commands::{self, Records, usage};
+use super::instant::once;
 use super::relay::Tap;
+use super::takeover::{self, Form};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
@@ -711,20 +714,48 @@ fn paired(pair: Pair) -> Value {
     json!({"host_id": hex(&pair.exhid.bytes()), "key": pair.key.encode()})
 }
 
-fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
-    let count = usize::from(u16::from_le_bytes([*bytes.get(5)?, *bytes.get(6)?]));
-    let row = |at: usize| {
-        let start = at.checked_mul(64)?.checked_add(64)?;
-        let row = bytes.get(start..start.checked_add(64)?)?;
-        let key = u64::from_le_bytes(row[8..16].try_into().ok()?);
-        Some(json!({
-            "cntlid": u16::from_le_bytes([row[0], row[1]]),
-            "holder": row[2] & 1 == 1,
-            "key": key,
-            "host_id": hex(&row[16..32]),
-        }))
-    };
-    (0..count).map(row).collect()
+/// What the bytes of one Report state: the generation, the reservation's type and each registrant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Report {
+    pub(super) generation: u32,
+    #[serde(rename = "type")]
+    pub(super) reservation: u8,
+    pub(super) rows: Vec<Row>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Row {
+    pub(super) cntlid: u16,
+    pub(super) holder: bool,
+    pub(super) key: u64,
+    pub(super) host_id: String,
+}
+
+impl Report {
+    /// `None` for bytes that end ahead of the header's 64 or of a declared registrant.
+    pub(super) fn of(bytes: &[u8]) -> Option<Self> {
+        let header: &[u8; 64] = bytes.first_chunk()?;
+        let count = usize::from(u16::from_le_bytes([header[5], header[6]]));
+        let row = |at: usize| {
+            let start = at.checked_mul(64)?.checked_add(64)?;
+            let row = bytes.get(start..start.checked_add(64)?)?;
+            Some(Row {
+                cntlid: u16::from_le_bytes([row[0], row[1]]),
+                holder: row[2] & 1 == 1,
+                key: u64::from_le_bytes(row[8..16].try_into().ok()?),
+                host_id: hex(&row[16..32]),
+            })
+        };
+        Some(Self {
+            generation: u32::from_le_bytes(*header.first_chunk()?),
+            reservation: header[4],
+            rows: (0..count).map(row).collect::<Option<_>>()?,
+        })
+    }
+}
+
+fn rows(bytes: &[u8]) -> Option<Vec<Row>> {
+    Report::of(bytes).map(|report| report.rows)
 }
 
 fn exclusive(bytes: &[u8], limits: ReservationLimits) -> bool {
@@ -1135,16 +1166,19 @@ impl Record {
             return Err("the record of an accepted open holds no Report".to_owned());
         }
         if !self.takeover {
-            let own = self.holders.first().is_some_and(|(_, holding)| {
-                holding
-                    .iter()
-                    .any(|host| Some(host) == self.hosts.1.as_ref())
+            let held = self.holders.first().map(|(_, holding)| {
+                let own = |host: &Registered| Some(host) == self.hosts.1.as_ref();
+                (holding.iter().any(own), holding.iter().all(own))
             });
-            if !own {
-                return Err(
-                    "the restart's first Report shows the successor's pair holding nothing"
-                        .to_owned(),
-                );
+            let refused = match held {
+                Some((true, true)) => None,
+                Some((true, false)) => Some(
+                    "the restart's first Report shows another pair holding beside the successor's",
+                ),
+                _ => Some("the restart's first Report shows the successor's pair holding nothing"),
+            };
+            if let Some(why) = refused {
+                return Err(why.to_owned());
             }
             let own = (self.behind.as_ref())
                 .and_then(|behind| behind.ordinal.checked_add(behind.tries)?.checked_add(1));
@@ -1369,8 +1403,22 @@ fn taken(var: Var<'_>, takes: bool) -> Result<Option<Words>, String> {
     }
 }
 
+/// `unarmed` refuses each form of a takeover's word. These commands take over behind the provider's detach. This
+/// host's directory holds no record of the former's form, so no rule here could hold a start of theirs to it.
+pub(super) fn unarmed(var: Var<'_>) -> Result<(), String> {
+    match Form::read(var)? {
+        None => Ok(()),
+        Some(form) => Err(Reader::refused(
+            takeover::TAKEOVER,
+            form.word(),
+            "the second host's commands take no form of a takeover",
+        )),
+    }
+}
+
 fn owner_of(var: Var<'_>, takes: bool) -> i32 {
-    let words = match taken(var, takes) {
+    let var: Var<'_> = &once(var, Reader::name(takeover::TAKEOVER));
+    let words = match unarmed(var).and_then(|()| taken(var, takes)) {
         Ok(words) => words,
         Err(why) => return usage(&why),
     };
@@ -1433,6 +1481,10 @@ pub(super) fn start_over<U: Units>(
     units: impl FnOnce(&Base) -> U,
     launch: commands::Launch<'_, U>,
 ) -> i32 {
+    let var: Var<'_> = &once(var, Reader::name(takeover::TAKEOVER));
+    if let Err(why) = unarmed(var) {
+        return usage(&why);
+    }
     let read = match takes {
         true => {
             let words: Var<'_> = &once_each(var, Words::names());

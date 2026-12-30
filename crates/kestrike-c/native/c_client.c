@@ -7,6 +7,16 @@
  *   c_client serve <the words of `kestrike-client serve`>
  *   c_client stop --state <dir> -- <the service manager's stop of the unit>
  *
+ * `serve` takes the hosted program's words for one owner and, beside them, a
+ * second `--peer` under its one `--endpoint`, where the hosted program takes
+ * an `--endpoint` for each `--peer`. The
+ * first peer is the owner of the words' one slot and a second its standby:
+ * the record holds the peers in the words' order, a client for each, and the
+ * slot's endpoints as those clients' indexes. Each client's record asks fetch
+ * boxes of its own, WINDOW for each slot, and the library holds the receive
+ * pool to the clients' sum at its driver stage, so the words of two peers
+ * size that pool for both.
+ *
  * `serve` builds the record from its words, looks that no service of the
  * hosted program holds the state directory's lock, takes its own, on the
  * entry `c_client.lock`, at one try, removes the records `end` and `ready`
@@ -64,6 +74,11 @@
  * The records hold no count behind a stage of the start, which no call of the
  * header gives, so the hosted program's `stop` and `check` do not read them.
  *
+ * The answer of `status` holds, behind the facts of the steps the start
+ * answered, the fact `peers`: the rows kestrike_counters_peers gives, as the
+ * header gives them, a row for each peer in the words' order once a turn of
+ * the polling thread has finished, and none until then.
+ *
  * Words the program refuses end it at status 2 with the usage line, ahead of
  * any effect. A `serve` that cannot start ends at 1 with its reason on the
  * error stream, or keeps itself alive where the header's table "When the
@@ -72,7 +87,9 @@
  * from the environment's through the port's attach, where the table reads
  * "may end": the stage's number alone shows the program no proven stop.
  * It keeps itself alive as well behind a stop whose report reads the
- * contained outcome, whose `end` record it attempts first, and behind a stop
+ * contained outcome, whose `end` record it attempts first, behind a stop
+ * whose report names the start's stages, which returned on a containment's
+ * notice and for which it writes no record, and behind a stop
  * that did not return KESTRIKE_OK, which shows no runtime down. A process that
  * called kestrike_start makes no copy of itself, for its life; a `stop` never
  * calls it.
@@ -741,11 +758,59 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 }
 
 /*
+ * Writes the fact `peers` into `text`, behind a space: the rows that
+ * kestrike_counters_peers gives for `handle`, read by the header's two calls,
+ * the count alone and then the rows, into an array whose pages are written
+ * here, ahead of the copy the library makes under the polling thread's lock.
+ * A row is its members in the header's order, a colon apart, each a decimal
+ * number but the two of 16 bytes, which are 32 hexadecimal digits, and the
+ * rows stand a comma apart. A runtime whose polling thread has finished no
+ * turn holds no row, and the fact is then empty. Returns 0, with `text` as it
+ * stood, where a call did not answer KESTRIKE_OK or counted more rows than
+ * PEERS, the most a start's words configure.
+ */
+static int peered(kestrike_handle_token handle, struct line *text)
+{
+	kestrike_peer_row rows[PEERS];
+	uint32_t count = 0, at;
+
+	memset(rows, 0, sizeof rows);
+	if (kestrike_counters_peers(handle, sizeof *rows, rows, 0, &count) != KESTRIKE_OK ||
+	    count > PEERS)
+		return 0;
+	if (count > 0 &&
+	    (kestrike_counters_peers(handle, sizeof *rows, rows, PEERS, &count) != KESTRIKE_OK ||
+	     count > PEERS))
+		return 0;
+	add(text, " peers=");
+	for (at = 0; at < count; at++) {
+		const kestrike_peer_row *row = &rows[at];
+		const uint8_t *wide[2] = { row->owner_nonce, row->tenure_host };
+		unsigned member, byte;
+
+		add(text,
+		    "%s%" PRIu64 ":%" PRIu64 ":%" PRIu32 ":%" PRIu32 ":%" PRIu32 ":%" PRIu32 ":%" PRIu32
+		    ":%" PRIu32 ":%" PRIu32 ":%" PRIu32,
+		    at > 0 ? "," : "", row->activations, row->tenure_generation, row->slot,
+		    row->admitted, row->fault_present, row->fault, row->state, row->active_present,
+		    row->shard, row->tenure_epoch);
+		for (member = 0; member < 2; member++) {
+			add(text, ":");
+			for (byte = 0; byte < 16; byte++)
+				add(text, "%02x", (unsigned)wide[member][byte]);
+		}
+	}
+	return 1;
+}
+
+/*
  * Answers `line`, a request's line, through `handle` into `reply`. WHAT A STEP
  * PASSES ON: a put passes only as published, a get only as complete with its
  * object's exact bytes, and a miss only as missing, which the owner decided. A
  * walk of gets starts no read at or behind the step's deadline, and a walk the
- * deadline cut fails its step. A line the table refuses reads the code
+ * deadline cut fails its step. `status` answers the facts kept and, behind
+ * them, the peers' rows, or the code `check:peers` where their read failed. A
+ * line the table refuses reads the code
  * `check:words`, a put behind a puts' fact of a frame's length the code
  * `check:frame`, with nothing submitted, and so does every reply that would
  * pass a frame.
@@ -794,6 +859,8 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		answered(reply, passed, MISSED, &text, &us);
 	} else if (step == CONCURRENT_GETS) {
 		concurrent(handle, value, deadline_us, &text, &us, reply);
+	} else if (!peered(handle, &text)) {
+		add(reply, "failed code=check:peers");
 	} else {
 		add(reply, "ok");
 		for (at = 0; at < FACTS; at++) {
@@ -802,6 +869,8 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 			add(reply, " %s=%s", FACT[at], facts[at].text);
 			reply->over |= facts[at].over;
 		}
+		add(reply, "%s", text.text);
+		reply->over |= text.over;
 	}
 	if (reply->over)
 		strcpy(reply->text, "failed code=check:frame");
@@ -1249,6 +1318,15 @@ static int serve(struct start *start)
 	if (answer != KESTRIKE_OK) {
 		fprintf(stderr, "c_client: the stop returned %" PRId32 ", so the process stays alive\n",
 			answer);
+		stay_alive();
+	}
+	/*
+	 * A stop that returned on a containment's notice read no release, so
+	 * its report names the start's stages: no record is written for it,
+	 * and the process stays.
+	 */
+	if (report.stages_present == KESTRIKE_PRESENT) {
+		failed("the stop returned on a containment's notice, so the process stays alive", "");
 		stay_alive();
 	}
 	counted(kilobytes, counts[2]);

@@ -1264,7 +1264,7 @@ fn seeded(
     seed: u64,
     faults: Faults,
 ) -> (Ends, [Probe; 2], Rc<RefCell<Net<'static>>>) {
-    let (near, far, net) = network(capacity, 8384, seed, [faults; 2]);
+    let (near, far, net) = network(capacity, 8400, seed, [faults; 2]);
     let arena = Box::leak(Box::new(arena_on(TestPlatform::heap(4096), 16, 8)));
     let probes = [Probe::default(), Probe::default()];
     let end = |under, at: usize| {

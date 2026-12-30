@@ -22,8 +22,8 @@ use crate::host_stop_controller::listing_top;
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::readiness_access::scans::text_at as read_text;
 use crate::restart::{executable, shell_word};
+use crate::rust_lane::Lane;
 use crate::rust_lane::tool::supervising;
-use crate::rust_lane::{Lane, led_by};
 
 /// The limit of a litmus lane and of the ASan lane, on the monotonic clock from a reading taken
 /// before the lane's start.
@@ -279,7 +279,7 @@ fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, String) {
     }
     let mut path = OsString::from(&bin);
     path.push(":");
-    path.push(led_by(&lane.bin()));
+    path.push(lane.led_by(&lane.bin()));
     command
         .envs(options.locale.iter().copied())
         .env("PATH", path)

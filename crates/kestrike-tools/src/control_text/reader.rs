@@ -482,7 +482,13 @@ impl<'a> Reader<'a> {
     /// module, or of the module with a sibling file spliced into it, gives an inner `Err`.
     ///
     /// A case table counts when the build's `main` passes the table to a call, in the form
-    /// [`table_dispatch`] accepts.
+    /// [`table_dispatch`] accepts, of a function that is the target's own: the call's path
+    /// names, from the root, one function that the target's sources declare under that
+    /// path, as a lookup from one root reads it, and that the build compiles. The `main`
+    /// stands at the root's own scope, so a leading `crate::` or `self::` of the call's path
+    /// names the root and the lookup takes the path behind it. A call of any
+    /// other function, one of the prelude, of another crate or of a declaration the build
+    /// leaves out, gives an inner `Err`: no reader follows the table into it.
     ///
     /// # Errors
     ///
@@ -514,8 +520,21 @@ impl<'a> Reader<'a> {
                          behind attributes the reader weighs";
             return Ok(Err(words.to_owned()));
         };
-        if let Err(unread) = table_dispatch(main, &place.modules) {
-            return Ok(Err(unread));
+        let callee = match table_dispatch(main, &place.modules) {
+            Ok(callee) => callee,
+            Err(unread) => return Ok(Err(unread)),
+        };
+        // The call runs the table's cases where its function is the target's own. In the
+        // root's `main`, `crate::` and `self::` both open a path at the root.
+        let rooted = ["crate::", "self::"];
+        let own = rooted.iter().find_map(|root| callee.strip_prefix(*root));
+        let own = own.unwrap_or(&callee);
+        let (_, held) = self.definition(own, crate_name, start, build, gate)?;
+        if held.is_empty() {
+            return Ok(Err(format!(
+                "declares a `fn main` that passes its table to `{callee}`, which is no \
+                 function that the root declares and the build compiles"
+            )));
         }
         if place.modules.is_empty() {
             return Ok(table_cases(&root.text));

@@ -240,6 +240,10 @@ impl Store for Probe {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// Names an attach entry that `write` adds to `volume`'s record for a host other than its shard's owner while the
@@ -292,6 +296,10 @@ impl Store for HostStore {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -4027,14 +4035,261 @@ fn the_loop_names_a_standby_beside_an_owner_whose_e_rises_each_fifty_seconds() {
 }
 
 #[test]
-fn control_the_loop_names_no_standby_beside_an_owner_whose_e_rises_each_tick() {
+fn a_rise_of_e_ahead_of_each_survey_delays_the_standby_s_name_by_no_tick() {
+    let unmoved = named_beside_rolls(usize::MAX, ROLL_TICKS, 60).map(|(tick, _)| tick);
+    let unmoved = unmoved.expect("premise: the loop names a standby at one tenure");
     for first in 0..ROLL_TICKS {
-        assert_eq!(
-            named_beside_rolls(first, 1, 120),
-            None,
-            "first rise at tick {first}"
-        );
+        let named = named_beside_rolls(first, 1, 60);
+        let (tick, attempts) = named.unwrap_or_else(|| panic!("first rise at tick {first}"));
+        assert_eq!(tick, unmoved, "first rise at tick {first}");
+        assert!(attempts > 1, "premise: `E` rose ahead of the designation");
     }
+}
+
+#[test]
+fn the_loop_names_a_standby_beside_an_owner_whose_e_rises_each_tick_and_between_two_of_its_writes()
+{
+    let unmoved = named_beside_rolls(usize::MAX, ROLL_TICKS, 60).map(|(tick, _)| tick);
+    let unmoved = unmoved.expect("premise: the loop names a standby at one tenure");
+    let mut cell = Cell::new(6, 1);
+    let mut named = None;
+    for tick in 0..60 {
+        plant_shard(&cell, 1, |record| record.attempts += 1);
+        let survey = cell.survey();
+        if tick % 2 == 1 {
+            plant_shard(&cell, 1, |record| record.attempts += 1);
+        }
+        cell.actuate(&survey);
+        cell.after_actuate();
+        let record = cell.shard(1);
+        let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+        let behind = |slot: crate::failover::standbys::Entry| {
+            slot.target.generation == record.generation
+                && slot.target.owner == record.owner
+                && slot.target.attempts <= record.attempts
+        };
+        assert!(slot.is_none_or(behind), "tick {tick}: {slot:?} {record:?}");
+        if let Some(standby) = record.standby {
+            assert_eq!(slot.map(|slot| slot.host), Some(standby), "tick {tick}");
+            assert!(cell.volume(1).enrolled(standby).is_some(), "tick {tick}");
+            named.get_or_insert(tick + 1);
+        }
+    }
+    let named = named.expect("a standby beside a rise on each tick");
+    assert!(
+        named <= 2 * unmoved + ROLL_TICKS,
+        "named at tick {named}, one tenure takes {unmoved}"
+    );
+    assert_eq!(census_of(cell.store()).unwrap().len(), 1);
+    cell.clean();
+}
+
+#[test]
+fn a_step_behind_a_reservation_whose_write_ends_unknown_waits_and_records_no_entry() {
+    for commit in [false, true] {
+        let mut cell = Cell::new(6, 1);
+        let renewed =
+            |steps: &[Step]| matches!(steps, [Step::Reserve { .. }, Step::RecordAttach { .. }]);
+        let mut survey = cell.survey();
+        for _ in 0..20 {
+            if renewed(&survey.plan().steps) {
+                break;
+            }
+            cell.actuate(&survey);
+            cell.after_actuate();
+            plant_shard(&cell, 1, |record| record.attempts += 1);
+            survey = cell.survey();
+        }
+        let steps = &survey.plan().steps;
+        assert!(renewed(steps), "{commit}: {steps:?}");
+        let target = Target::of(&cell.shard(1));
+        let planned = steps.iter().all(|step| match *step {
+            Step::Reserve { target: at, .. } | Step::RecordAttach { target: at, .. } => {
+                at == target
+            }
+            _ => false,
+        });
+        assert!(planned, "{commit}: {steps:?}");
+        let entries = cell.volume(1).events.len();
+        cell.fault_next(Arm::Timeout { commit });
+        let outcomes = cell.actuate(&survey);
+        let verdicts: Vec<Verdict> = outcomes.iter().map(|outcome| outcome.verdict).collect();
+        let waits = [Verdict::Wait(Reason::Unknown), Verdict::Wait(Reason::Moved)];
+        assert_eq!(verdicts, waits, "{commit}");
+        assert_eq!(cell.volume(1).events.len(), entries, "{commit}");
+        let slot = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
+        assert_eq!(slot.target == target, commit);
+        cell.after_actuate();
+        cell.run_until(40, Cell::designated);
+        assert!(cell.designated(), "{commit}");
+        assert_eq!(census_of(cell.store()).unwrap().len(), 1);
+        assert_eq!(hosts_of(&cell.volume(1)).len(), 2, "{commit}");
+        cell.clean();
+    }
+}
+
+fn named_beside_a_renewing_shard(writes: u32) -> (usize, bool) {
+    let mut cell = Cell::new(6, 2);
+    let reserved = |cell: &Cell| {
+        let census = census_of(cell.store());
+        census.is_some_and(|census| {
+            [1, 2]
+                .iter()
+                .all(|&number| census.slot(shard(number)).is_some())
+        })
+    };
+    cell.run_until(20, reserved);
+    let recorded = [1, 2].map(|number| hosts_of(&cell.volume(number)).len());
+    assert_eq!(
+        recorded,
+        [1, 1],
+        "premise: neither slot's host holds an attach record"
+    );
+    cell.zone.bounds = cell.bounds.clone().with_writes(writes);
+    let brings = |step: &Step| {
+        let enrolls = matches!(
+            step,
+            Step::RecordAttach { .. } | Step::Attach { .. } | Step::Designate { .. }
+        );
+        enrolls && step.shard() == shard(1)
+    };
+    let mut brought = false;
+    for tick in 1..=20 {
+        plant_shard(&cell, 1, |record| record.attempts += 1);
+        let survey = cell.survey();
+        brought |= survey.plan().steps.iter().any(brings);
+        cell.actuate(&survey);
+        cell.after_actuate();
+        if cell.shard(2).standby.is_some() {
+            cell.clean();
+            return (tick, brought);
+        }
+    }
+    panic!("shard 2 has no standby within 20 ticks at {writes} writes a tick");
+}
+
+#[test]
+fn a_reservation_at_a_later_attempt_takes_no_write_from_another_shard_s_enrollment() {
+    let roomy = bounds().config().writes_per_tick;
+    let (unhurried, brought) = named_beside_a_renewing_shard(roomy);
+    assert!(
+        brought,
+        "{roomy} writes a tick cover the reservation's step"
+    );
+    let (tight, brought) = named_beside_a_renewing_shard(1);
+    assert!(!brought, "one write a tick covers no plan of two steps");
+    assert_eq!(tight, unhurried);
+}
+
+#[test]
+fn a_reservation_that_brings_no_step_charges_its_slot_s_host_no_time() {
+    let mut cell = Cell::new(6, 1);
+    let slot = |cell: &Cell| census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+    cell.run_until(20, |cell| slot(cell).is_some());
+    let host = slot(&cell).unwrap().host;
+    cell.zone.bounds = cell.bounds.clone().with_writes(1);
+    let config = cell.bounds.config();
+    let ticks = 2 * config.attach_stuck_us / config.tick_us;
+    for tick in 0..ticks {
+        plant_shard(&cell, 1, |record| record.attempts += 1);
+        let survey = cell.survey();
+        cell.actuate(&survey);
+        cell.after_actuate();
+        assert_eq!(slot(&cell).map(|slot| slot.host), Some(host), "{tick}");
+    }
+}
+
+fn fenced_beside_a_renewing_shard(writes: u32) -> usize {
+    let mut cell = Cell::with(8, 2, true, bounds());
+    cell.fixture.waiting = true;
+    let mut placed = cell.fixture.listing.clone().unwrap();
+    for entry in &mut placed.hosts {
+        let owner = (2..=3).contains(&entry.host.get());
+        let apart = entry.host.get() as u32;
+        entry.placement.partition =
+            crate::failover::arbiter::Partition(if owner { 99 } else { apart });
+    }
+    cell.fixture.listing = Some(placed);
+    cell.run_until(80, Cell::designated);
+    let (owner, standby) = (cell.shard(1).owner, cell.shard(1).standby.unwrap());
+    let lost = cell.shard(2).standby.unwrap();
+    assert!(
+        lost != owner && lost != standby,
+        "premise: shard 2's standby {lost:?} holds no role of shard 1, {owner:?} and {standby:?}"
+    );
+    cell.lose(lost.get());
+    let slot = |cell: &Cell| census_of(cell.store()).and_then(|census| census.slot(shard(2)));
+    cell.run_until(40, |cell| slot(cell).is_some_and(|slot| slot.host != lost));
+    let next = slot(&cell).unwrap().host;
+    assert!(
+        next != owner && next != standby,
+        "premise: shard 2's next host holds no role of shard 1"
+    );
+    cell.zone.bounds = cell.bounds.clone().with_writes(writes);
+    cell.lose(owner.get());
+    let fenced = |outcome: &Outcome| {
+        let end = Step::End {
+            shard: shard(1),
+            host: owner,
+            fenced: true,
+        };
+        outcome.step == end && outcome.verdict == Verdict::Advance
+    };
+    for tick in 1..=60 {
+        plant_shard(&cell, 2, |record| record.attempts += 1);
+        let age = super::takeover_fence::FRESH_US;
+        let (_, outcomes) = super::takeover_fence::nominated_tick(&mut cell, standby, age);
+        if outcomes.iter().any(fenced) {
+            return tick;
+        }
+    }
+    panic!(
+        "the fence's end of shard 1's owner advances on none of 60 ticks at {writes} writes a tick"
+    );
+}
+
+#[test]
+fn a_reservation_at_a_later_attempt_takes_no_write_from_another_shard_s_fence() {
+    let unhurried = fenced_beside_a_renewing_shard(bounds().config().writes_per_tick);
+    assert_eq!(fenced_beside_a_renewing_shard(1), unhurried);
+}
+
+#[test]
+fn a_step_behind_a_reservation_that_waits_on_the_store_reads_no_census() {
+    let behind = |arm: Arm| {
+        let mut cell = Cell::new(6, 1);
+        let renewed =
+            |steps: &[Step]| matches!(steps, [Step::Reserve { .. }, Step::RecordAttach { .. }]);
+        let mut survey = cell.survey();
+        for _ in 0..20 {
+            if renewed(&survey.plan().steps) {
+                break;
+            }
+            cell.actuate(&survey);
+            cell.after_actuate();
+            plant_shard(&cell, 1, |record| record.attempts += 1);
+            survey = cell.survey();
+        }
+        assert!(renewed(&survey.plan().steps), "{:?}", survey.plan().steps);
+        cell.fault_next(arm);
+        let from = cell.fixture.world.events().len();
+        let outcomes = cell.actuate(&survey);
+        let verdicts: Vec<Verdict> = outcomes.iter().map(|outcome| outcome.verdict).collect();
+        let events = cell.fixture.world.events();
+        let census = Event::Read(Key::Standbys(ZONE));
+        let reads = events[from..]
+            .iter()
+            .filter(|seen| **seen == census)
+            .count();
+        (verdicts, reads)
+    };
+    let (unknown, held) = behind(Arm::Timeout { commit: false });
+    let waits = [Verdict::Wait(Reason::Unknown), Verdict::Wait(Reason::Moved)];
+    assert_eq!(unknown, waits);
+    let (refused, reads) = behind(Arm::Unsent);
+    let waits = [Verdict::Wait(Reason::Store), Verdict::Wait(Reason::Moved)];
+    assert_eq!(refused, waits);
+    assert_eq!(reads, held);
 }
 
 /// The cell seals a report each tick, so the guide's three ticks and one report period are four ticks.

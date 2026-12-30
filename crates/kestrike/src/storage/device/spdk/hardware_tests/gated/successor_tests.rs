@@ -278,6 +278,12 @@ fn a_successor_takes_the_carried_store_s_volume_warm_and_serves_what_the_former_
     assert_eq!(result["reason_code"], OPENED_WARM, "{result}");
 
     warm(&took.setup, 1).unwrap();
+    let start = record(&took.setup, "cell-gated.1");
+    assert_eq!(
+        start.get("recovery"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
     let open = record(&took.setup, "cell-open.1");
     assert_eq!(
         (&open["open"], &open["authority"], &open["coverage"]),
@@ -1030,6 +1036,50 @@ fn a_restart_whose_first_report_names_nobody_is_refused_and_its_record_shows_the
         "the Report counts no registrant: {value}"
     );
     parsed.held_to(&opening(&again.setup.state, 2)).unwrap();
+}
+
+#[test]
+fn a_restart_whose_first_report_names_a_second_holder_is_refused() {
+    let (former, mut doubled, took, record) = taken_over();
+    let again = restarted((&former, &mut doubled, took, &record));
+    let open = opening(&again.setup.state, 2);
+    let (value, parsed) = successor_record(&again.setup, 2);
+    parsed.held_to(&open).unwrap();
+    let bytes = value["reports"][0]["bytes"].as_str().unwrap();
+    assert_eq!(&bytes[8..14], "020100", "one registrant under type 2");
+    let row = &bytes[128..256];
+    let beside = |host: &str, key: u64| {
+        let mut two = value.clone();
+        let raw: String = (key.to_le_bytes().iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let second = format!("{}{raw}{host}{}", &row[..16], &row[64..]);
+        let (head, tail) = (&bytes[14..256], &bytes[256..]);
+        two["reports"][0]["bytes"] = format!("{}020200{head}{second}{tail}", &bytes[..8]).into();
+        let mut rows = value["reports"][0]["rows"].clone();
+        let mut other = rows[0].clone();
+        other["host_id"] = host.into();
+        other["key"] = key.into();
+        rows.as_array_mut().unwrap().push(other);
+        two["reports"][0]["rows"] = rows;
+        Record::parse(&format!("{two}\n")).unwrap().held_to(&open)
+    };
+    let own = &value["reports"][0]["rows"][0];
+    let (host, key) = (
+        own["host_id"].as_str().unwrap(),
+        own["key"].as_u64().unwrap(),
+    );
+    assert_eq!(
+        beside(host, key),
+        Ok(()),
+        "one pair through two controllers"
+    );
+    let two = "the restart's first Report shows another pair holding beside the successor's";
+    let other = former_pair();
+    assert_eq!(
+        beside(&hex(other.exhid.bytes()), other.key.encode()),
+        Err(two.to_owned())
+    );
 }
 
 #[test]
@@ -2056,11 +2106,12 @@ fn a_restart_is_refused_where_a_start_between_it_and_its_takeover_left_an_ending
 
 /// The same history with another record of start 2's owner as the one that survives, alone and empty: the
 /// ready record behind its accepted open, the took record of an owner that held the device when it was cut,
-/// or the end record of one that ended. Each proves an entered owner of start 2 by its name and refuses the
+/// the end record of one that ended, or the loaded record of one that was cut ahead of its open record. Each
+/// proves an entered owner of start 2 by its name and refuses the
 /// restart by that name.
 #[test]
 fn a_restart_is_refused_by_each_record_that_the_owner_of_a_start_between_left() {
-    for kind in ["ready", "took", "end"] {
+    for kind in ["ready", "took", "end", "loaded"] {
         let name = format!("cell-{kind}.2");
         let restart = restart_behind(|setup| {
             started(setup, 2, SECOND_BOOT);

@@ -146,7 +146,7 @@ fn duties_over<'w>(
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let bounds = SuffixBounds {
         limits: SuffixLimits {
-            flush_ns: tenure.flush_ns,
+            flush_ns: u32::try_from(tenure.flush_ns).expect("the interval fits 32 bits"),
             ..wide().limits
         },
         ..wide()
@@ -275,6 +275,7 @@ fn serve<'w>(
     (tenure, label): (Tenure, &str),
     tap: &Rc<RefCell<Tap>>,
 ) -> Served {
+    stage.patience = 1_000 * crate::host::serve::loop_tests::ROUND_US;
     let mut duties = duties_over(&stage, tenure, identity, link);
     let storage = stage.storage;
     let (store, media) = (stage.store.clone(), stage.media.clone());

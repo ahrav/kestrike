@@ -9,8 +9,8 @@ use super::connect::{
 };
 use super::connect_tests::{bound, isolated};
 use super::disk::{HostIdFailure, ROLLBACK_FREED, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
-use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, ready_masks};
-use super::reach_tests::{KINDS, relocked};
+use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, live_rings, ready_masks};
+use super::reach_tests::{KINDS, released, relocked};
 use super::stop_tests::unproven_registers;
 use crate::bind::DeviceKind;
 use crate::bind::authority_tests::Placement;
@@ -136,14 +136,22 @@ fn refused_through(
         Arc::new(registration_tests::Recorder::new()),
     )
     .unwrap();
+    // A row whose address stays attached expects the lock held, so its read asks once. A row whose address was let
+    // go expects the lock free right behind its release, so its read asks again while the kernel ends the lock.
+    let attached = attached().contains(bdf);
+    let lock = if attached {
+        relocked(&setup, bdf)
+    } else {
+        released(&setup, bdf)
+    };
     Left {
         refusal,
         rollback: log[from..].to_vec(),
         named,
         read,
         leases: registration.devices() - before,
-        attached: attached().contains(bdf),
-        lock: relocked(&setup, bdf),
+        attached,
+        lock,
         freed: ROLLBACK_FREED.get() - freed,
         undo: registration
             .unregister(&watchdog)
@@ -279,6 +287,46 @@ fn an_outstanding_host_identifier_request_stays_allocated_through_the_rollback()
     assert_eq!(left, Left::kept(unconfirmed, read, false));
     assert!(reads_left() > 0, "premise: every read answered {pair:x?}");
     assert_eq!(owed(), 1, "the native layer still owes the callback");
+}
+
+type Plant = fn(&mut Script);
+
+#[test]
+fn a_refused_queue_pair_s_ring_is_freed_behind_the_rollback_s_detach_alone() {
+    let rows: [(SpdkConfig, Plant, usize); 3] = [
+        (CONFIG, |_| {}, 0),
+        (
+            brief(),
+            |script| {
+                let enabled = std::iter::repeat_n(ready_masks(), READS);
+                script.registers.extend(enabled);
+            },
+            1,
+        ),
+        (CONFIG, |script| script.detach.push_back(-libc::ENOMEM), 1),
+    ];
+    for (index, (config, plant, kept)) in rows.into_iter().enumerate() {
+        let held = live_rings();
+        let (row, _) = KINDS
+            .into_iter()
+            .find(|&(_, kind)| kind == DeviceKind::Nvme)
+            .unwrap();
+        let left = refused(row, &format!("0000:5c:17.{index}"), config, |script| {
+            script.no_qpair = true;
+            plant(script);
+        });
+        let refusal = left.refusal.as_ref();
+        assert!(
+            matches!(refusal, Some(SpdkAttachError::Qpair(_))),
+            "{index}: {refusal:?}"
+        );
+        assert_eq!(live_rings() - held, kept, "row {index}");
+        assert_eq!(
+            left.freed,
+            1 - kept,
+            "row {index}: the request and the ring go together"
+        );
+    }
 }
 
 fn limits() -> ReservationLimits {
@@ -455,7 +503,13 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
         || {
             let runbook = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
             let runbook = std::fs::read_to_string(runbook).unwrap();
-            for kept in [Some(Kept::Unproven), Some(Kept::Undetached), None] {
+            let rows = [
+                Some(Some(Kept::Unproven)),
+                Some(Some(Kept::Undetached)),
+                Some(None),
+                None,
+            ];
+            for refused in rows {
                 let (parking, parked) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     HELD.set(Some(Box::new(move |why: &str| {
@@ -467,6 +521,9 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
                     );
                     let mut registration = registration_tests::registered(&env, &arena);
                     let _ = attach_or_hold(&mut registration, |registration| {
+                        let Some(kept) = refused else {
+                            panic!("planted in the attach");
+                        };
                         let lease = registration.device_attached();
                         if let Some(why) = kept {
                             registration.device_kept(lease, why);
@@ -477,7 +534,34 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
                 let why = parked.recv_timeout(Duration::from_secs(30)).unwrap();
                 let notice = why.lines().next_back().unwrap();
                 let line = format!("`{notice}; custody stays held until the host is contained`");
-                assert_eq!(runbook.matches(&line).count(), 1, "{kept:?}: {line}");
+                assert_eq!(runbook.matches(&line).count(), 1, "{refused:?}: {line}");
+            }
+        },
+    );
+}
+
+#[test]
+fn each_connect_parks_behind_an_attach_that_unwinds_with_its_address_attached() {
+    isolated(
+        "storage::device::spdk::rollback_tests::each_connect_parks_behind_an_attach_that_unwinds_with_its_address_attached",
+        || {
+            let unwound = |cause: &str| Ended::Parked {
+                why: format!(
+                    "attach: {cause}\nkestrike: the attach unwound with its controller's stop unproven"
+                ),
+                disconnects: 0,
+                detaches: 0,
+            };
+            for (bdf, ended) in ended_under(0x19, |script| script.facts = None) {
+                assert_eq!(ended, unwound("scripted namespace facts"), "{bdf}");
+                assert!(attached().contains(&bdf), "{bdf}");
+            }
+            let connecting: fn(&mut Script) = |script| {
+                script.connecting = Some(Box::new(|| panic!("planted in the native connect")));
+            };
+            for (bdf, ended) in ended_under(0x1a, connecting) {
+                assert_eq!(ended, unwound("planted in the native connect"), "{bdf}");
+                assert!(attached().contains(&bdf), "{bdf}");
             }
         },
     );

@@ -7,12 +7,14 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod rekeys;
+
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
 use crate::failover::route::HighWater;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{ClientConfig, ClientError, PollReport, SessionState};
-use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
+use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, SessionPolicy,
@@ -20,14 +22,14 @@ use crate::net::driver::{
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, OtherVersion, Status, VERSION};
-use crate::net::link::{Faults, LinkEnd, Net, network};
+use crate::net::link::{Counts, Faults, LinkEnd, Net, network};
 use crate::net::memory::sources;
 use crate::net::owner_tenure_tests::{
     install_deposed_view_of, install_flipped_view_of, install_retired_view_of,
     install_returned_view_of, install_view_of,
 };
 use crate::net::owner_tests::{
-    FOUR_SLOTS, Mux, PRINCIPALS, TestOwner, client_config, entries, key, payload,
+    FOUR_SLOTS, Mux, PRINCIPALS, SEND_BUDGET, TestOwner, client_config, entries, key, payload,
 };
 use crate::net::ownership::{ActivatedEpoch, OwnershipBody, Shard, Tenure, VolumeState};
 use crate::net::packet::{PacketPool, test_arena};
@@ -91,6 +93,9 @@ struct Cell<'m> {
     invalidates: BTreeSet<([u8; 32], u64)>,
     /// Each HELLO toward the owner, by its bootstrap sequence, which no two bootstrap frames of a client share.
     hellos: BTreeSet<u64>,
+    /// The key epoch each frame toward the owner named, and the client nonce each HELLO bore, since a case last cleared them.
+    key_epochs: BTreeSet<u32>,
+    hello_nonces: BTreeSet<[u8; 16]>,
 }
 
 /// One driver beside its endpoints.
@@ -170,7 +175,7 @@ fn owners_with(
     let mut cells = Vec::new();
     for (at, receive) in pools.iter().enumerate() {
         let link = seed.rotate_left(at as u32 + 1);
-        let (end, owner_end, net) = network(64, 8384, link, Default::default());
+        let (end, owner_end, net) = network(64, 8400, link, Default::default());
         ends.push(end);
         cells.push(Cell {
             owner: None,
@@ -185,12 +190,14 @@ fn owners_with(
             begins: BTreeSet::new(),
             invalidates: BTreeSet::new(),
             hellos: BTreeSet::new(),
+            key_epochs: BTreeSet::new(),
+            hello_nonces: BTreeSet::new(),
         });
     }
-    let (stray, _far, stranger) = network(64, 8384, seed.rotate_left(40), Default::default());
+    let (stray, _far, stranger) = network(64, 8400, seed.rotate_left(40), Default::default());
     let memory = DriverMemory {
         receive: &receive,
-        endpoint: SHAPE.validate(packets.config()).unwrap(),
+        endpoint: SHAPE.validate(packets.config(), 0).unwrap(),
         peers: (boards.iter())
             .map(|releases| PeerMemory {
                 releases,
@@ -369,7 +376,9 @@ impl Owners<'_> {
                 }
                 if header.kind == Kind::Hello {
                     cell.hellos.insert(header.sequence);
+                    cell.hello_nonces.insert(header.client_nonce);
                 }
+                cell.key_epochs.insert(header.key_epoch);
             }
             let Some(owner) = cell.owner.as_mut() else {
                 cell.net.borrow_mut().clear(1);
@@ -1340,12 +1349,13 @@ fn a_standby_under_its_slots_fault_is_opened_within_one_opening_time_of_the_serv
     the_faulted_standby_behind_the_leaving();
 }
 
-/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
+/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, `launched` is called with it standing, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
 fn the_standby_answered_low_and_is_replaced(
     scene: &mut Owners<'_>,
     answered_us: u64,
     generation: u64,
     key: [u8; 32],
+    launched: impl FnOnce(&mut Owners<'_>),
 ) {
     let again = scene.driver.record_of(1);
     let standing = Standing::Down {
@@ -1358,6 +1368,7 @@ fn the_standby_answered_low_and_is_replaced(
     );
     scene.kill(1);
     scene.launch(1, (SHARDS[0], 3, 0));
+    launched(scene);
     assert!(
         scene.now() < answered_us + OPEN_US,
         "the third owner started behind the standby's next opening time"
@@ -1431,7 +1442,7 @@ fn the_deposed_standby_answers_behind_the_leaving() {
             (2, Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104), |_| ());
     });
 }
 
@@ -1492,7 +1503,7 @@ fn a_ready_to_an_opening_in_flight_at_the_serving_owners_leaving_is_classified()
             (Some(1), Some(2)),
             "the READY of the first tenure bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102), |_| ());
     });
 }
 
@@ -1878,7 +1889,7 @@ fn a_serving_endpoint_whose_session_ended_begins_the_recovery_by_its_latch() {
             (Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106), |_| ());
     });
 }
 
@@ -2503,6 +2514,108 @@ fn a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready() {
     });
 }
 
+/// A send that one endpoint's link refuses holds no INVALIDATE of another endpoint. Two slots list one endpoint each, and both owners serve. Slot 0's owner then takes no turn, and 64 invalidates of slot 0's key, each under an interval of its own, fill its link. An invalidate of slot 0's key, two of slot 1's keys and a second of slot 0's key are submitted in that order. The turn behind them leaves the first unsent, which endpoint 0's link refuses, sends the two of slot 1, whose link has room, in submit order, the earlier under the lower request field of endpoint 1's client, and leaves the last waiting, held back with no send offered: endpoint 0's link refuses one send in that turn. The two end `Acknowledged` by endpoint 1 while slot 0's owner still takes no turn. One stop for a whole pass, set by endpoint 0's refusal, leaves the invalidates of slot 1 unsent in that turn and in each turn in which the first still waits. A lift that cleared an endpoint's mark with the stops for the engine's room, which each INVALIDATE endpoint 1's link took makes, has the last invalidate offered as well, and endpoint 0's link refuses two sends.
+#[test]
+fn an_invalidate_one_endpoint_s_transport_refused_stops_no_invalidate_of_another_endpoint() {
+    owners_of(72, 0x570C, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        scene.round();
+        scene.cells[0].silent = true;
+        let own = |n: u64| Request::Invalidate { low: n, high: n };
+        let filling: Vec<OperationId> = (0..64)
+            .map(|n| scene.submit(key(100), own(n), &[], 400_000))
+            .collect();
+        scene.round();
+        assert!(
+            (filling.iter()).all(|id| scene.driver.admitted_us(*id).is_some()),
+            "premise: endpoint 0's link took the 64 INVALIDATEs that fill it"
+        );
+        let standing = scene.cells[0].net.borrow().pending(1);
+        assert_eq!(standing, 64, "premise: a full link toward slot 0's owner");
+        let refused = scene.submit(key(100), own(64), &[], 400_000);
+        let others = [101, 103].map(|n| scene.submit(key(n), own(0), &[], 400_000));
+        let behind = scene.submit(key(100), own(65), &[], 400_000);
+        let refusals = |scene: &Owners<'_>| scene.cells[0].net.borrow().report(1).full;
+        let (now, refused_before) = (scene.now(), refusals(&scene));
+        scene.round();
+        assert_eq!(
+            [refused, others[0], others[1], behind].map(|id| scene.driver.admitted_us(id)),
+            [None, Some(now), Some(now), None],
+            "the turn behind an INVALIDATE that endpoint 0's link refuses and two of endpoint 1's slot"
+        );
+        assert_eq!(
+            refusals(&scene) - refused_before,
+            1,
+            "the sends endpoint 0's full link refused in that turn: the first invalidate's alone"
+        );
+        let sent: Vec<([u8; 32], u64)> = scene.cells[1].invalidates.iter().copied().collect();
+        assert_eq!(
+            sent,
+            [(key(101), 1), (key(103), 2)],
+            "endpoint 1's two INVALIDATEs left in submit order under its client's first two request fields"
+        );
+        for other in others {
+            let ended = scene.end(other, 400);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Acknowledged, Some(1))
+            );
+        }
+        scene.cells[0].silent = false;
+        for id in filling.into_iter().chain([refused, behind]) {
+            let ended = scene.end(id, 4_000);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Acknowledged, Some(0))
+            );
+        }
+    });
+}
+
+/// A client's refusal for its spent request numbers is no refused send, and it stops no INVALIDATE offer of its turn. Slot 0 lists endpoints 0 and 1, and an owner stands at each under one tenure of the slot's shard, so both clients hold a session the slot's route admits: a deployment gives a tenure to one host, and the scene holds the walk alone. The count of invalidate request fields of endpoint 0's client stands at its last value, `u64::MAX`. Three invalidates of three keys are submitted together. The turn behind them offers each to endpoint 0, whose client refuses it with nothing sent, and then to endpoint 1, whose client sends it: all three are admitted in that turn, their INVALIDATEs leave toward endpoint 1 under its client's first three request fields in submit order, none leaves toward endpoint 0, and endpoint 1's owner acknowledges each. A pass that takes the refusal for spent request numbers for the refused send that ends the endpoint's offers holds the second and the third at endpoint 0, unoffered to endpoint 1, and admits the first alone in that turn.
+#[test]
+fn each_invalidate_behind_one_refused_for_spent_request_numbers_is_offered_to_the_next_endpoint() {
+    owners(0x5BE3, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        let tenured = (SHARDS[0], 1, 0);
+        scene.launch(0, tenured);
+        scene.launch_as(1, tenured, attachment(0, tenured));
+        scene.until(400, "both endpoints serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let ids = [100, 101, 102].map(|n| scene.submit(key(n), asked, &[], 400_000));
+        let now = scene.now();
+        scene.round();
+        assert_eq!(
+            ids.map(|id| scene.driver.admitted_us(id)),
+            [Some(now); 3],
+            "the next endpoint admits each in the turn that offers it"
+        );
+        let sent: Vec<([u8; 32], u64)> = scene.cells[1].invalidates.iter().copied().collect();
+        assert_eq!(
+            sent,
+            [(key(100), 1), (key(101), 2), (key(102), 3)],
+            "the three INVALIDATEs left toward the next endpoint in submit order under its client's first three request fields"
+        );
+        assert!(
+            scene.cells[0].invalidates.is_empty(),
+            "an INVALIDATE left toward the endpoint whose client had spent its request numbers"
+        );
+        for id in ids {
+            let ended = scene.end(id, 400);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Acknowledged, Some(1))
+            );
+        }
+    });
+}
+
 /// The silent former owner receives the first invalidate. The standby's higher-tenure READY admits the queued invalidate for the same key and interval in that turn. The standby acknowledges the second; the first ends `Failed` within one turn of READY and before its deadline. Each endpoint receives one invalidate.
 fn the_invalidate_behind_a_takeover(former: usize) {
     let standby = 1 - former;
@@ -3073,8 +3186,8 @@ fn the_hub_behind_its_turns() {
     let packets = test_arena(16, 16384);
     let kind = crate::storage::PoolKind::PacketReceive;
     let receive = PacketPool::new(&packets, kind, 8).unwrap();
-    let (first, _far, a) = network(64, 8384, 1, Default::default());
-    let (second, _other, b) = network(64, 8384, 2, Default::default());
+    let (first, _far, a) = network(64, 8400, 1, Default::default());
+    let (second, _other, b) = network(64, 8400, 2, Default::default());
     let hub = Hub::new(Mux::new(vec![first, second]), &receive, 8, 2);
     let mut ports = [0, 1].map(|at| Port::new(&hub, PeerId(at)));
     fn polled<'m>(
@@ -3115,6 +3228,28 @@ fn the_hub_behind_its_turns() {
 }
 
 #[test]
+fn each_port_hands_the_transport_the_count_of_a_datagram_s_earlier_sends() {
+    let packets = test_arena(16, 16384);
+    let kind = crate::storage::PoolKind::PacketReceive;
+    let receive = PacketPool::new(&packets, kind, 8).unwrap();
+    let hub = Hub::new(Counts::default(), &receive, 8, 2);
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &[0; 64],
+        payload: [Payload::EMPTY, Payload::EMPTY],
+    };
+    for at in [0, 1] {
+        let sent = Port::new(&hub, PeerId(at)).send_counted(&[datagram; 2], &[0, 3]);
+        assert_eq!(sent, Ok(2));
+    }
+    let seen = Hub::into_transport(hub).0;
+    assert_eq!(
+        seen,
+        [(0, 0), (0, 3), (1, 0), (1, 3)].map(|(peer, resend)| (PeerId(peer), resend))
+    );
+}
+
+#[test]
 fn the_hub_files_each_datagram_for_its_own_port_and_holds_no_lease_behind_a_turn() {
     the_hub_behind_its_turns();
 }
@@ -3133,7 +3268,9 @@ type Armed = fn(&mut Net<'_>);
 /// One row of the close's table: what it does to each endpoint's link, and the `sent`, the `blocked` and the `failed` of the folded report.
 type Closed = ([Armed; 2], u32, bool, Option<Option<i32>>);
 
-/// The close of a driver of two endpoints folds their clients' reports into one and gives the transport back. Each endpoint serves a slot of its own, its owner goes silent, and a get of its slot's key leaves and stays undecided, so each client's close has one CANCEL to send. Each row arms the two links' sends toward their owners and closes the driver: a link takes the CANCEL, refuses it by taking none, or fails the call, with `EIO` or, as too long, with `EMSGSIZE`. The report's `sent` is the count of the links that took, over both clients, which the first row tells from the last client's report alone; `blocked` holds where one client's send was refused though the other's was taken; and `failed` is the last failure in endpoint order, which the third row tells from the last client's own word, none, and the fourth from the first failure. The close returns the driver's transport, which counted a failed call exactly in the rows whose links failed one.
+/// The close of a driver of two endpoints folds their clients' reports into one and gives the transport back. Each endpoint serves a slot of its own, its owner goes silent, and a get of its slot's key leaves and stays undecided, so each client's close has one CANCEL to send. Each row arms the two links' sends toward their owners and closes the driver: a link takes the CANCEL, refuses it by taking none, or fails the call, with `EIO` or, as too long, with `EMSGSIZE`. The report's `sent` is the count of the links that took, over both clients, which the first row tells from the last client's report alone; `blocked` holds where one client's send was refused though the other's was taken; and `failed` is the last failure in endpoint order, which the third row tells from the last client's own word, none, and the fourth from the first failure. The close returns the driver's transport, which counted a failed call exactly in the rows whose links failed one. Each link stands under a budget of one send call for the close, the one send the close owes it: a second call at a link fails the row with the endpoint and the call's number.
+///
+/// The case rejects a close that offers a link's failed or refused send a second time, and one that offers it without end, which fails at its second call where it would not return.
 #[test]
 fn the_close_of_a_driver_of_two_endpoints_folds_their_reports_and_gives_the_transport_back() {
     fn faults(would_block: u64, error: u64) -> Faults {
@@ -3173,7 +3310,9 @@ fn the_close_of_a_driver_of_two_endpoints_folds_their_reports_and_gives_the_tran
             for (cell, armed) in cells.iter().zip(armed) {
                 armed(&mut cell.net.borrow_mut());
             }
+            SEND_BUDGET.set(Some(1));
             let (report, transport) = driver.close(now);
+            SEND_BUDGET.set(None);
             let folded = PollReport {
                 sent,
                 blocked,
@@ -3434,8 +3573,17 @@ fn the_build_of_a_driver_for_several_owners() {
     };
     let four = [boxed(4); 2];
     assert_eq!(build(&four, &apart, shared(24)), (None, 2));
-    let pool = DriverError::Client(ClientError::Pool);
-    assert_eq!(build(&four, &apart, shared(23)), (Some(pool), 0));
+    // The pool's refusal carries the reserve and the ring the client's bound read: the stand's reserve, one below the ring of 16 plus the batch.
+    let (refused, built) = build(&four, &apart, shared(23));
+    let short = matches!(
+        refused,
+        Some(DriverError::Client(ClientError::Pool {
+            reserve: 23,
+            ring: 16,
+            ..
+        }))
+    );
+    assert!(short && built == 0, "{refused:?}, {built} built");
     let built = build(&[boxed(5), boxed(4)], &apart, shared(24));
     assert_eq!(
         built,

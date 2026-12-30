@@ -399,6 +399,42 @@ const PROFILED: &[(&str, &[&str])] = &[
         "`aws ec2 describe-volumes --filters Name=owner-alias,Values=aws self`",
         &["aws ec2 describe-volumes --filters Name=owner-alias,Values=aws self"],
     ),
+    (
+        concat!(
+            "```bash\nprofile='{store_read_profile}'\naws dynamodb describe-table ",
+            "--profile \"$profile\" --table-name t\n```\n",
+        ),
+        &[],
+    ),
+    (
+        "```bash\naws dynamodb get-item --profile \"$profile\" --table-name t\n```\n",
+        &["aws dynamodb get-item --profile \"$profile\" --table-name t"],
+    ),
+    (
+        concat!(
+            "```bash\nprofile='{store_read_profile}'\n```\n\n```bash\naws dynamodb ",
+            "get-item --profile \"$profile\"\n```\n",
+        ),
+        &["aws dynamodb get-item --profile \"$profile\""],
+    ),
+    (
+        concat!(
+            "```bash\naws dynamodb get-item --profile \"$profile\"\n",
+            "profile='{store_read_profile}'\n```\n",
+        ),
+        &["aws dynamodb get-item --profile \"$profile\""],
+    ),
+    (
+        concat!(
+            "```bash\nprofile='{store_read_profile}'\naws ec2 describe-volumes ",
+            "--profile \"$profile\"\n```\n",
+        ),
+        &["aws ec2 describe-volumes --profile \"$profile\""],
+    ),
+    (
+        "profile='{store_read_profile}'\naws dynamodb get-item --profile \"$profile\"\n",
+        &["aws dynamodb get-item --profile \"$profile\""],
+    ),
 ];
 
 #[test]

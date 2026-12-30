@@ -11,10 +11,10 @@ use super::super::tests::until;
 use super::{Next, finish, next, pipe, relay, sink, write};
 use crate::exact_child;
 use crate::failover::records::VolumeId;
-use crate::failover::report::Phase;
+use crate::failover::report::{ENTRY_15, ENTRY_LEN, Phase};
 use crate::host::link::{
-    Inbound, Incarnation, LinkError, PEER_LEN, STATUS_LEN, Status, StatusCell, VERSION, encode,
-    encode_status,
+    Inbound, Incarnation, LinkError, PEER_LEN, READS, STATUS_LEN, STATUS_MOST, Status, StatusCell,
+    VERSION, encode, encode_status,
 };
 use crate::net::ownership::Shard;
 
@@ -112,7 +112,13 @@ fn refused_rows() -> Result<(), String> {
     let mut long = whole.clone();
     long.extend([0; 40]);
     let mut foreign = whole.clone();
-    foreign[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+    foreign[..2].copy_from_slice(&(READS.1 + 1).to_be_bytes());
+    let entry_at = STATUS_LEN - ENTRY_LEN - 8;
+    let mut newest = whole[..entry_at].to_vec();
+    newest.extend([0; ENTRY_15]);
+    newest.extend(&whole[entry_at + ENTRY_LEN..]);
+    newest[..2].copy_from_slice(&READS.1.to_be_bytes());
+    assert_eq!(newest.len(), STATUS_MOST);
     let mut peer = vec![0; PEER_LEN];
     assert_eq!(
         encode(&Inbound::Peer { read_at: Some(1) }, VERSION, &mut peer),
@@ -134,6 +140,11 @@ fn refused_rows() -> Result<(), String> {
             "a message that is no status",
             &peer[..],
             Err(LinkError::Kind),
+        ),
+        (
+            "a frame of the newest link version the decoder reads",
+            &newest[..],
+            Ok(()),
         ),
         ("a whole frame behind them", &whole[..], Ok(())),
     ];

@@ -29,12 +29,12 @@
   },
   "models": {
    "quint/allowance.qnt": "2dcbe0a317142f6a7740cd1c404bb3650d45384b",
-   "quint/binder.qnt": "b6dfacae27b192b0a0c7244ec43c93d9bb284fbd",
+   "quint/binder.qnt": "d1782798472823548411286d76f30fbf3703e711",
    "quint/board.qnt": "c0a0982ed36c2fa000f1932b53eeddc396d2cde9",
    "quint/burst.qnt": "8aa5ee4035f3442dcb0d085d3690c468abc97a7f",
    "quint/capture.qnt": "22ca4211896cbda1c2e8ba26c4e3019618091218",
    "quint/claims.qnt": "7dee2246d7deae3eacd6aff43be6f4d318eaec66",
-   "quint/coverage.qnt": "f90fbfd7788ca8e79551497a756fe24f47878f87",
+   "quint/coverage.qnt": "503d178ab60c27c8b89c0b5801b066e3048f00ab",
    "quint/creation.qnt": "799c00e771eeff0c3bae583c5d2a33550fb296ad",
    "quint/custody.qnt": "0c5d968ab7ed7945249a71abeb4f3d011d5f1f0e",
    "quint/detect.qnt": "67afc968791921383c8f44c19f06d0f15f7babaa",
@@ -45,7 +45,7 @@
    "quint/fill.qnt": "c34dfe2c2d9c2d000fbf6f27a7b180e40bf96a70",
    "quint/gate.qnt": "407eafc0772905a8f49b5cd2f89c52f55794e8c2",
    "quint/grace.qnt": "b18527190ebd60e1b79694a2b7ca51aeabf3eb04",
-   "quint/identity.qnt": "185255f61ea5f2409c7ec5e6e4c5ff9ee50d7277",
+   "quint/identity.qnt": "f8b3019bd30fd9f175f2711bd83f616d8c26bdf5",
    "quint/joins.qnt": "33a49f389b9b47c02d69d0727ec39ffdd4bf167a",
    "quint/keyops.qnt": "357dd8fbdf12144ec37c371a614e2a9457f9c901",
    "quint/lookup.qnt": "c2bfac0aeef7cef9e9d7c0befbde3f0191c0584b",
@@ -56,7 +56,7 @@
    "quint/overlap.qnt": "8964c4c1495ee39c32426d70404b3cf5bbd0d332",
    "quint/parked.qnt": "b5201124416bff049587e61047055fce3123bba2",
    "quint/pool.qnt": "6ca1fdeaccc8bd211bf3fb8f8910e4a51bd450a8",
-   "quint/prefix.qnt": "b3ca08feab97bdb0d503220e8d5dac77a56f5d72",
+   "quint/prefix.qnt": "49aa52740a307c1cc0eff72a9e6eaf13b4b0b2a5",
    "quint/preserve.qnt": "70f12743110baa788126c7d24182ed6e9debf673",
    "quint/put.qnt": "78f01445ee3f1724b11a33cbe084554026cde3b4",
    "quint/read.qnt": "59a845eba40802c4da1e18edd17d66f4f313a918",
@@ -65,31 +65,31 @@
    "quint/replay.qnt": "3defd9e321414315153538ce8c5c19ee60a68e3d",
    "quint/report.qnt": "f4d56f974d3fad4bfcc93575f4cd7e70bd3cec08",
    "quint/route.qnt": "90808322caa94487f384a8d45315abb1e982950e",
-   "quint/saturation.qnt": "429146fb6ed5e6d22f3136c2efa761afb18e303e",
+   "quint/saturation.qnt": "72a7552ac2bf5ef6862c8d76d9a00def63425365",
    "quint/session.qnt": "b961b316b5251da9e71b399cfee064d302024397",
    "quint/settle.qnt": "7b424a25bcc7360df1be5d92caf10f43e2a78845",
    "quint/standbys.qnt": "16063ac3d8ff1daa81f2ab6072fab0c02e29d501",
    "quint/suffix.qnt": "54c961184b31c8818fe891fbcf13a110dd3d4df9",
-   "quint/tenure.qnt": "8dcf6042bd04d429e4fa06fcd11d4e96b092794c",
+   "quint/tenure.qnt": "17ff6eb45caa9991a7c0cba1e7776a854de7344c",
    "quint/visit.qnt": "f760bfd56a37c065d28ae0d4f1f27a6684e1c97a",
    "quint/watchdog.qnt": "f37f1bb62e01a939a4a500fe212829c9b12ec727",
    "quint/watermark.qnt": "518ea2b7be48e9b150cc43834cce63ad3f2d98be",
-   "quint/window.qnt": "3c0ed3e76c7c788db5d8e61f54493f69d9b61e3e"
+   "quint/window.qnt": "f2ccebb86ca3bc02dd2ebd07b53a3190c154d4b7"
   },
   "again": [
    {
-    "commit": "76fbb4a57cbdb1425608db065fe701c14807ad77",
+    "commit": "9909123c924e8596c6b962c6291643ade8a69d6b",
     "paths": [
      "quint/tenure.qnt"
     ],
     "blobs": {
-     "quint/tenure.qnt": "8dcf6042bd04d429e4fa06fcd11d4e96b092794c"
+     "quint/tenure.qnt": "17ff6eb45caa9991a7c0cba1e7776a854de7344c"
     },
     "rows": [
      "the-workers-option",
      "the-tenure-family-runs-a-case"
     ],
-    "command": "each row's start as the recorder makes it, in a worktree of the head's commit with quint/tenure.qnt taken from commit; models names that blob for quint/tenure.qnt, and the same start over the commit's own model gives both rows as recorded before Taken again over commit, where the model holds the resume of a first acquisition beside a host's ready step and its Registers behind its decided ended-key preempt: each row holds the digests and blobs that follow from the text of the model and of the family's tables and from the 21 traces written again for that text, set from the tool's listing, the writer's replay and the files of commit, and every other part of each row stands as it was recorded over 1fb2a94f27125c41d79a75892418531df90b9741. Taken again over commit, where a fresh start settles its first bump under the action settle: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 8b2c2e81cbbabc3e6b68da12dadc406e70d95792."
+    "command": "each row's start as the recorder makes it, in a worktree of the head's commit with quint/tenure.qnt taken from commit; models names that blob for quint/tenure.qnt, and the same start over the commit's own model gives both rows as recorded before Taken again over commit, where the model holds the resume of a first acquisition beside a host's ready step and its Registers behind its decided ended-key preempt: each row holds the digests and blobs that follow from the text of the model and of the family's tables and from the 21 traces written again for that text, set from the tool's listing, the writer's replay and the files of commit, and every other part of each row stands as it was recorded over 1fb2a94f27125c41d79a75892418531df90b9741. Taken again over commit, where a fresh start settles its first bump under the action settle: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 8b2c2e81cbbabc3e6b68da12dadc406e70d95792. Taken again over commit, where a restart sends its throttled bump again under the action again: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 76fbb4a57cbdb1425608db065fe701c14807ad77."
    },
    {
     "commit": "adf1d3f59a897969daa8a6bac12b4e9b50b29685",
@@ -105,18 +105,18 @@
     "command": "the row's start as the recorder makes it, in a worktree of the head's commit with quint/standbys.qnt taken from commit, over the row's stand-ins; models names that blob for quint/standbys.qnt, and the start differs from the record of the head's commit in the SHA-256 and the byte length of its copy of standbys.qnt and in that digest in its results.json, and in nothing else"
    },
    {
-    "commit": "15d4ea0983eabdd067d0a382f3a020700236d2bd",
+    "commit": "83c0e2ca2b129f64efe7392ff56684d02a180993",
     "paths": [
      "quint/coverage.qnt"
     ],
     "blobs": {
-     "quint/coverage.qnt": "f90fbfd7788ca8e79551497a756fe24f47878f87"
+     "quint/coverage.qnt": "503d178ab60c27c8b89c0b5801b066e3048f00ab"
     },
     "rows": [
      "the-coverage-family-runs-a-case",
      "the-join-family-runs-a-case"
     ],
-    "command": "each row's SHA-256 and byte length of its copy of coverage.qnt, and that digest in its results.json, are those of quint/coverage.qnt at commit, where the model also answers a repeat of an acknowledged INVALIDATE with no request; the tool's `quint-check cases` lists that text as the copy of both cases at commit, and models names that blob for quint/coverage.qnt; the frozen runner was not started for these rows, and every other part of each row stands as recorded"
+    "command": "each row's SHA-256 and byte length of its copy of coverage.qnt, and that digest in its results.json, are those of quint/coverage.qnt at commit, where the model also answers a repeat of an acknowledged INVALIDATE with no request and holds an INVALIDATE that comes while a write of its page is open; the tool's `quint-check cases` lists that text as the copy of both cases at commit, and models names that blob for quint/coverage.qnt; the frozen runner was not started for these rows, and every other part of each row stands as recorded"
    },
    {
     "commit": "259130b205d4e76205106cea045c5f5f31e8109e",
@@ -130,6 +130,91 @@
      "the-detect-family-runs-a-case"
     ],
     "command": "the row's values for its copy of detect.qnt, written from the file commit holds with no start of the recorder: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/detect.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
+   },
+   {
+    "commit": "bd11d0512c2e360bf1f37c9596553b8e4e9caf1b",
+    "paths": [
+     "quint/window.qnt"
+    ],
+    "blobs": {
+     "quint/window.qnt": "f2ccebb86ca3bc02dd2ebd07b53a3190c154d4b7"
+    },
+    "rows": [
+     "the-window-family-runs-a-case"
+    ],
+    "command": "the row's values for its copy of window.qnt, written from the file commit holds with no start of the recorder: the SHA-256 and the byte length of the copy and that digest in its results.json, and for the family bound of 16 steps, which commit declares, the constant in its case.qnt and in its results.json with the SHA-256 of that case.qnt there; models names that blob for quint/window.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
+   },
+   {
+    "commit": "6b1b03004532e21127ddc69c582e09383c883a54",
+    "paths": [
+     "quint/identity.qnt"
+    ],
+    "blobs": {
+     "quint/identity.qnt": "f8b3019bd30fd9f175f2711bd83f616d8c26bdf5"
+    },
+    "rows": [
+     "the-identity-family-runs-a-case"
+    ],
+    "command": "the row's values for its copy of identity.qnt, written from the file commit holds with no start of the recorder: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/identity.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
+   },
+   {
+    "commit": "fab4bc7fbd6231ba27733fad17073baa62e4ff0a",
+    "paths": [
+     "quint/saturation.qnt"
+    ],
+    "blobs": {
+     "quint/saturation.qnt": "76809bec95a30da94beec41af3e1ac5a48ce0511"
+    },
+    "rows": [
+     "the-saturation-family-runs-a-case",
+     "the-join-family-runs-a-case"
+    ],
+    "command": "each row's SHA-256 and byte length of its copy of saturation.qnt, and that digest in its results.json, are those of quint/saturation.qnt at commit, where a suffix step takes the slot set out and returns it with its reservation kept; models names that blob for quint/saturation.qnt; the frozen runner was not started for these rows, and every other part of each row stands as recorded"
+   },
+   {
+    "commit": "0d8bbe8f2139b0e1cde54bdfd928ebd4c3d626ce",
+    "paths": [
+     "quint/binder.qnt"
+    ],
+    "blobs": {
+     "quint/binder.qnt": "d1782798472823548411286d76f30fbf3703e711"
+    },
+    "rows": [
+     "the-binder-family-runs-a-case"
+    ],
+    "command": "the row's values for its copy of binder.qnt, written from the file commit holds with no start of the recorder, where the model takes a reboot, a serial for the device at each address, a bind over the binder's own earlier record and a function that leaves its address: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/binder.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
+   },
+   {
+    "commit": "e9f65235fe6f952d9e1587d94e2bfb39ba5d4370",
+    "paths": [
+     "quint/saturation.qnt"
+    ],
+    "blobs": {
+     "quint/saturation.qnt": "72a7552ac2bf5ef6862c8d76d9a00def63425365"
+    },
+    "rows": [
+     "the-saturation-family-runs-a-case",
+     "the-join-family-runs-a-case"
+    ],
+    "command": "each row's SHA-256 and byte length of its copy of saturation.qnt, and that digest in its results.json, are those of quint/saturation.qnt at commit, where a tenure takes a journal unit and a checkpoint slot a second time under one flag in each part that a write's bad end clears; models names that blob for quint/saturation.qnt; the frozen runner was not started for these rows, and every other part of each row stands as recorded"
+   },
+   {
+    "commit": "3e579bda4ac1c475ff37f6042f5914b65f5344fb",
+    "paths": [
+     "quint/prefix.qnt"
+    ],
+    "blobs": {
+     "quint/prefix.qnt": "49aa52740a307c1cc0eff72a9e6eaf13b4b0b2a5"
+    },
+    "rows": [
+     "attached-values-and-prefixes",
+     "two-cases-run-in-the-roster-order",
+     "the-prefix-family-runs-a-case",
+     "the-join-family-runs-a-case",
+     "a-case-whose-log-names-no-outcome",
+     "a-failed-case-stops-the-run"
+    ],
+    "command": "each row's SHA-256 and byte length of its copy of prefix.qnt, and that digest in its results.json, are those of quint/prefix.qnt at commit, where a capture places into a quarantined slot while a flag stands that a unit command's bad end clears; models names that blob for quint/prefix.qnt; the frozen runner was not started for these rows, and every other part of each row stands as recorded"
    }
   ],
   "note": "Each row is the record of one start of the Python runner quint/check.py in a clean worktree of this commit. The model changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-loss-family-runs-a-case again in a worktree of this commit that held that file in the model's place, on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb. That row differs from the record of this commit in the SHA-256 and the byte length of its copy of loss.qnt and in that digest in its results.json, and in nothing else. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-watchdog-family-runs-a-case again in a tree of this commit that held that file in the model's place. That row differs from the record of this commit in its copy of watchdog.qnt, which it holds by SHA-256 and byte length where the record held the text, and in that digest in its results.json, and in nothing else. Over the unchanged worktree the same start, read the same way, gave the row of this commit. Every other row, and every other blob of models, is the record of this commit. The model of the overlap family changed once since as well: quint/overlap.qnt stands at blob 8964c4c1495ee39c32426d70404b3cf5bbd0d332, which models names for it. The row the-overlap-family-runs-a-case holds that model's SHA-256 and byte length for its copy of overlap.qnt, and that digest, which the same runner's inputs gave for the row's case under Python 3.9.25, in its results.json; it differs from the record of this commit in nothing else."
@@ -209,7 +294,7 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"6f02e7606f3622a12423abe4292dacd336858737dd6fc13da7d634479422f1f0\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"7651e51f59c2a8a1e7526712d543189ffadffd59e9c2072f51b44e14651afedd\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/tenure-typecheck/": null,
     "out/tenure-typecheck/case.qnt": {
@@ -219,8 +304,8 @@
      "text": ""
     },
     "out/tenure-typecheck/tenure.qnt": {
-     "sha256": "6f02e7606f3622a12423abe4292dacd336858737dd6fc13da7d634479422f1f0",
-     "bytes": 186114
+     "sha256": "7651e51f59c2a8a1e7526712d543189ffadffd59e9c2072f51b44e14651afedd",
+     "bytes": 187774
     },
     "out/tenure-typecheck/tlc.json": {
      "text": "{\"workers\": 3}\n"
@@ -257,8 +342,8 @@
      "text": "module prefixCase {\n  import prefix(BOUND = 8).* from \"./prefix\"\n}\n"
     },
     "out/prefix-typecheck/prefix.qnt": {
-     "sha256": "fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b",
-     "bytes": 12185
+     "sha256": "ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803",
+     "bytes": 15116
     },
     "out/prefix-typecheck/quint.log": {
      "text": ""
@@ -267,7 +352,7 @@
      "text": "{\"workers\": 2}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"prefix-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"prefix.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\"\n      },\n      \"inputs\": {\n        \"prefix.qnt\": \"fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b\",\n        \"case.qnt\": \"59d802d8a81f72494399fa5322f551629f906d519d2a6660b7b79a7ad1118662\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"prefix-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"prefix.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\"\n      },\n      \"inputs\": {\n        \"prefix.qnt\": \"ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803\",\n        \"case.qnt\": \"59d802d8a81f72494399fa5322f551629f906d519d2a6660b7b79a7ad1118662\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
@@ -320,8 +405,8 @@
      "text": "module prefixCase {\n  import prefix(BOUND = 8).* from \"./prefix\"\n}\n"
     },
     "out/prefix-typecheck/prefix.qnt": {
-     "sha256": "fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b",
-     "bytes": 12185
+     "sha256": "ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803",
+     "bytes": 15116
     },
     "out/prefix-typecheck/quint.log": {
      "text": ""
@@ -330,7 +415,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"prefix-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"prefix.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\"\n      },\n      \"inputs\": {\n        \"prefix.qnt\": \"fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b\",\n        \"case.qnt\": \"59d802d8a81f72494399fa5322f551629f906d519d2a6660b7b79a7ad1118662\"\n      }\n    },\n    {\n      \"case\": \"capture-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"capture.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"10\"\n      },\n      \"inputs\": {\n        \"capture.qnt\": \"91db52d70dcf22e94c1ca8e1ef9b46aa921760d7f4e73796591ecdcd3740837a\",\n        \"case.qnt\": \"8149c795abe3bb2c9a328ef1ae2f4561c2246e028d9d5b06f7ddc3d8ba41a30b\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"prefix-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"prefix.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\"\n      },\n      \"inputs\": {\n        \"prefix.qnt\": \"ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803\",\n        \"case.qnt\": \"59d802d8a81f72494399fa5322f551629f906d519d2a6660b7b79a7ad1118662\"\n      }\n    },\n    {\n      \"case\": \"capture-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"capture.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"10\"\n      },\n      \"inputs\": {\n        \"capture.qnt\": \"91db52d70dcf22e94c1ca8e1ef9b46aa921760d7f4e73796591ecdcd3740837a\",\n        \"case.qnt\": \"8149c795abe3bb2c9a328ef1ae2f4561c2246e028d9d5b06f7ddc3d8ba41a30b\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
@@ -646,7 +731,7 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"6f02e7606f3622a12423abe4292dacd336858737dd6fc13da7d634479422f1f0\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"7651e51f59c2a8a1e7526712d543189ffadffd59e9c2072f51b44e14651afedd\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/tenure-typecheck/": null,
     "out/tenure-typecheck/case.qnt": {
@@ -656,8 +741,8 @@
      "text": ""
     },
     "out/tenure-typecheck/tenure.qnt": {
-     "sha256": "6f02e7606f3622a12423abe4292dacd336858737dd6fc13da7d634479422f1f0",
-     "bytes": 186114
+     "sha256": "7651e51f59c2a8a1e7526712d543189ffadffd59e9c2072f51b44e14651afedd",
+     "bytes": 187774
     },
     "out/tenure-typecheck/tlc.json": {
      "text": "{\"workers\": 8}\n"
@@ -696,8 +781,8 @@
      "text": "module prefixCase {\n  import prefix(BOUND = 8).* from \"./prefix\"\n}\n"
     },
     "out/prefix-typecheck/prefix.qnt": {
-     "sha256": "fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b",
-     "bytes": 12185
+     "sha256": "ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803",
+     "bytes": 15116
     },
     "out/prefix-typecheck/quint.log": {
      "text": ""
@@ -706,7 +791,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"prefix-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"prefix.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\"\n      },\n      \"inputs\": {\n        \"prefix.qnt\": \"fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b\",\n        \"case.qnt\": \"59d802d8a81f72494399fa5322f551629f906d519d2a6660b7b79a7ad1118662\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"prefix-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"prefix.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\"\n      },\n      \"inputs\": {\n        \"prefix.qnt\": \"ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803\",\n        \"case.qnt\": \"59d802d8a81f72494399fa5322f551629f906d519d2a6660b7b79a7ad1118662\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
@@ -742,8 +827,8 @@
      "text": "module coverageCase {\n  import coverage(BOUND = 9, TENURES = 2, FENCED_FIRST = true).* from \"./coverage\"\n}\n"
     },
     "out/coverage-typecheck/coverage.qnt": {
-     "sha256": "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
-     "bytes": 19123
+     "sha256": "920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e",
+     "bytes": 23135
     },
     "out/coverage-typecheck/quint.log": {
      "text": ""
@@ -752,7 +837,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"coverage-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"coverage.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\",\n        \"TENURES\": \"2\",\n        \"FENCED_FIRST\": \"true\"\n      },\n      \"inputs\": {\n        \"coverage.qnt\": \"9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f\",\n        \"case.qnt\": \"87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"coverage-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"coverage.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\",\n        \"TENURES\": \"2\",\n        \"FENCED_FIRST\": \"true\"\n      },\n      \"inputs\": {\n        \"coverage.qnt\": \"920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e\",\n        \"case.qnt\": \"87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
@@ -1064,8 +1149,8 @@
      "text": "module identityCase {\n  import identity(BOUND = 6).* from \"./identity\"\n}\n"
     },
     "out/identity-typecheck/identity.qnt": {
-     "sha256": "ce3438912d66a758d0432ab9ad14eb0ddb88ee2f5ea08aca00c47f353abd0282",
-     "bytes": 10065
+     "sha256": "bc9faf9110c3fa6e49f68802e8c1041c4d73640cd82c9bb189f1712438e68f19",
+     "bytes": 12421
     },
     "out/identity-typecheck/quint.log": {
      "text": ""
@@ -1074,7 +1159,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"identity-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"identity.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"6\"\n      },\n      \"inputs\": {\n        \"identity.qnt\": \"ce3438912d66a758d0432ab9ad14eb0ddb88ee2f5ea08aca00c47f353abd0282\",\n        \"case.qnt\": \"1dfbef296e74c7b6e0609616524603616998a510496f9422decfe5ca2c12f670\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"identity-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"identity.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"6\"\n      },\n      \"inputs\": {\n        \"identity.qnt\": \"bc9faf9110c3fa6e49f68802e8c1041c4d73640cd82c9bb189f1712438e68f19\",\n        \"case.qnt\": \"1dfbef296e74c7b6e0609616524603616998a510496f9422decfe5ca2c12f670\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
@@ -1658,11 +1743,11 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"window-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"window.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"14\"\n      },\n      \"inputs\": {\n        \"window.qnt\": \"a451f874ba1a96a3b22a9cda2dfbeeeee9bcfa230b63fb0ef22d941700b4ced8\",\n        \"case.qnt\": \"a61ea3d93de204986d07e56e0e7d8e40d3964bca1c8b7658314d9abe5eb6f455\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"window-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"window.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"16\"\n      },\n      \"inputs\": {\n        \"window.qnt\": \"6164434ba83df34f4f98f2678c49b5a6896e901b151b6afedc88fa0be96bf55d\",\n        \"case.qnt\": \"1a6d1435d872f1c22d3674a9762e1334b04970299a2d1514c30a6d1d85336ca1\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/window-typecheck/": null,
     "out/window-typecheck/case.qnt": {
-     "text": "module windowCase {\n  import window(BOUND = 14).* from \"./window\"\n}\n"
+     "text": "module windowCase {\n  import window(BOUND = 16).* from \"./window\"\n}\n"
     },
     "out/window-typecheck/quint.log": {
      "text": ""
@@ -1671,8 +1756,8 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/window-typecheck/window.qnt": {
-     "sha256": "a451f874ba1a96a3b22a9cda2dfbeeeee9bcfa230b63fb0ef22d941700b4ced8",
-     "bytes": 13927
+     "sha256": "6164434ba83df34f4f98f2678c49b5a6896e901b151b6afedc88fa0be96bf55d",
+     "bytes": 24407
     }
    }
   },
@@ -2348,7 +2433,7 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"saturation-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"saturation.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\",\n        \"INIT\": \"init\"\n      },\n      \"inputs\": {\n        \"saturation.qnt\": \"162cc95fa77ed425298911511457ce96e77cf9e2f7539fb545725e2df1d83d03\",\n        \"case.qnt\": \"18e70ca4f2b99dbbb80124b388ef5b4a75de8c73a533df8d4425858071576328\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"saturation-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"saturation.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\",\n        \"INIT\": \"init\"\n      },\n      \"inputs\": {\n        \"saturation.qnt\": \"115af2cbfa870b08381736aa253f1da977aaeb98c8e7bcaeb46f53946f84478a\",\n        \"case.qnt\": \"18e70ca4f2b99dbbb80124b388ef5b4a75de8c73a533df8d4425858071576328\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/saturation-typecheck/": null,
     "out/saturation-typecheck/case.qnt": {
@@ -2358,8 +2443,8 @@
      "text": ""
     },
     "out/saturation-typecheck/saturation.qnt": {
-     "sha256": "162cc95fa77ed425298911511457ce96e77cf9e2f7539fb545725e2df1d83d03",
-     "bytes": 14944
+     "sha256": "115af2cbfa870b08381736aa253f1da977aaeb98c8e7bcaeb46f53946f84478a",
+     "bytes": 25552
     },
     "out/saturation-typecheck/tlc.json": {
      "text": "{\"workers\": 8}\n"
@@ -2451,16 +2536,16 @@
      "bytes": 5776
     },
     "out/join-typecheck/coverage.qnt": {
-     "sha256": "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
-     "bytes": 19123
+     "sha256": "920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e",
+     "bytes": 23135
     },
     "out/join-typecheck/joins.qnt": {
      "sha256": "acc43d901c0f7398444a9f118e6f00e76ff8ebdd63e849a5445c5d1ba4fb53c9",
      "bytes": 22480
     },
     "out/join-typecheck/prefix.qnt": {
-     "sha256": "fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b",
-     "bytes": 12185
+     "sha256": "ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803",
+     "bytes": 15116
     },
     "out/join-typecheck/preserve.qnt": {
      "sha256": "07c2d3d788d75ac899c35ef2689af0717e969c4c81c7d409c72f0e89f88cd233",
@@ -2470,8 +2555,8 @@
      "text": ""
     },
     "out/join-typecheck/saturation.qnt": {
-     "sha256": "162cc95fa77ed425298911511457ce96e77cf9e2f7539fb545725e2df1d83d03",
-     "bytes": 14944
+     "sha256": "115af2cbfa870b08381736aa253f1da977aaeb98c8e7bcaeb46f53946f84478a",
+     "bytes": 25552
     },
     "out/join-typecheck/suffix.qnt": {
      "sha256": "4d4e2a5d07be73fa1f874e00543643ae5328bc6f3dfc01bd31a003fa196e51c4",
@@ -2481,7 +2566,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"join-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"joins.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"12\"\n      },\n      \"inputs\": {\n        \"joins.qnt\": \"acc43d901c0f7398444a9f118e6f00e76ff8ebdd63e849a5445c5d1ba4fb53c9\",\n        \"capture.qnt\": \"91db52d70dcf22e94c1ca8e1ef9b46aa921760d7f4e73796591ecdcd3740837a\",\n        \"coverage.qnt\": \"9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f\",\n        \"prefix.qnt\": \"fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b\",\n        \"preserve.qnt\": \"07c2d3d788d75ac899c35ef2689af0717e969c4c81c7d409c72f0e89f88cd233\",\n        \"saturation.qnt\": \"162cc95fa77ed425298911511457ce96e77cf9e2f7539fb545725e2df1d83d03\",\n        \"suffix.qnt\": \"4d4e2a5d07be73fa1f874e00543643ae5328bc6f3dfc01bd31a003fa196e51c4\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"join-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"joins.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"12\"\n      },\n      \"inputs\": {\n        \"joins.qnt\": \"acc43d901c0f7398444a9f118e6f00e76ff8ebdd63e849a5445c5d1ba4fb53c9\",\n        \"capture.qnt\": \"91db52d70dcf22e94c1ca8e1ef9b46aa921760d7f4e73796591ecdcd3740837a\",\n        \"coverage.qnt\": \"920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e\",\n        \"prefix.qnt\": \"ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803\",\n        \"preserve.qnt\": \"07c2d3d788d75ac899c35ef2689af0717e969c4c81c7d409c72f0e89f88cd233\",\n        \"saturation.qnt\": \"115af2cbfa870b08381736aa253f1da977aaeb98c8e7bcaeb46f53946f84478a\",\n        \"suffix.qnt\": \"4d4e2a5d07be73fa1f874e00543643ae5328bc6f3dfc01bd31a003fa196e51c4\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
@@ -2514,8 +2599,8 @@
     "out/": null,
     "out/binder-typecheck/": null,
     "out/binder-typecheck/binder.qnt": {
-     "sha256": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
-     "bytes": 17300
+     "sha256": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
+     "bytes": 25374
     },
     "out/binder-typecheck/case.qnt": {
      "text": "module binderCase {\n  import binder(LOCK_GAP = false, COOPERATING = Set((0, 1), (1, 0))).* from \"./binder\"\n}\n"
@@ -2527,7 +2612,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"binder-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"binder.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"LOCK_GAP\": \"false\",\n        \"COOPERATING\": \"Set((0, 1), (1, 0))\"\n      },\n      \"inputs\": {\n        \"binder.qnt\": \"846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73\",\n        \"case.qnt\": \"0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"binder-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"binder.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"LOCK_GAP\": \"false\",\n        \"COOPERATING\": \"Set((0, 1), (1, 0))\"\n      },\n      \"inputs\": {\n        \"binder.qnt\": \"2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0\",\n        \"case.qnt\": \"0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
@@ -2611,8 +2696,8 @@
      "text": "module prefixCase {\n  import prefix(BOUND = 8).* from \"./prefix\"\n}\n"
     },
     "out/prefix-safety/prefix.qnt": {
-     "sha256": "fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b",
-     "bytes": 12185
+     "sha256": "ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803",
+     "bytes": 15116
     },
     "out/prefix-safety/quint.log": {
      "text": ""
@@ -2772,8 +2857,8 @@
      "text": "module prefixCase {\n  import prefix(BOUND = 8).* from \"./prefix\"\n}\n"
     },
     "out/prefix-typecheck/prefix.qnt": {
-     "sha256": "fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b",
-     "bytes": 12185
+     "sha256": "ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803",
+     "bytes": 15116
     },
     "out/prefix-typecheck/quint.log": {
      "text": ""
@@ -2782,7 +2867,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"prefix-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"prefix.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\"\n      },\n      \"inputs\": {\n        \"prefix.qnt\": \"fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b\",\n        \"case.qnt\": \"59d802d8a81f72494399fa5322f551629f906d519d2a6660b7b79a7ad1118662\"\n      }\n    }\n  ],\n  \"complete\": false,\n  \"failure\": {\n    \"case\": \"capture-typecheck\",\n    \"reason\": \"capture-typecheck: the model does not typecheck\"\n  },\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"prefix-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"prefix.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"8\"\n      },\n      \"inputs\": {\n        \"prefix.qnt\": \"ce6789ee45712d1e3898e13c8057fc5dd4354341656fa689b3fb098cfc724803\",\n        \"case.qnt\": \"59d802d8a81f72494399fa5322f551629f906d519d2a6660b7b79a7ad1118662\"\n      }\n    }\n  ],\n  \"complete\": false,\n  \"failure\": {\n    \"case\": \"capture-typecheck\",\n    \"reason\": \"capture-typecheck: the model does not typecheck\"\n  },\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },

@@ -3,14 +3,15 @@
 //!
 //! Invariants:
 //!
-//! - WORD-ADMITTED: an instant is one of the three words of [`Instant`]; an empty word is no instant, and another
+//! - WORD-ADMITTED: an instant is one of the eight words of [`Instant`]; an empty word is no instant, and another
 //!   word is refused ahead of any launch.
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the
-//!   volume's report, the command table's count and the capture mutex's lost tries from the owner's report. On the
-//!   turn of an acknowledgment it takes one try of the
-//!   capture mutex for the journal's end. At most once in [`ASK_PERIOD_US`] it reads the state directory for an
+//!   volume's report, the command table's count, the owner's count of held INVALIDATEs and the capture mutex's lost
+//!   tries from the owner's report. On the turn of an acknowledgment it takes one try of the capture mutex for the
+//!   journal's end, and at an instant of the pass one a turn from an INVALIDATE's start until the owner took it, and
+//!   one read of the ask beside a hold's record. At most once in [`ASK_PERIOD_US`] it reads the state directory for an
 //!   ask, and for an ask it answers it takes one try of the capture mutex, copies the slot facts where its tenure
 //!   stands behind an earlier start, and writes and syncs the record on the owner's thread, inside the turn.
 //! - RECORD-BEFORE-PARK: a hold parks the owner's thread behind its attempt to publish the record of its turn,
@@ -20,13 +21,16 @@
 //!   tries no further publication in the tenure: a hold parks with none tried again, and an ask gets no answer,
 //!   so its asker ends at its limit. A hold parks no owner whose stop the hold's own read has seen: it reads the
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
-//!   read meets a parked owner.
+//!   read meets a parked owner. This is the hold of a write instant. A hold at an instant of the pass
+//!   ([`super::pass`]) parks no thread of the owner and counts no device operation, and its record is published on
+//!   the first turn from that instant on whose try of the capture mutex succeeds, while the owner serves on.
 //! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, for a record the
 //!   counts of failed tries in the pool's telemetry record and in the shards' reports, each with no lock, and a
 //!   hold reads, at
 //!   its decision, the tenure's stop and the host loop's exit predicate. A watch submits no command, completes
 //!   none and changes no slot. The predicate's read of a lost volume withdraws the storage's readiness, as the
-//!   host loop's own read at the end of that turn does.
+//!   host loop's own read at the end of that turn does. A watch of an instant of the pass takes a command's order
+//!   besides, which lets one pass start or lets the held one go on.
 //! - EARLIER-ARMS-NOTHING: a start behind an earlier accepted open of its cycle arms no hold; its owner states the
 //!   reuse of the earlier start's recorded ranges.
 
@@ -40,7 +44,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::super::cell::commands::{Var, told};
-use super::super::cell::exercise::{last_start, opening, ordinals, record_name};
+use super::super::cell::exercise::{DISK, last_start, opening, ordinals, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{FORM, Opened};
@@ -50,6 +54,8 @@ use super::super::cell::said;
 use super::super::cell::state;
 use super::instant::Instant as State;
 use super::ops::Counts;
+use super::pass::{Order, Pass, Passing, Stage};
+use super::takeover::{Form, TAKEOVER};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::TestPlatform;
@@ -64,6 +70,9 @@ pub(crate) const PACE: &str = "STREAM_PACE_MS";
 /// The short name of the variable that arms the record of the owner's endings, and the one word it admits.
 pub(crate) const ENDINGS: &str = "ENDINGS";
 pub(crate) const RECORD: &str = "record";
+/// The short name of the variable that has a `fill` leave the pattern's end unsent, and the one word it admits.
+pub(crate) const LEAVE: &str = "LEAVE";
+pub(crate) const MUTATION: &str = "mutation";
 /// A stream sends 20 rounds, with 5 ms between two refills, where its variables are unset.
 pub(crate) const DEFAULT_ROUNDS: u64 = 20;
 pub(crate) const DEFAULT_PACE_MS: u64 = 5;
@@ -78,8 +87,9 @@ pub(crate) const ASK_PERIOD_US: u64 = 10_000;
 /// The word of a record that answers an ask.
 pub(crate) const ASKED: &str = "asked";
 
-/// The instant of a cycle's kill. The two held instants park the owner; `Streaming` leaves it serving. A record
-/// holds an instant as its word.
+/// The instant of a cycle's kill. The two held instants of a write park the owner; the five of a pass hold the pass
+/// or its Publish and leave the owner serving; `Streaming` holds nothing. A record holds an instant as its word.
+/// Where a text of this module says *held instant* and names no pass, it means one of a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) enum Instant {
@@ -91,11 +101,22 @@ pub(crate) enum Instant {
     SuffixWrite,
     /// The fill refills its filled keys behind the pattern's last act until it is ended.
     Streaming,
+    /// The tenure's one ordered pass stands at this stage, which is one of [`Stage::HELD`].
+    Pass(Stage),
     Point(State),
 }
 
 impl Instant {
-    const ALL: [Self; 3] = [Self::PayloadWrite, Self::SuffixWrite, Self::Streaming];
+    const ALL: [Self; 8] = [
+        Self::PayloadWrite,
+        Self::SuffixWrite,
+        Self::Streaming,
+        Self::Pass(Stage::WalkDone),
+        Self::Pass(Stage::UnitWritten),
+        Self::Pass(Stage::UnitsVerified),
+        Self::Pass(Stage::PublishSubmitted),
+        Self::Pass(Stage::PublishCommitted),
+    ];
 
     pub(crate) fn parse(word: &str) -> Option<Self> {
         (Self::ALL.into_iter()).find(|instant| instant.word() == word)
@@ -106,18 +127,30 @@ impl Instant {
             Self::PayloadWrite => "payload-write-outstanding",
             Self::SuffixWrite => "suffix-write-outstanding",
             Self::Streaming => "streaming",
+            Self::Pass(stage) => stage.word(),
             Self::Point(state) => state.name(),
         }
     }
 
+    /// Whether this is the instant of a hold: each but `streaming`. The hold of a write parks the owner, and the
+    /// owner's record states it at this instant's word. The hold of the pass parks no thread of the owner, and the
+    /// same record states it. A point's hold is stated by the trip record of the writes and not by the owner's.
     pub(crate) fn held(self) -> bool {
         self != Self::Streaming
+    }
+
+    /// The stage at which an instant of the pass holds it; `None` for every other instant.
+    pub(crate) fn pass(self) -> Option<Stage> {
+        match self {
+            Self::Pass(stage) => Some(stage),
+            Self::PayloadWrite | Self::SuffixWrite | Self::Streaming | Self::Point(_) => None,
+        }
     }
 
     pub(crate) fn point(self) -> Option<State> {
         match self {
             Self::Point(state) => Some(state),
-            Self::PayloadWrite | Self::SuffixWrite | Self::Streaming => None,
+            Self::PayloadWrite | Self::SuffixWrite | Self::Streaming | Self::Pass(_) => None,
         }
     }
 }
@@ -139,13 +172,18 @@ impl From<Instant> for String {
 }
 
 /// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace. Beside them
-/// it holds whether the start's words arm the record of the owner's endings.
+/// it holds whether the start's words arm the record of the owner's endings, whether a `fill` leaves the
+/// pattern's end to a later command, the time ceiling of the product's plan, in nanoseconds of the turn clock, where
+/// the start's words name it ([`super::ceiling`]), and the form of a takeover's cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
     pub(crate) endings: bool,
+    pub(crate) leaves: bool,
+    pub(crate) ceiling_ns: Option<u64>,
+    pub(crate) takeover: Option<Form>,
 }
 
 impl Default for Given {
@@ -155,12 +193,15 @@ impl Default for Given {
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
             endings: false,
+            leaves: false,
+            ceiling_ns: None,
+            takeover: None,
         }
     }
 }
 
 /// The refusal of a variable of the gated cases: its name, and the values it admits.
-fn admits(short: &str, values: &str) -> String {
+pub(super) fn admits(short: &str, values: &str) -> String {
     format!("{}: it admits {values}", Reader::name(short))
 }
 
@@ -211,13 +252,13 @@ pub(crate) fn pointing<'v>(
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
     /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
-    /// variables are not read, and the stream holds its defaults. `read` reads no word of the endings record and
-    /// returns it off: [`Given::recording`] reads that word.
+    /// variables are not read, and the stream holds its defaults. `read` reads neither the endings record's word nor
+    /// the capture ceiling's, and returns both off: [`Given::recording`] reads the two.
     ///
     /// # Errors
     ///
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
-    /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
+    /// eight, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
     /// `MAX_PACE_MS`.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
@@ -260,25 +301,63 @@ impl Given {
         })
     }
 
-    /// `recording` is `self` with the record of the owner's endings as `var` words it: `record` arms it, and an
-    /// unset or empty variable leaves it off. A gated start and a gated owner read the word here, apart from the
-    /// crash's three variables.
+    /// `recording` is `self` with the record of the owner's endings and the tenure's capture ceiling as `var` words
+    /// them: `record` arms the record, and an unset or empty variable leaves it off; the ceiling's word reads as
+    /// [`super::ceiling::named`] states. A gated start and a gated owner read the two words here, apart from the
+    /// crash's variables.
     ///
     /// # Errors
     ///
     /// For a nonempty UTF-8 value other than `record`, `recording` returns an error containing the variable's name and `record`.
+    /// It returns [`super::ceiling::named`]'s errors for the ceiling's word.
     pub(crate) fn recording(self, var: Var<'_>) -> Result<Self, String> {
         let endings = match Reader(var).set(ENDINGS)?.as_deref() {
             None | Some("") => false,
             Some(RECORD) => true,
             Some(_) => return Err(admits(ENDINGS, RECORD)),
         };
-        Ok(Self { endings, ..self })
+        Ok(Self {
+            endings,
+            ceiling_ns: super::ceiling::named(var)?,
+            ..self
+        })
+    }
+
+    /// `leaving` is `self` with what `var` says of the pattern's end: `mutation` has the crash exercise's `fill`
+    /// leave it unsent, and an unset or empty variable has it send the whole pattern.
+    ///
+    /// # Errors
+    ///
+    /// For another nonempty word `leaving` returns the variable's name with the word it admits, and so it does for
+    /// `mutation` beside `streaming`, whose stream follows the pattern's last act.
+    pub(crate) fn leaving(self, var: Var<'_>) -> Result<Self, String> {
+        let leaves = match Reader(var).set(LEAVE)?.as_deref() {
+            None | Some("") => false,
+            Some(MUTATION) if self.instant == Some(Instant::Streaming) => {
+                let beside = format!("no word beside {}", Instant::Streaming.word());
+                return Err(admits(LEAVE, &beside));
+            }
+            Some(MUTATION) => true,
+            Some(_) => return Err(admits(LEAVE, MUTATION)),
+        };
+        Ok(Self { leaves, ..self })
+    }
+
+    /// `taking` is `self` with the form of the takeover that `var` names. A gated start and a gated owner read the
+    /// word here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Form::read`].
+    pub(crate) fn taking(self, var: Var<'_>) -> Result<Self, String> {
+        let takeover = Form::read(var)?;
+        Ok(Self { takeover, ..self })
     }
 
     /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
-    /// `streaming` the stream's rounds, which size the tenure, and its pace; and the endings record's word where
-    /// the start's words arm that record.
+    /// `streaming` the stream's rounds, which size the tenure, and its pace; the words of the endings record and of
+    /// the capture ceiling, each where the start's words set it; and the word of a takeover's form where the start
+    /// was given one.
     pub(crate) fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Vec::new();
         match self.instant {
@@ -296,6 +375,13 @@ impl Given {
         }
         if self.endings {
             passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
+        }
+        if self.ceiling_ns.is_some() {
+            let word = super::ceiling::PLAN.to_owned();
+            passed.push((Reader::name(super::ceiling::CEILING), word));
+        }
+        if let Some(form) = self.takeover {
+            passed.push((Reader::name(TAKEOVER), form.word().to_owned()));
         }
         passed
     }
@@ -391,11 +477,13 @@ type Listed = Box<dyn FnMut(&str)>;
 thread_local! {
     /// `LISTED` runs in a reader of the open records between its listing of them and its read of the first, with
     /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
-    /// interrupted starts. It holds nothing unless a case installed a hook on the reading thread.
+    /// interrupted starts. The armed check of a takeover runs it between its listing of the records of one kind and its
+    /// read of the first, with the kind's name. It holds nothing unless a case installed a hook on the reading thread.
     pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
 
-    /// `BETWEEN` runs in [`earlier`] between its two listings of the state directory, with the reader's name,
-    /// `earlier`. It holds nothing unless a case installed a hook on the reading thread.
+    /// `BETWEEN` runs in [`earlier`] between its listings of the records it counts and its listing of the open
+    /// records, with the reader's name, `earlier`. It holds nothing unless a case installed a hook on the reading
+    /// thread.
     pub(super) static BETWEEN: RefCell<Option<Listed>> = const { RefCell::new(None) };
 }
 
@@ -413,6 +501,13 @@ fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &
     });
 }
 
+/// The kinds of record that [`earlier`] counts beside the open records: the endings record, the fixture owner's
+/// hold record and the recording disk's records, which it takes from [`DISK`]. [`earlier`] states for each why an
+/// entry of it stands behind the publication of its start's accepted open record.
+fn witnesses() -> impl Iterator<Item = &'static str> {
+    ["endings", "hold"].into_iter().chain(DISK)
+}
+
 /// `earlier` finds the start that `ordinal` stands behind: the latest start below it whose open record reads warm
 /// or cold, with that record. Such a start ran a tenure of the cycle, so the start behind it arms no hold. It reads
 /// the open records the directory lists, so its cost follows the directory's bounded entries and not the ordinal.
@@ -421,30 +516,48 @@ fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &
 /// scan of its own records does. Between the listing and its first read it runs the thread's [`LISTED`] hook.
 ///
 /// A start whose open record is gone leaves the lookup nothing to read, and an older start or none would answer
-/// for it. The endings record tells such a start: a gated owner creates it behind its accepted open, at the
-/// first fill or invalidation it ends, and no other command writes one. So the lookup lists the endings records
-/// beside the open records, by their names alone, and refuses an entry of a start below `ordinal` that holds no
-/// open record and that is later than the start it would answer, or where it would answer none. An entry beside
-/// an open record of its start, and one of a start below the start the lookup answers, refuse nothing. A start
-/// that left no open record and no endings record is passed over, whatever other record of its owner stands: a
-/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open.
+/// for it. The records of [`witnesses`] tell such a start: an entry of each is one that its writer leaves only
+/// behind the start's accepted open and behind the publication of the open record. The endings record: a gated
+/// owner creates it at the first fill or invalidation it ends, behind its open record's publication, and no
+/// other command writes one. The recording disk's records, the kinds of [`DISK`]: the disk leaves each for what
+/// an ask began, the closing record of a stream among them, and its worker hands it an ask only where it reads
+/// the start's accepted open record in the directory (`due` of `takeover/worker.rs`). The hold record: the
+/// fixture owner alone writes it, at a state of a fill that it serves, and it serves only behind its
+/// announcement, which publishes the open record (`tended` of `cell/commands.rs`). So the lookup lists these
+/// records beside the open records, by their names alone, and refuses the latest entry of a start below
+/// `ordinal` that holds no open record, where that start is later than the start the lookup would answer, or
+/// where it would answer none. An entry beside an open record of its start, and one of a start below the start
+/// the lookup answers, refuse nothing. A kind that joins [`DISK`] joins the lookup with it, so its writer keeps
+/// that order.
 ///
-/// The lookup lists the endings records first and the open records second, and runs the thread's [`BETWEEN`]
-/// hook between the two listings. A `start` reads the lookup under no lock that holds an owner off, and an owner
-/// publishes its open record ahead of its endings record. Listed in the other order, the open records can miss
-/// the open of a start below `ordinal` whose owner then publishes it and its endings record ahead of the second
-/// listing, and the lookup would refuse a directory that lost no record. In this order an endings entry that the
-/// first listing holds had its open record published ahead of that listing, so the second listing holds that
-/// record wherever no entry was removed meanwhile. The order claims nothing against a removal beside the lookup:
-/// an open record that leaves the directory between the two listings is read as one that was gone ahead of both.
+/// A start that left no open record and none of these is passed over, whatever other record of its owner
+/// stands: a kind whose writer can leave an entry ahead of the start's accepted open, or ahead of that open's
+/// record, is not counted. A tenure, took, loaded, successor or gated record is what an owner leaves that was
+/// cut ahead of its open, and a status, an end or a returned record stands behind a refused open as well. An
+/// instant record can stand ahead of the open record: a turn of the gated owner runs the instant's hook ahead of
+/// handing the accepted open to its record's writer. A gated owner writes a ready record behind its accepted open
+/// alone, and the crash cases' fixture lays one ahead of any open, so the lookup passes it. Where the open record
+/// and every counted record of a start are gone, an older start or none answers; no verdict on a predecessor, a
+/// stream or a hold rests on that answer.
+///
+/// The lookup lists the counted records first and the open records second, and runs the thread's [`BETWEEN`]
+/// hook behind the last listing of a counted kind and ahead of the open records' listing. A `start` reads the
+/// lookup under no lock that holds an owner off, and each counted record is published behind the open record of
+/// its start. Listed in the other order, the open records can miss the open of a start below `ordinal` whose
+/// owner then publishes it and a counted record ahead of that record's listing, and the lookup would refuse a
+/// directory that lost no record. In this order a counted entry that its listing holds had its open record
+/// published ahead of that listing, so the open records' listing holds that record wherever no entry was
+/// removed meanwhile. The order claims nothing against a removal beside the lookup: an open record that leaves
+/// the directory between the listings is read as one that was gone ahead of them.
 ///
 /// # Errors
 ///
 /// `earlier` returns the failure of the directory's scan and the refusal of an open record below `ordinal` that
 /// the cell's reader refuses. It returns an error for an open record that the listing named and that is absent at
 /// its read: an older start would then answer for a start whose open the lookup never read. An open record that
-/// stands and reads refused is passed over. It returns an error that names the endings entry that stands with no
-/// open record of its start, as stated above.
+/// stands and reads refused is passed over. It returns an error that names the counted entry that stands with no
+/// open record of its start, as stated above: the latest such start's, and of two kinds at that start the one
+/// that [`witnesses`] gives first.
 pub(crate) fn earlier(
     dir: &Path,
     base: &Base,
@@ -457,21 +570,27 @@ pub(crate) fn earlier(
     let listed_of = |kind: &str| {
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
     };
-    // Where both listings fail, the lookup returns the open records' failure: its answer on a directory that
-    // no command changes meanwhile does not follow the order of the two listings.
-    let endings = listed_of("endings");
+    // Where several listings fail, the lookup returns the open records' failure: its answer on a directory that
+    // no command changes meanwhile does not follow the order of the listings.
+    let counted: Vec<_> = witnesses().map(|kind| (kind, listed_of(kind))).collect();
     hooked(&BETWEEN, "earlier");
     let mut opens = listed_of("open")?;
     opens.retain(|before| *before < ordinal);
     opens.sort_unstable();
-    let unopened = endings?
-        .into_iter()
-        .filter(|start| *start < ordinal && opens.binary_search(start).is_err())
-        .max();
+    let mut unopened: Option<(u64, &str)> = None;
+    for (kind, starts) in counted {
+        let lost = |start: &u64| *start < ordinal && opens.binary_search(start).is_err();
+        let latest = starts?.into_iter().filter(lost).max();
+        if let Some(start) = latest
+            && unopened.is_none_or(|(known, _)| known < start)
+        {
+            unopened = Some((start, kind));
+        }
+    }
     let opened_above = |answer: Option<u64>| match unopened {
-        Some(start) if answer.is_none_or(|before| before < start) => Err(format!(
+        Some((start, kind)) if answer.is_none_or(|before| before < start) => Err(format!(
             "{} stands with no open record of its start",
-            record_name("endings", start)
+            record_name(kind, start)
         )),
         _ => Ok(()),
     };
@@ -592,17 +711,41 @@ impl Armed {
             && (self.instant != Instant::Streaming || (self.rounds, self.pace_ms) == stream)
     }
 
+    /// `unopposed` looks at the armed record's name of start `ordinal` and writes nothing. It passes a name with no
+    /// entry, and an entry that reads as the record of `given`.
+    ///
+    /// # Errors
+    ///
+    /// `unopposed` returns [`recorded`]'s error, and an error that names the record: for the record of another
+    /// instant or stream, and for each record where the start was given no instant.
+    pub(super) fn unopposed(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+        given: &Given,
+    ) -> Result<(), String> {
+        let own = Self::of((base, ordinal), given);
+        let name = record_name("armed", ordinal);
+        match recorded::<Self>(dir, "armed", ordinal, base)? {
+            None => Ok(()),
+            standing if standing == own => Ok(()),
+            _ if own.is_none() => Err(format!("{name} stands, and its start is given no instant")),
+            _ => Err(format!("{name} holds another record than this start's")),
+        }
+    }
+
     /// `lodged` publishes the armed record of start `ordinal` that was given `given`, and none for a start that
     /// was given no instant. It is the record's first write: an entry that stands at the record's name stays, and
-    /// counts as written only where it reads as the record this start writes. The owner's command lodges the
-    /// record ahead of its tenure, so an accepted open of a start with an instant stands beside its armed record,
-    /// and the start lodges it again behind its launch.
+    /// counts as written only where it reads as the record this start writes. The owner's entry lodges the record
+    /// under the owner lock and ahead of its tenure record, so an accepted open of a start with an instant stands
+    /// beside its armed record, and an owner that is refused ahead of that step leaves none. The start lodges it again
+    /// behind its launch.
     ///
     /// # Errors
     ///
     /// `lodged` returns an error that names the record: for a stream outside the domain that [`Given::streams`]
-    /// holds, with nothing written; for an entry that reads as another record than this start's; and the kind of
-    /// the publication's failure.
+    /// holds, with nothing written; for an entry that reads as another record than this start's; for an entry that
+    /// stands where the start was given no instant; and the kind of the publication's failure.
     pub(crate) fn lodged(
         dir: &Path,
         base: &Base,
@@ -610,7 +753,7 @@ impl Armed {
         given: &Given,
     ) -> Result<(), String> {
         let Some(record) = Self::of((base, ordinal), given) else {
-            return Ok(());
+            return Self::unopposed(dir, base, ordinal, given);
         };
         let name = record_name("armed", ordinal);
         if let Err(why) = given.streams() {
@@ -618,18 +761,37 @@ impl Armed {
                 "{name} is not written for a stream that no start admits: {why}"
             ));
         }
-        match state::lodged_first(dir, &name, line(&record).as_bytes()) {
-            Ok(()) => Ok(()),
-            Err(error) if state::replaced(&error) => match Self::read(dir, base, ordinal) {
-                Ok(Some(standing)) if standing == record => Ok(()),
-                _ => Err(format!("{name} holds another record than this start's")),
-            },
-            Err(error) => Err(format!("{name}: {:?}", error.kind())),
-        }
+        lodged_once(dir, "armed", (base, ordinal), &record)
     }
 }
 
-/// A command's ask for the owner's record, `cell-ask.<ordinal>`. The owner's answer states the ask's number.
+/// `lodged_once` publishes `record` as `cell-<kind>.<ordinal>` where no entry stands at that name. An entry that
+/// stands there stays, and counts as written only where it reads as `record`.
+///
+/// # Errors
+///
+/// `lodged_once` returns an error that names the record: for an entry that reads as another record or as none, and
+/// with the kind of the publication's failure.
+pub(super) fn lodged_once<T: DeserializeOwned + Serialize + PartialEq>(
+    dir: &Path,
+    kind: &str,
+    (base, ordinal): (&Base, u64),
+    record: &T,
+) -> Result<(), String> {
+    let name = record_name(kind, ordinal);
+    match state::lodged_first(dir, &name, line(record).as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(error) if state::replaced(&error) => match recorded::<T>(dir, kind, ordinal, base) {
+            Ok(Some(standing)) if standing == *record => Ok(()),
+            _ => Err(format!("{name} holds another record than this start's")),
+        },
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
+    }
+}
+
+/// A command's ask for the owner's record, `cell-ask.<ordinal>`. The owner's answer states the ask's number. An ask
+/// can carry an order for the pass of an armed tenure, which the owner takes ahead of its answer; an ask with none
+/// holds no such member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ask {
@@ -638,6 +800,8 @@ struct Ask {
     cycle: u64,
     ordinal: u64,
     ask: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<Order>,
 }
 
 impl Ask {
@@ -678,6 +842,25 @@ impl Ask {
 /// `ask` returns the refusal of the standing ask and of the owner's record, an error where the number cannot
 /// rise, which leaves the standing ask as it is, and the failure of the publication.
 pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> {
+    ordering(dir, base, ordinal, None)
+}
+
+/// `ordering` is [`ask`] with `order` for the pass of the tenure. The order goes with its ask's entry: an ask that
+/// replaces the entry ahead of the owner's look at it takes the order away with it, so an asker waits for its own
+/// answer, or for the record of the hold it ordered, ahead of its next ask. The hold's record can replace an
+/// answer to its order ahead of every read of that answer. A release goes behind the hold's record: one that stood
+/// as the owner began that record is answered and changes nothing. One command at a time orders, and it reads the
+/// effect of its order from a later record's member `pass`: the answer shows that an ask of its number was read.
+///
+/// # Errors
+///
+/// As [`ask`].
+pub(crate) fn ordering(
+    dir: &Path,
+    base: &Base,
+    ordinal: u64,
+    order: Option<Order>,
+) -> Result<u64, String> {
     let name = record_name("ask", ordinal);
     let standing = Ask::read(dir, base, ordinal)?;
     let answered = Record::read(dir, base, ordinal)?.and_then(|record| record.ask);
@@ -690,6 +873,7 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
         cycle: base.cycle,
         ordinal,
         ask: number,
+        order,
     };
     state::publish(dir, &name, line(&ask).as_bytes())
         .map_err(|error| format!("{name}: {:?}", error.kind()))?;
@@ -726,24 +910,28 @@ impl Outstanding {
         }
     }
 
-    /// The operations outstanding of the kind `instant` holds at; `None` for `streaming`, which holds at none.
+    /// The operations outstanding of the kind `instant` holds at; `None` for `streaming`, which holds at none, and
+    /// for an instant of the pass, which counts none.
     pub(crate) fn of_kind(&self, instant: Instant) -> Option<u64> {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            Instant::Streaming | Instant::Point(_) => None,
+            Instant::Streaming | Instant::Pass(_) | Instant::Point(_) => None,
         }
     }
 }
 
 /// The journal's words at the record's turn. `persisted` is the LSN below which every block's write reached its
-/// written terminal; it is not the certified end.
+/// written terminal; it is not the certified end. `head` is the open block's LSN, and `end` the LSN behind the last
+/// record: one above the head where the open block holds a record. A record from before the member `end` states none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     pub(crate) certified: u64,
     pub(crate) persisted: u64,
     pub(crate) head: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) end: Option<u64>,
 }
 
 /// The storage's counts of failed and lost lock tries at the record's turn. `pool_gate` is the pool gate's failed
@@ -850,6 +1038,10 @@ pub(crate) struct Record {
     pub(crate) ranges: Vec<[u64; 2]>,
     pub(crate) unlisted_rise: u64,
     pub(crate) reuse: Option<Reuse>,
+    /// What stood of the pass in a tenure that was armed at one of its instants. The record of every other tenure
+    /// holds no such member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pass: Option<Passing>,
 }
 
 impl Record {
@@ -860,7 +1052,8 @@ impl Record {
     /// `read` returns [`recorded`]'s error, and an error for a record whose word and ask do not pair: an answer
     /// states [`ASKED`] with its ask's number, which is above 0, and a hold states a held instant's word with no
     /// number. It returns an error for a hold's record that states what no hold writes, as [`Record::held`]
-    /// reads it, and for a record, an answer and a hold's alike, that counts more owed acts than acknowledged
+    /// reads it, for a record whose member of the pass no armed owner states ([`Record::passing`]), and for a
+    /// record, an answer and a hold's alike, that counts more owed acts than acknowledged
     /// ones: the owner counts its owed acts among its acknowledged ones.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let record: Option<Self> = recorded(dir, "instant", ordinal, base)?;
@@ -877,6 +1070,10 @@ impl Record {
                 "{} states a hold that no hold writes",
                 record_name("instant", ordinal)
             )),
+            Some(record) if !record.passing() => Err(format!(
+                "{} states a pass that no armed owner states",
+                record_name("instant", ordinal)
+            )),
             Some(record) if record.owed > record.acked => Err(format!(
                 "{} counts more owed acts than acknowledged ones",
                 record_name("instant", ordinal)
@@ -885,16 +1082,30 @@ impl Record {
         }
     }
 
+    /// Whether the member `pass`, where the record holds one, is one that an armed owner of the record's session
+    /// states, as [`Passing::stated_by`] reads it, beside no range, no rise of the held extents and no reuse.
+    fn passing(&self) -> bool {
+        let ranged = self.unlisted_rise > 0 || !self.ranges.is_empty();
+        let alone = !ranged && self.reuse.is_none();
+        (self.pass).is_none_or(|pass| alone && pass.stated_by(self.session))
+    }
+
     /// Whether the record states what a hold at its word writes: no reuse, since a tenure behind an earlier start
     /// arms no hold; an operation of the instant's kind outstanding; beside `suffix-write-outstanding` a persisted
-    /// prefix below the head; and no range without a fill in flight.
+    /// prefix below the head; and no range without a fill in flight. At an instant of the pass it is the pass at
+    /// that instant, as [`Passing::stands_at`] reads it; at an instant of a write the record states nothing of a
+    /// pass.
     fn held(&self) -> bool {
         let Some(instant) = Instant::parse(&self.instant).filter(|instant| instant.held()) else {
             return false;
         };
+        if let Some(stage) = instant.pass() {
+            return self.pass.is_some_and(|pass| pass.stands_at(stage));
+        }
         let filling = (self.in_flight.as_ref()).is_some_and(|flight| flight.op == Op::Fill.word());
         let written = instant != Instant::SuffixWrite || self.journal.persisted < self.journal.head;
         self.reuse.is_none()
+            && self.pass.is_none()
             && (self.outstanding.of_kind(instant)).is_some_and(|count| count > 0)
             && written
             && (self.ranges.is_empty() || filling)
@@ -922,10 +1133,12 @@ pub(super) struct Turn<'t> {
     pub(super) capture_lost: (LostTries, u64),
     pub(super) storage: &'t Storage<TestPlatform>,
     pub(super) session: u64,
+    /// The count of the INVALIDATEs that the owner took and has not acknowledged.
+    pub(super) held_invalidations: usize,
     pub(super) ending: bool,
     /// Whether the tenure is stopping at the call: a stop is requested or raised, the unit's stop is asked, or
     /// the host loop's exit predicate names an exit, as it does for a lost volume. A hold calls it once, as its
-    /// last read ahead of its record.
+    /// last read ahead of its record, and so does an order of the pass ahead of its effect.
     pub(super) stopped: &'t dyn Fn() -> bool,
     pub(super) dir: &'t Path,
     pub(super) publish: &'t dyn Fn(&str, &[u8]) -> io::Result<()>,
@@ -942,11 +1155,13 @@ pub(crate) struct Watching(std::marker::PhantomData<*const ()>);
 
 impl Drop for Watching {
     fn drop(&mut self) {
+        Pass::uproot();
         WATCH.take();
     }
 }
 
-/// `watching` installs `watch` on the calling thread.
+/// `watching` installs `watch` on the calling thread, the owner's, and arms the two seams of the pass there where
+/// the watch holds at one of the pass's instants.
 ///
 /// # Panics
 ///
@@ -954,8 +1169,21 @@ impl Drop for Watching {
 pub(crate) fn watching(watch: Watch) -> Watching {
     let held = WATCH.with_borrow(Option::is_some);
     assert!(!held, "the thread already holds a watch");
+    if let Some(pass) = &watch.pass {
+        pass.plant();
+    }
     WATCH.set(Some(watch));
     Watching(std::marker::PhantomData)
+}
+
+/// `lane_ends` ends a hold of the store lane's thread by the calling thread's watch, ahead of the lane's join,
+/// which would else wait for it.
+pub(super) fn lane_ends() {
+    WATCH.with_borrow(|watch| {
+        if let Some(pass) = watch.as_ref().and_then(|watch| watch.pass.as_ref()) {
+            pass.end();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -994,7 +1222,9 @@ pub(crate) struct Watch {
     base: Base,
     ordinal: u64,
     keys: u64,
+    /// The armed instant of a write or `streaming`. An instant of the pass is held in `pass`.
     instant: Option<Instant>,
+    pass: Option<Pass>,
     earlier: Option<Earlier>,
     park: Box<dyn FnMut()>,
     taken: u64,
@@ -1023,7 +1253,7 @@ impl Watch {
     /// ended, so the watch takes no range from one. `park` runs once, behind the hold's attempt to publish its
     /// record, whether or not a record stands, and does not
     /// return while the tenure serves: the unit's hook returns only with the process's end, and a case's raises
-    /// the tenure's stop before it returns.
+    /// the tenure's stop before it returns. A hold at an instant of the pass runs no `park`.
     ///
     /// # Errors
     ///
@@ -1058,11 +1288,14 @@ impl Watch {
                 })
             }
         };
+        let stage = instant.and_then(Instant::pass);
+        let elsewhere = |instant: &Instant| instant.point().is_some() || instant.pass().is_some();
         Ok(Self {
             base: base.clone(),
             ordinal,
             keys,
-            instant: instant.filter(|instant| instant.point().is_none()),
+            instant: instant.filter(|instant| !elsewhere(instant)),
+            pass: stage.filter(|_| earlier.is_none()).map(Pass::new),
             earlier,
             park,
             taken: 0,
@@ -1091,9 +1324,36 @@ impl Watch {
         }
         self.taken(turn);
         self.acknowledged(turn);
-        if !self.hold(turn) {
+        if let Some(pass) = &mut self.pass {
+            pass.note_removal(turn);
+        }
+        // An answer on the turn of a hold's record would replace that record.
+        if !self.hold(turn) && !self.pass_held(turn) {
             self.asked(turn);
         }
+    }
+
+    /// `pass_held` publishes the hold's record on the first turn on which the pass holds at its armed instant and
+    /// the journal's words and the standing ask are read, and parks nothing. It publishes none on a turn that saw the
+    /// tenure ending. It tries that one publication: behind one that failed, a command that waits for the record ends
+    /// at its limit.
+    fn pass_held(&mut self, turn: &Turn<'_>) -> bool {
+        let Some(stage) = self.pass.as_ref().and_then(Pass::unrecorded) else {
+            return false;
+        };
+        let standing = Ask::read(turn.dir, &self.base, self.ordinal);
+        let (Some((journal, _)), Ok(standing)) = (self.sampled(turn), standing) else {
+            return false;
+        };
+        if turn.ending || (turn.stopped)() {
+            return false;
+        }
+        let standing = standing.map_or(0, |ask| ask.ask);
+        let published = self.published(turn, Cause::Held(Instant::Pass(stage)), journal);
+        if let Some(pass) = &mut self.pass {
+            pass.record(published, standing);
+        }
+        true
     }
 
     /// On the turn the wire takes an act, ahead of the act's first frame, an armed watch copies the holder of
@@ -1115,7 +1375,8 @@ impl Watch {
 
     /// Each acknowledgment takes the journal end of its turn: the head, and one block past it where the open
     /// block holds a record. The act's journal record lies below that end, whether its block is sealed or open.
-    /// It reads that end through [`Watch::sampled`], the one reader of the journal the watch has. Where the
+    /// It reads that end through [`Watch::sampled`]. The watch's one other reader of the journal is
+    /// [`Pass::note_removal`], beside an invalidation alone. Where the
     /// turn's try of the capture mutex fails, the acknowledgment takes the end of the first later try
     /// that succeeds, which is no earlier an end: the try of a later turn, or the try of a publisher of the
     /// owner's record on this turn.
@@ -1185,7 +1446,10 @@ impl Watch {
     /// `asked` looks for an ask at most once in `ASK_PERIOD_US` and answers one whose number is above the last
     /// it answered. Where the try of the capture mutex fails, the ask stands for the next look. An answer is
     /// written and synced on the owner's thread, inside the turn, so a tenure that is asked pays one publication
-    /// of its record a look.
+    /// of its record a look. The owner takes an ask's order for the pass once, whether or not its answer is
+    /// published, and the order has its effect behind its published answer alone, where the tenure is not ending by
+    /// then. Where the pass cannot take the order yet, or the turn saw the tenure ending, the ask stands with no
+    /// answer; a tenure armed at no instant of the pass answers and orders nothing.
     pub(super) fn asked(&mut self, turn: &Turn<'_>) {
         if turn.now_us.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;
@@ -1195,14 +1459,21 @@ impl Watch {
             Ok(ask) => ask,
             Err(why) => return self.refusal(&why),
         };
-        let Some(number) = (ask.map(|ask| ask.ask)).filter(|number| *number > self.answered) else {
+        let Some(ask) = ask.filter(|ask| ask.ask > self.answered) else {
             return;
         };
         let Some((journal, _)) = self.sampled(turn) else {
             return;
         };
-        if self.published(turn, Cause::Asked(number), journal) {
-            self.answered = number;
+        if let (Some(pass), Some(order)) = (&mut self.pass, ask.order)
+            && (turn.ending || (turn.stopped)() || !pass.ordered(order, ask.ask))
+        {
+            return;
+        }
+        let published = self.published(turn, Cause::Asked(ask.ask), journal);
+        self.answered = ask.ask;
+        if let Some(pass) = &mut self.pass {
+            pass.answered(published && !(turn.stopped)());
         }
     }
 
@@ -1250,6 +1521,7 @@ impl Watch {
             ranges,
             unlisted_rise,
             reuse,
+            pass: (self.pass.as_ref()).map(|pass| pass.stated(journal.persisted)),
         };
         let name = record_name("instant", self.ordinal);
         let Err(error) = (turn.publish)(&name, line(&record).as_bytes()) else {
@@ -1338,12 +1610,14 @@ pub(super) fn sampled(
     acked: u64,
 ) -> Option<(Journal, bool)> {
     let read = storage.with_suffix(|log| {
+        let end = end(log);
         let words = Journal {
             certified: log.recorded().certified,
             persisted: log.durable(),
             head: log.head(),
+            end: Some(end),
         };
-        (words, log.pending(), end(log))
+        (words, log.pending(), end)
     });
     let (words, pending, end) = read.ok()?;
     late(ends, acked, end);

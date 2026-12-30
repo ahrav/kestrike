@@ -6,13 +6,17 @@
 ///   without an entry at every point behind its first submission (`abort`), with none, one or both commands ended.
 /// - A command's bytes land at its terminal or ahead of it (`land`). A device that breaks its contract lands them again
 ///   behind the terminal, until the successor's fence.
-/// - The first command on a unit puts a write right in its slot's count, and the last terminal takes it away. A unit
-///   waits for slot service behind an abort or a removal (`remove`, the suffix's REMOVE append), and `giveBack` frees it
-///   once no removal of its entry waits for a durable block and no right is counted. An aborted fill wrote no record,
-///   so its unit waits for the right alone.
+/// - A write right belongs to one allocation: the fill's first command counts it, and the last terminal of that fill's
+///   commands takes it away. A fill publishes with its own right gone. A unit waits for slot service behind an abort or
+///   a removal (`remove`, the suffix's REMOVE append), under the allocation that held it, and `giveBack` frees it once no
+///   removal of its entry waits for a durable block and no right of that allocation is counted. An aborted fill wrote no
+///   record, so its unit waits for the right alone.
+/// - The right is read twice on the way to the free unit: slot service passes over a unit whose allocation counts one,
+///   and the return itself checks again and fails closed, which poisons the pool's gate and leaves the unit out.
 /// - A read takes the unit's header and bytes into a buffer (`take`), asks both questions of that buffer and hands off
 ///   that buffer's bytes or nothing (`answer`): whether the header names the entry, by key and allocation, and whether the
-///   bytes have the checksum that the header stores.
+///   bytes have the checksum that the header stores. The read is one full buffer: it holds one well-formed header image,
+///   of the entry's own fill or of another one, and the one chunk behind it.
 /// - `recover` is the suffix's recovery behind a fence that ends every command. It installs entries from the records and
 ///   reads no payload, so it can install an entry whose unit holds another attempt's bytes; the read refuses those.
 ///
@@ -29,6 +33,8 @@ module suffixAttempt {
   type Command = { id: int, key: int, unit: int, part: str }
   /// The open fill and the count of commands it submitted. Its allocation is the id its entry takes in the suffix.
   type Fill = { id: int, key: int, unit: int, sent: int }
+  /// A `unit` that waits for slot service, and the allocation `id` that held it: an ended fill's or a removed entry's.
+  type Waiting = { unit: int, id: int }
   /// A read of the entry `id` of `key` on `unit`: its `step` is "none", "taken" or "done", `header` and `bytes` are its
   /// buffer, and `out` is what it handed off.
   type Read = { step: str, id: int, key: int, unit: int, header: Header, bytes: int, out: int }
@@ -50,12 +56,14 @@ module suffixAttempt {
   var ended: Set[Command]
   /// Ghost: an ended command landed again.
   var broke: bool
-  /// The tenure's memory: the open fill, the units whose slot counts a write right, the free units, and the units that
+  /// The tenure's memory: the open fill, the allocations that count a write right, the free units, and the units that
   /// wait for slot service.
   var fill: Fill
   var right: Set[int]
   var free: Set[int]
-  var waiting: Set[int]
+  var waiting: Set[Waiting]
+  /// The return met a counted right and failed closed, which ends the run.
+  var poisoned: bool
   var read: Read
 
   /// The steps of a run: the suffix model's count, which the actions of this module raise as well.
@@ -68,35 +76,38 @@ module suffixAttempt {
     S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
     S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced, S::durable' = S::durable,
     S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied, S::departed' = S::departed,
-    S::origin' = S::origin, S::ring' = S::ring, S::stray' = S::stray, S::hidden' = S::hidden, S::askedCut' = S::askedCut,
+    S::origin' = S::origin, S::ring' = S::ring, S::seenFloor' = S::seenFloor, S::stray' = S::stray, S::hidden' = S::hidden, S::askedCut' = S::askedCut,
     S::askedBase' = S::askedBase, S::askedRaises' = S::askedRaises, S::askedLanded' = S::askedLanded,
-    S::cut' = S::cut, S::base' = S::base, S::named' = S::named, S::passCut' = S::passCut, S::passBase' = S::passBase,
+    S::damagedRead' = S::damagedRead, S::cut' = S::cut, S::base' = S::base, S::named' = S::named,
+    S::passCut' = S::passCut, S::passBase' = S::passBase,
     S::held' = S::held, S::payload' = S::payload, S::liveAt' = S::liveAt, S::durableLive' = S::durableLive,
     S::before' = S::before, S::removedIds' = S::removedIds, S::tombAt' = S::tombAt, S::insAt' = S::insAt,
     S::damagedLsns' = S::damagedLsns, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
+    S::sealedRecord' = S::sealedRecord, S::drainLoss' = S::drainLoss,
     S::missed' = S::missed, S::gone' = S::gone,
     S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
     S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
   }
   action still = all { beside, S::nextId' = S::nextId }
   action keepDevice = all { header' = header, bytes' = bytes, commands' = commands, ended' = ended, broke' = broke }
-  action keepUnits = all { fill' = fill, right' = right, free' = free, waiting' = waiting }
+  action keepUnits = all { fill' = fill, right' = right, free' = free, waiting' = waiting, poisoned' = poisoned }
 
   def idle: bool = read.step == "none"
   /// The filling tenure, the suffix's first, serves.
-  def filling: bool = idle and S::session == 2 and S::phase == "serving"
+  def filling: bool = idle and S::session == 2 and S::phase == "serving" and not(poisoned)
 
   action init = all {
     S::init, header' = S::UNITS.mapBy(u => BLANK), bytes' = S::UNITS.mapBy(u => 0), commands' = Set(), ended' = Set(),
-    broke' = false, fill' = NO_FILL, right' = Set(), free' = S::UNITS, waiting' = Set(), read' = NO_READ,
+    broke' = false, fill' = NO_FILL, right' = Set(), free' = S::UNITS, waiting' = Set(),
+    poisoned' = false, read' = NO_READ,
   }
 
   /// The right is counted ahead of the device's call.
   action submit(f: Fill, part: str): bool = all {
     fill' = { ...f, sent: f.sent + 1 },
     commands' = commands.union(Set({ id: f.id, key: f.key, unit: f.unit, part: part })),
-    right' = right.union(Set(f.unit)), header' = header, bytes' = bytes, ended' = ended, broke' = broke,
-    waiting' = waiting, read' = read,
+    right' = right.union(Set(f.id)), header' = header, bytes' = bytes, ended' = ended, broke' = broke,
+    waiting' = waiting, poisoned' = poisoned, read' = read,
   }
   action begin(k: int, u: int): bool = all {
     filling, fill == NO_FILL, free.contains(u), S::live.forall(r => r.key != k), still,
@@ -114,37 +125,46 @@ module suffixAttempt {
     commands' = commands, ended' = ended, broke' = (broke or ended.contains(c)), keepUnits, read' = read,
   }
   action terminal(c: Command): bool = {
-    val last = commands.forall(o => o == c or o.unit != c.unit)
+    val last = commands.forall(o => o == c or o.id != c.id)
     all {
       filling, commands.contains(c), still, write(c), commands' = commands.exclude(Set(c)),
-      ended' = ended.union(Set(c)), broke' = broke, right' = if (last) right.exclude(Set(c.unit)) else right,
-      fill' = fill, free' = free, waiting' = waiting, read' = read,
+      ended' = ended.union(Set(c)), broke' = broke, right' = if (last) right.exclude(Set(c.id)) else right,
+      fill' = fill, free' = free, waiting' = waiting, poisoned' = poisoned, read' = read,
     }
   }
   /// The ended fill takes its id with it, so no later fill has the same allocation.
   action abort = all {
     filling, fill != NO_FILL, beside, S::nextId' = S::nextId + 1, fill' = NO_FILL,
-    waiting' = waiting.union(Set(fill.unit)), right' = right, free' = free, keepDevice, read' = read,
+    waiting' = waiting.union(Set({ unit: fill.unit, id: fill.id })), right' = right, free' = free, poisoned' = poisoned,
+    keepDevice, read' = read,
   }
+  /// Both commands ended, and the fill's own right is gone; the right of an earlier allocation of the unit is not asked.
   action publish = all {
-    filling, fill.sent == 2, commands.forall(c => c.id != fill.id),
+    filling, fill.sent == 2, commands.forall(c => c.id != fill.id), not(right.contains(fill.id)),
     S::fits({ kind: "ins", key: fill.key, unit: fill.unit, id: fill.id, old: 0, oldUnit: 0, split: false }),
     S::fill(fill.key, fill.unit, false), fill' = NO_FILL, right' = right, free' = free, waiting' = waiting,
-    keepDevice, read' = read,
+    poisoned' = poisoned, keepDevice, read' = read,
   }
   action remove(k: int): bool = {
     nondet r = S::live.filter(x => x.key == k).oneOf()
     all {
       filling, S::evict(r),
       S::fits({ kind: "rem", key: r.key, unit: r.unit, id: 0, old: r.id, oldUnit: r.unit, split: false }),
-      waiting' = waiting.union(Set(r.unit)), fill' = fill, right' = right, free' = free, keepDevice, read' = read,
+      waiting' = waiting.union(Set({ unit: r.unit, id: r.id })), fill' = fill, right' = right, free' = free,
+      poisoned' = poisoned, keepDevice, read' = read,
     }
   }
+  /// Slot service visits a waiting unit (`counted`) and returns it, and the return checks the right again
+  /// (`countedAtReturn`).
   action giveBack(u: int): bool = {
-    val counted = right.contains(u)
+    nondet w = waiting.filter(w => w.unit == u).oneOf()
+    val counted = right.contains(w.id)
+    val countedAtReturn = right.contains(w.id)
     all {
-      filling, waiting.contains(u), not(S::held.contains(u)), not(counted), still, free' = free.union(Set(u)),
-      waiting' = waiting.exclude(Set(u)), fill' = fill, right' = right, keepDevice, read' = read,
+      filling, not(S::held.contains(u)), not(counted), still, poisoned' = countedAtReturn,
+      free' = if (countedAtReturn) free else free.union(Set(u)),
+      waiting' = if (countedAtReturn) waiting else waiting.exclude(Set(w)), fill' = fill, right' = right, keepDevice,
+      read' = read,
     }
   }
 
@@ -157,7 +177,7 @@ module suffixAttempt {
   action extend = all { filling, S::extend, ofSuffix }
 
   /// The tenure's memory ends with its host, and its commands stay with the device until the fence.
-  action forget = all { fill' = NO_FILL, right' = Set(), free' = Set(), waiting' = Set() }
+  action forget = all { fill' = NO_FILL, right' = Set(), free' = Set(), waiting' = Set(), poisoned' = poisoned }
   action lose = all { filling, S::lose, forget, keepDevice, read' = read }
   action recover = all {
     S::session == 2, S::recover, forget, header' = header, bytes' = bytes, commands' = Set(), ended' = Set(),
@@ -198,6 +218,8 @@ module suffixAttempt {
     sendHeader, abort, publish, seal, blockLands, blockDone, capture, extend, lose, recover, answer,
   }
 
+  /// No visit of slot service passes a unit to the return while its allocation counts a write right.
+  val ReturnMeetsNoRight = not(poisoned)
   /// No unit is free while a command on it is outstanding.
   val FreeHoldsNoCommand = commands.forall(c => not(free.contains(c.unit)))
   /// A read hands off the bytes that the entry's own fill wrote, or nothing: no landing of an earlier attempt is served
@@ -210,10 +232,10 @@ module suffixAttempt {
   /// While the filling tenure serves, each unit is free, the open fill's, a live entry's or waiting for slot service, and
   /// a unit held for a REMOVE whose block is not durable is waiting.
   val OneHolder = (S::session == 2 and S::phase == "serving") implies S::UNITS.forall(u =>
-    count(free.contains(u)) + count(fill.unit == u) + count(S::live.exists(r => r.unit == u)) + count(waiting.contains(u))
-      == 1 and (S::held.contains(u) implies waiting.contains(u)))
-  val attemptSafety = S::safety and FreeHoldsNoCommand and StaleAttemptServesNoHit and KeptContractKeepsEntry
-    and OneHolder
+    count(free.contains(u)) + count(fill.unit == u) + count(S::live.exists(r => r.unit == u))
+      + count(waiting.exists(w => w.unit == u)) == 1 and (S::held.contains(u) implies waiting.exists(w => w.unit == u)))
+  val attemptSafety = S::safety and ReturnMeetsNoRight and FreeHoldsNoCommand and StaleAttemptServesNoHit
+    and KeptContractKeepsEntry and OneHolder
 
   val served = read.step == "done" and read.out != NOTHING
   val refused = read.step == "done" and read.out == NOTHING

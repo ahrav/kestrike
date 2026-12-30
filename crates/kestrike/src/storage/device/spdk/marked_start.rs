@@ -1,28 +1,262 @@
-//! `quiet_boot` removes a mark of the running boot once the volume's controller is proven quiet.
+//! `quiet_boot` removes a mark of the running boot after it proves the volume's controller and each recorded network function quiet.
 //!
 //! Invariants:
 //!
 //! - PROOF-ALONE: `OwnerLock::lift_proven_boot_mark` alone removes a mark of the running boot that an earlier process left, and it consumes the certificate from `quiet::admitted`.
 //! - UNDER-THE-BOUND-CLAIM: [`under_mark`] validates the host instance and boot in the mappings, then acquires the recorded entry's [`BoundClaim`] before the first controller call. The claim locks the controller's address until [`under_mark`] returns.
-//! - CONTROLLER-ALONE: the proof covers the volume's controller alone. When the mappings record a network function, [`under_mark`] returns its refusal before it acquires the [`BoundClaim`] and leaves the mark in place.
 //! - MARK-KEPT: a refusal before the removal leaves the mark's entry unchanged. Its line ends with [`REBOOT`].
 //! - ENDS-BEHIND-THE-LIFT: after the proof removes the mark, [`under_mark`] returns `Err` with the lift's line. The caller ends the start with that line, and the next start finds no mark.
 //! - ENTRY-AT-THE-CALL: the mark identifies the boot. [`under_mark`] checks the `nvme` entry mapped at call time. If a release and a bind map another volume during the same boot, that volume's proof can clear the mark.
 //! - STANDING-READS: mapping reads and controller calls require a mark matching the running boot's id.
 
+use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
-use super::disk::BoundClaim;
-use super::quiet::{Certificate, OnHost, Refusal, admitted};
-use crate::bind::{BOOT_MARK_NAME, Host, NvmeBinding, OwnerLock, SysfsKernel};
+use super::disk::{BoundClaim, PortClaim};
+use super::quiet::{self, Certificate, Controller, OnHost, Refusal};
+use super::quiet_port;
+use crate::bind::{
+    BOOT_MARK_NAME, EniBinding, Host, InstanceMark, Mappings, MappingsError, OwnerLock,
+    SysfsKernel, recorded_owners,
+};
+use crate::native::Unopened;
 
 /// Each refusal line of [`quiet_boot`] ends with these words.
 const REBOOT: &str = "reboot the host before the next start";
 
-/// `Lift` removes the mark. The proof's last step calls it with the certificate.
-pub(crate) type Lift<'l> = Box<dyn FnOnce(Certificate) -> io::Result<()> + 'l>;
+/// The time of the act that an owner's directory asks for beside the reboot: a boot alone changes neither a record
+/// that no start serves nor an entry that is no directory, so the next kill's lift would be refused for it again.
+const BEHIND_THE_REBOOT: &str = "behind the reboot and ahead of the next start";
+
+#[derive(Debug)]
+pub(crate) struct Quieted {
+    address: String,
+    mark: InstanceMark,
+    _proof: Certificate,
+}
+
+pub(crate) type Lift<'l> = Box<dyn FnOnce(Quieted) -> io::Result<()> + 'l>;
+
+pub(crate) type PortLift<'l> = Box<dyn FnOnce(quiet_port::Certificate) -> io::Result<()> + 'l>;
+
+const UNCOVERED: &str = "the certificates do not cover each function the mappings record";
+
+#[derive(Debug)]
+pub(crate) struct Proven {
+    _controller: Quieted,
+    _ports: Vec<quiet_port::Certificate>,
+}
+
+impl Proven {
+    fn for_record(
+        record: &Mappings,
+        cards: &[Card],
+        controller: Quieted,
+        ports: Vec<quiet_port::Certificate>,
+    ) -> Option<Self> {
+        let nvme = record.nvme.as_ref().zip(record.marks.nvme);
+        let quieted = nvme.is_some_and(|(entry, mark)| {
+            (entry.bdf.as_str(), mark) == (controller.address.as_str(), controller.mark)
+        });
+        let each = record.eni.iter().all(|function| {
+            let (at, mark) = (&function.eni.bdf, record.marks.eni);
+            mark.is_some_and(|mark| ports.iter().any(|port| port.names(at, mark)))
+        });
+        let owners = cards.iter().all(|card| {
+            let at = &card.function.eni.bdf;
+            ports.iter().any(|port| port.names(at, card.mark))
+        });
+        let none_over = record.eni.iter().count() + cards.len() == ports.len();
+        (quieted && each && owners && none_over).then_some(Self {
+            _controller: controller,
+            _ports: ports,
+        })
+    }
+}
+
+pub(crate) struct Card {
+    owner: u32,
+    function: EniBinding,
+    mark: InstanceMark,
+    _claim: PortClaim,
+}
+
+struct Cards {
+    functions: Vec<Card>,
+    _locks: Vec<OwnerLock>,
+}
+
+/// The network function of each owner below the root: of each `owner.<k>` that holds a record, whatever the pool shows
+/// of its files, and of each range that the pool shows, whose owner then has to hold one.
+fn cards(
+    host: &Host,
+    lock: &OwnerLock,
+    pool: &Path,
+    root: &Mappings,
+    shown: (&str, &str),
+) -> Result<Cards, String> {
+    let ranges = lock.earlier_ranges(pool).map_err(|error| {
+        let pool = pool.display();
+        format!("the ranges of this state directory's earlier starts under {pool}: {error}")
+    })?;
+    let recorded = recorded_owners(lock).map_err(|error| {
+        let act = match error.kind() {
+            io::ErrorKind::NotADirectory => format!("; {BEHIND_THE_REBOOT}, remove that entry"),
+            _ => String::new(),
+        };
+        format!("the owners' records below this state directory did not list: {error}{act}")
+    })?;
+    let owners: BTreeSet<u32> = ranges.into_iter().chain(recorded).collect();
+    let (mut functions, mut locks) = (Vec::<Card>::new(), Vec::new());
+    let first = root.eni.as_ref().zip(root.marks.eni);
+    for owner in owners {
+        let state = lock.state_dir().join(format!("owner.{owner}"));
+        let lacked = |what: &dyn Display| format!("owner {owner} of the earlier process: {what}");
+        let held = OwnerLock::acquire_below(lock.directory(), &state, false).map_err(|error| {
+            let state = state.display();
+            lacked(&format_args!(
+                "the lock of its state directory {state}: {error}"
+            ))
+        })?;
+        let record = held
+            .mappings()
+            .map_err(|error| lacked(&format_args!("its mappings: {error:?}")))?;
+        record.check_current(shown.0, shown.1).map_err(|other| {
+            let act = match other {
+                MappingsError::Boot => format!(
+                    "; {BEHIND_THE_REBOOT}, release {} where the next start serves no owner {owner}",
+                    state.display()
+                ),
+                _ => String::new(),
+            };
+            lacked(&format_args!(
+                "its mappings are not this host's from this boot: {other:?}{act}"
+            ))
+        })?;
+        let Some(function) = record.eni else {
+            return Err(lacked(&"its mappings record no network function"));
+        };
+        let at = function.eni.bdf.clone();
+        let Some(mark) = record.marks.eni else {
+            return Err(lacked(&format_args!(
+                "its network function at {at} carries no mark of the instance its bind bound"
+            )));
+        };
+        locks.push(held);
+        let named =
+            |other: &EniBinding, stated: InstanceMark| other.eni.bdf == at && stated == mark;
+        let claimed = functions
+            .iter()
+            .any(|card| named(&card.function, card.mark));
+        if claimed || first.is_some_and(|(function, stated)| named(function, stated)) {
+            continue;
+        }
+        let claim = PortClaim::acquire(host, &function, Some(mark)).map_err(|error| {
+            lacked(&format_args!(
+                "the bound claim of its network function at {at}: {error:?}"
+            ))
+        })?;
+        functions.push(Card {
+            owner,
+            function,
+            mark,
+            _claim: claim,
+        });
+    }
+    Ok(Cards {
+        functions,
+        _locks: locks,
+    })
+}
+
+fn handed<C, R>(
+    prove: impl FnOnce(Box<dyn FnOnce(C) -> io::Result<()> + '_>) -> Result<(), R>,
+) -> Result<Option<C>, R> {
+    let kept = Cell::new(None);
+    prove(Box::new(|proof| {
+        kept.set(Some(proof));
+        Ok(())
+    }))?;
+    Ok(kept.take())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Bound<'a> {
+    host: &'a Host,
+    bdf: &'a str,
+    mark: InstanceMark,
+}
+
+impl<'a> Bound<'a> {
+    pub(crate) fn on<F>(self, function: impl FnOnce(&'a str) -> F) -> Unexchanged<'a, F> {
+        Unexchanged {
+            function: function(self.bdf),
+            bound: self,
+        }
+    }
+}
+
+pub(crate) struct Unexchanged<'a, F> {
+    function: F,
+    bound: Bound<'a>,
+}
+
+impl<F: Controller> Unexchanged<'_, F> {
+    pub(crate) fn admitted(
+        &self,
+        pause: impl FnMut(Duration),
+        lift: impl FnOnce(Quieted) -> io::Result<()>,
+    ) -> Result<(), Refusal> {
+        let Bound { bdf, mark, .. } = self.bound;
+        let address = bdf.to_owned();
+        quiet::admitted(self, pause, |proof| {
+            lift(Quieted {
+                address,
+                mark,
+                _proof: proof,
+            })
+        })
+    }
+}
+
+impl<F: Controller> Controller for Unexchanged<'_, F> {
+    type Config = F::Config;
+    type Registers = F::Registers;
+
+    fn config(&self) -> io::Result<F::Config> {
+        self.function.config()
+    }
+
+    fn registers(&self) -> Result<F::Registers, Unopened> {
+        let opened = self.function.registers()?;
+        let Bound { host, bdf, mark } = self.bound;
+        match host.instance_mark(bdf) == Some(mark) {
+            true => Ok(opened),
+            false => Err(Unopened::Exchanged),
+        }
+    }
+}
+
+fn port_certificates<'f>(
+    functions: impl Iterator<Item = (&'f EniBinding, InstanceMark)>,
+    mut prove: impl FnMut(&EniBinding, InstanceMark, PortLift<'_>) -> Result<(), quiet_port::Refusal>,
+) -> Result<Vec<quiet_port::Certificate>, String> {
+    let mut certificates = Vec::new();
+    for (function, mark) in functions {
+        let at = &function.eni.bdf;
+        let proof = handed(|lift| prove(function, mark, lift))
+            .map_err(|refusal| format!("the network function at {at}: {refusal}"))?
+            .ok_or_else(|| format!("the proof of the network function at {at} {UNHANDED}"))?;
+        certificates.push(proof);
+    }
+    Ok(certificates)
+}
+
+const UNHANDED: &str = "handed on no certificate";
 
 /// `Ahead` holds the result of [`marked_ahead`]. `Ok(true)` means the entry marks the boot supplied in `shown` as current.
 #[derive(Debug, PartialEq, Eq)]
@@ -48,24 +282,28 @@ pub fn quiet_boot(
     ahead: &Ahead,
     pool: &Path,
 ) -> Result<(), String> {
-    under_mark(host, lock, shown, ahead, pool, |entry, lift| {
-        let controller = OnHost {
-            host,
-            kernel: &SysfsKernel,
-            bdf: &entry.bdf,
-        };
-        admitted(&controller, std::thread::sleep, lift)
-    })
+    let kernel = &SysfsKernel;
+    let controller = |bound: Bound<'_>, lift: Lift<'_>| {
+        let function = bound.on(|bdf| OnHost { host, kernel, bdf });
+        function.admitted(std::thread::sleep, lift)
+    };
+    let port = |function: &EniBinding, mark: InstanceMark, lift: PortLift<'_>| {
+        let bdf = &function.eni.bdf;
+        let function = OnHost { host, kernel, bdf };
+        quiet_port::admitted(&function, mark, std::thread::sleep, lift)
+    };
+    under_mark(host, lock, shown, ahead, pool, controller, port)
 }
 
-/// When the mark matches the boot in `shown`, [`under_mark`] holds the recorded entry's bound claim while `prove` runs. A refusal or a successful lift ends the matching start with `Err`.
+/// When the mark matches the boot in `shown`, [`under_mark`] holds the recorded entry's [`BoundClaim`] and each recorded network function's [`PortClaim`] while `controller` and `port` run.
 pub(crate) fn under_mark(
     host: &Host,
     lock: &OwnerLock,
     shown: Option<(&str, &str)>,
     ahead: &Ahead,
     pool: &Path,
-    prove: impl FnOnce(&NvmeBinding, Lift<'_>) -> Result<(), Refusal>,
+    controller: impl FnOnce(Bound<'_>, Lift<'_>) -> Result<(), Refusal>,
+    mut port: impl FnMut(&EniBinding, InstanceMark, PortLift<'_>) -> Result<(), quiet_port::Refusal>,
 ) -> Result<(), String> {
     let Some((instance, boot)) = shown else {
         return Ok(());
@@ -74,18 +312,18 @@ pub(crate) fn under_mark(
         return match &ahead.0 {
             Ok(false) => Ok(()),
             Ok(true) => Err(format!(
-                "{BOOT_MARK_NAME} held this boot's id before this start took its memory and is gone under \
-                 the owner lock: a lift removed it behind that memory, so this start ends here; the next \
-                 start goes on"
+                "{BOOT_MARK_NAME} held this boot's id before this start took its memory, and no mark of this \
+                 boot was read under the owner lock: this start ends here; the next start reads the mark \
+                 again"
             )),
             Err(error) => Err(format!(
                 "{BOOT_MARK_NAME} did not read before this start took its memory ({error}), and no mark of \
-                 this boot stands under the owner lock: this start ends here; the next start reads the \
+                 this boot was read under the owner lock: this start ends here; the next start reads the \
                  mark again"
             )),
         };
     };
-    let stands = match lock.held_standing(pool) {
+    let stands = || match lock.held_standing(pool) {
         Ok(standing) if standing.held.is_empty() => String::new(),
         Ok(standing) => {
             format!("; {standing} and stay while the pool stays mounted and the files are left")
@@ -98,7 +336,8 @@ pub(crate) fn under_mark(
     let refused = |why: &dyn Display| {
         format!(
             "{BOOT_MARK_NAME} holds this boot's id: a process may have taken this state directory's device in \
-             this boot, and no proof of a quiet controller lifts the mark: {why}{stands}; {REBOOT}"
+             this boot, and no proof of a quiet controller lifts the mark: {why}{}; {REBOOT}",
+            stands()
         )
     };
     let mappings = lock
@@ -109,10 +348,6 @@ pub(crate) fn under_mark(
             "the mappings are not this host's from this boot: {other:?}"
         ))
     })?;
-    if mappings.eni.is_some() {
-        let unproven = "the mappings record a network function, and no proof shows it quiet";
-        return Err(refused(&unproven));
-    }
     let Some(entry) = mappings.nvme.as_ref() else {
         return Err(refused(&"the mappings record no volume"));
     };
@@ -122,17 +357,71 @@ pub(crate) fn under_mark(
     };
     let _claim = BoundClaim::acquire(host, entry, Some(recorded))
         .map_err(|error| refused(&format_args!("the bound claim: {error:?}")))?;
-    let lift: Lift<'_> = Box::new(move |proof| {
-        lock.lift_proven_boot_mark(standing, boot, proof)
-            .map_err(io::Error::other)
+    let _port_claims = (mappings.eni.iter())
+        .map(|function| PortClaim::acquire(host, function, mappings.marks.eni))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            refused(&format_args!(
+                "the network function's bound claim: {error:?}"
+            ))
+        })?;
+    let cards =
+        cards(host, lock, pool, &mappings, (instance, boot)).map_err(|why| refused(&why))?;
+    let bdf = entry.bdf.as_str();
+    let bound = Bound {
+        host,
+        bdf,
+        mark: recorded,
+    };
+    let proof = handed(|lift| controller(bound, lift))
+        .map_err(|refusal| refused(&refusal))?
+        .ok_or_else(|| refused(&format_args!("the controller's proof {UNHANDED}")))?;
+    let functions = mappings.eni.iter().zip(mappings.marks.eni);
+    let mut ports = port_certificates(functions, &mut port).map_err(|why| refused(&why))?;
+    for card in &cards.functions {
+        let function = std::iter::once((&card.function, card.mark));
+        let proved = port_certificates(function, &mut port).map_err(|why| {
+            refused(&format_args!(
+                "owner {} of the earlier process: {why}",
+                card.owner
+            ))
+        })?;
+        ports.extend(proved);
+    }
+    let lifted = match ports.len() {
+        0 => {
+            "the proof of a quiet controller lifted it: this start took its memory ahead of the proof"
+        }
+        _ => {
+            "the proofs of a quiet controller and of each recorded network function lifted it: this start \
+             took its memory ahead of the proofs"
+        }
+    };
+    let proven = Proven::for_record(&mappings, &cards.functions, proof, ports)
+        .ok_or_else(|| refused(&UNCOVERED))?;
+    let (gone, cleared) = lock.clear_earlier(pool, &proven);
+    let gone = match (gone.is_empty(), &cleared) {
+        (false, _) => format!("; {gone} of this owner's earlier starts went back to the pool"),
+        (true, Ok(())) => format!(
+            "; no file of an earlier start stood under {}, and what one left under another mount stays \
+             until the host boots",
+            pool.display()
+        ),
+        (true, Err(_)) => String::new(),
+    };
+    let stayed = cleared.err().map_or(String::new(), |error| {
+        let pool = pool.display();
+        format!("; files of this owner's earlier starts under {pool} stay: {error}")
     });
-    prove(entry, lift).map_err(|refusal| refused(&refusal))?;
+    #[cfg(test)]
+    crate::bind::removal_step();
+    lock.lift_proven_boot_mark(standing, boot, proven)
+        .map_err(|error| refused(&format_args!("the mark's removal: {error}")))?;
     Err(format!(
-        "{BOOT_MARK_NAME} held this boot's id, and the proof of a quiet controller lifted it: this start took \
-         its memory ahead of the proof and ends here; the next start goes on"
+        "{BOOT_MARK_NAME} held this boot's id, and {lifted} and ends here{gone}{stayed}; the next start goes on"
     ))
 }
 
 #[cfg(test)]
 #[path = "marked_start_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -15,7 +15,7 @@ use super::super::super::reserve::Restored;
 use super::super::super::seeded::SplitMix64;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::word::{self, INCARNATION, MARKER, VISITED};
-use super::super::{Naming, SlotState, Tables};
+use super::super::{ByReading, Naming, SlotState, Tables};
 use super::{Folded, lane_len};
 
 const SLOTS: usize = 1024;
@@ -125,17 +125,17 @@ enum Plant {
     NoLedger,
     /// Lane `k` installs the bindings of lane `k + 1`.
     Shifted,
-    /// The load's last fold receives `None` for its writer session.
-    Unturned,
+    /// The lanes and the folds receive no ranks.
+    Unranked,
 }
 
-/// Installs `restored` over `lanes` lanes, one thread each, and folds them with `turn`.
+/// Installs `restored` over `lanes` lanes, one thread each, and folds them, with `ranks` where they hold any.
 fn parallel(
     tables: &mut Tables<'_>,
     live: &Pool,
     restored: &[Restored],
     lanes: usize,
-    (plant, turn): (Plant, Option<u64>),
+    (plant, mut ranks): (Plant, Option<&mut ByReading>),
 ) {
     let slots = tables.records.len();
     let len = lane_len(slots, lanes);
@@ -149,7 +149,7 @@ fn parallel(
     }
     let reserve: Vec<u64> = work.iter().map(|lane| lane.len() as u64).collect();
     let capture = live.capture_lock().unwrap();
-    let split = tables.lanes(live, &capture, len, &reserve);
+    let split = tables.lanes(live, &capture, len, &reserve, ranks.as_deref());
     let mut folds: Vec<Folded> = std::thread::scope(|scope| {
         let workers: Vec<_> = (split.zip(&work))
             .map(|(mut lane, bindings)| {
@@ -177,7 +177,7 @@ fn parallel(
         _ => {}
     }
     let ledger = tables.state.ledger;
-    if tables.fold_lanes(live, &capture, folds, turn) {
+    if tables.fold_lanes(live, &capture, folds, ranks.take()) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     if plant == Plant::NoLedger {
@@ -266,26 +266,34 @@ fn both(
 }
 
 /// [`both`] over consecutive install rounds on the same tables, each round folded before the next; the one-at-a-time
-/// install takes each round's bindings in lane order. With `turned`, the last round's fold receives [`WRITER`]
-/// unless `plant` is [`Plant::Unturned`].
+/// install takes each round's bindings in lane order. With `ranked`, the lanes and folds of every round have the ranks
+/// of all the bindings unless `plant` is [`Plant::Unranked`], and the other members are linked [`by_age`].
 fn rounds(
     slots: usize,
     rounds: &[&[Restored]],
     lanes: usize,
     plant: Plant,
-    turned: bool,
+    ranked: bool,
 ) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
     let (split, one) = (storage(slots), storage(slots));
+    let mut ranks = ByReading::none();
+    let readings = || {
+        rounds
+            .iter()
+            .copied()
+            .flatten()
+            .map(|binding| binding.expiry.reading())
+    };
+    ranks.sample(readings(), readings().count(), 0);
     for (storage, parallel_install) in [(&split, true), (&one, false)] {
         let live = storage.live_pool().unwrap();
-        let mut bound: Vec<usize> = Vec::new();
         for (round, restored) in rounds.iter().enumerate() {
-            let last = turned && round + 1 == rounds.len();
+            let last = ranked && round + 1 == rounds.len();
             let mut access = live.lock().unwrap();
             let mut tables = access.tables();
             if parallel_install {
-                let session = (last && plant != Plant::Unturned).then_some(WRITER);
-                parallel(&mut tables, live, restored, lanes, (plant, session));
+                let ranks = (ranked && plant != Plant::Unranked).then_some(&mut ranks);
+                parallel(&mut tables, live, restored, lanes, (plant, ranks));
             } else {
                 let len = lane_len(slots, lanes);
                 let mut ordered = restored.to_vec();
@@ -293,9 +301,8 @@ fn rounds(
                 for binding in &ordered {
                     serial(&mut tables, live, binding);
                 }
-                bound.extend(ordered.iter().map(|binding| binding.id.slot_index()));
                 if last {
-                    turn(&mut tables, live, tail_of(&bound, slots));
+                    by_age(&mut tables, live);
                 }
             }
             access.release();
@@ -359,12 +366,12 @@ fn a_second_range_split_round_over_folded_tables_equals_the_one_at_a_time_instal
     }
 }
 
-/// With the writer session, the second fold matches a one-at-a-time install that links members from both rounds in
-/// cyclic slot order, starting at the slot selected by [`tail_of`].
+/// With ranks the second fold matches a one-at-a-time install that links the members of both rounds by age and gives each
+/// the step of its rank. The sample holds the reading of each of these members, so the ranks are whole.
 #[test]
-fn a_load_s_last_fold_links_by_slot_every_member_the_load_s_folds_built() {
+fn a_load_s_folds_link_by_reading_every_member_of_its_lanes_and_rounds() {
     let mut rng = SplitMix64::new(0x1446c);
-    for (slots, count) in [(SLOTS, 600), (5000, 1500)] {
+    for (slots, count) in [(SLOTS, 600), (5000, 1000)] {
         for lanes in [1, 3, 4, 16] {
             let restored = bindings(&mut rng, count, slots);
             let (first, second) = restored.split_at(count / 3);
@@ -374,20 +381,19 @@ fn a_load_s_last_fold_links_by_slot_every_member_the_load_s_folds_built() {
     }
 }
 
-/// Control: a last fold that receives `None` keeps the lanes' order, so its two link tables and the domain's ends
-/// differ from those of the one-at-a-time install linked in cyclic slot order, and every other word is equal.
+/// Control: lanes and folds without ranks keep the lanes' order, so the two link tables, the steps and the domain's
+/// ends differ from those of the one-at-a-time install linked by age, and every other word is equal.
 #[test]
-fn a_last_fold_given_no_session_keeps_the_lanes_order_and_differs_from_the_install_linked_by_slot()
-{
+fn lanes_without_ranks_keep_their_order_and_differ_from_the_install_linked_by_reading() {
     let restored = bindings(&mut SplitMix64::new(0x1446c), 600, SLOTS);
     let (first, second) = restored.split_at(200);
-    let (split, one) = rounds(SLOTS, &[first, second], 4, Plant::Unturned, true);
+    let (split, one) = rounds(SLOTS, &[first, second], 4, Plant::Unranked, true);
     let differing: Vec<usize> = (0..split.len())
         .filter(|&table| split[table] != one[table])
         .collect();
     assert_eq!(
         differing,
-        [4, 5, split.len() - 1],
+        [4, 5, split.len() - 2, split.len() - 1],
         "control: the lanes' order"
     );
     let counters = |shot: &[Vec<u64>]| shot.last().unwrap()[2..].to_vec();
@@ -411,44 +417,35 @@ fn a_misaligned_lane_length_refuses_the_split() {
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
     let capture = live.capture_lock().unwrap();
-    let _ = tables.lanes(live, &capture, 72, &[0, 0]).count();
+    let _ = tables.lanes(live, &capture, 72, &[0, 0], None).count();
 }
 
-/// [`WRITER`] draws slot 992 of 1,024 slots and slot 4,846 of 5,000. The fold's tail is the least slot of `bound`
-/// at or above the draw, else the least slot of `bound`.
-fn tail_of(bound: &[usize], slots: usize) -> usize {
-    let drawn = match slots {
-        1024 => 992,
-        5000 => 4846,
-        other => panic!("no worked start for {other} slots"),
-    };
-    let above = bound.iter().copied().filter(|&slot| slot >= drawn).min();
-    (above.or(bound.iter().copied().min())).expect("a bound slot")
-}
-
-/// `turn` orders the members by ascending slot from `member`, the tail, wrapping to the lowest slot.
-fn turn(tables: &mut Tables<'_>, live: &Pool, member: usize) {
+/// Links the members from the oldest reading to the newest and gives each the step of its rank: one more than the
+/// members of an older reading. Members of one reading keep the order they stand in.
+fn by_age(tables: &mut Tables<'_>, live: &Pool) {
     let mut members = tables.queue().members();
-    members.sort_unstable_by(|a, b| b.cmp(a));
-    let at = members.iter().position(|&slot| slot == member);
-    members.rotate_left(at.expect("a member") + 1);
+    members.reverse();
+    let reading =
+        |slot: usize| tables.deadlines[slot] - u64::from(tables.lifetimes[slot]) * 1_000_000;
+    let mut aged: Vec<_> = members.iter().map(|&slot| (reading(slot), slot)).collect();
+    aged.sort_by_key(|&(reading, _)| reading);
     let records = live.records();
-    for (at, &slot) in members.iter().enumerate() {
-        let newer = match at {
-            0 => POLICY_NONE,
-            _ => members[at - 1] as u32,
-        };
-        records[slot].set_prev(newer);
-        tables.policy_next[slot] = members
-            .get(at + 1)
-            .map_or(POLICY_NONE, |&older| older as u32);
+    let slot_at = |at: Option<usize>| {
+        at.and_then(|at| aged.get(at))
+            .map_or(POLICY_NONE, |&(_, slot)| slot as u32)
+    };
+    for (at, &(reading, slot)) in aged.iter().enumerate() {
+        let older = aged.partition_point(|&(other, _)| other < reading);
+        tables.steps[slot].store(older as u64 + 1, Ordering::Relaxed);
+        records[slot].set_prev(slot_at(Some(at + 1)));
+        tables.policy_next[slot] = slot_at(at.checked_sub(1));
     }
-    tables.domain.head = members[0] as u32;
-    tables.domain.tail = members[members.len() - 1] as u32;
+    tables.domain.tail = slot_at(Some(0));
+    tables.domain.head = slot_at(aged.len().checked_sub(1));
 }
 
 /// `folded` returns members in tail-to-head order and slots with `VISITED` set.
-fn folded(slots: &[usize], marked: &[usize], writer: u64) -> (Vec<usize>, Vec<usize>) {
+fn folded(slots: &[usize], marked: &[usize]) -> (Vec<usize>, Vec<usize>) {
     let mut restored = bindings(&mut SplitMix64::new(11), SLOTS, SLOTS);
     restored.retain(|binding| slots.contains(&binding.id.slot_index()));
     restored.sort_by_key(|binding| std::cmp::Reverse(binding.id.slot_index()));
@@ -463,17 +460,18 @@ fn folded(slots: &[usize], marked: &[usize], writer: u64) -> (Vec<usize>, Vec<us
     let mut tables = access.tables();
     let capture = live.capture_lock().unwrap();
     let reserve = [restored.len() as u64];
-    let mut lane = (tables.lanes(live, &capture, SLOTS, &reserve).next()).expect("one lane");
+    let lane = tables.lanes(live, &capture, SLOTS, &reserve, None).next();
+    let mut lane = lane.expect("one lane");
     for binding in &restored {
         let visited = marked.contains(&binding.id.slot_index());
         let binding = Restored {
             visited,
             ..*binding
         };
-        lane.install(&binding, writer).unwrap();
+        lane.install(&binding, WRITER).unwrap();
     }
     let fold = lane.done();
-    tables.fold_lanes(live, &capture, [fold], Some(writer));
+    tables.fold_lanes(live, &capture, [fold], None);
     drop(capture);
     assert_eq!(tables.domain.hand, POLICY_NONE);
     assert_eq!(tables.queue().start(), tables.domain.tail);
@@ -485,39 +483,13 @@ fn folded(slots: &[usize], marked: &[usize], writer: u64) -> (Vec<usize>, Vec<us
     (order, marks)
 }
 
-fn ends(slots: &[usize], writer: u64) -> (u32, u32) {
-    let (order, marks) = folded(slots, &[], writer);
-    assert_eq!(marks, [0_usize; 0]);
-    (order[0] as u32, order[order.len() - 1] as u32)
-}
-
-#[test]
-fn a_fold_turns_the_list_to_the_tail_its_writer_session_draws() {
-    let every: Vec<usize> = (0..SLOTS).collect();
-    let starts = [992, 210, 452, 693, 935, 153, 395, 636];
-    let of_two = [100, 600, 600, 100, 100, 600, 600, 100];
-    for (at, (full, two)) in starts.into_iter().zip(of_two).enumerate() {
-        let writer = WRITER + 2 * at as u64;
-        assert_eq!(
-            ends(&every, writer),
-            (full, full - 1),
-            "session {writer:#x}, every slot bound"
-        );
-        assert_eq!(
-            ends(&[100, 600], writer),
-            (two, 700 - two),
-            "session {writer:#x}, two slots bound"
-        );
-    }
-}
-
 #[test]
 fn an_install_sets_a_binding_s_read_mark_from_its_restored_bit_and_the_fold_keeps_it() {
     let bound = [40, 100, 600, 1000];
-    let (order, marks) = folded(&bound, &[100, 1000], WRITER);
-    assert_eq!((order, marks), (vec![1000, 40, 100, 600], vec![100, 1000]));
-    assert_eq!(folded(&bound, &[], WRITER).1, [0_usize; 0]);
-    assert_eq!(folded(&bound, &[40, 600], WRITER + 2).1, [40, 600]);
+    let (order, marks) = folded(&bound, &[100, 1000]);
+    assert_eq!((order, marks), (vec![1000, 600, 100, 40], vec![100, 1000]));
+    assert_eq!(folded(&bound, &[]).1, [0_usize; 0]);
+    assert_eq!(folded(&bound, &[40, 600]).1, [40, 600]);
 }
 
 #[test]
@@ -562,12 +534,13 @@ fn a_fold_behind_a_build_of_the_lists_by_place_starts_the_build_again() {
     );
     let capture = live.capture_lock().unwrap();
     let reserve = [restored.len() as u64];
-    let mut lane = (tables.lanes(live, &capture, SLOTS, &reserve).next()).expect("one lane");
+    let lane = tables.lanes(live, &capture, SLOTS, &reserve, None).next();
+    let mut lane = lane.expect("one lane");
     for binding in &restored {
         lane.install(binding, WRITER).unwrap();
     }
     let fold = lane.done();
-    tables.fold_lanes(live, &capture, [fold], Some(WRITER));
+    tables.fold_lanes(live, &capture, [fold], None);
     drop(capture);
     assert_eq!(live.place.cursor(), 0, "the fold starts the build again");
     assert_eq!(live.place.build(live.records(), SLOTS), Some(SLOTS));

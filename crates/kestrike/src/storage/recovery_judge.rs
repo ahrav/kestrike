@@ -95,6 +95,7 @@ const LIMITS: LoadLimits = LoadLimits {
     n_max: 1 << 10,
     record_chunk_len: 8192,
     extents: super::geometry::EXTENT_LIMIT as usize,
+    tails: false,
 };
 
 const FOREIGN: &str =
@@ -490,7 +491,7 @@ impl Generation {
             *into = *unit(bytes, (lsn - first.lsn) as usize);
             true
         };
-        let bounds = (&prefix, &LIMITS);
+        let bounds = (&prefix, &LIMITS, None);
         let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
         report.installable().then_some(live)
@@ -550,7 +551,7 @@ impl Generation {
                 let mut again = [!0; UNIT_LEN];
                 let mut payload = packed(&parts);
                 let named = delta::command(block.lsn, unit(bytes, at));
-                delta::name(&mut payload, block.lsn - named);
+                delta::restate(&mut payload, block.lsn - named);
                 delta::seal_under(crc, self.write, block, &payload, &mut again);
                 held(seals_to(&again, unit(bytes, at)), BLOCK)
             }),
@@ -672,7 +673,10 @@ fn stated_hand(first: &[u8; UNIT_LEN]) -> Option<(u32, u64)> {
 /// The payload that holds `parts`: the first part's sequence, the count, then each part's header and body. The body of
 /// a part that is one whole record is the encoding of what it decodes to; every other body is its own bytes.
 fn packed(parts: &[Part]) -> Vec<u8> {
-    let mut payload = parts[0].0.seq.to_le_bytes().to_vec();
+    let mut payload = match parts.first() {
+        Some((head, _)) => head.seq.to_le_bytes().to_vec(),
+        None => delta::PAD_MARK.to_vec(),
+    };
     payload.extend_from_slice(&(parts.len() as u16).to_le_bytes());
     for (head, body) in parts {
         payload.extend_from_slice(&[head.kind, 0]);
@@ -682,7 +686,12 @@ fn packed(parts: &[Part]) -> Vec<u8> {
         payload.extend_from_slice(&head.count.to_le_bytes());
         let whole = (head.count == 1).then(|| Record::decode(head.kind, body));
         match whole.flatten() {
-            Some(record) => changed(&record).write(&mut payload),
+            Some(Record::Move(moved)) => moved.write(&mut payload),
+            Some(record) => {
+                changed(&record).write(&mut payload);
+                let place = delta::place_of(head.kind, body).map(u64::to_le_bytes);
+                payload.extend(place.into_iter().flatten());
+            }
             None => payload.extend_from_slice(body),
         }
     }
@@ -694,6 +703,7 @@ fn changed(record: &Record) -> Change<'_> {
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, cause } => (Some((identity, *cause)), None),
         Record::Replace { old, cause, new } => (Some((old, *cause)), Some(new)),
+        Record::Move(_) => (None, None),
     };
     Change { removed, inserted }
 }

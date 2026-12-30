@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-serve-search-due-get-stages-within-k-under-reply-pressure-in-four-polls",
+  "kind": "contract-change",
+  "changed": "The transition and the invariant of serve-search-due-get-stages-within-k-under-reply-pressure in verification/obligations.json, for the wire version in which a hit is its DATA frames alone. The staging lookahead polls a copy four times, where it polled six: a due GET holds at most two frames up to its due DATA frame, a resend of the fragment below it and the frame itself, where START was a third. The premise names the read's end for the manifest's last fragment, which the owner stages only behind it. The search stores 720 states that a poll reached whose batch replies filled while a request was due, where it stored 880.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record keeps its property: a due GET stages within a bound of polls while the other peer queues refusals before each poll. The bound follows from the frames a GET can hold up to its due fragment, and a hit without START holds one fewer. The case a_duplicated_get_under_reply_pressure_stages_its_due_fragment_at_the_bound meets the bound of four at its last poll, and the control that stages replies first still starves a due GET at lane 3 behind 7 actions."
+  }
+}

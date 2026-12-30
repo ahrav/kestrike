@@ -6,8 +6,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use super::*;
 use crate::failover::attachments::{ControlPlane, Unlisted};
-use crate::failover::fresh::resume::{Hold, Resuming};
+use crate::failover::fresh::resume::Hold;
 use crate::failover::records::Namespace;
+use crate::failover::sim::on_threads;
 use crate::storage::store::{Item, Outcome, Store, Unavailable, Write};
 
 const BUMP: usize = 5;
@@ -162,6 +163,10 @@ impl Store for Seam<Shared> {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -549,22 +554,25 @@ fn name_of(end: &End) -> &'static str {
 type Pairs = std::collections::BTreeSet<(&'static str, &'static str)>;
 
 fn every_race(paused: Paused, pauses: std::ops::RangeInclusive<usize>) -> Pairs {
-    let _switch = Resuming::set();
-    let mut seen = Pairs::new();
+    let mut races = Vec::new();
     for at in pauses {
         let paused = Paused { at, ..paused };
         let acts = undisturbed(paused).acts.get();
         for wakes in (0..=acts).flat_map(|one| (one..=acts).map(move |two| [one, two])) {
             for rests_at in at..=paused.road.last() + 1 {
-                let ran = raced(paused, wakes, rests_at);
-                let name = format!("{at} {wakes:?} {rests_at}: {:?}", ran.ends);
-                let (first, later) = &ran.ends;
-                seen.insert((name_of(first), name_of(later)));
-                one_owner(&ran, &name);
+                races.push((paused, wakes, rests_at));
             }
         }
     }
-    seen
+    let seen = on_threads(races.len(), |index| {
+        let (paused, wakes, rests_at) = races[index];
+        let ran = raced(paused, wakes, rests_at);
+        let name = format!("{} {wakes:?} {rests_at}: {:?}", paused.at, ran.ends);
+        one_owner(&ran, &name);
+        let (first, later) = &ran.ends;
+        (name_of(first), name_of(later))
+    });
+    seen.into_iter().collect()
 }
 
 fn one_owner(ran: &Raced, name: &str) {
@@ -697,7 +705,6 @@ fn behind_the_confirm(stands_at: usize, (act, nth): (&str, usize)) -> (End, End)
 #[test]
 fn a_first_start_paused_behind_its_confirm_leaves_the_shard_to_the_resume_wherever_it_wakes_behind_the_bump()
  {
-    let _switch = Resuming::set();
     let resumed = End::Resumed(Target::of(&shard_record(2)));
     for stands_at in CONFIRM..=FENCE {
         for (wakes_behind, end) in [
@@ -717,7 +724,6 @@ fn a_first_start_paused_behind_its_confirm_leaves_the_shard_to_the_resume_wherev
 
 #[test]
 fn a_first_start_that_closed_ahead_of_the_resume_s_bump_takes_the_one_tenure() {
-    let _switch = Resuming::set();
     let attempt_1 = Target::of(&shard_record(1));
     for stands_at in CONFIRM..=FENCE {
         let (first, later) = behind_the_confirm(stands_at, ("read page 0", 0));
@@ -807,7 +813,6 @@ fn wakes_whole(paused: Paused, wakes: usize) {
 #[test]
 fn a_restart_or_a_resume_that_wakes_ahead_of_a_later_resume_s_bump_keeps_the_shard_and_loses_it_behind()
  {
-    let _switch = Resuming::set();
     for road in [Road::Restart, Road::Resume] {
         for at in road.pages()..=road.close() {
             let paused = Paused {
@@ -824,7 +829,6 @@ fn a_restart_or_a_resume_that_wakes_ahead_of_a_later_resume_s_bump_keeps_the_sha
 
 #[test]
 fn a_restart_or_a_resume_closes_where_the_first_start_fences_ahead_of_it_and_behind_its_bump() {
-    let _switch = Resuming::set();
     for road in [Road::Restart, Road::Resume] {
         for at in road.pages()..=road.close() {
             let paused = Paused {
@@ -845,7 +849,6 @@ fn a_restart_or_a_resume_closes_where_the_first_start_fences_ahead_of_it_and_beh
 
 #[test]
 fn each_close_a_restart_loses_takes_another_writer_s_commit_and_the_next_start_with_none_serves() {
-    let _switch = Resuming::set();
     let world = World::new(false);
     assert_eq!(Process::of(&world, FIRST).wake(Some(PAGES)), End::Stands);
     let bumped = |attempts| Target::of(&shard_record(attempts));

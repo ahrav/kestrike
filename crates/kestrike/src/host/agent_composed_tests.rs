@@ -59,6 +59,7 @@ use crate::storage::EngineBudget;
 use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{Control, Ticking, ZeroClock, arena_with, registry};
+use crate::storage::page_coverage::FENCE_WAIT_US;
 use crate::storage::store::dynamo::classify;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{
@@ -94,6 +95,7 @@ fn watch_bounds() -> WatchBounds {
         shards: 16,
         per_tick: 4,
         self_suspect: 3,
+        sync: None,
     }
 }
 
@@ -530,6 +532,36 @@ fn a_takeover_whose_fence_fenced_a_page_a_status_period_behind_its_begin_publish
         );
         assert_eq!(last.entry.is_none(), phase == Phase::Recovering);
     }
+}
+
+#[test]
+fn a_takeover_whose_fence_met_three_throttled_writes_of_a_page_takes_the_tenure_with_its_store_clock_under_one_fence_wait()
+ {
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let (registry, media, exit, _, mut standby) = serve_beside(volume, &store);
+    assert_eq!(exit, Exit::Stopped);
+    standby.fence = Some(store.clone());
+    let slow = Slow {
+        now_us: 0,
+        call_us: 1,
+        throttles: 3,
+    };
+    let watched = Watched {
+        inner: store.clone(),
+        first: None,
+        slow: Some(slow),
+    };
+    let mut client = Client::open(watched, MemLog::default()).unwrap();
+    let both = (&store, &media);
+    let succeeded = succeed_through(&mut client, both, &registry, &mut standby, &mut |_, _| {});
+    let clock_us = client.pause(0);
+    assert_eq!(succeeded.exit, Exit::Stopped);
+    assert_eq!(shard_now(&store).owner, c_host());
+    assert!(
+        clock_us.is_some_and(|us| us < FENCE_WAIT_US),
+        "{clock_us:?}"
+    );
 }
 
 /// The status A's agent turns over once A's process has stopped: a process of A's shard and volume that reports
@@ -1030,6 +1062,10 @@ impl Store for Failing {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 const DISPLACED_READ_US: u64 = 12_000_000;
@@ -1398,6 +1434,10 @@ impl Store for Denying {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 

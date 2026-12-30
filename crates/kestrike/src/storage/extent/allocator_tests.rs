@@ -8,7 +8,7 @@ use super::super::device::IO_UNIT;
 use super::super::ledger::LedgerOverflow;
 use super::super::seeded::SplitMix64;
 use super::allocator::{
-    ExtentConfigError, ExtentStateError, HOLD_LIMIT, HeldRun, HoldFloor, bound, hold_unit_limit,
+    ExtentConfigError, ExtentStateError, HOLD_LIMIT, HoldFloor, bound, hold_unit_limit,
 };
 use super::bitmap::{
     Change, levels, longest, longest_partial, pack_narrow, run_in, space_base, span,
@@ -2355,10 +2355,7 @@ fn a_hold_lasts_the_view_and_a_restore_or_an_init_frees_its_extent() {
         allocator.check(METADATA_UNITS);
         extent
     };
-    let entry = HeldRun {
-        start: extent.start_unit(),
-        len: 3,
-    };
+    let entry = ExtentLocator::new(extent.start_unit(), 3).unwrap();
     assert_eq!(tables.view().holds(), [entry], "the per-hold view keeps it");
     assert_eq!(tables.view().held_units(), 3);
     {
@@ -2411,10 +2408,7 @@ fn a_held_extent_refuses_a_second_hold_and_a_release_with_the_tables_unchanged()
         assert_eq!(snapshot(&allocator), before, "{locator:?}: nothing written");
     }
     release(&mut allocator, neighbour);
-    let entry = HeldRun {
-        start: extent.start_unit(),
-        len: 3,
-    };
+    let entry = ExtentLocator::new(extent.start_unit(), 3).unwrap();
     assert_eq!(
         (allocator.holds(), allocator.held_units()),
         (&[entry][..], 3)
@@ -2432,8 +2426,10 @@ fn a_full_hold_set_refuses_with_the_tables_unchanged() {
     for (units, len, holds) in [(1024, 1, HOLD_LIMIT), (64, 1, 4), (64, 3, 1), (15, 1, 1)] {
         let mut tables = Tables::new(units, 64);
         let mut allocator = tables.init();
+        let mut between = Vec::new();
         for at in 0..holds {
             let extent = reserve(&mut allocator, len);
+            between.push(reserve(&mut allocator, 1));
             assert_eq!(
                 allocator.hold(extent, HeldPhase::Reserved, 0, HoldFloor::default()),
                 Ok(true),
@@ -2453,8 +2449,96 @@ fn a_full_hold_set_refuses_with_the_tables_unchanged() {
             before,
             "{units} {len}: nothing written"
         );
-        release(&mut allocator, extent);
+        for extent in between.into_iter().chain([extent]) {
+            release(&mut allocator, extent);
+        }
         assert_eq!(allocator.holds().len(), holds, "{units} {len}");
+        allocator.check(METADATA_UNITS);
+    }
+}
+
+#[test]
+fn a_hold_that_adjoins_a_held_run_extends_it_and_a_full_set_admits_it() {
+    let mut tables = Tables::new(4096, 512);
+    let mut allocator = tables.init();
+    let units: Vec<ExtentLocator> = (0..256).map(|_| reserve(&mut allocator, 1)).collect();
+    let starts: Vec<u64> = units.iter().map(|unit| unit.start_unit()).collect();
+    assert_eq!(starts, (0..256).collect::<Vec<u64>>(), "premise");
+    let hold = |allocator: &mut ExtentAllocator<'_>, unit: usize| {
+        allocator.hold(units[unit], HeldPhase::Reserved, 0, HoldFloor::default())
+    };
+    let runs = |allocator: &ExtentAllocator<'_>| {
+        let held = allocator.holds().iter();
+        held.map(|run| (run.start_unit(), run.len_units()))
+            .collect::<Vec<_>>()
+    };
+    for (unit, held) in [
+        (9, &[(9, 1)][..]),
+        (1, &[(9, 1), (1, 1)]),
+        (0, &[(9, 1), (0, 2)]),
+        (3, &[(9, 1), (0, 2), (3, 1)]),
+        (2, &[(9, 1), (0, 4)]),
+        (10, &[(9, 2), (0, 4)]),
+    ] {
+        assert_eq!(hold(&mut allocator, unit), Ok(true), "{unit}");
+        assert_eq!(runs(&allocator), held, "{unit}");
+    }
+    for at in 0..HOLD_LIMIT - 2 {
+        assert_eq!(hold(&mut allocator, 20 + 2 * at), Ok(true), "{at}");
+    }
+    assert_eq!(allocator.holds().len(), HOLD_LIMIT);
+    assert_eq!(
+        hold(&mut allocator, 200),
+        Ok(false),
+        "unit 200 adjoins no run"
+    );
+    assert_eq!(
+        hold(&mut allocator, 21),
+        Ok(true),
+        "units 20 and 22 are held"
+    );
+    assert_eq!(
+        (allocator.holds().len(), allocator.held_units()),
+        (HOLD_LIMIT - 1, 6 + 62 + 1)
+    );
+    assert_eq!(hold(&mut allocator, 21), Err(ExtentStateError::NotHeld));
+    assert_eq!(
+        hold(&mut allocator, 200),
+        Ok(true),
+        "the joined runs left a place"
+    );
+    allocator.check(METADATA_UNITS);
+}
+
+#[test]
+fn a_unit_below_a_bound_comes_from_below_it_or_refuses() {
+    for ordered in [false, true] {
+        let mut tables = Tables::new(256, 64);
+        let mut allocator = tables.init();
+        if ordered {
+            allocator.place_in_order(1);
+        }
+        let limit = allocator.bound_for(1);
+        let below = |allocator: &mut ExtentAllocator<'_>, bound: u64| {
+            let mut budget = WorkBudget::new(limit);
+            let unit = allocator.reserve_unit_below(bound, limit, &mut budget);
+            unit.map(|unit| (unit.start_unit(), unit.len_units()))
+        };
+        let refused = Err(ExtentRefusal::NoFit { units: 1 });
+        let first = reserve(&mut allocator, 62);
+        let second = reserve(&mut allocator, 62);
+        assert_eq!(
+            (first.start_unit(), second.start_unit()),
+            (0, 62),
+            "premise"
+        );
+        assert_eq!(below(&mut allocator, 124), refused, "{ordered}");
+        assert_eq!(below(&mut allocator, 125), Ok((124, 1)), "{ordered}");
+        assert_eq!(below(&mut allocator, 125), refused, "{ordered}");
+        release(&mut allocator, first);
+        let low = below(&mut allocator, 64);
+        assert_eq!(low, Ok((0, 1)), "{ordered}: unit 125 lies past the bound");
+        assert_eq!(below(&mut allocator, 64), Ok((1, 1)), "{ordered}");
         allocator.check(METADATA_UNITS);
     }
 }
@@ -2518,5 +2602,150 @@ fn the_hold_unit_limit_is_a_sixteenth_of_the_payload_units_and_at_least_one_unit
         (16_400, 1_025),
     ] {
         assert_eq!(hold_unit_limit(units), limit, "{units} payload units");
+    }
+}
+
+/// A count for each extent size, halved with the total at 1,024 placements.
+struct LateModel {
+    counts: [u32; 64],
+    total: u32,
+}
+
+impl LateModel {
+    fn place(&mut self, units: u32) {
+        self.total += 1;
+        if self.total == 1024 {
+            self.counts.iter_mut().for_each(|count| *count /= 2);
+            self.total /= 2;
+        }
+        self.counts[units.min(63) as usize] += 1;
+    }
+
+    fn smallest(&self) -> u64 {
+        if self.total < 16 {
+            return 1;
+        }
+        let mut had = 0;
+        for (size, count) in self.counts.iter().enumerate() {
+            had += count;
+            if 8 * had >= self.total {
+                return size as u64;
+            }
+        }
+        1
+    }
+}
+
+fn place_and_return(allocator: &mut ExtentAllocator<'_>, units: u32) {
+    let placed = reserve(allocator, units);
+    release(allocator, placed);
+}
+
+#[test]
+fn the_smallest_extent_of_late_is_the_size_that_an_eighth_of_the_placements_of_late_had_or_undercut()
+ {
+    let mut tables = Tables::new(4096, 64);
+    let mut allocator = tables.init();
+    assert_eq!(allocator.late_units(), 1, "no placement");
+    for _ in 0..15 {
+        place_and_return(&mut allocator, 3);
+    }
+    assert_eq!(allocator.late_units(), 1, "15 placements");
+    place_and_return(&mut allocator, 3);
+    assert_eq!(allocator.late_units(), 3, "16 placements of three units");
+    for turn in 0..900 {
+        place_and_return(&mut allocator, [2, 3, 4][turn % 3]);
+    }
+    assert_eq!(
+        allocator.late_units(),
+        2,
+        "two, three and four units by turns"
+    );
+    place_and_return(&mut allocator, 1);
+    assert_eq!(
+        allocator.late_units(),
+        2,
+        "one extent of one unit among 916 larger ones. The wrong form takes the smallest of the placements of late"
+    );
+    for _ in 0..2048 {
+        place_and_return(&mut allocator, 59);
+    }
+    assert_eq!(allocator.late_units(), 59, "2,048 placements of 59 units");
+    for _ in 0..2048 {
+        place_and_return(&mut allocator, 200);
+    }
+    assert_eq!(
+        allocator.late_units(),
+        63,
+        "an extent past 63 units counts as 63"
+    );
+}
+
+#[test]
+fn the_smallest_extent_of_late_follows_a_count_by_size_through_streams_of_seven_sizes() {
+    for seed in 1..=6 {
+        let mut rng = SplitMix64::new(seed);
+        let mut tables = Tables::new(4096, 64);
+        let mut allocator = tables.init();
+        let mut model = LateModel {
+            counts: [0; 64],
+            total: 0,
+        };
+        let sizes: [u32; 7] = std::array::from_fn(|_| 1 + rng.below(70) as u32);
+        for step in 0..4000 {
+            let skew = rng.below(7).min(rng.below(7));
+            let units = sizes[skew as usize];
+            place_and_return(&mut allocator, units);
+            model.place(units);
+            assert_eq!(
+                allocator.late_units(),
+                model.smallest(),
+                "seed {seed}, step {step}: {units} units of {sizes:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_smallest_extent_of_late_reads_the_seven_smallest_sizes_of_more() {
+    let mut tables = Tables::new(4096, 64);
+    let mut allocator = tables.init();
+    for _ in 0..40 {
+        for units in (10..=20).rev() {
+            place_and_return(&mut allocator, units);
+        }
+    }
+    assert_eq!(
+        allocator.late_units(),
+        11,
+        "eleven sizes by turns: the two smallest hold two elevenths of the placements"
+    );
+    let mut tables = Tables::new(4096, 64);
+    let mut allocator = tables.init();
+    for _ in 0..16 {
+        for units in 1..=63 {
+            place_and_return(&mut allocator, units);
+        }
+    }
+    assert_eq!(
+        allocator.late_units(),
+        7,
+        "63 sizes by turns: the seven smallest hold a ninth of the placements, and the eighth size completes the \
+         eighth"
+    );
+}
+
+#[test]
+fn the_smallest_extent_of_late_stands_through_3_000_placements_of_one_size() {
+    let mut tables = Tables::new(4096, 64);
+    let mut allocator = tables.init();
+    for placed in 1..=3000 {
+        place_and_return(&mut allocator, 59);
+        assert_eq!(
+            allocator.late_units(),
+            if placed < 16 { 1 } else { 59 },
+            "{placed} placements of 59 units and of no other size. The wrong form counts the 1,024th placement \
+             ahead of the halving, so the size's count passes its ten bits"
+        );
     }
 }

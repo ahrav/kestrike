@@ -6,12 +6,12 @@
 //!   Every buffer lies inside one backing page and its pool's span, and overlaps no other buffer; padding and tail hold none.
 //!   Buffer `i` of a pool starts `i * buffer_len` bytes into the pool's span.
 //! - Each buffer carries an obligation set: empty when free, `{APPLICATION}` behind a live [`Buffer`] handle, `{STORAGE}` inside a command table record, `{STORAGE, DETACHED}` once its command was cancelled, `{RECEIVE}` while posted to a device for receive, `{NIC}` once its handle dropped while a device still reads it, and `{RETIRED}` once its incarnations ran out.
-//!   Every transition is O(1) and writes the buffer's record, plus the free stack and `free_low` on an acquire or post, the free stack on a free, and the retired count on a retirement; every transition but a posting run's end panics in every build when the custody core makes it illegal, so a second release panics before it pushes a buffer on the free stack twice and an acquire of a retired buffer panics before it reuses an exhausted incarnation. [`Pool::unpost_run`] reaches only buffers carrying the by-index mark and checks legality with a debug assertion.
+//!   Every transition is O(1) and writes the buffer's record, plus the free stack and `free_low` on an acquire or post, the free stack on a free, and the retired count on a retirement; every transition but a posting run's end and [`Postings::complete`] panics in every build when the custody core makes it illegal, so a second release panics before it pushes a buffer on the free stack twice and an acquire of a retired buffer panics before it reuses an exhausted incarnation. [`Pool::unpost_run`] and [`Postings::complete`] reach only buffers carrying the by-index mark and check legality with a debug assertion.
 //!   Each record keeps its buffer's set, which a returning device reference reads to learn whether the handle already dropped; a report counts the records.
 //! - Per pool, `free + application + storage + quarantined + posted + nic_held + retired = count` after every call; a handle with device references counts once, as application.
 //! - Each buffer has a device reference count and an incarnation number. A [`NicHold`] names the buffer and incarnation it holds, which stays current while the hold lives, so dropping it returns its reference; a raw return through [`BufferArena::nic_return`](super::BufferArena::nic_return) decrements only a matching incarnation, and a mismatched one is counted and changes nothing. A buffer whose count is positive never reaches the free stack: its handle's drop leaves it `{NIC}` until the last reference returns. Each return to the free stack starts a new incarnation; a buffer whose incarnation would wrap retires instead.
-//! - A buffer posted for receive has no CPU byte view until the device finished writing it and [`RxPosted::complete`] hands it over as a handle.
-//!   A posting by index, through [`Pool::post_run`] for the device mempool serving the kind, has no [`RxPosted`]; its record marks it until [`Pool::unpost_run`] ends it or [`Pool::take_posted`] turns it into an [`RxPosted`].
+//! - After the device finishes writing a posted receive buffer, [`RxPosted::complete`] or [`Postings::complete`] returns a handle that grants CPU access to its bytes.
+//!   [`Pool::post_run`] marks each buffer posted by index for its kind's device mempool. The mark persists until [`Pool::unpost_run`] or [`Postings::complete`] ends the posting or [`Pool::take_posted`] transfers it to an [`RxPosted`].
 //! - A buffer enters `STORAGE` only when a driver accepted its command, or when the driver's submit call unwound, and leaves it only through the command table: back to a handle at its terminal event, or, when detached, straight to the free stack through a path distinct from handle drop.
 //! - Acquire pops the most recently freed buffer of a kind (LIFO) and dropping the handle pushes it back.
 //!   Acquire, drop and every custody transition are O(1), touch only this pool's records, stack and counts, and use only storage allocated once, at initialization.
@@ -26,7 +26,7 @@ use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
 use super::area::DmaArea;
-use super::config::{PoolKind, PoolSpec, SECTOR, ValidatedBufferConfig};
+use super::config::{IO_UNIT, PoolKind, PoolSpec, SECTOR, ValidatedBufferConfig};
 use super::disk::DmaRange;
 
 pub(super) use super::custody::APPLICATION;
@@ -39,6 +39,8 @@ struct Record {
     /// bit 24, with the bits above it clear: one word, so a transition's
     /// legality check reads them with one load.
     state: Cell<u32>,
+    /// The range of the buffer's inner reference, its offset in the high 16 bits and its length in the low 16, or zero while the buffer has none. [`SourceRange::hold_inner`] records the range, and the end of that hold clears it.
+    inner: Cell<u32>,
     /// LIFO reuse can put a pool's increments on one buffer. A 32-bit count
     /// wraps after about 72 minutes at one million increments per second;
     /// 64 bits last about 584 years at one increment per nanosecond.
@@ -49,6 +51,7 @@ impl Record {
     fn free() -> Self {
         Self {
             state: Cell::new(0),
+            inner: Cell::new(0),
             incarnation: Cell::new(0),
         }
     }
@@ -84,7 +87,7 @@ const fn nic_of(word: u32) -> u16 {
 /// The state word's change for one device reference. The count sits above the set's byte, so adding this to a count below `u16::MAX`, or subtracting it from a positive count, moves the count alone.
 const ONE_REFERENCE: u32 = state(0, 1);
 
-/// The state word's mark of a buffer [`Pool::post_run`] posted by index; [`Pool::unpost_run`] and [`Pool::take_posted`] require and clear it.
+/// The state word's mark of a buffer [`Pool::post_run`] posted by index; [`Pool::unpost_run`], [`Pool::take_posted`] and [`Postings::complete`] require and clear it.
 /// A marked word holds obligation set `{RECEIVE}` and no device references; [`set_of`] and [`nic_of`] read only the bits below the mark.
 const BY_INDEX: u32 = 1 << 24;
 
@@ -177,6 +180,8 @@ pub enum SpanError {
 pub enum HoldError {
     /// The buffer already carries the most references its count holds.
     Cap,
+    /// The front that [`SourceRange::hold_edged`] names reaches ahead of the buffer's first byte.
+    Front,
 }
 
 /// One pool's counts; `free + application + storage + quarantined + posted + nic_held + retired = count`.
@@ -245,13 +250,23 @@ pub struct SourceRange<'s, 'a> {
 /// One device reference to a buffer incarnation's range, from
 /// [`SourceRange::hold`]. While any reference lives the buffer never returns
 /// to the free stack; dropping the hold returns the reference.
+///
+/// [`SourceRange::hold_edged`] grants write access to the `front` bytes before the range and the padding up to an [`IO_UNIT`] boundary after it. [`put_front`](Self::put_front) and [`pad_back`](Self::pad_back) write those respective bytes and extend the range to include them. Both require the buffer's device references to be this hold alone, or this hold and an inner reference from [`SourceRange::hold_inner`] whose range lies inside this hold's range; other holds and commands that read the buffer also count.
 pub struct NicHold<'a> {
     pool: &'a Pool,
     index: u32,
     incarnation: u64,
     offset: u32,
     len: u32,
+    /// The bytes before `offset` that the hold's write access covers, or [`NO_EDGES`].
+    front: u32,
 }
+
+/// The `front` of a [`NicHold`] without write access to its range's edges.
+const NO_EDGES: u32 = u32::MAX;
+
+/// The `front` of the [`NicHold`] whose range its buffer records as the inner reference.
+const INNER: u32 = u32::MAX - 1;
 
 impl Pools {
     /// Bytes of the one allocation an `Rc<Pools>` holds: the strong and weak counts, then the pools, which align as the counts do.
@@ -734,12 +749,23 @@ impl Pool {
         })
     }
 
+    #[inline(always)]
+    pub(crate) fn postings(&self) -> Postings<'_> {
+        Postings {
+            pool: self,
+            records: &self.records,
+            first: self.addr,
+            stride: self.spec.buffer_len as usize,
+        }
+    }
+
     /// Rebuilds the handle a caller relinquished with [`RxPosted::into_index`].
     ///
     /// # Safety
     ///
     /// No other [`RxPosted`] for the buffer exists: the one its post returned
     /// was relinquished with [`RxPosted::into_index`] and nothing rebuilt it since.
+    #[cfg(test)]
     #[inline]
     pub(crate) unsafe fn posting(&self, index: u32) -> Option<RxPosted<'_>> {
         let record = self.records.get(index as usize)?;
@@ -1141,10 +1167,73 @@ impl<'a> Buffer<'a> {
     }
 }
 
+impl Pool {
+    /// A range returned by [`Pool::source`] grants holds tied to the `&self` borrow. The method returns `None` if [`Buffer::source`] returns `None` or `buffer` belongs to another pool.
+    #[inline]
+    pub(crate) fn source<'s, 'a>(
+        &'a self,
+        buffer: &'s Buffer<'_>,
+        range: Range<usize>,
+    ) -> Option<SourceRange<'s, 'a>> {
+        let SourceRange {
+            index, offset, len, ..
+        } = buffer.source(range).filter(|range| range.is_of(self))?;
+        Some(SourceRange {
+            pool: self,
+            index,
+            offset,
+            len,
+            handle: PhantomData,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Postings<'a> {
+    pool: &'a Pool,
+    records: &'a [Record],
+    first: NonNull<u8>,
+    stride: usize,
+}
+
+impl<'a> Postings<'a> {
+    #[inline(always)]
+    pub(crate) fn at(self, index: u32) -> Option<NonNull<u8>> {
+        let record = self.records.get(index as usize)?;
+        // SAFETY: `index` names a record, so the buffer lies inside the pool's span of the live backing.
+        (record.state.get() == state(RECEIVE, 0) | BY_INDEX)
+            .then(|| unsafe { self.first.add(index as usize * self.stride) })
+    }
+
+    /// # Safety
+    ///
+    /// [`at`](Self::at) found buffer `index` posted, that posting still stands, and the device finished writing the buffer.
+    #[inline(always)]
+    pub(crate) unsafe fn complete(self, index: u32) -> Buffer<'a> {
+        // SAFETY: `at` found the record of `index`.
+        let record = unsafe { self.records.get_unchecked(index as usize) };
+        let (set, nic) = (set_of(record.state.get()), nic_of(record.state.get()));
+        debug_assert!(
+            custody::legal(set, nic, Event::Complete),
+            "illegal obligation transition"
+        );
+        debug_assert_eq!(
+            custody::after(set, nic, Event::Complete),
+            Next::Set(APPLICATION)
+        );
+        record.state.set(state(APPLICATION, 0));
+        Buffer {
+            pool: self.pool,
+            index: index as usize,
+        }
+    }
+}
+
 impl<'a> RxPosted<'a> {
     /// Relinquishes the handle while the buffer stays posted, for a device
     /// that identifies buffers by index; [`Pool::posting`] rebuilds it once
     /// the device returns the buffer.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn into_index(self) -> u32 {
         let posted = ManuallyDrop::new(self);
@@ -1235,7 +1324,43 @@ impl<'s, 'a> SourceRange<'s, 'a> {
             incarnation,
             offset: self.offset,
             len: self.len,
+            front: NO_EDGES,
         })
+    }
+
+    /// Creates a [`NicHold`] with write access to the `front` bytes before the range and the padding from its end to an [`IO_UNIT`] boundary.
+    ///
+    /// # Safety
+    ///
+    /// While the returned hold lives, the caller must restrict use of edge references obtained through the buffer handle or its ranges: any such reference obtained before a call that uses or passes on the hold must remain unused from that call onward. The pool tracks device references; the caller enforces this restriction for shared views.
+    ///
+    /// # Errors
+    ///
+    /// Returns `HoldError::Front` if `front` exceeds the range's offset; otherwise returns `HoldError::Cap` if the reference count is full. Either error preserves the buffer state.
+    #[inline]
+    pub unsafe fn hold_edged(&self, front: u32) -> Result<NicHold<'a>, HoldError> {
+        if front > self.offset {
+            return Err(HoldError::Front);
+        }
+        let mut hold = self.hold()?;
+        hold.front = front;
+        Ok(hold)
+    }
+
+    /// [`hold_inner`](Self::hold_inner) takes one device reference as [`hold`](Self::hold) does. If the inner slot is empty, the range is nonempty, and its offset and length each fit in 16 bits, the buffer records the range until the returned hold ends. Otherwise, the call returns an ordinary hold. A containing edged hold retains edge-write access when it and the recorded inner hold are the buffer's only device references.
+    ///
+    /// # Errors
+    ///
+    /// As [`hold`](Self::hold).
+    #[inline]
+    pub fn hold_inner(&self) -> Result<NicHold<'a>, HoldError> {
+        let mut hold = self.hold()?;
+        let record = self.pool.record(self.index as usize);
+        if record.inner.get() == 0 && (1..=0xFFFF).contains(&self.len) && self.offset <= 0xFFFF {
+            record.inner.set(self.offset << 16 | self.len);
+            hold.front = INNER;
+        }
+        Ok(hold)
     }
 }
 
@@ -1273,11 +1398,116 @@ impl NicHold<'_> {
         (self.pool.spec.kind, self.index, self.incarnation)
     }
 
+    #[inline]
+    pub(crate) fn memory(&self) -> DmaRange {
+        let offset = self.pool.offset(self.index as usize) + self.offset as usize;
+        DmaRange::new(self.device_addr(), offset, self.len)
+    }
+
+    #[inline]
+    pub(crate) fn belongs_to(&self, pools: &Pools) -> bool {
+        pools.holds(self.pool)
+    }
+
+    #[inline]
+    pub(crate) fn span(&self) -> (u32, u32) {
+        (self.offset, self.len)
+    }
+
+    #[inline]
+    fn writes_edges(&self) -> bool {
+        let record = self.pool.record(self.index as usize);
+        let inner = record.inner.get();
+        let (start, len) = (inner >> 16, inner & 0xFFFF);
+        let alone = match nic_of(record.state.get()) {
+            1 => true,
+            2 => inner != 0 && self.offset <= start && start + len <= self.offset + self.len,
+            _ => false,
+        };
+        self.front < INNER && alone
+    }
+
+    #[inline]
+    fn end_inner(&self) {
+        if self.front == INNER {
+            self.pool.record(self.index as usize).inner.set(0);
+        }
+    }
+
+    /// Whether [`put_front`](Self::put_front) would write a header of `front` bytes: the write access covers exactly `front` bytes, the range begins `front` bytes after an [`IO_UNIT`] boundary and ends at one, and the buffer's device references are this hold alone or this hold and an inner reference inside its range.
+    #[inline]
+    pub(crate) fn fronts(&self, front: u32) -> bool {
+        let unit = IO_UNIT as u32;
+        self.writes_edges()
+            && self.front == front
+            && (self.offset - front).is_multiple_of(unit)
+            && (self.offset + self.len).is_multiple_of(unit)
+    }
+
+    /// The header length that [`fronts`](Self::fronts) accepts, or zero when it accepts none.
+    #[inline]
+    pub(crate) fn fronting(&self) -> u32 {
+        match self.front {
+            NO_EDGES | INNER | 0 => 0,
+            front if self.fronts(front) => front,
+            _ => 0,
+        }
+    }
+
+    /// Whether [`pad_back`](Self::pad_back) would pad the range: it begins at an [`IO_UNIT`] boundary, its end rounded up to one lies inside the buffer, the hold has write access to its edges, and the buffer's device references are this hold alone or this hold and an inner reference inside its range.
+    #[inline]
+    pub(crate) fn backs(&self) -> bool {
+        let unit = IO_UNIT as u32;
+        self.offset.is_multiple_of(unit)
+            && self.offset + self.len.next_multiple_of(unit) <= self.pool.spec.buffer_len
+            && self.writes_edges()
+    }
+
+    /// If [`fronts`](Self::fronts) accepts `header`'s length, writes `header` immediately before the range and extends the range to include it. Otherwise returns `false` and preserves the buffer contents and range.
+    #[inline]
+    pub(crate) fn put_front(&mut self, header: &[u8]) -> bool {
+        let Ok(front) = u32::try_from(header.len()) else {
+            return false;
+        };
+        if !self.fronts(front) {
+            return false;
+        }
+        // SAFETY: `hold_edged` checked `front <= offset`. The header slice lies within the buffer and ends at the payload start. The hold keeps the buffer off the free stack. `&mut self` excludes competing borrows through this hold; the caller's `hold_edged` contract covers earlier shared edge views. The write requires exclusive access to the header slice, including through other device references and the buffer handle.
+        let edge = unsafe {
+            let start = self.device_addr().sub(header.len());
+            std::slice::from_raw_parts_mut(start.as_ptr(), header.len())
+        };
+        edge.copy_from_slice(header);
+        self.offset -= front;
+        self.len += front;
+        self.front = 0;
+        true
+    }
+
+    /// If [`backs`](Self::backs) holds, writes zeros from the range's end to the next [`IO_UNIT`] boundary of the buffer and extends the range to include them; the bytes the hold held stay unchanged. Otherwise returns `false` and preserves the buffer contents and range.
+    #[inline]
+    pub(crate) fn pad_back(&mut self) -> bool {
+        if !self.backs() {
+            return false;
+        }
+        let end = self.len.next_multiple_of(IO_UNIT as u32);
+        let back = (end - self.len) as usize;
+        // SAFETY: The padding starts at the range end, and `backs` checked that the end rounded up to an `IO_UNIT` boundary lies inside the buffer. The hold keeps the buffer off the free stack. `&mut self` excludes competing borrows through this hold; the caller's `hold_edged` contract covers earlier shared edge views. The write requires exclusive access to the padding, including through other device references and the buffer handle.
+        let edge = unsafe {
+            let start = self.device_addr().add(self.len as usize);
+            std::slice::from_raw_parts_mut(start.as_ptr(), back)
+        };
+        edge.fill(0);
+        self.len = end;
+        true
+    }
+
     /// Detaches the reference from this value without returning it, for a
     /// device whose own descriptor return later calls [`BufferArena::nic_return`](super::BufferArena::nic_return)
     /// with the same identity.
     pub fn into_raw(self) -> (PoolKind, u32, u64) {
         let hold = ManuallyDrop::new(self);
+        hold.end_inner();
         hold.identity()
     }
 }
@@ -1285,6 +1515,7 @@ impl NicHold<'_> {
 impl Drop for NicHold<'_> {
     #[inline]
     fn drop(&mut self) {
+        self.end_inner();
         self.pool.unhold(self.index as usize);
     }
 }
@@ -1312,6 +1543,11 @@ impl<'a> Buffer<'a> {
     #[inline]
     pub(crate) fn device_held(&self) -> bool {
         self.pool.record(self.index).nic() > 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn device_references(&self) -> u16 {
+        self.pool.record(self.index).nic()
     }
 
     /// Whether this buffer belongs to `pools`.

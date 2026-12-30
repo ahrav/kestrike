@@ -139,7 +139,7 @@ fn paired() -> Vec<(Case, &'static Object)> {
 fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_its_trace() {
     assert_eq!(
         CASES.len(),
-        120,
+        119,
         "recorded case count differs from the reviewed count"
     );
     let pairs = paired();
@@ -157,7 +157,7 @@ fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_i
     let twins: Vec<_> = RUNS
         .iter()
         .map(|row| format!("suffix-run-{}-reached", row.0))
-        .filter(|twin| !names_tests::added(twin))
+        .filter(|name| !names_tests::added(name))
         .collect();
     assert_eq!(departed, twins);
     assert_eq!(departed.len(), 26);
@@ -172,7 +172,8 @@ type Further = (&'static str, &'static str, usize, &'static [&'static str]);
 
 const CLOSED_CASES: &[Further] = &[
     ("typecheck", "", 0, &[]),
-    ("safety", "closedSafety", 13, &[]),
+    ("first-entry-on-unit-one-safety", "closedSafety", 13, &[]),
+    ("first-entry-on-unit-two-safety", "closedSafety", 13, &[]),
     (
         "reach-neverClosedReleaseRecovered",
         "neverClosedReleaseRecovered",
@@ -183,6 +184,12 @@ const CLOSED_CASES: &[Further] = &[
         "reach-neverDrainedReleaseRecovered",
         "neverDrainedReleaseRecovered",
         0,
+        &[],
+    ),
+    (
+        "proved-cut-reach-neverDrainedEntryInCheckpoint",
+        "neverDrainedEntryInCheckpoint",
+        11,
         &[],
     ),
     (
@@ -202,6 +209,12 @@ const CLOSED_CASES: &[Further] = &[
         "ClosedReleaseUnclaimed",
         11,
         &["val closedAtGrant = false", "val closedAtReceive = false"],
+    ),
+    (
+        "mutant-capture-starts-behind-the-drain",
+        "DrainedEntryRetained",
+        9,
+        &["action publish = { val barred = false all { not(barred), S::publish, keep } }"],
     ),
     (
         "gate-unread-writes-nothing",
@@ -243,10 +256,16 @@ const ATTEMPT_CASES: &[Further] = &[
         &[],
     ),
     (
-        "mutant-return-asks-no-right",
-        "FreeHoldsNoCommand",
+        "mutant-visit-asks-no-right",
+        "ReturnMeetsNoRight",
         4,
         &["val counted = false"],
+    ),
+    (
+        "mutant-visit-and-return-ask-no-right",
+        "FreeHoldsNoCommand",
+        4,
+        &["val counted = false", "val countedAtReturn = false"],
     ),
     (
         "mutant-right-ends-at-the-first-terminal",
@@ -255,10 +274,10 @@ const ATTEMPT_CASES: &[Further] = &[
         &["val last = true"],
     ),
     (
-        "mutant-return-asks-no-right-and-loses-the-entry",
+        "mutant-right-ends-at-the-first-terminal-and-loses-the-entry",
         "KeptContractKeepsEntry",
-        10,
-        &["val counted = false"],
+        12,
+        &["val last = true"],
     ),
     (
         "mutant-read-asks-no-checksum",
@@ -282,7 +301,89 @@ const ATTEMPT_CASES: &[Further] = &[
         "early-return-serves-no-hit",
         "StaleAttemptServesNoHit",
         13,
-        &["val counted = false"],
+        &["val counted = false", "val countedAtReturn = false"],
+    ),
+];
+
+/// The handoff mutants that write the record out where an action keeps it. The last member of a row is the one
+/// assignment that departs from the kept record.
+const KEPT_RECORD_CASES: &[Further] = &[
+    (
+        "transfer-moves-cut",
+        "HandoffCutIsExact",
+        16,
+        &["cut' = lsnHead"],
+    ),
+    (
+        "transfer-moves-cut-at-transfer",
+        "TransferKeepsRecord",
+        15,
+        &["cut' = lsnHead"],
+    ),
+    (
+        "transfer-drops-checkpoint",
+        "HandoffCutIsExact",
+        16,
+        &["base' = Set()"],
+    ),
+    (
+        "transfer-drops-checkpoint-at-transfer",
+        "TransferKeepsRecord",
+        15,
+        &["base' = Set()"],
+    ),
+    (
+        "transfer-lowers-standing-cut",
+        "TransferKeepsRecord",
+        11,
+        &["cut' = if (origin > 0 and not(drainPublished)) start else cut"],
+    ),
+    (
+        "transfer-drops-chain",
+        "TransferKeepsRecord",
+        13,
+        &["chain' = []"],
+    ),
+    (
+        "certify-moves-sealed-cut",
+        "TransferKeepsRecord",
+        16,
+        &["cut' = if (phase == \"sealed\") lsnHead else cut"],
+    ),
+];
+
+/// The cases of a host loss inside the drain: the witness behind the drain's root, the three mutants, and the run with
+/// its twin. The last member of a row is the lines of the model that the case changes.
+const DRAIN_LOSS_CASES: &[Further] = &[
+    ("handoff-reach-witnessDrainLostDamaged", "unreached", 5, &[]),
+    (
+        "mutant-drain-loss-drop-without-damage",
+        "DrainLossAccountsDamage",
+        10,
+        &[
+            r#"Set("lost", "transferred").contains(phase), named, tick("fallBack"), phase' = "dropped","#,
+        ],
+    ),
+    (
+        "mutant-drain-loss-drop-behind-older-damage",
+        "DrainLossAccountsDamage",
+        11,
+        &[
+            r#"Set("lost", "transferred").contains(phase), named, tick("fallBack"), phase' = "dropped","#,
+        ],
+    ),
+    (
+        "mutant-drain-loss-with-open-block",
+        "DrainLossAccountsDamage",
+        11,
+        &["val sealed = true"],
+    ),
+    ("run-handoffLostDuringDrainDamaged", "runSafety", 0, &[]),
+    (
+        "run-handoffLostDuringDrainDamaged-reached",
+        "unreached",
+        14,
+        &[],
     ),
 ];
 
@@ -295,9 +396,11 @@ fn changed(tree: &str, copy: &str) -> Vec<String> {
     differs.map(|(_, new)| new.trim().to_owned()).collect()
 }
 
-fn further(prefix: &str) -> Vec<(CaseFields, InputTexts, String, usize)> {
+/// The listed cases whose name `own` takes, each with its texts, its command and its count of states. No text is
+/// rendered for any other case.
+fn further(own: impl Fn(&str) -> bool) -> Vec<(CaseFields, InputTexts, String, usize)> {
     let listed = cases(None).unwrap().into_iter();
-    let own = listed.filter(|case| case.fields().name.starts_with(prefix));
+    let own = listed.filter(|case| own(&case.fields().name));
     own.map(|case| {
         let f = case.fields();
         let depth = f.depth.as_ref().map(|depth| depth.as_str().to_owned());
@@ -325,12 +428,34 @@ fn searched(f: &CaseFields) -> String {
     format!("{head} {}{step}", f.invariant.as_deref().unwrap())
 }
 
+/// The action that the text `frame` of `case.qnt` schedules at each of its `bound` turns. `extra` is the whole text
+/// between the model's import and that schedule.
+fn scheduled<'a>(name: &str, frame: &'a str, bound: usize, extra: &str) -> Vec<&'a str> {
+    let opening = format!(
+        "module suffixCase {{\n  import suffix(BOUND = {bound}, UNCERTIFIED = 4).* from \"./suffix\"\n{extra}  \
+         action recipe = any {{\n"
+    );
+    let lines = frame.strip_prefix(&opening).expect(name);
+    let lines = lines.strip_suffix("  }\n}\n").expect(name);
+    let mut turns = vec![""; bound];
+    for line in lines.lines() {
+        let line = line.strip_prefix("    all { Set(").expect(name);
+        let line = line.strip_suffix(" },").expect(name);
+        let (at, action) = line.split_once(").contains(turn), ").expect(name);
+        for turn in at.split(", ") {
+            let turn = &mut turns[turn.parse::<usize>().unwrap()];
+            assert_eq!(std::mem::replace(turn, action), "", "{name}");
+        }
+    }
+    turns
+}
+
 #[test]
 fn the_closed_cases_check_the_second_module_of_the_whole_file_and_no_other_case_reads_it() {
     let whole = source_text(&source(), "suffix.qnt");
     let pinned = "module suffixClosed {\n  pure val BOUND = 12\n  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S\n";
     assert_eq!(whole.matches(pinned).count(), 1);
-    let found = further("suffix-closed-");
+    let found = further(|name| name.starts_with("suffix-closed-"));
     assert_eq!(found.len(), CLOSED_CASES.len());
     for ((f, texts, argv, states), &(name, invariant, count, lines)) in
         found.iter().zip(CLOSED_CASES)
@@ -370,7 +495,7 @@ fn the_closed_cases_check_the_second_module_of_the_whole_file_and_no_other_case_
 #[test]
 fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case_s_bound() {
     let model = source_text(&source(), "attempt.qnt");
-    let found = further("suffix-attempt-");
+    let found = further(|name| name.starts_with("suffix-attempt-"));
     assert_eq!(found.len(), ATTEMPT_CASES.len());
     for ((f, texts, argv, states), &(name, invariant, count, lines)) in
         found.iter().zip(ATTEMPT_CASES)
@@ -408,6 +533,192 @@ fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case
         } else {
             assert_eq!(*argv, searched(f), "{name}");
         }
+    }
+}
+
+#[test]
+fn each_kept_record_case_writes_one_member_of_the_record_otherwise_and_keeps_every_other() {
+    let whole = standing();
+    let body = |head: &str| {
+        let (_, rest) = whole.split_once(head).expect(head);
+        rest.split_once('}').expect(head).0.trim().to_owned()
+    };
+    // The writes of `sameRecord` in the model, with those of `sameStore` in the place of its name.
+    let store = body("  action sameStore = all {");
+    let record = body("  action sameRecord = all {").replacen("sameStore,", &store, 1);
+    let kept: Vec<&str> = record.split(',').map(str::trim).collect();
+    let listed = cases(None).unwrap();
+    let edits: Vec<&Case> = listed
+        .iter()
+        .filter(|case| {
+            let mut mutations = case.fields().mutations.iter();
+            mutations.any(|(old, new)| old.contains("sameRecord") && !new.contains("sameRecord"))
+        })
+        .collect();
+    let names: Vec<&str> = edits.iter().map(|case| &*case.fields().name).collect();
+    let rows = KEPT_RECORD_CASES.iter();
+    let rows: Vec<String> = rows.map(|row| format!("suffix-mutant-{}", row.0)).collect();
+    assert_eq!(names, rows);
+    let drained = &named(&listed, "suffix-run-handoffCutExact").recipe;
+    let sealed = &named(&listed, "suffix-run-handoffSealed").recipe;
+    let completed = "nondet b = pending.oneOf() complete(b)";
+    let standing_road = [
+        "lose",
+        "recover",
+        "fill(1, 1, false)",
+        "seal",
+        completed,
+        "certify",
+        "publish",
+        "stopFills",
+        "stopMutations",
+        "transfer",
+    ];
+    // The split record of Y ends at the reserved end, so the first tenure's cut stands there and the second hands it over.
+    let chained = [
+        "fill(1, 1, false)",
+        "seal",
+        completed,
+        "certify",
+        "fill(2, 2, true)",
+        "seal",
+        "publish",
+        "lose",
+        "recover",
+        "stopFills",
+        "stopMutations",
+        "transfer",
+    ];
+    for (case, &(name, invariant, count, departs)) in edits.into_iter().zip(KEPT_RECORD_CASES) {
+        let f = case.fields();
+        if let Some(stem) = name.strip_suffix("-at-transfer") {
+            let recovery = named(&listed, &format!("suffix-mutant-{stem}"));
+            assert_eq!(f.mutations, recovery.mutations, "{name}");
+        }
+        assert_eq!(f.invariant.as_deref(), Some(invariant), "{name}");
+        assert_eq!(f.trace, Some(Integer::from(count)), "{name}");
+        assert_eq!(argv(case).unwrap().join(" "), searched(f), "{name}");
+        match name {
+            "transfer-lowers-standing-cut" => assert_eq!(f.recipe, standing_road),
+            "transfer-drops-chain" => assert_eq!(f.recipe, chained),
+            "certify-moves-sealed-cut" => assert_eq!(f.recipe, sealed[..count - 1]),
+            _ => assert_eq!(f.recipe, drained[..count - 1], "{name}"),
+        }
+        let texts = inputs(case, &source()).unwrap();
+        let [(model, text), (file, frame)] = &texts[..] else {
+            panic!("{name}: two texts")
+        };
+        assert_eq!((&**model, &**file), ("suffix.qnt", "case.qnt"), "{name}");
+        assert_eq!(f.recipe, scheduled(name, frame, count - 1, ""), "{name}");
+        let ([(old, _)], [write]) = (&f.mutations[..], departs) else {
+            panic!("{name}: one write of one edit departs")
+        };
+        let (variable, _) = write.split_once("' = ").expect(name);
+        let own = format!("{variable}' = {variable}");
+        let mut written = kept.clone();
+        let at = written.iter().position(|kept| *kept == own).expect(name);
+        written[at] = write;
+        let line = whole
+            .lines()
+            .find(|line| line.contains(&**old))
+            .expect(name);
+        let line = line.trim().replacen("sameRecord", &written.join(", "), 1);
+        assert_eq!(changed(&whole, text), [line], "{name}");
+    }
+}
+
+#[test]
+fn each_drain_loss_case_loses_the_host_ahead_of_the_transfer_over_the_model_with_its_one_edit() {
+    let whole = standing();
+    let of_a_drain_loss = ["drain-loss", "DrainLost", "DuringDrainDamaged"];
+    let found = further(|name| of_a_drain_loss.iter().any(|part| name.contains(part)));
+    assert_eq!(found.len(), DRAIN_LOSS_CASES.len());
+    // The exit's own publish cuts at LSN 1, and X's REMOVE is sealed in block 1 and pending.
+    let completed = "nondet b = pending.oneOf() complete(b)";
+    let evicted = "nondet r = live.filter(x => x.key == 1).oneOf() evict(r)";
+    let published = [
+        "fill(1, 1, false)",
+        "seal",
+        completed,
+        "stopFills",
+        "publish",
+        evicted,
+        "seal",
+    ];
+    let damaged = [
+        completed,
+        "certify",
+        "corrupt(1)",
+        "lose",
+        "fallBack",
+        "recover",
+    ];
+    let unsealed = [
+        "fill(1, 1, false)",
+        "seal",
+        completed,
+        "certify",
+        "stopFills",
+        "publish",
+        evicted,
+        "stopMutations",
+        "lose",
+        "recover",
+    ];
+    let outcome = r#"ev == "coldOpen" and recovered == Set() and live == Set() and not(named) and drainLoss.phase == "published""#;
+    let rooted = r#"module suffixCase {
+  import suffix(BOUND = 14, UNCERTIFIED = 4).* from "./suffix"
+  action prefix = any {
+    all { turn == 0, fill(1, 1, false) },
+    all { turn == 1, seal },
+    all { turn == 2, nondet b = pending.oneOf() complete(b) },
+    all { turn == 3, certify },
+  }
+  action prefixed = any { prefix, all { turn >= 4, drainStep } }
+  val unreached = not(witnessDrainLostDamaged)
+}
+"#;
+    for ((f, texts, argv, states), &(name, invariant, count, lines)) in
+        found.iter().zip(DRAIN_LOSS_CASES)
+    {
+        assert_eq!(f.name, format!("suffix-{name}"));
+        assert_eq!(f.invariant.as_deref(), Some(invariant), "{name}");
+        assert_eq!(*states, count, "{name}");
+        assert_eq!(*argv, searched(f), "{name}");
+        let [(model, text), (file, frame)] = &texts[..] else {
+            panic!("{name}: two texts")
+        };
+        assert_eq!((&**model, &**file), ("suffix.qnt", "case.qnt"), "{name}");
+        assert_eq!(changed(&whole, text), lines, "{name}");
+        let (recipe, extra) = match name {
+            "handoff-reach-witnessDrainLostDamaged" => {
+                assert_eq!(*frame, rooted);
+                assert!(argv.ends_with(" --step prefixed"), "{argv}");
+                continue;
+            }
+            "mutant-drain-loss-drop-without-damage" => (
+                [&published[..], &["lose", "fallBack"]].concat(),
+                String::new(),
+            ),
+            // Block 0 holds X's INSERT, which the exit's publish at cut 1 took into the checkpoint.
+            "mutant-drain-loss-drop-behind-older-damage" => (
+                [&published[..], &["corrupt(0)", "lose", "fallBack"]].concat(),
+                String::new(),
+            ),
+            "mutant-drain-loss-with-open-block" => (unsealed.to_vec(), String::new()),
+            "run-handoffLostDuringDrainDamaged" => (
+                [&published[..], &damaged].concat(),
+                format!("  val runSafety = safety and (turn == 13 implies ({outcome}))\n"),
+            ),
+            "run-handoffLostDuringDrainDamaged-reached" => (
+                [&published[..], &damaged].concat(),
+                format!("  val unreached = not(turn == 13 and ({outcome}))\n"),
+            ),
+            _ => panic!("{name}: no schedule stands here for it"),
+        };
+        assert_eq!(f.recipe, recipe, "{name}");
+        let turns = scheduled(name, frame, recipe.len(), &extra);
+        assert_eq!(turns, recipe, "{name}");
     }
 }
 
@@ -919,12 +1230,10 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
             );
         }
     }
-    let twins = RUNS
-        .iter()
-        .chain(HANDOFF_RUNS)
-        .chain(RING_RUNS)
-        .chain(COMMAND_RUNS);
-    let twins = twins.map(|row| row.0);
+    let tables = [RUNS, HANDOFF_RUNS, RING_RUNS, COMMAND_RUNS, DRAIN_LOSS_RUNS];
+    assert_eq!(tables.map(<[_]>::len), [33, 7, 13, 1, 1]);
+    let runs = tables.into_iter().flatten();
+    let twins = runs.clone().map(|row| row.0);
     let twins = twins.map(|run| format!("suffix-run-{run}-reached"));
     let mutants = MUTANTS.iter().map(|row| row.0);
     let mutants = mutants.chain(HANDOFF_MUTANTS.iter().map(|row| row.0));
@@ -942,22 +1251,10 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         let f = case.fields();
         assert_eq!(f.trace.is_some(), declared.contains(&f.name), "{}", f.name);
     }
-    for &(run, recipe, _) in RUNS
-        .iter()
-        .chain(HANDOFF_RUNS)
-        .chain(RING_RUNS)
-        .chain(COMMAND_RUNS)
-    {
+    for &(run, recipe, _) in runs {
         let twin = named(&generated, &format!("suffix-run-{run}-reached"));
         assert_eq!(twin.recipe, recipe.concat(), "{run}");
     }
-    let runs = (
-        RUNS.len(),
-        HANDOFF_RUNS.len(),
-        RING_RUNS.len(),
-        COMMAND_RUNS.len(),
-    );
-    assert_eq!(runs, (33, 5, 11, 1));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
@@ -1084,16 +1381,14 @@ fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
     );
 }
 
-/// The declaration names one committed trace for each run in the runs' order, with the run's recipe and its count of
-/// steps. `uncertifiedCap` records the uncertified limit 2, and every other run records 4.
 #[test]
-fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_model() {
+fn the_replay_declares_a_trace_for_each_run_of_two_tables_with_its_recipe_steps_limit_and_model() {
     let declared = DISPATCH.replay_traces(&replay()).unwrap().unwrap();
     let key = (declared.directory(), declared.key());
     assert_eq!(key, (FIXTURES, "suffix"));
     let runs = RUNS.iter().chain(HANDOFF_RUNS);
-    assert_eq!(declared.traces().len(), 38);
-    assert_eq!(runs.clone().count(), 38);
+    assert_eq!(declared.traces().len(), 40);
+    assert_eq!(runs.clone().count(), 40);
     let mut steps = 0;
     for (trace, (name, recipe, _)) in declared.traces().iter().zip(runs) {
         let recipe = recipe.concat();
@@ -1107,7 +1402,7 @@ fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_mode
         assert_eq!((trace.name(), trace.model()), (*name, "suffix.qnt"));
         assert_eq!(trace.metadata(), &metadata, "{name}");
     }
-    assert_eq!(steps, 463);
+    assert_eq!(steps, 495);
 }
 
 /// The replay's result and its receipt state what each trace ran under and the steps driven of it, in the place of
@@ -1117,7 +1412,7 @@ fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_mode
 fn the_replay_states_what_each_trace_ran_under_and_its_driven_steps() {
     let (member, stated) = DISPATCH.stated(&replay()).unwrap();
     assert_eq!(member, "trace_bounds");
-    assert_eq!(stated.iter().count(), 38);
+    assert_eq!(stated.iter().count(), 40);
     for (trace, own) in [
         (
             "uncertifiedCap",
@@ -1189,7 +1484,6 @@ fn leading(name: &str, own: &[&str]) -> usize {
     states.windows(2).take_while(driven).count()
 }
 
-/// The 463 steps count complete recipes; `leading` counts each trace's driven prefix.
 #[test]
 fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
  {
@@ -1213,18 +1507,21 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
     let manifest = ["lose", "recover", "stopFills", "stopMutations", "transfer"];
     for (trace, driven) in declared.traces().iter().zip(&steps) {
         let taken = match trace.name() {
-            "handoffSealed" | "appenderWrap" => [&own[..], &manifest].concat(),
+            "handoffSealed"
+            | "handoffOnEarlierPublish"
+            | "handoffPassUnderWay"
+            | "appenderWrap" => [&own[..], &manifest].concat(),
             _ => own.to_vec(),
         };
         let leading = leading(trace.name(), &taken);
         assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
     }
-    assert_eq!(Integer::sum(&steps), Some(Integer::from(276usize)));
+    assert_eq!(Integer::sum(&steps), Some(Integer::from(308usize)));
     let session = SessionModel::no_session();
     let zero = Value::Integer(Integer::from(0u64));
-    for (actions, held) in [(276, true), (277, false), (463, false), (194, false)] {
+    for (actions, held) in [(308, true), (309, false), (495, false), (228, false)] {
         let log = format!(
-            "core replay: traces=38 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
+            "core replay: traces=40 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
         );
         let judged = judge(&DISPATCH, &replay, &log, &zero, &session);
         let refused = "suffix-replay: core replay failed or reported no agreement";
