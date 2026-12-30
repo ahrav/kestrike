@@ -1989,8 +1989,12 @@ fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
         (ebs, both, 64 * GIB, 300_000, 65_539),
         (ebs, both, 64 * GIB, 600_000, 262_147),
         (ebs, both, 64 * GIB - 4_096, 600_000, 65_539),
-        (nvme, (None, None), 64 * GIB, 1_437_355, 65_539),
-        (nvme, (None, None), 64 * GIB, 1_437_356, 262_147),
+        (nvme, (None, None), 700 * GIB, 100_000, 65_539),
+        (nvme, (None, None), 700 * GIB, 900_000, 262_147),
+        (nvme, (None, None), 64 * GIB, 335_831, 65_539),
+        (nvme, (None, None), 64 * GIB, 335_832, 262_147),
+        (nvme, (None, None), 64 * GIB - 4_096, 335_832, 65_539),
+        (hdd, (None, None), 700 * GIB, 900_000, 65_539),
         (hdd, (None, None), 64 * GIB, 7_300_000, 65_539),
     ];
     for (kind, (volume_iops, volume_bytes_per_sec), volume_bytes, keys_max, blocks) in rows {
