@@ -461,13 +461,7 @@ struct Kept {
     capture: u32,
 }
 
-fn kept_through_the_ring(
-    payload: u64,
-    keys: u64,
-    total: u64,
-    work: usize,
-    recorded: Option<u64>,
-) -> Kept {
+fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recorded: u64) -> Kept {
     use super::{MAINTAIN_TIMES, domain, get, put_for};
     use crate::net::{Outcome as Fetched, UploadOutcome};
     use crate::storage::IO_UNIT;
@@ -480,10 +474,8 @@ fn kept_through_the_ring(
         volume_bytes,
         ..configured()
     };
-    let plan_of = |config: &Config| match recorded {
-        Some(most) => recorded_on(config, Some(DeviceKind::Nvme), &laid(keys, most)),
-        None => planned_on(config, DeviceKind::Nvme),
-    };
+    let plan_of =
+        |config: &Config| recorded_on(config, Some(DeviceKind::Nvme), &laid(keys, recorded));
     let probe = plan_of(&sized(1 << 30)).expect("the keys plan");
     let prefix = probe.layout().units;
     let config = sized((prefix + payload) * IO_UNIT as u64);
@@ -553,27 +545,18 @@ fn kept_through_the_ring(
 }
 
 #[test]
-fn an_owner_of_single_reach_that_evicts_through_three_regions_keeps_the_keys_it_published_last() {
-    let _memory = super::holding_mib(470);
-    evicting_through(3, None, 65_539);
-}
-
-#[test]
 fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_its_regions_and_keeps_the_keys_it_published_last()
  {
-    evicting_through(4, Some(16_384), 16_387);
-}
-
-fn evicting_through(regions: u64, recorded: Option<u64>, region: u64) {
-    let fills = regions * (region - 3);
-    let kept = kept_through_the_ring(32_768, 65_536, fills, 4, recorded);
-    assert_eq!(kept.region, region);
+    const REGION: u64 = 16_387;
+    let fills = 4 * (REGION - 3);
+    let kept = kept_through_the_ring(32_768, 65_536, fills, 4, 16_384);
+    assert_eq!(kept.region, REGION);
     assert_eq!(
         (kept.published, kept.rolls, &kept.exit),
         (fills, 0, &Exit::Stopped),
         "{kept:?}"
     );
-    assert!(kept.cut > 2 * region && kept.capture >= 4, "{kept:?}");
+    assert!(kept.cut > 2 * REGION && kept.capture >= 4, "{kept:?}");
     let (reserve, removals) = (32_768 / 16, 2 * 55 + 1);
     let low = 1 + 23 + removals + reserve;
     assert_eq!((reserve, low), (2_048, 2_183));

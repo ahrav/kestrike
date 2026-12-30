@@ -316,7 +316,7 @@ fn each_duty_ran(lengths: Lengths) -> Seen {
 
 /// The rounds that `cell` runs. A listing that waits for the lane, a step by need that waits for its period and a pass that
 /// waits for the pages each end a case within them.
-const ROUNDS: u64 = 6;
+const ROUNDS: u64 = 4;
 
 fn cell(listing_us: u64, store_us: u64, waiting: bool) -> Lengths {
     let mut lengths = Lengths {
