@@ -1178,6 +1178,72 @@ fn the_bar_refuses_and_counts_each_command_but_a_report_ahead_of_the_driver() {
     assert_eq!(registry.medium, 0, "the driver saw no read and no write");
 }
 
+/// The bar hands on each completion that its driver delivered once and in the driver's order, also where its observer
+/// unwinds on one of them: that completion stays for the next pick, and its Report's record stays pending, since no pick
+/// observes a completion a second time. A bar that took a completion out of its queue ahead of its observer would lose
+/// the second one, and a bar that pushed ahead of its observer would hand on a completion whose Report it still reads.
+#[test]
+fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds_on_one() {
+    use crate::storage::PoolKind;
+    let arena = gate_fixture::arena();
+    let (disk, _control) = simulated();
+    let seen = Rc::<std::cell::RefCell<Seen>>::default();
+    let at = |reading: u64| At {
+        boot_us: Some(reading),
+        wall_us: None,
+    };
+    // The clock unwinds at its second reading and answers at every other.
+    let readings = Cell::new(0_u64);
+    let clock: Clock = Rc::new(move || {
+        readings.set(readings.get() + 1);
+        assert_ne!(readings.get(), 2, "the clock's second reading unwinds");
+        at(readings.get())
+    });
+    let mut barred = Barred::new(conflicting(disk, &registry()), Rc::clone(&seen), clock);
+    let buffers = [0; 3].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
+    let tokens = [1, 2, 3].map(CommandToken::from_raw);
+    for (token, buffer) in tokens.into_iter().zip(&buffers) {
+        let report = ReservationCommand::Report { not_before: 0 };
+        let memory = buffer.range(BLOCK).unwrap();
+        // SAFETY: `memory` is the prefix of an arena buffer that the case holds past its last pick and hands to no
+        // other command, and each token names one command.
+        let submitted = unsafe { barred.submit_reservation(token, report, memory) };
+        submitted.expect("a Report passes the bar");
+    }
+    let landed = tokens.map(|token| Completion {
+        token,
+        status: DeviceStatus::Nvme(0),
+    });
+    let mut sink = Vec::with_capacity(8);
+    // A pick over the case's one sink: whether it returned, what `drained` reads behind it, and what the sink holds.
+    let mut picked = || {
+        let pick = || barred.pick_completions(&mut CompletionSink::new(&mut sink, 8));
+        let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick)).is_ok();
+        (returned, barred.drained(), sink.clone())
+    };
+    assert_eq!(
+        picked(),
+        (false, false, landed[..1].to_vec()),
+        "the first pick unwinds behind the one completion whose observer returned"
+    );
+    let all = (true, true, landed.to_vec());
+    assert_eq!(
+        [picked(), picked()],
+        [all.clone(), all],
+        "the second pick hands on the second and the third completion, and the third pick nothing"
+    );
+    let seen = seen.borrow();
+    let ends = seen.commands.iter().map(|asked| match &asked.ended {
+        Outcome::Ended { at, .. } => Ok(*at),
+        other => Err(other.clone()),
+    });
+    assert_eq!(
+        ends.collect::<Vec<_>>(),
+        [Ok(at(1)), Err(Outcome::Pending), Ok(at(3))],
+        "the first and the third Report ended at their own readings, and the second is as the unwind left it"
+    );
+}
+
 fn words<'w>(set: &'w [(&'w str, String)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'w {
     move |name| {
         let held = set

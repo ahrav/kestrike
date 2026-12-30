@@ -21,8 +21,10 @@
 ///   the driver made up the device can still take bytes from the command's buffer, so an attempt can land torn, and
 ///   nothing is sent again.
 /// - A payload unit is taken again once its object's REMOVE is durable and no command on it is open. A unit whose write
-///   ended badly stays out of the pool for the rest of the tenure, unless a full pool refuses to hold it back
-///   (HOLDS_GRANTED). Such an end leaves the second uses of every other place as they are.
+///   ended badly stays out of the pool for the rest of the tenure. HOLDS_GRANTED is the model's switch on that rule:
+///   where it is false, a full pool that refuses to hold such a unit back takes it again. In the code a refused hold
+///   keeps the unit taken and stops the fills: FAILED-PLACE-KEPT, at `try_hold` of
+///   `crates/kestrike/src/storage/reserve.rs`. Such an end leaves the second uses of every other place as they are.
 /// - A tenure ends with its open writes (`ends`): its host is lost, or a successor takes over. The next one starts on
 ///   one of three roads (`starts`). It ends some of the attempts that can still land (`endedBy`) and reads the record's
 ///   slot and journal blocks. Damage that the load cannot leave out ends the start held. A held start sends one write

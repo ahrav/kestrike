@@ -335,7 +335,7 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
         }
         let mut compared = self.clocks.compared.borrow_mut();
         if (compared.as_ref()).is_none_or(|(ran, product)| ran == product) {
-            *compared = binding::compared(&mut volume, arena, rated);
+            *compared = binding::compared(&mut volume, rated);
         }
         drop(compared);
         let attached = Dry::attached(&mut volume);

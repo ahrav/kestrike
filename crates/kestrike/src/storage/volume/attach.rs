@@ -132,6 +132,7 @@ pub(super) struct Plan {
     one_copy: bool,
     small_join: Option<u32>,
     pages_out: Option<u32>,
+    pages_part: u32,
     lends_large: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
@@ -432,13 +433,19 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) whole_unit: bool,
     /// Whether a read of several commands submits them one behind another in the waiting pass: the row's `side_by_side`, on a volume that reads ahead.
     pub(super) side_by_side: bool,
+    /// Whether a read of several commands has submitted its first one since the last tick, while the caller has still to grant its further ones.
+    pub(super) parts_due: bool,
     pub(super) one_copy: bool,
     pub(super) touches: Option<super::touches::Touches>,
     pub(super) touches_taken: bool,
     pub(super) rewrites: super::rewrite::Rewrites,
     pub(super) fill_waits: bool,
+    pub(super) pair_waits: Option<super::write::WriteSet>,
+    pub(super) pair_paid: bool,
+    pub(super) pair_rests: bool,
     pub(super) small_join: Option<u32>,
     pub(super) pages_out: Option<u32>,
+    pub(super) pages_part: u32,
     pub(super) lends_large: bool,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
@@ -540,6 +547,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// after the gate the ticks probe root slot A, then B, and refuse `ForeignFormat` over a root pair of another
     /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot.
     /// Receives refuse `Bootstrapping` until the volume opens: both RESET roots are persisted, or the warm bootstrap committed allocation readiness with no root write. Fill reservations and builder promises refuse `Bootstrapping` until the readiness reaches `Live`, which a matching [`begin_replay`](Self::begin_replay) reaches over no restored binding and [`complete_replay`](Self::complete_replay) reaches after one. Every record a fill then writes carries the session in its header, which every read checks before exposing payload bytes (IDENTITY-BEFORE-BYTES).
+    /// A labeled volume begins replay through [`begin_replay_under`](Self::begin_replay_under), and `begin_replay` returns `NotReady` for it.
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
     ///
@@ -662,6 +670,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 one_copy,
                 small_join,
                 pages_out,
+                pages_part,
                 lends_large,
                 order,
                 following,
@@ -792,13 +801,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             whole_unit,
             side_by_side,
+            parts_due: false,
             one_copy,
             touches_taken: false,
             rewrites: super::rewrite::Rewrites::new(),
             fill_waits: false,
+            pair_waits: None,
+            pair_paid: true,
+            pair_rests: false,
             touches: None,
             small_join,
             pages_out,
+            pages_part,
             lends_large,
             order,
             write_held: 0,
@@ -1089,10 +1103,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let unit_copy = run_units * UNIT_LEN;
         let row = AttachShape::facts(facts.kind);
         let lends_large = row.lends_large;
-        let pages_out = row.pages_out.map(|most| match composed.pages_out {
-            0 => most,
-            asked => asked.min(most),
-        });
+        let pages_out = row.pages_out;
+        let pages_part = match (pages_out, composed.pages_out) {
+            (Some(most), 0) => most,
+            (Some(most), asked) => asked.min(most),
+            (None, _) => 0,
+        };
         let listed = write_join == 0 || lends_large || pages_out.is_some();
         let lending = (
             composed.fill_records,
@@ -1216,6 +1232,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             one_copy: AttachShape::facts(facts.kind).one_copy,
             small_join: AttachShape::facts(facts.kind).small_join,
             pages_out,
+            pages_part,
             lends_large,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
@@ -1575,7 +1592,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     fn holder_full(&self, pool: &Pool, holder: Holder, id: AllocationId) -> bool {
-        let cap = pool.image.holder_rights;
+        let cap = pool.image.holder_rights as usize;
         let counted = pool.records()[id.slot().0].ident.load(Ordering::Relaxed);
         if super::super::word::refs(counted) <= cap {
             return false;
@@ -1779,6 +1796,26 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some((_, record)) = self.reads.slot_mut(slot) {
             record.expected.identity.key = request.key;
         }
+        // SIDE-BY-SIDE: a read of several commands that finds no place for them all, or another such read whose further commands are still to come, leaves its first one to the waiting pass, which submits it with the ones the caller grants by then.
+        let parts = match sequence {
+            Some(_) => 1,
+            None => end.div_ceil(u64::from(self.read_windows) * u64::from(self.record.chunk_len())),
+        };
+        if self.side_by_side && parts > 1 {
+            let parts = parts.min(1 + u64::from(self.read_ahead)) as u8;
+            let share = self.waiting.share() || !self.fits_side_by_side(parts, 1);
+            if share || self.parts_due {
+                drop(buffer);
+                if let Some((_, record)) = self.reads.slot_mut(slot) {
+                    record.grants = 1;
+                    self.next_deadline = self.next_deadline.min(record.deadline);
+                }
+                self.waiting.wait(slot, share);
+                self.report.reads_waited += u64::from(share);
+                return Ok(ReadOp { slot, generation });
+            }
+            self.parts_due = true;
+        }
         match self.submit_command(slot, buffer, false, true) {
             Ok(()) if self.ahead_waits(slot) => self.waiting.wait(slot, self.share_full()),
             Ok(()) => {}
@@ -1846,12 +1883,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.read_free.saturating_sub(self.borrowed_read_slots())
     }
 
-    /// Whether the read share has a slot and the response pool a buffer for each of a read's `grants` kept commands, or for as many as the share and the pool hold at all.
-    pub(super) fn fits_side_by_side(&self, grants: u8) -> bool {
+    /// Whether the read share has a slot and the response pool a buffer for each of a read's `commands`, or for as many as the share and the pool hold at all; the caller has `held` of the buffers.
+    pub(super) fn fits_side_by_side(&self, commands: u8, held: u32) -> bool {
         let pool = self.table.pools().pool(PoolKind::ReadResponse);
         let buffers = pool.span().1.count - pool.retired();
         let most = self.read_commands.min(buffers);
-        self.free_reads().min(pool.free_count()) >= u32::from(grants).min(most)
+        self.free_reads().min(pool.free_count() + held) >= u32::from(commands).min(most)
     }
 
     /// Records `token`'s binding, or marks the record incomplete once its reserved room is full.
@@ -2264,6 +2301,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .ok_or(ControlRefusal::Stale)
     }
 
+    /// A live `op` returns `true` if another command remains to submit beyond those it holds. A stale `op` returns `false`.
+    pub(crate) fn more_to_read(&self, op: ReadOp) -> bool {
+        (self.reads.get(op.slot, op.generation)).is_some_and(ReadRecord::more_to_read)
+    }
+
     /// Whether the read `op`, admitted by this volume, holds no command and no record any longer, so no device transfer of it can still touch a buffer, its right or the extent.
     ///
     /// True once the handle's slot holds no record or a later generation: a record frees only after its `Done` was delivered and its last command reached its terminal, or, for a command whose submit unwound, at the first tick after the proven stop.
@@ -2614,13 +2656,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     #[cfg(test)]
     pub(crate) fn table_tokens(&self) -> Vec<(super::super::device::CommandToken, bool)> {
         self.table.tokens()
-    }
-
-    /// The work of one poll, the table depth, the write share and the bound on open writes this volume runs under.
-    #[cfg(any(test, feature = "measure"))]
-    pub(crate) fn run_bounds(&self) -> (TickConfig, u32, u32, u32) {
-        let depth = self.tokens.len() as u32;
-        (self.tick, depth, self.write_commands, self.open_writes)
     }
 
     #[cfg(any(test, feature = "measure"))]

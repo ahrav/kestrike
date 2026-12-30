@@ -17,7 +17,7 @@ use super::loads_tape::{Marked, Played, Road, Round, Sections, restarted, sample
 use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
-use super::peer::{Form, LaidLines, Peer, Setup, Watch, Wire};
+use super::peer::{Prepares, Form, LaidLines, Peer, Setup, Watch, Wire};
 use super::phases::{Plan as Phases, Ran, Step};
 use super::samples::Samples;
 use super::shipped::{
@@ -62,6 +62,7 @@ pub(super) struct Turned {
     lines: LaidLines,
     /// Whether the first peer thread changes one byte of one laid body in each paced phase.
     changes: bool,
+    prepares: Prepares,
     turn_cpu: Option<u32>,
     commit: Option<String>,
     pub(super) several: Option<Several>,
@@ -216,6 +217,7 @@ const PEER: &str = "PEER";
 const WATCH: &str = "WATCH";
 const LAID: &str = "LAID";
 const CHANGED: &str = "CHANGED_BYTE";
+const PREPARES: &str = "PREPARES";
 /// What each phase of a run with the word `CHANGED_BYTE` states where nothing else failed it.
 pub(super) const NO_ROW: &str = "no row: the run changes one byte of a laid body";
 const SERIAL: &str = "ADMITTED_SERIAL";
@@ -224,7 +226,7 @@ const HOSTS: &str = "ATTACHED_HOSTS";
 const KINDS: &str = "the cell starts it on the kinds ebs, nvme and hdd alone";
 const NO_OWNER: &str = "the product's owner starts in a lab build of this program alone";
 
-const OWN: [&str; 22] = [
+const OWN: [&str; 23] = [
     STORE,
     LISTING,
     SENDS,
@@ -241,6 +243,7 @@ const OWN: [&str; 22] = [
     WATCH,
     LAID,
     CHANGED,
+    PREPARES,
     CAPACITY,
     HOSTS,
     OWNERS,
@@ -362,6 +365,7 @@ impl Seated {
             watch: self.watcher.map_or(turned.watch, Watch::At),
             lines: turned.lines,
             changes: turned.changes,
+            prepares: turned.prepares,
         })
     }
 }
@@ -486,6 +490,11 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             Some("1") => true,
             Some(other) => return Err(Reader::refused(CHANGED, other, "1")),
         },
+        prepares: match reader.set(PREPARES)? {
+            None => Prepares::Authority,
+            Some(said) => Prepares::worded(&said)
+                .ok_or_else(|| Reader::refused(PREPARES, &said, Prepares::RULE))?,
+        },
         compare: match reader.set(Compare::VARIABLE)? {
             None => Compare::Edges,
             Some(_) => Compare::named(var)?,
@@ -560,6 +569,32 @@ impl Turned {
         Reader::held(TURN_CPU, cpu, &rule, cpu == took)
     }
 
+    /// Holds the processors of a run that names its turn to the turn's memory node, where `node_of` gives each one's.
+    /// The run's one owner takes its other threads from `rest`. Several owners have seats of their own.
+    ///
+    /// # Errors
+    ///
+    /// The first processor of `rest` that lies off that node, and their count.
+    pub(super) fn on_one_node(
+        &self,
+        rest: CpuSet,
+        node_of: &dyn Fn(u32) -> Option<u32>,
+    ) -> Result<(), String> {
+        let Some(turn) = self.turn_cpu.filter(|_| self.several.is_none()) else {
+            return Ok(());
+        };
+        let node = node_of(turn);
+        let far = |cpu: &usize| u32::try_from(*cpu).map_or(true, |cpu| node_of(cpu) != node);
+        let far: Vec<usize> = rest.cpus().filter(far).collect();
+        let rule = |first: &usize| {
+            let node = node.map_or("none".to_owned(), |node| node.to_string());
+            let count = far.len();
+            format!("each processor of the run on its node, {node}: {count} lie off it, {first} the first")
+        };
+        let rule = far.first().map(rule).unwrap_or_default();
+        Reader::held(TURN_CPU, turn, &rule, far.is_empty())
+    }
+
     fn sizes(&self, phases: &Phases, volume_bytes: u64) -> Result<Sizes, String> {
         let largest = phases.shape.classes.iter().map(|class| class.body).max();
         Ok(Sizes {
@@ -572,7 +607,14 @@ impl Turned {
         })
     }
 
-    fn held(&self, phases: &Phases, volume_bytes: u64, kind: &str) -> Result<(), String> {
+    /// The pages of 2 MiB that the arenas of the run's owners take, and those of them on the node of the calling
+    /// thread's processor. Each of several owners binds its arena to the node of its own turn, so none is counted there.
+    fn held(
+        &self,
+        phases: &Phases,
+        volume_bytes: u64,
+        kind: &str,
+    ) -> Result<(u64, u64), String> {
         self.seated_on(phases)?;
         let rows = crate::bind::Host::system().identity_rows();
         let row = DeviceKind::parse(kind)
@@ -590,7 +632,7 @@ impl Turned {
         let names = names.into_iter().map(Reader::name).collect::<Vec<_>>();
         let refused = |why: String| format!("{}: {why}", names.join(", "));
         let planned = NvmeBinding {
-            volume: "vol-000000000000000".to_owned(),
+            volume: "vol-00000000000000".to_owned(),
             bdf: String::new(),
             nsid: 1,
             sector_size: 4096,
@@ -606,6 +648,7 @@ impl Turned {
             .shape
             .cpus
             .map_or(CpuSet::empty(), |cpus| cpus.recovery());
+        self.on_one_node(recovery, &super::binding::node_of)?;
         let seats = Seats {
             owner: None,
             recovery,
@@ -615,11 +658,17 @@ impl Turned {
             watch: self.watch,
             lines: self.lines,
             changes: self.changes,
+            prepares: self.prepares,
         };
         let sizes = self.sizes(phases, volume_bytes).map_err(refused)?;
         let at = (Path::new("/"), instance);
         let plan = self.plan(&sizes, &planned, at, seats, first);
-        plan.map(drop).map_err(refused)
+        let backing = plan.and_then(|plan| plan.product().backing());
+        let pages = backing.map_err(refused)?.div_ceil(2 << 20);
+        Ok(match first {
+            Some((owners, _)) => (pages.saturating_mul(u64::from(owners)), 0),
+            None => (pages, pages),
+        })
     }
 }
 
@@ -630,8 +679,8 @@ pub(crate) fn owner_worded(var: Var<'_>) -> Result<(), String> {
 pub(crate) fn owner_planned(
     var: Var<'_>,
     (phases, bytes, kind): (&Phases, u64, &str),
-) -> Result<(), String> {
-    asked(var)?.map_or(Ok(()), |turned| turned.held(phases, bytes, kind))
+) -> Result<(u64, u64), String> {
+    asked(var)?.map_or(Ok((0, 0)), |turned| turned.held(phases, bytes, kind))
 }
 
 struct Unanswered;
@@ -654,6 +703,7 @@ pub(super) struct Dialed<'s, 'e> {
     watch: Watch,
     lines: LaidLines,
     changes: bool,
+    prepares: Prepares,
     peer: Option<Peer<'s>>,
 }
 
@@ -676,6 +726,7 @@ impl<'s, 'e> Dialed<'s, 'e> {
             watch: seats.watch,
             lines: seats.lines,
             changes: seats.changes,
+            prepares: seats.prepares,
             peer: None,
         }
     }
@@ -714,6 +765,7 @@ impl loads::Peer for Dialed<'_, '_> {
                 watch: self.watch,
                 lines: self.lines,
                 changes: self.changes,
+                prepares: self.prepares,
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
@@ -910,6 +962,7 @@ pub(super) fn seated(
         watch: Watch::None,
         lines: LaidLines::Cache,
         changes: false,
+        prepares: Prepares::Authority,
     })
 }
 
@@ -955,6 +1008,7 @@ fn turn(
         watch: turned.watch,
         lines: turned.lines,
         changes: turned.changes,
+        prepares: turned.prepares,
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
     let sizes = turned.sizes(phases, bytes)?;
