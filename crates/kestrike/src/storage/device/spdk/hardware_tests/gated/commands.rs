@@ -653,7 +653,7 @@ pub(crate) fn carried(
     crash: &Given,
     cpus: Option<Cpus>,
 ) -> Result<(Pattern, u32), String> {
-    let ((pattern, puts), _) = carrying(exercise, workload_sha256, crash, cpus)?;
+    let ((pattern, puts, _), _) = carrying(exercise, workload_sha256, crash, cpus)?;
     Ok((pattern, puts))
 }
 
@@ -661,7 +661,8 @@ pub(crate) fn carried(
 /// reads the workload's admitted bytes and holds them to `workload_sha256`, the digest of the bytes the command
 /// read first. The shape is the exercise's under the selected device kind's record ([`sizing::kinded`]), cut as
 /// [`takeover::shortened`] cuts it for a start that was given a takeover's form, and under the cut record
-/// ([`super::cut::shaped`]).
+/// ([`super::cut::shaped`]). Beside the pattern and the width it returns whether that shaping took a cut record:
+/// the owner, whose arming read the record first, holds its sizing to that first reading ([`served`]).
 ///
 /// # Errors
 ///
@@ -672,7 +673,7 @@ fn carrying(
     workload_sha256: &str,
     crash: &Given,
     cpus: Option<Cpus>,
-) -> Result<((Pattern, u32), Shape), String> {
+) -> Result<((Pattern, u32, bool), Shape), String> {
     exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
@@ -726,7 +727,7 @@ fn carrying(
             Reader::name("WORKLOAD")
         )
     })?;
-    Ok(((pattern, puts), shape))
+    Ok(((pattern, puts, cut.is_some()), shape))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -996,6 +997,15 @@ pub(super) fn earlier(
 ///
 /// For a first tenure armed at a segment state, `served` calls [`segmented`] on the shape the cut record
 /// determines. If `segmented` returns an error, `served` exits with status 2 before the watch and the armed record.
+///
+/// The owner sizes and serves under one reading of the cut record. Its arming reads `cell-cut` first, and where
+/// that read found a record the thread's arming supplies the served shape and the sizing. Where it found none,
+/// each later shaping reads the record anew: `served` exits 2 ahead of the watch, the armed record and every
+/// custody step where one of them finds a record ([`late_cut`]), so no owner sizes its width under a cut that it
+/// did not arm.
+///
+/// An owner that is refused behind its arming of a cut record that asks for a ring leaves
+/// `cell-cut-ring.<ordinal>`, which the arming made: a second owner of that ordinal is refused at that name.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -1006,7 +1016,7 @@ pub(crate) fn served(
 ) -> i32 {
     let state = &exercise.base.state;
     let named = (exercise.base.run.clone(), exercise.base.cycle);
-    let _cut = match super::cut::armed_in(state, ordinal, &named) {
+    let cut = match super::cut::armed_in(state, ordinal, &named) {
         Ok(cut) => cut,
         Err(why) => return usage(&why),
     };
@@ -1014,12 +1024,14 @@ pub(crate) fn served(
         .and_then(|kinded| takeover::shortened(kinded, crash.takeover))
         .and_then(|kinded| super::cut::shaped(state, kinded));
     let kinded = match kinded {
+        Ok((_, Some(_))) if cut.is_none() => return usage(&late_cut()),
         Ok((kinded, _)) => kinded,
         Err(why) => return usage(&why),
     };
     let shape = &kinded;
-    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {
-        Ok(pattern) => pattern,
+    let pattern = match carrying(exercise, loaded.1, crash, shape.cpus) {
+        Ok(((pattern, puts, late), _)) if cut.is_some() || !late => (pattern, puts),
+        Ok(_) => return usage(&late_cut()),
         Err(why) => return usage(&why),
     };
     if let hold::Armed::First(Instant::SegmentWrite | Instant::SegmentLanded) = armed
@@ -1070,6 +1082,15 @@ pub(crate) fn served(
     });
     drop(watching);
     exit
+}
+
+/// The refusal of an owner whose arming read no cut record and whose later shaping read one.
+fn late_cut() -> String {
+    format!(
+        "{} came to stand behind this owner's first read of it, which found none: a cut record is laid ahead \
+         of the start, and this owner takes no tenure under one it did not arm",
+        super::cut::ARMING
+    )
 }
 
 /// A `Road` gives the gated tenure its adapter and judges the tenure's end. The tenure calls `adapter` once

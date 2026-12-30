@@ -2971,6 +2971,101 @@ fn the_owner_of_a_first_tenure_refuses_a_segment_state_that_the_shape_it_serves_
     );
 }
 
+/// The owner sizes and serves under one reading of the cut record. Where its arming found no record and a later
+/// read of its sizing finds one, it exits 2 ahead of its watch, its armed record and every custody step, and
+/// tells that the record came to stand behind its first read: an owner that went on would size its PUT width
+/// under the late record and serve the shape it took before it. The record here is laid by the hook that the
+/// workload's admission runs inside the owner's sizing, behind the arming and the first shaping read. A record
+/// that stood ahead of the owner serves it throughout: that owner is not refused for it and takes its custody
+/// steps.
+#[test]
+fn the_owner_refuses_a_cut_record_that_came_to_stand_behind_its_first_read_of_it() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_refuses_a_cut_record_that_came_to_stand_behind_its_first_read_of_it",
+        std::time::Duration::from_secs(120),
+        || {
+            use super::super::cell::binding::Binder;
+            use super::super::cell::commands::CHECKED;
+            use super::super::cell::exercise::Exercise;
+            use super::hold::Armed;
+            use super::instants::Given;
+            const RATED: &str =
+                r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
+            custody::refuse_hugepages();
+            let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+            let longer = fixture.replace("[4096,", "[16201,");
+            assert_ne!(longer, fixture, "premise: the fixture's first object");
+            let serial = crate::bind::mappings_tests::sample(None)
+                .nvme
+                .unwrap()
+                .serial;
+            let record =
+                format!(r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{RATED}}}"#);
+            let served = |late: bool| {
+                let mut cycle = custody::Cycle::new();
+                cycle.started(1);
+                std::fs::write(cycle.root.join("workload.json"), &longer).unwrap();
+                let exercise = Exercise::read(&cycle.var()).unwrap();
+                let digest = super::super::cell::tools::sha256_of(longer.as_bytes());
+                let (_, shape) = exercise.loaded().unwrap();
+                let at = cycle.state.join(super::cut::ARMING);
+                if late {
+                    let (at, record) = (at.clone(), record.clone());
+                    CHECKED.set(Some(Box::new(move || {
+                        std::fs::write(at, record).unwrap();
+                    })));
+                } else {
+                    std::fs::write(&at, &record).unwrap();
+                }
+                let log = custody::Log::default();
+                let state = cycle.state.clone();
+                let made = cycle.kind(&log)(Binder::new(cycle.host.clone(), state.clone()), None);
+                let binder = made.unwrap();
+                let records = cycle.records(&cycle.host.0);
+                let loaded = (serial.as_str(), digest.as_str());
+                let (exit, told) = super::instant_tests::heard(|| {
+                    super::commands::served(
+                        &exercise,
+                        (1, loaded, &shape),
+                        &*binder,
+                        (&records, &Given::default()),
+                        Armed::Nothing,
+                        super::clock::Provider::Scripted,
+                    )
+                });
+                assert!(
+                    CHECKED.take().is_none(),
+                    "late {late}: the owner's sizing ran the hook of the workload's admission"
+                );
+                assert!(at.exists(), "late {late}: the cut record stands");
+                let steps: Vec<String> = (log.borrow().iter())
+                    .map(|(step, _, _)| step.clone())
+                    .collect();
+                (exit, steps, told)
+            };
+            let line = "cell: cell-cut came to stand behind this owner's first read of it, which found none: \
+                        a cut record is laid ahead of the start, and this owner takes no tenure under one it \
+                        did not arm\n";
+            let (exit, steps, told) = served(true);
+            assert_eq!(
+                (exit, steps.len()),
+                (Some(2), 0),
+                "a record laid behind the first read: exit 2 and no custody step: {steps:?}: {told}"
+            );
+            assert!(told.starts_with(line), "{told}");
+            let custody = ["admitted", "bound", "release"].map(str::to_owned);
+            let (exit, steps, told) = served(false);
+            assert!(!told.contains("came to stand"), "{told}");
+            assert_eq!(
+                (exit, steps.as_slice()),
+                (Some(1), custody.as_slice()),
+                "a record that stood throughout: the tenure reaches its custody steps and ends at the \
+                 arena: {told}"
+            );
+        },
+    );
+}
+
 fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
     custody::refuse_hugepages();
     let mut cycle = custody::Cycle::new();
@@ -4607,7 +4702,7 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
         unpaired, read,
         "the fixture's read, and the ended child's cycle"
     );
-    let served = "let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {";
+    let served = "let pattern = match carrying(exercise, loaded.1, crash, shape.cpus) {";
     assert_eq!(include_str!("commands.rs").matches(served).count(), 1);
 }
 
@@ -4929,8 +5024,8 @@ fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
         &from[..from.find("\n}\n").unwrap()]
     };
     let served = body("\npub(crate) fn served(");
-    let bound = "    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {\n        \
-                 Ok(pattern) => pattern,\n";
+    let bound = "    let pattern = match carrying(exercise, loaded.1, crash, shape.cpus) {\n        \
+                 Ok(((pattern, puts, late), _)) if cut.is_some() || !late => (pattern, puts),\n";
     assert_eq!(served.matches(bound).count(), 1, "{bound}");
     assert_eq!(
         (
@@ -5354,7 +5449,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (_, served) = source.split_once("pub(crate) fn served(").unwrap();
     let (served, _) = served.split_once("\n}\n").unwrap();
     let steps = [
-        "carried(exercise, loaded.1, crash, shape.cpus)",
+        "carrying(exercise, loaded.1, crash, shape.cpus)",
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::unopposed(&base.state, base, ordinal, crash)",
