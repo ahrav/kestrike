@@ -444,7 +444,8 @@ fn piece(body: &[u8], first: u32, index: u32) -> Option<&[u8]> {
 ///
 /// # Errors
 ///
-/// The outcome's words, where the PUT did not end `Published`.
+/// The outcome's words, where the PUT did not end `Published`; and both counts where it ended
+/// `Published` with fewer fragments supplied than the object has, which is no PUT of the object.
 fn put<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
@@ -494,6 +495,11 @@ fn put<'m, D: Datagrams<'m>>(
     };
     if outcome != UploadOutcome::Published {
         return Err(format!("{outcome:?}"));
+    }
+    if u64::from(next) != count {
+        return Err(format!(
+            "Published with {next} of {count} fragments supplied"
+        ));
     }
     retire_put(client, id, pump);
     Ok(())
