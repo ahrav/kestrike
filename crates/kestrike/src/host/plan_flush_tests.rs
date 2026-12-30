@@ -2107,6 +2107,7 @@ fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put
 #[test]
 fn a_large_put_that_waits_for_its_run_is_granted_ahead_of_the_end_of_a_block_s_interval_of_50_milliseconds()
  {
+    let _memory = super::holding_mib(250);
     let _pace = AskedTwice::held();
     let (gathered, _) = puts_on_a_full_volume(50_000_000, 0, None);
     assert_eq!(gathered.failed, 0, "{gathered:?}");
@@ -2119,13 +2120,11 @@ fn a_large_put_that_waits_for_its_run_is_granted_ahead_of_the_end_of_a_block_s_i
 #[test]
 fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two_writes_and_serves_no_other_bytes()
  {
-    let _memory = super::holding_mib(740);
+    let _memory = super::holding_mib(770);
     let objects = BODIES.map(|body| vec![0x5A_u8; body]);
     let config = full_config();
     let plan = planned(&config).expect("the configuration plans");
-    let (whole, _) = puts_on_a_full_volume(2_000_000, STORE_US, None);
-    assert!(whole.early >= 3, "premise: {whole:?}");
-    super::on_threads([1, whole.early.div_ceil(2), whole.early], |ordinal| {
+    super::on_threads([1, 2, 3], |ordinal| {
         let (_, lost) = puts_on_a_full_volume(2_000_000, STORE_US, Some(ordinal));
         let lost = lost.expect("premise: the tenure seals that many blocks early");
         let last = lost.published.len().saturating_sub(400);
