@@ -4868,9 +4868,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
          EBS volume whose record names a standby.",
     );
     page.states(
-        "an `nvme` volume near full whose bodies stepped from one unit to four, alone or by turns with bodies of one \
-         unit, published 45 to 69 in 100 of the offered load for 160 to 270 s behind the step. No PUT was refused: \
-         each waited at its place for a free run.",
+        "an `nvme` volume near full whose bodies stepped from one unit to four by turns with bodies of one unit \
+         published 60 in 100 of the offered load in the 400 s behind the step. No PUT was refused: each waited at \
+         its place for a free run.",
     );
     page.states(
         "1,785,715 keys on an EBS volume, a request that waits for a whole pass waits 5,318 ms and 44,675 turns: \
@@ -5165,8 +5165,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
          planned in 6.4 s at the most.",
     );
     page.states(
-        "21 days of a media cache at 1,464 requests a second and nine days of a photo store.",
+        "21 days of a media cache at 1,464 requests a second and eight days of a photo store.",
     );
+    page.states(
+        "the first stretch stood at 104 million, short of the count, when the record ended.",
+    );
+    page.states("kept every stretch under 118 million;");
     page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
