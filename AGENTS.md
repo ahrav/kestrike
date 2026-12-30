@@ -77,6 +77,7 @@ Beside the section, three rules hold:
 ## Rules for a change
 
 - Never stash or discard working changes. Preserve concurrent user edits.
+- Before updating or pushing a PR branch, follow [Source pushes](docs/agents/ci.md#source-pushes).
 - Before changing Rust code, read `docs/agents/code-style.md` and
   `docs/agents/design.md`. Search for existing functionality before
   adding types or helpers. Name the safety invariant each protocol change preserves.

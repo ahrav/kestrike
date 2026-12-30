@@ -5587,6 +5587,21 @@ of an action property. Exit 1 names that control
 with its declared outcome, where the row's expected text ends that line
 and holds the outcome whole; with another expected text it is exit 2.
 
+## Source pushes
+
+Keep the source branch at its reviewed commit when only `main` advances.
+The landing gate checks the combined tree against the current base. Update
+the source branch for a fix, a dependency, a conflict or an explicit base
+or stack requirement. Where several updates can wait, combine them before
+the next push. Check the resulting changes. Before landing, verify the
+required review on the final head under [Landing](../DECISIONS.md#landing).
+
+Run every check required before the push. With the [pre-push hook](#pre-push-checks)
+enabled, let the push run its selected checks once. Run a hook command
+separately when a rule requires a separate run, the hook misses a required
+check, or you are testing the hook or diagnosing a failure. Keep the hook
+enabled on the actual push. If a check fails, resolve it before retrying.
+
 ## Pre-push checks
 
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
