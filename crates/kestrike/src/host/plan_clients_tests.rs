@@ -64,7 +64,7 @@ fn counts(owner: &OwnerConfig) -> [u32; 16] {
 
 fn plans() -> [(&'static str, Config, Option<DeviceKind>); 5] {
     let stated = Config {
-        volume_iops: Some(32_000),
+        volume_iops: Some(64_000),
         ..configured()
     };
     let classed = Config {
@@ -301,6 +301,21 @@ fn a_client_past_the_places_of_the_smallest_class_is_refused_with_the_clients_ke
 }
 
 #[test]
+fn an_owner_of_46_clients_at_16_000_operations_a_second_holds_a_get_and_a_put_for_each() {
+    let config = Config {
+        volume_iops: Some(16_000),
+        keys_max: 98_240,
+        ..configured()
+    };
+    let at = |clients| planned(&crowded(config.clone(), clients));
+    let held = |clients| at(clients).map(|plan| (plan.shaped().gets, plan.shaped().puts));
+    assert_eq!(held(2), Ok((42, 23)));
+    assert_eq!(held(43), Ok((43, 43)));
+    assert_eq!(held(46), Ok((46, 46)));
+    assert_eq!(at(47).map(drop).unwrap_err().keys, ["client"]);
+}
+
+#[test]
 fn a_plan_holds_no_small_put_where_the_class_has_fewer_places_than_the_clients() {
     let small = |keys_max, clients| {
         let config = Config {
@@ -345,7 +360,7 @@ fn a_plan_holds_no_small_put_where_the_class_has_fewer_places_than_the_clients()
 
 fn stated(clients: u8) -> (Config, Plan) {
     let config = Config {
-        volume_iops: Some(32_000),
+        volume_iops: Some(64_000),
         ..lab().0
     };
     let config = crowded(config, clients);

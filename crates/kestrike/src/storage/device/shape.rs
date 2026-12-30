@@ -420,6 +420,25 @@ impl HostGrant {
         }
     }
 
+    /// An `ebs` grant with an operations rate of at least [`FAST_OPERATIONS`] supports [`FAST_WRITES`] write commands
+    /// alongside [`PUTS_MAX`] PUTs.
+    pub(crate) fn stated(kind: DeviceKind, operations: Option<u64>, bytes: Option<u64>) -> Self {
+        let planned = Self::planned(kind);
+        let fast = AttachShape::takes_rate(kind)
+            && operations.is_some_and(|operations| operations >= FAST_OPERATIONS);
+        Self {
+            operations,
+            bytes,
+            write_bytes: match fast {
+                true => {
+                    u64::from(PUTS_MAX + FAST_WRITES) * u64::from(AttachShape::expected_grant(kind))
+                }
+                false => planned.write_bytes,
+            },
+            ..planned
+        }
+    }
+
     /// Whether both rates of the owner's volume are stated.
     pub(crate) const fn states_rates(&self) -> bool {
         self.operations.is_some() && self.bytes.is_some()
@@ -541,8 +560,18 @@ fn report_bound(deadline_us: u64, rate: u64) -> u32 {
 
 pub const RATE_NEED_US: u64 = 6_000;
 
-fn rate_need(operations: u64) -> u32 {
-    let commands = u128::from(operations) * u128::from(RATE_NEED_US) / 1_000_000;
+const FAST_OPERATIONS: u64 = 172_856;
+
+const FAST_WRITES: u32 = 61;
+
+/// For devices with Reports, the operation rate supplies one term of the read cap: the command count for
+/// `READ_NEED_US` microseconds.
+pub const READ_NEED_US: u64 = 2_625;
+
+const READS_LEAST: u32 = 16;
+
+fn completed_in(us: u64, operations: u64) -> u32 {
+    let commands = u128::from(operations) * u128::from(us) / 1_000_000;
     u32::try_from(commands).unwrap_or(u32::MAX)
 }
 
@@ -1501,11 +1530,9 @@ impl AttachShape {
     ///   [`AttachShape::BUFFERS_PER_READ`] of them and one for each command ahead.
     /// - The metadata commands and the reservation commands keep their slots. Of the rest the table keeps a
     ///   quarter from the reads, rounded down, and no fewer than a slot for each client and than `today`'s write
-    ///   share. The reads take what is left, at most the commands the backed GETs hold at once.
+    ///   share.
     /// - A PUT takes a write command and a write buffer of its own, at most half the write buffers and the
-    ///   row's count ([`KindFacts::puts`]). The writes take the slots the reads leave, at most the write
-    ///   buffers the PUTs leave: a write command holds a buffer to its end, so a slot past them would stand
-    ///   empty.
+    ///   row's count ([`KindFacts::puts`]).
     /// - [`puts_backed`](Self::puts_backed) also caps the large PUT count at one PUT per [`SLOTS_A_PUT`] free
     ///   slots of the volume.
     /// - A GET holds one read command at the least, so the GETs are the backed ones, at most the read commands.
@@ -1562,7 +1589,8 @@ impl AttachShape {
             ),
             None => (driver.queue, 0),
         };
-        let need = rated.map(|(_, rate)| rate_need(host.operations.unwrap_or(rate)).max(floor));
+        let operations = rated.map(|(_, rate)| host.operations.unwrap_or(rate));
+        let need = operations.map(|operations| completed_in(RATE_NEED_US, operations).max(floor));
         let bounded = (bound.unwrap_or(u32::MAX))
             .min(need.unwrap_or(u32::MAX))
             .min(u32::from(u16::MAX));
@@ -1591,6 +1619,10 @@ impl AttachShape {
             .min(left.saturating_sub(kept))
             .min(facts.reads.unwrap_or(u32::MAX));
         let rest = left - reads;
+        let reads = operations.map_or(reads, |operations| {
+            let most = completed_in(READ_NEED_US, operations).max(READS_LEAST);
+            reads.min(most.max(u32::from(host.clients)))
+        });
         let puts = Self::puts_backed(facts.puts, write_buffers, host.free_slots).min(rest);
         let writes = rest.min(write_buffers - puts);
         let gets = backed.min(reads);

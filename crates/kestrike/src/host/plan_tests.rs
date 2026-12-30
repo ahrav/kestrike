@@ -454,12 +454,7 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     assert_eq!(held, (128 + 16, 0, 144));
 }
 
-/// A volume's layout is one at every grant: the plan of a configuration with no rate, of the same keys under
-/// four stated rates whose tables are 192, 166, 22 and 16, each hold the layout of the first, and each admits
-/// the volume record that the first one's volume was created with. No plan reads the driver's queue, so the
-/// layout is the same over every driver too. So a volume that an owner of the `ebs` shape formatted starts
-/// under every one of them, and none is formatted again. A plan whose entries followed its PUTs or its
-/// request slots would hold another layout under each.
+/// All four rate-limited plans preserve the unrated plan's layout and accept its volume record.
 #[test]
 fn the_layout_of_a_volume_is_one_at_every_grant_and_its_record_is_admitted_under_each() {
     let unrated = configured();
@@ -471,7 +466,7 @@ fn the_layout_of_a_volume_is_one_at_every_grant_and_its_record_is_admitted_under
     };
     let plans = [
         (rated(64_000, None), 192),
-        (rated(27_700, None), 166),
+        (rated(27_700, None), 115),
         (rated(4_000, Some(125 << 20)), 22),
         (rated(356, None), 16),
     ];
@@ -1355,7 +1350,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
 }
 
 #[test]
-fn a_start_over_a_volume_of_16_000_operations_a_second_holds_a_table_of_96_with_70_gets_and_23_puts()
+fn a_start_over_a_volume_of_16_000_operations_a_second_holds_a_table_of_68_with_42_gets_and_23_puts()
  {
     let rated = Config {
         volume_iops: Some(16_000),
@@ -1373,32 +1368,33 @@ fn a_start_over_a_volume_of_16_000_operations_a_second_holds_a_table_of_96_with_
                 shaped.shape.read_commands,
                 shaped.write_commands
             ),
-            (96, 70, 23),
+            (68, 42, 23),
             "{entry:?}: 16,000 operations a second end 96 commands in the 6 ms of the need, under the 720 \
              that 4,194,304,000 bytes a second end in the 45 ms and under the queue of 192: 93 slots \
              beside the metadata command and the two reservation commands, 93 / 4 = 23 kept for the \
-             writes and 70 for the reads; a depth by the Report's bound alone gives 192, 128 and 61"
+             writes, and of the 70 left the reads take the 42 that the volume ends in 2.625 ms; a depth by \
+             the Report's bound alone gives 192, 128 and 61"
         );
         assert_eq!(
             (shaped.gets, shaped.puts, shaped.open_writes),
-            (70, 23, 23),
+            (42, 23, 23),
             "{entry:?}: a GET for each read command, a PUT for each write slot and one open write a PUT"
         );
         let tick = plan.tick();
         assert_eq!(
             (tick.submit_burst, tick.terminal_burst),
-            (96, 96),
+            (68, 68),
             "{entry:?}: a poll takes the table"
         );
         assert_eq!(
             (plan.depth(), plan.spdk().queue_depth),
-            (96, 96),
+            (68, 68),
             "{entry:?}: the plan asks its driver for the one derived table"
         );
         let by_record = Plan::recorded(&rated, cpus(), entry, &plan.layout());
         assert_eq!(
             by_record.map(|plan| (plan.shaped(), plan.depth())),
-            Ok((shaped, 96)),
+            Ok((shaped, 68)),
             "{entry:?}: a start over a volume whose record holds this layout plans the same table; a plan \
              by the record that refused every stated rate would end each restart of a rated owner"
         );
@@ -5324,6 +5320,9 @@ mod ended_first;
 
 #[path = "plan_put_flows_tests.rs"]
 mod put_flows;
+
+#[path = "plan_full_table_tests.rs"]
+mod full_table;
 
 #[path = "plan_places_tests.rs"]
 mod places;

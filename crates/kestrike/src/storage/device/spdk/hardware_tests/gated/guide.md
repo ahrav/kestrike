@@ -3033,9 +3033,9 @@ start with exit 2.
 The owner takes its attach shape from `AttachShape::derive` under `rated.queue` and the two rates, as the
 host's plan does for an `ebs` volume (`docs/sizing.md`, under a stated rate). Under a queue of 192, stated
 rates of 64,000 operations and 4,194,304,000 bytes a second give a table of 192 with 128 read commands and 32
-open writes, and 16,000 operations beside the same bytes a table of 96 with 70 and 23. Under a queue of 48
+open writes, and 16,000 operations beside the same bytes a table of 68 with 42 and 23. Under a queue of 48
 the table is 48 with 34 and 11 at either rate. The full load is these two shares and not every slot of the
-table: 160 commands of 192, 93 of 96, 45 of 48. State the rates the volume is provisioned for. The volume is
+table: 160 commands of 192, 65 of 68, 45 of 48. State the rates the volume is provisioned for. The volume is
 held to the derived open writes (`Volume::bound_open_writes`). The read operations are `rated.gets` where that
 is more than the shape's, the endpoint admits as many GETs of them as a read response buffer backs, and the
 PUT cap is `rated.puts`, or the standard test owner's where that is more, so the endpoint can admit more
