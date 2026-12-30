@@ -654,8 +654,9 @@ fn owners_whose_turns_each_end_40_ms_late_open_every_session_and_serve_their_own
 #[test]
 fn one_watching_thread_serves_the_lanes_of_two_owners_and_leaves_each_at_its_own_stop() {
     let cpus = crate::host::plan::recovery_cpus().unwrap().0;
-    let cpu = cpus.cpus().last().expect("a processor of this process");
-    owners_are_served_by(2, Plant::Nothing, Watch::At(cpu));
+    let cpus: Vec<usize> = cpus.cpus().collect();
+    let own = std::process::id() as usize % (cpus.len() - 1).max(1);
+    owners_are_served_by(2, Plant::Nothing, Watch::At(cpus[own]));
 }
 
 /// A process that waited for the refused owner, or served on without it, fails here: the sibling's seat is back, and
