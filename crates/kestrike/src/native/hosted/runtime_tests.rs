@@ -61,7 +61,9 @@ use crate::net::{
     PacketPool, Payload, PeerId, Received, Releases, SessionObserved, SessionState, Sessions,
     ShardRoutes, SourceSlot, SourcesError, Status,
 };
-use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
+use crate::storage::{
+    Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec,
+};
 
 mod boot_mark;
 mod contained;
@@ -5983,6 +5985,70 @@ fn a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_star
         assert_eq!(
             panic.downcast_ref::<&str>(),
             Some(&"the case's thread unwinds ahead of its word")
+        );
+    });
+}
+
+/// A start that was told a refusal returns that refusal where its polling thread then unwound: the join behind the told refusal forgets the payload of that panic, so a payload whose destructor panics costs the start nothing and its record stays empty.
+///
+/// The case rejects a join that drops the payload, under which the start unwinds with the destructor's panic and `bomb` stands in the record.
+#[test]
+fn a_start_told_a_refusal_forgets_the_payload_of_a_panic_that_ended_its_polling_thread() {
+    let (cause, release) = (
+        Failure::Spawn(std::io::ErrorKind::Other),
+        Ok(ReleaseReport::default()),
+    );
+    let refusal = StartError::stage(Stage::Thread, cause, release, Vec::new());
+    let dropped = Dropped::default();
+    let (tells, bomb) = (refusal.clone(), Bomb(Arc::clone(&dropped)));
+    let start = move || {
+        spawn(Shell::new(Table::new(1, WORD_ONLY), 1), move |_, tell| {
+            tell.send(Err(tells));
+            std::panic::panic_any(bomb)
+        })
+    };
+    let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start)).ok();
+    let returned = started.map(|started| started.err());
+    assert_eq!(
+        (returned, dropped.lock().unwrap().clone()),
+        (Some(Some(refusal)), Vec::new()),
+        "the start returns the refusal it was told and runs no destructor of the payload"
+    );
+}
+
+/// A dropped runtime forgets the payload of a panic that ended its polling thread: over a polling thread that tells its start and then unwinds with a payload whose destructor panics, the drop returns in a body that returns, and in a body that unwinds the body's own panic reaches its catch with its own payload. Neither drop runs the payload's destructor, so each record stays empty. The drop's steps wait for the polling thread's end themselves.
+///
+/// The case runs in a child, since a drop that drops the payload on a thread that unwinds aborts the process: that drop fails the case at the child's end. The first row rejects a drop that forgets the payload only on a thread that unwinds, and both rows reject a drop that drops it inside a catch, which leaves `bomb` in the record.
+#[test]
+fn a_dropped_runtime_forgets_the_payload_of_a_panic_that_ended_its_polling_thread() {
+    const ID: &str = "native::hosted::runtime_tests::a_dropped_runtime_forgets_the_payload_of_a_panic_that_ended_its_polling_thread";
+    const WORDS: &str = "the case's body unwinds with its runtime";
+    crate::exact_child::run(ID, Duration::from_secs(60), || {
+        let row = |unwinds: bool| {
+            let ends = if unwinds { "panics" } else { "returns" };
+            eprintln!("row: the runtime's drop in a body that {ends}");
+            let dropped = Dropped::default();
+            let bomb = Bomb(Arc::clone(&dropped));
+            let started = spawn(Shell::new(Table::new(1, WORD_ONLY), 1), move |_, tell| {
+                tell.send(Ok(Vec::new()));
+                std::panic::panic_any(bomb)
+            });
+            let runtime = started.expect("a polling thread that tells times starts");
+            let body = move || {
+                let _owned = runtime;
+                if unwinds {
+                    std::panic::panic_any(WORDS);
+                }
+            };
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).err();
+            let ended =
+                ended.map(|panic| *panic.downcast_ref::<&str>().unwrap_or(&"another payload"));
+            (ended, dropped.lock().unwrap().clone())
+        };
+        assert_eq!(
+            [row(false), row(true)],
+            [(None, Vec::new()), (Some(WORDS), Vec::new())],
+            "each row: the panic its body ended with, the destructors that ran"
         );
     });
 }
