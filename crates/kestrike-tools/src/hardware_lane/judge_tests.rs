@@ -5523,7 +5523,10 @@ fn a_receipt_is_read_from_a_regular_file_alone_and_its_open_waits_for_no_writer(
 /// one byte past its own, each leave the profile uncredited by the sentence of a file that is
 /// longer than its budget: a judge that reads a file to its end credits the transcript, whose
 /// added bytes are no line, and names the log by the bytes behind its last line. The three
-/// budgets are the host module's, which the lane and the fault controller read by.
+/// budgets are the host module's, which the lane and the fault controller read by. The whole
+/// `judge` hands the receipt's read the budget of a receipt: a receipt of one byte more than
+/// 16,777,216, a hole, is a rejected input by the sentence with that number, where a judge whose
+/// call names another bound reads the hole whole and refuses it as no JSON document.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_of_a_run_past_the_judge_s_budget_is_a_defect_and_no_part_of_it_is_judged() {
@@ -5546,6 +5549,25 @@ fn a_file_of_a_run_past_the_judge_s_budget_is_a_defect_and_no_part_of_it_is_judg
     let at = shown(&receipt);
     let long = format!("the receipt {at} is longer than 15 bytes");
     assert_eq!(read(15), Err(long));
+    let mut written = Written::new();
+    let hole = written.at("hole.json");
+    let sized = fs::File::create(&hole).and_then(|file| file.set_len(16_777_217));
+    sized.expect("the hole is made");
+    let mut args: Vec<OsString> = ["--profile", "host-pair", "--manifest", "@manifest:plain"]
+        .into_iter()
+        .chain(["--revision", "f"])
+        .map(|token| written.token(token))
+        .collect();
+    let line = format!(
+        "rejected input: the receipt {} is longer than 16777216 bytes\n",
+        shown(&hole)
+    );
+    args.push(hole.into_os_string());
+    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (2, line.as_str(), "")
+    );
     let lengthened = |path: &Path, budget: usize| {
         let past = u64::try_from(budget).expect("the budget fits") + 1;
         let file = fs::OpenOptions::new().write(true).open(path);
