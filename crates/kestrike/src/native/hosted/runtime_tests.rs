@@ -4004,22 +4004,22 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
     assert_eq!(report.outcome, Outcome::Stopped);
 }
 
-/// A terminal over another buffer than its start's reaches no request: the table hands it back, the shell counts it, and the get ends at its own deadline.
+/// A terminal over another buffer than its start's reaches no request: the table hands it back and then refuses the retirement behind it, since the entry still owes its terminal, the shell counts both, and the get ends at its own deadline.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_terminal_over_another_buffer_than_its_start_s_is_refused_by_the_table_and_counted() {
-    let (outcome, refused, _) = keyed_get_until(Some(Plant::OtherBuffer), 1);
+    let (outcome, refused, _) = keyed_get_until(Some(Plant::OtherBuffer), 2);
     assert_eq!(
         outcome,
         Outcome::Expired,
         "the terminal the table handed back reached no ticket"
     );
-    assert!(
-        refused >= 1,
-        "the terminal the table handed back: {refused}"
+    assert_eq!(
+        refused, 2,
+        "the terminal the table handed back and the retirement it refused"
     );
 }
 
