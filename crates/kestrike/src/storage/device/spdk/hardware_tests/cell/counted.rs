@@ -849,9 +849,13 @@ pub(super) fn played<R: Send>(
         true => Err("the owner's life ended ahead of the load's stop".to_owned()),
         false => Ok(()),
     };
+    #[cfg(test)]
+    let seat = loads::turns::another();
     std::thread::scope(|threads| {
         let (bodies, classes) = (&bodies, &classes);
         let loading = threads.spawn(move || {
+            #[cfg(test)]
+            loads::turns::hold(seat);
             let placed = match seats.peers.is_empty() {
                 true => Ok(()),
                 false => seats.recovery.apply_current(),
@@ -876,6 +880,8 @@ pub(super) fn played<R: Send>(
                 let ran = loads::phased(&mut lives, asks, &waits, &mut gate);
                 let [Running { phases, .. }] = lives;
                 Flags::stop(control);
+                #[cfg(test)]
+                drop(loads::turns::leave());
                 let _ = telling.recv();
                 let (peer, rounds) = peer.done();
                 let stopped = peer.stop();

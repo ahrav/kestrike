@@ -163,6 +163,10 @@ pub(super) mod turns {
         SEAT.with_borrow(|seat| seat.as_ref().map(Seat::read))
     }
 
+    pub(in super::super) fn seated() -> bool {
+        SEAT.with_borrow(Option::is_some)
+    }
+
     pub(in super::super) fn now() -> Option<u64> {
         SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.clock().now))
     }
@@ -2162,6 +2166,10 @@ impl Waits<'_> {
             }
             if self.now()? > until {
                 return Err(late.to_owned());
+            }
+            #[cfg(test)]
+            if turns::seated() {
+                continue;
             }
             std::thread::sleep(PAUSE);
         }
