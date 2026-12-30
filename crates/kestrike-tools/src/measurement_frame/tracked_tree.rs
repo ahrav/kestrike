@@ -110,10 +110,10 @@ fn ran(root: &Path, environ: &Environ, args: &[&str]) -> Output {
 }
 
 /// `fed` is what Git prints for `args` in `root` with `input` as its standard input, without the
-/// white space at its ends.
+/// white space at its ends. The crate's `git::fed` writes the input while it collects both
+/// output streams, so a child that prints before it has read its input does not block.
 pub(crate) fn fed(root: &Path, args: &[&str], input: &[u8]) -> String {
-    use std::io::Write;
-    let mut child = crate::git::spawned(&environ(), "git", |git| {
+    let child = crate::git::spawned(&environ(), "git", |git| {
         git.arg("-C")
             .arg(root)
             .args(args)
@@ -123,10 +123,7 @@ pub(crate) fn fed(root: &Path, args: &[&str], input: &[u8]) -> String {
         Ok(())
     })
     .expect("git starts");
-    let mut input_pipe = child.stdin.take().expect("the input is a pipe");
-    input_pipe.write_all(input).expect("the input is written");
-    drop(input_pipe);
-    let output = child.wait_with_output().expect("git ends");
+    let output = crate::git::fed(child, input).expect("git ends");
     assert!(
         output.status.success(),
         "git {args:?}: {}",

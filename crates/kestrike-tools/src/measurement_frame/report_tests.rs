@@ -2450,10 +2450,13 @@ fn the_policy_record_is_read_again_after_the_registration_and_its_refusal_ends_t
 /// the policy record and keeps none of its bytes, and the report reads the record a second time.
 /// The fourth read here gives other bytes than the first three: the committed record's object
 /// with one member more, so its `version`, `frame` and `statistics` are the pinned record's. The
-/// report refuses with the commit, the pin's version and both digests, and writes no receipt.
+/// report refuses with the commit, the pin's version and both digests, and writes no receipt. A
+/// fourth read of one brace, which is no JSON, is refused with the same sentence and that read's
+/// digest, so the digest is compared ahead of the parse.
 /// Where the fourth read gives the committed bytes, the receipt reads `retained`. That rejects a
 /// report that parses its second read unhashed, under which bytes the campaign never pinned end
-/// `retained`.
+/// `retained`, and one that parses the read ahead of its digest, which words bytes the campaign
+/// never pinned as a record that is no JSON.
 #[test]
 fn a_second_read_of_the_policy_record_that_holds_other_bytes_than_the_pin_is_refused() {
     let (later, log) = build(None, None, Some(&fill_window), true);
@@ -2471,17 +2474,19 @@ fn a_second_read_of_the_policy_record_that_holds_other_bytes_than_the_pin_is_ref
         hexdigest(pinned),
         "the campaign pins the committed record's bytes"
     );
+    let unparsed = b"{".to_vec();
+    let off_pin = |read: &[u8]| {
+        Err(format!(
+            "commit {COMMIT} does not hold policy version {} at the report's second read of its \
+             record: its SHA-256 is {}, not the campaign's {}",
+            version(RecordKind::Policy),
+            hexdigest(read),
+            hexdigest(pinned)
+        ))
+    };
     for (fourth, expected) in [
-        (
-            other.clone(),
-            Err(format!(
-                "commit {COMMIT} does not hold policy version {} at the report's second read of \
-                 its record: its SHA-256 is {}, not the campaign's {}",
-                version(RecordKind::Policy),
-                hexdigest(&other),
-                hexdigest(pinned)
-            )),
-        ),
+        (other.clone(), off_pin(&other)),
+        (unparsed.clone(), off_pin(&unparsed)),
         (pinned.clone(), Ok("retained")),
     ] {
         let mut c = Campaign::new(&later);
