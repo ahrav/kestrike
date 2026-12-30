@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 90 |
+| Revision | 91 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -386,7 +386,7 @@
     passes: the owner's host alone cannot read the store, since an owner withholds only beside a peer of its
     zone that read it inside the last 10 s. Escalate to `{escalation_owner}` with the shard, the owner's host
     and its `entries.store` counters over several reports. The shard is served again once the entry reads
-    `entries.serving` `serving`, `entries.withheld` false and `entries.refusal` null.
+    `entries.serving` `serving`, `entries.phase` neither `held` nor `parked`, `entries.withheld` false and `entries.refusal` null.
   - `store-refused-rate` or `store-unavailable-rate` opened this step for one owner, `complete.store` reads true
     and the provider's check of this step passes: the store answers the reconciler, and the cause is that
     owner's own. Read its three `entries.store` counters over several reports of one tenure. A count that

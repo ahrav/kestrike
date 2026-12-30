@@ -63,7 +63,7 @@ restart again: the rerun is the supervisor's, and no supervisor ships on this tr
 ([RB-activation](RB-activation.md)). The host agent latches the held incarnation's final status
 (HELD-RESTART-LATCH in `host/agent.rs`), through the next incarnation's `Starting` status for at most the restart grace: each host report that has room for it seals one diagnostic entry for it, with `entries.phase`
 held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace
-where the agent takes each rerun's final status. In a report that holds 128 entries, the most one holds (`MAX_ENTRIES` in `failover/report.rs`), an entry that is missing shows nothing: read the next report. The grace counts from the first `Starting` status labelled held
+where the agent takes each rerun's final status. In a report that holds 128 entries, the most one holds (`MAX_ENTRIES`), an entry that is missing shows nothing: read the next report. The grace counts from the first `Starting` status labelled held
 that the agent takes behind the latched status, or from the notice that the supervisor of a lab build gives its
 agent of a later incarnation's first status it refuses for its link version, where the agent takes that notice
 first (no default build gives one), and a rerun whose final status the agent does not take leaves

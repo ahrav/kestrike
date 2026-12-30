@@ -5124,7 +5124,7 @@ the shard record alone: step 2 makes the lookup and its Deviation, once. An entr
 volume or tenure than the record is no entry of this shard: record the mismatch and escalate to
 `{escalation_owner}`.
 
-- The entry reads serving and `entries.refusal` reads null: that is what the owner reads now. It does not show
+- The entry reads serving, `entries.phase` neither `held` nor `parked`, and `entries.refusal` reads null: that is what the owner reads now. It does not show
   that a refusal cleared, and a host report is not ordered against a status by itself. Record the entry. The
   shard's pass ends on a later usable document, read from the same state directory and new by step 1's rule,
   whose row of the shard reads `class` `Served`; until one does, the pass stays open to the bound.
