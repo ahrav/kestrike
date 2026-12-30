@@ -330,11 +330,18 @@ fn admitted(level: &File, owner: u32, read_type: ReadType<'_>) -> Option<Arm> {
 ///
 /// # Panics
 ///
-/// `temp_base` panics with the error message from [`select`] if selection fails.
+/// `temp_base` panics with the error message from [`select`] if selection
+/// fails, and behind it [`checked`]'s rule and the variable that names
+/// another base: the message names the refused directory alone.
 pub(crate) fn temp_base(owner: u32) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    select(&std::env::temp_dir(), home.as_deref(), owner)
-        .unwrap_or_else(|refusal| panic!("{refusal}"))
+    select(&std::env::temp_dir(), home.as_deref(), owner).unwrap_or_else(|refusal| {
+        panic!(
+            "{refusal}: a base and each directory above it belong to root or to this user with no write \
+             bit for the group or for others, or to root with the sticky bit, on a local file system; \
+             run the tests with TMPDIR naming a directory that meets this"
+        )
+    })
 }
 
 /// After [`distinct_owner`] accepts `owner`, `select` returns the base from
