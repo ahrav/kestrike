@@ -2511,7 +2511,7 @@ fn claim<'s, P: Platform>(
         admitted,
         (layout.metadata_len(), layout.body_len()),
     )?;
-    let layout = match live.image.tables.shares_tails() {
+    let layout = match live.tail_units().joins() {
         true => layout.sharing(&storage.record),
         false => layout,
     };

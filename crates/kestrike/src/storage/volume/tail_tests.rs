@@ -44,12 +44,18 @@ const TAIL: usize = HEADER + BODY - UNIT;
 const CHUNK: u64 = 8192;
 const EVERY_HOLD: u8 = TAIL_ROWS + 1;
 
+/// `storage` as over a volume whose named checkpoint is of the form that states places.
+fn formed(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    storage.pool().tail_units().formed();
+    storage
+}
+
 fn sharing(join: u32) -> Storage<TestPlatform> {
-    storage_changed(|config| {
+    formed(storage_changed(|config| {
         config.body_cap = 5 * IO_UNIT;
         config.volume.shared_tails = true;
         config.volume.write_join = join;
-    })
+    }))
 }
 
 fn buffers() -> BufferArena<TestPlatform> {
@@ -321,6 +327,38 @@ fn a_page_that_ends_badly_fails_each_member_and_keeps_its_unit_and_their_first_p
             "{case}"
         );
         assert_eq!(judged(&storage), Ok(()), "{case}");
+    }
+}
+
+#[test]
+fn a_fill_takes_a_page_only_once_the_named_checkpoint_is_of_the_form_that_states_places() {
+    let (storage, arena) = (
+        storage_changed(|config| {
+            config.body_cap = 5 * IO_UNIT;
+            config.volume.shared_tails = true;
+        }),
+        buffers(),
+    );
+    let mut dev = tenure(&storage, &arena, 8);
+    let whole = free(&storage);
+    let units = |storage: &Storage<TestPlatform>, fill: &Fill<'_, '_>| {
+        let slot = fill.id().slot_index();
+        let units = storage.pool().records()[slot].locator().len_units();
+        (units, storage.pool().tail_places().get(slot).is_some())
+    };
+    let ahead = sent(&storage, &mut dev, 1);
+    assert_eq!(units(&storage, &ahead), (2, false), "over an earlier form");
+    drive(&mut dev.volume, &dev.control);
+    assert_eq!(publish(&mut dev, ahead), Ok(()));
+    assert_eq!(free(&storage), whole - 2);
+    dev.volume.replaced();
+    let behind = sent(&storage, &mut dev, 2);
+    assert_eq!(units(&storage, &behind), (1, true), "behind the Publish");
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    assert_eq!(publish(&mut dev, behind), Ok(()));
+    for n in [1, 2] {
+        assert!(found(&storage, n).is_some(), "key {n}");
     }
 }
 
@@ -651,7 +689,7 @@ fn a_fill_refused_at_its_page_s_promise_holds_nothing() {
 fn a_member_whose_page_finds_no_unit_until_its_end_gives_back_its_units_and_its_promise() {
     let mut config = wide_config(8, 600);
     config.volume.shared_tails = true;
-    let (storage, arena) = (wide_from(2, &config), buffers());
+    let (storage, arena) = (formed(wide_from(2, &config)), buffers());
     let mut dev = Device::new(&storage, &arena);
     let whole = free(&storage);
     let mut fill = reserve(&storage, &key(1), 0, BODY).unwrap();
@@ -736,7 +774,7 @@ fn a_member_of_any_length_lands_as_its_whole_record() {
             let mut config = wide_config(8, 128);
             config.volume.shared_tails = true;
             config.volume.write_join = join;
-            let storage = wide_from(2, &config);
+            let storage = formed(wide_from(2, &config));
             let arena = arena_classed((8, WIDE), (4, SMALL_EXTENT));
             let mut dev = Device::granting(&storage, &arena, (granted, 8));
             for &len in &lengths {
@@ -841,6 +879,7 @@ fn full_page(waits: bool) {
         config.lease_limit = 2 * FILLS + 8;
         config.volume.shared_tails = true;
     });
+    let storage = formed(storage);
     let arena = arena_with(4, 90);
     let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
     let mut dev = Device { volume, control };
@@ -892,7 +931,7 @@ fn a_header_of_version_4_stands_on_members_alone() {
     let mut config = wide_config(8, 128);
     config.body_cap = 80_000;
     config.volume.shared_tails = true;
-    let storage = wide_from(bodies.len(), &config);
+    let storage = formed(wide_from(bodies.len(), &config));
     let arena = pools_on(TestPlatform::heap(4096), (4, BUFFER), (16, 65_536), 4096);
     let mut dev = Device::granting(&storage, &arena, (65_536, 16));
     let mut fills = Vec::new();
@@ -941,11 +980,11 @@ fn a_header_of_version_4_stands_on_members_alone() {
 }
 
 fn answering(kept: usize) -> Storage<TestPlatform> {
-    storage_changed(|config| {
+    formed(storage_changed(|config| {
         config.body_cap = 5 * IO_UNIT;
         config.volume.shared_tails = true;
         config.volume.kept_tails = kept;
-    })
+    }))
 }
 
 fn answered<'s, 'a>(
@@ -1150,7 +1189,7 @@ fn a_257th_answered_object_waits_for_its_page_and_a_lone_fill_behind_it_waits_no
         volume.shared_tails = true;
         volume.alloc_search_words = work_bound(UNITS as u64, SLOTS, 1);
     });
-    let storage = storage_over(&config, &index_over(&[324; 2], &[4; 2]));
+    let storage = formed(storage_over(&config, &index_over(&[324; 2], &[4; 2])));
     let arena = arena_with(4, 24);
     let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
     let mut dev = Device { volume, control };
@@ -1510,6 +1549,7 @@ fn the_entry_cap_counts_the_answered_objects_that_wait_for_their_insert() {
 
 crate::storage::volume_fixture::sealed_too! {
     a_member_publishes_behind_the_terminals_of_its_first_page_and_of_its_tail_page,
+    a_fill_takes_a_page_only_once_the_named_checkpoint_is_of_the_form_that_states_places,
     a_page_leaves_a_local_drive_250_us_behind_its_first_row_with_no_later_fill,
     a_page_that_waits_takes_a_later_row_behind_a_turn_with_no_write_left,
     a_member_that_ends_ahead_of_its_page_gives_its_hold_back_once_behind_the_page_s_terminal,

@@ -3232,11 +3232,13 @@ fn a_roll_with_no_capture_stops_mutations_only_behind_the_page_of_an_answered_fi
         facts.kind = crate::bind::DeviceKind::Nvme;
     });
     let make = || {
-        storage_changed(|config| {
+        let storage = storage_changed(|config| {
             config.body_cap = 2 * crate::storage::IO_UNIT;
             config.volume.shared_tails = true;
             config.volume.kept_tails = 64;
-        })
+        });
+        storage.pool().tail_units().formed();
+        storage
     };
     let holds = crate::host::recover_tests::own_holds();
     let volume = warm_volume_certified(0);

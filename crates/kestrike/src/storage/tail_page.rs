@@ -168,6 +168,7 @@ const OMITTED: u64 = 0x80;
 const EACH_OMITTED: u64 = OMITTED * (u64::MAX / 0xFF);
 const HEAD: usize = 2;
 const CONFIRMED: u64 = 1 << 63;
+const FORMED: u64 = 1 << 62;
 const UNITS: u64 = size_of::<u64>() as u64;
 const LINE_WORDS: usize = 8;
 const _: () = assert!((TAIL_ROWS as u64) < HOLDS);
@@ -220,6 +221,20 @@ impl TailUnits<'_> {
 
     fn confirmed(&self) -> bool {
         self.cursor() & CONFIRMED != 0
+    }
+
+    /// Whether the shard record names a checkpoint in the form that states places: the loaded one, or one that this
+    /// tenure published. A build that reads no such form refuses that checkpoint and holds. Over an earlier form it
+    /// takes a journal record with a place for damage and can drop the checkpoint.
+    #[inline(always)]
+    pub(super) fn joins(&self) -> bool {
+        self.shared() && self.cursor() & (CONFIRMED | FORMED) != 0
+    }
+
+    pub(crate) fn formed(&self) {
+        if self.shared() {
+            self.0[1].fetch_or(FORMED, Ordering::Relaxed);
+        }
     }
 
     #[inline(always)]
@@ -528,7 +543,7 @@ pub(super) fn sweep_tail_units(tables: &mut Tables<'_>, pool: &Pool, room: usize
     let units = pool.tail_units();
     let counts = &units.0[HEAD..];
     let bound = pool.image.extent_bound;
-    let mut at = (units.cursor() & !CONFIRMED) as usize;
+    let mut at = (units.cursor() & !(CONFIRMED | FORMED)) as usize;
     let mut spent = 0;
     'lines: while units.marked() != 0 && spent < room {
         spent += 1;

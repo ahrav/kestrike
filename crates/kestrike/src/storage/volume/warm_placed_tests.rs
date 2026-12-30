@@ -130,7 +130,9 @@ fn walk(storage: &Storage<TestPlatform>, counter: u32) -> (Cut, Vec<CaptureEntry
     };
     while turn().unwrap() > 0 {}
     cut.save(storage.capture_saved(counter).unwrap());
-    cut.state_places(storage.tail_payload().expect("a pool that shares tails"));
+    if let Some(payload) = storage.tail_payload() {
+        cut.state_places(payload);
+    }
     (cut, walked)
 }
 
@@ -316,6 +318,28 @@ fn a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_
             assert_eq!(read.as_deref(), Some(&payload(&wide_key(3), PLAIN)[..]));
         },
     );
+}
+
+#[test]
+fn a_warm_start_joins_fills_to_a_page_at_once_over_the_form_that_states_places_alone() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    for placed in [true, false] {
+        let storage = wide_with(|volume| volume.shared_tails = placed);
+        let mut dev = attached(&storage, &buffers, &store);
+        publish(&storage, &mut dev, (1, PLAIN), None);
+        let counter = storage.start_capture(1024, true, 1024).unwrap();
+        let (cut, _) = walk(&storage, counter);
+        let named = written(&mut dev, &cut);
+        let session = dev.volume.authority.session().get();
+        drop(dev);
+        let journal = (Vec::new(), &[][..]);
+        loaded((&store, named, session), journal, |storage, volume, _| {
+            let joins = || storage.pool().tail_units().joins();
+            assert_eq!(joins(), placed, "ahead of a Publish of the tenure");
+            live(storage, volume);
+            assert!(joins(), "behind it");
+        });
+    }
 }
 
 #[test]
@@ -693,6 +717,7 @@ fn a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each
 
 crate::storage::volume_fixture::sealed_too! {
     a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_a_warm_load,
+    a_warm_start_joins_fills_to_a_page_at_once_over_the_form_that_states_places_alone,
     a_walked_member_s_row_names_its_unit_though_another_page_opened_it_ahead_of_the_encode,
     a_side_list_entry_of_a_removed_and_of_a_replaced_member_keeps_its_unit,
     a_unit_with_a_row_the_decode_refuses_reads_back_equal_and_stays_unverified,
