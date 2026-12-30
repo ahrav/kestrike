@@ -1290,7 +1290,8 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// last component is a link, which no start follows, or by a name whose staging name its directory cannot
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
-/// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
+/// with the usage and, behind it, the closing line that names the first place at which it leaves the form,
+/// written here by hand. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is none of the lab module's four, `init`, `reset`, `retire` and `abandon`, `run` among them,
 /// prints nothing here and is left to the binary's entry, which
 /// answers `run`, `supervise`, `status` and `launch` through their own modules, `format-set` through the lab module's
@@ -1420,20 +1421,28 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         );
         let opening = format!("kestrike-owner: {command}: the configuration is refused: ");
         assert!(err.starts_with(&opening), "{command}: {err}");
-        let usage = (
-            Some(REFUSED),
-            String::new(),
-            "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n"
-                .to_owned(),
-        );
-        let lines: [&[&str]; 4] = [
-            &[command],
-            &[command, "--config"],
-            &[command, "--state", config],
-            &[command, "--config", config, "fresh"],
+        let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
+        let lines: [(&[&str], String); 4] = [
+            (&[command], "it ends where --config is expected".to_owned()),
+            (
+                &[command, "--config"],
+                "--config stands with no FILE".to_owned(),
+            ),
+            (
+                &[command, "--state", config],
+                "\"--state\" stands where --config is expected: the words stand in the usage's order"
+                    .to_owned(),
+            ),
+            (
+                &[command, "--config", config, "fresh"],
+                format!("\"fresh\" stands behind the last word of the form of {command}"),
+            ),
         ];
-        for line in lines {
-            assert_eq!(invoked(line, Some(INSTANCE)), usage, "{line:?}");
+        for (line, left) in lines {
+            let told =
+                format!("{usage}kestrike-owner: {command}: the command line is refused: {left}\n");
+            let refused = (Some(REFUSED), String::new(), told);
+            assert_eq!(invoked(line, Some(INSTANCE)), refused, "{line:?}");
         }
     }
     let unanswered = (None, String::new(), String::new());
@@ -1816,83 +1825,249 @@ fn an_act_word_refuses_every_other_command_line_and_a_configuration_with_status_
     let config = config.to_str().expect("a path of text");
     let before = snapshot([&files, &state]);
     let usage = "kestrike-owner: usage: kestrike-owner retire --config FILE --shard ID --volume ID\n       kestrike-owner abandon --config FILE --shard ID --volume ID --others N\n";
-    let lines: [&[&str]; 23] = [
-        &["retire"],
-        &["abandon"],
-        &["retire", "--config", config],
-        &["retire", "--config", config, "--shard", "1"],
-        &["retire", "--config", config, "--shard", "1", "--volume"],
-        &[
-            "retire", "--state", config, "--shard", "1", "--volume", MADE,
-        ],
-        &[
-            "retire", "--config", config, "--volume", "1", "--volume", MADE,
-        ],
-        &[
-            "retire", "--shard", "1", "--config", config, "--volume", MADE,
-        ],
-        &[
-            "retire", "--config", config, "--shard", "1", "--others", "0",
-        ],
-        &[
-            "retire", "--config", config, "--shard", "0", "--volume", MADE,
-        ],
-        &[
-            "retire", "--config", config, "--shard", "01", "--volume", MADE,
-        ],
-        &[
-            "retire", "--config", config, "--shard", "+1", "--volume", MADE,
-        ],
-        &[
-            "retire",
-            "--config",
-            config,
-            "--shard",
-            "4294967296",
-            "--volume",
-            MADE,
-        ],
-        &[
-            "retire", "--config", config, "--shard", "1", "--volume", "0a",
-        ],
-        &[
-            "retire", "--config", config, "--shard", "1", "--volume", MADE, "again",
-        ],
-        &["abandon", "--config", config, "--shard", "1"],
-        &[
-            "abandon", "--config", config, "--shard", "1", "--volume", MADE,
-        ],
-        &[
-            "abandon", "--config", config, "--shard", "1", "--others", "0",
-        ],
-        &[
-            "abandon", "--config", config, "--shard", "1", "--others", "0", "--volume", MADE,
-        ],
-        &[
-            "abandon", "--config", config, "--shard", "1", "--volume", "0a", "--others", "0",
-        ],
-        &[
-            "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "-1",
-        ],
-        &[
-            "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "+1",
-        ],
-        &[
-            "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "one",
-        ],
+    // Each command line with what the closing line of its refusal names, behind the usage, written here by
+    // hand: the first place, from the left, at which the line leaves its word's form. A usage alone names
+    // none, a reader that judged the options ahead of their values would name the `--volume` that stands
+    // with no ID in the row whose shard is `0`, and a line that wrote a word raw would hand the escape
+    // character of the last row to a terminal.
+    let ends = |flag: &str| format!("it ends where {flag} is expected");
+    let stands = |word: &str, flag: &str| {
+        format!("\"{word}\" stands where {flag} is expected: the words stand in the usage's order")
+    };
+    let spelled = "written with no sign and no leading zero";
+    let shard = |text: &str| {
+        format!(
+            "--shard \"{text}\" is no shard, which is a whole number from 1 through 4294967295, {spelled}"
+        )
+    };
+    let volume = |text: &str| {
+        format!(
+            "--volume \"{text}\" is no volume ID, which is vol- and 1 to 17 lowercase hexadecimal digits"
+        )
+    };
+    let count = |text: &str| {
+        format!(
+            "--others \"{text}\" is no count, which is a whole number from 0 through 18446744073709551615, {spelled}"
+        )
+    };
+    let behind = |word: &str, form: &str| {
+        format!("\"{word}\" stands behind the last word of the form of {form}")
+    };
+    let lines: [(&[&str], String); 33] = [
+        (&["retire"], ends("--config")),
+        (&["abandon"], ends("--config")),
+        (
+            &["retire", "--config"],
+            "--config stands with no FILE".to_owned(),
+        ),
+        (&["retire", "--config", config], ends("--shard")),
+        (
+            &["retire", "--config", config, "--shard", "1"],
+            ends("--volume"),
+        ),
+        (
+            &["retire", "--config", config, "--shard", "1", "--volume"],
+            "--volume stands with no ID".to_owned(),
+        ),
+        (
+            &[
+                "retire", "--state", config, "--shard", "1", "--volume", MADE,
+            ],
+            stands("--state", "--config"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--volume", "1", "--volume", MADE,
+            ],
+            stands("--volume", "--shard"),
+        ),
+        (
+            &[
+                "retire", "--shard", "1", "--config", config, "--volume", MADE,
+            ],
+            stands("--shard", "--config"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--shard", "1", "--others", "0",
+            ],
+            stands("--others", "--volume"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--shard", "0", "--volume", MADE,
+            ],
+            shard("0"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--shard", "01", "--volume", MADE,
+            ],
+            shard("01"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--shard", "+1", "--volume", MADE,
+            ],
+            shard("+1"),
+        ),
+        (
+            &[
+                "retire",
+                "--config",
+                config,
+                "--shard",
+                "4294967296",
+                "--volume",
+                MADE,
+            ],
+            shard("4294967296"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--shard", "1", "--volume", "0a",
+            ],
+            volume("0a"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--shard", "1", "--volume", "vol-",
+            ],
+            volume("vol-"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--shard", "1", "--volume", "vol-0A",
+            ],
+            volume("vol-0A"),
+        ),
+        (
+            &[
+                "retire",
+                "--config",
+                config,
+                "--shard",
+                "1",
+                "--volume",
+                "vol-0123456789abcdef01",
+            ],
+            volume("vol-0123456789abcdef01"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--shard", "1", "--volume", MADE, "again",
+            ],
+            behind("again", "retire"),
+        ),
+        (
+            &[
+                "retire", "--config", config, "--shard", "1", "--volume", MADE, "--others", "0",
+            ],
+            behind("--others", "retire"),
+        ),
+        (
+            &["retire", "--config", config, "--shard", "0", "--volume"],
+            shard("0"),
+        ),
+        (
+            &["abandon", "--config", config, "--shard", "1"],
+            ends("--volume"),
+        ),
+        (
+            &[
+                "abandon", "--config", config, "--shard", "1", "--volume", MADE,
+            ],
+            ends("--others"),
+        ),
+        (
+            &[
+                "abandon", "--config", config, "--shard", "1", "--others", "0",
+            ],
+            stands("--others", "--volume"),
+        ),
+        (
+            &[
+                "abandon", "--config", config, "--shard", "1", "--others", "0", "--volume", MADE,
+            ],
+            stands("--others", "--volume"),
+        ),
+        (
+            &[
+                "abandon", "--config", config, "--shard", "1", "--volume", "0a", "--others", "0",
+            ],
+            volume("0a"),
+        ),
+        (
+            &[
+                "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others",
+            ],
+            "--others stands with no N".to_owned(),
+        ),
+        (
+            &[
+                "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "-1",
+            ],
+            count("-1"),
+        ),
+        (
+            &[
+                "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "+1",
+            ],
+            count("+1"),
+        ),
+        (
+            &[
+                "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "one",
+            ],
+            count("one"),
+        ),
+        (
+            &[
+                "abandon",
+                "--config",
+                config,
+                "--shard",
+                "1",
+                "--volume",
+                MADE,
+                "--others",
+                "18446744073709551616",
+            ],
+            count("18446744073709551616"),
+        ),
+        (
+            &[
+                "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "0",
+                "again",
+            ],
+            behind("again", "abandon"),
+        ),
+        (&["abandon", "\u{1b}[2J"], stands("\\u{1b}[2J", "--config")),
     ];
-    for line in lines {
-        let refused = (Some(REFUSED), String::new(), usage.to_owned());
+    for (line, left) in lines {
+        let word = line[0];
+        let told = format!("{usage}kestrike-owner: {word}: the command line is refused: {left}\n");
+        let refused = (Some(REFUSED), String::new(), told);
         assert_eq!(invoked(line, Some(INSTANCE)), refused, "{line:?}");
     }
+    // The ends of each stated form pass the command line: the refusal behind them is the configuration's.
     let absent = files.join("absent.conf");
     let absent = absent.to_str().expect("a path of text");
-    for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
-        let line = [word, "--config", absent, "--shard", "1", "--volume", MADE];
-        let (status, out, err) = invoked(&[&line, count].concat(), Some(INSTANCE));
-        let opening = format!("kestrike-owner: {word}: the configuration is refused: ");
-        assert_eq!((status, out.as_str()), (Some(REFUSED), ""), "{err}");
-        assert!(err.starts_with(&opening), "{err}");
+    let most = (
+        "4294967295",
+        "vol-0123456789abcdef0",
+        "18446744073709551615",
+    );
+    for (number, name, others) in [("1", MADE, "0"), ("1", "vol-0", "0"), most] {
+        for (word, count) in [("retire", &[][..]), ("abandon", &["--others", others])] {
+            let line = [
+                word, "--config", absent, "--shard", number, "--volume", name,
+            ];
+            let (status, out, err) = invoked(&[&line, count].concat(), Some(INSTANCE));
+            let opening = format!("kestrike-owner: {word}: the configuration is refused: ");
+            assert_eq!((status, out.as_str()), (Some(REFUSED), ""), "{err}");
+            assert!(err.starts_with(&opening), "{err}");
+        }
     }
     assert_eq!(snapshot([&files, &state]), before);
     for dir in [files, state] {

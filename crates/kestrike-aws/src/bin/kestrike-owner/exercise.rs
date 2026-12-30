@@ -33,7 +33,10 @@
 //!
 //! - WORDS-RUN-NOTHING-REFUSED: a command line that is none of the four forms, a FILE that is no
 //!   configuration of a unit, a BIND-PROGRAM that is no absolute path and a configuration that is refused
-//!   each end the word at status 2 with nothing run: no bind command, no request of the unit, no signal.
+//!   each end the word at status 2 with nothing run: no bind command, no request of the unit, no signal. A
+//!   command line that leaves its word's form, a BIND-PROGRAM that is no absolute path among them, ends on
+//!   a closing line, behind the usage text, that names the first place, from the left, at which it leaves
+//!   the form.
 //!   The clause on a unit is of `start` and `stop`, and it is judged by the file's place and ending and
 //!   the letters of its stem alone: a name that the service manager refuses is refused there, behind the
 //!   bind. `kill` and `supervised-restart` act on the state directory of any configuration that loads,
@@ -138,6 +141,7 @@ use kestrike::bind::{Kernel, SysfsKernel, pause};
 use kestrike::failover::report::Phase;
 use kestrike::host::config::Config;
 
+use crate::lab::{last, refused, valued};
 use crate::supervise::{FAILED, REFUSED, loaded, said};
 
 /// The word did what its form states.
@@ -287,6 +291,33 @@ enum Asked<'w> {
     Stop,
 }
 
+/// What `rest`, the words behind `word`, one of the four, ask for, with the FILE they name.
+///
+/// # Errors
+///
+/// The first place, from the left, at which `rest` leaves the word's form: what [`valued`] refuses of
+/// `--config FILE` and, for `start`, of `-- BIND-PROGRAM`, a bind program that is no absolute path, or what
+/// [`last`] refuses behind the FILE of another word. The caller prints it in its closing line, behind the
+/// usage.
+fn asked<'w>(word: &str, rest: &'w [OsString]) -> Result<(Asked<'w>, &'w OsString), String> {
+    let mut rest = rest.iter();
+    let file = valued(&mut rest, "--config", "FILE")?;
+    if word == "start" {
+        let program = valued(&mut rest, "--", "BIND-PROGRAM")?;
+        if !Path::new(program).is_absolute() {
+            return Err(format!("BIND-PROGRAM {program:?} is no absolute path"));
+        }
+        return Ok((Asked::Start(program, rest.as_slice()), file));
+    }
+    let asked = match word {
+        "kill" => Asked::Kill,
+        "supervised-restart" => Asked::Restarted,
+        _ => Asked::Stop,
+    };
+    last(word, &mut rest)?;
+    Ok((asked, file))
+}
+
 /// The run of a bind command: the program and its words in, and its exit status and the first line of its
 /// standard output back. Its error has two causes: a program that did not start, and a program that ran
 /// while the read of its output or the wait for its end failed. Behind the second the bind command ran.
@@ -424,21 +455,14 @@ impl Exercise<'_> {
     /// (WORDS-RUN-NOTHING-REFUSED).
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (word, rest) = words.split_first()?;
-        let word = word.to_str()?;
-        let (asked, file) = match (word, rest) {
-            ("start", [flag, file, dashes, program, words @ ..])
-                if flag == "--config" && dashes == "--" && Path::new(program).is_absolute() =>
-            {
-                (Asked::Start(program, words), file)
-            }
-            ("kill", [flag, file]) if flag == "--config" => (Asked::Kill, file),
-            ("supervised-restart", [flag, file]) if flag == "--config" => (Asked::Restarted, file),
-            ("stop", [flag, file]) if flag == "--config" => (Asked::Stop, file),
-            ("start" | "kill" | "supervised-restart" | "stop", _) => {
-                let _ = writeln!(self.err, "{}", usage());
+        let own = ["start", "kill", "supervised-restart", "stop"];
+        let word = own.into_iter().find(|own| **word == **own)?;
+        let (asked, file) = match asked(word, rest) {
+            Ok(asked) => asked,
+            Err(left) => {
+                let _ = writeln!(self.err, "{}\n{}", usage(), refused(word, &left));
                 return Some(REFUSED);
             }
-            _ => return None,
         };
         let file = Path::new(file);
         Some(match asked {

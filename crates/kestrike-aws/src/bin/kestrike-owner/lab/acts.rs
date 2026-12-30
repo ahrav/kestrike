@@ -2,6 +2,10 @@
 //! `kestrike::failover::acts` and reports each record's read and write outcomes, including known versions, on one
 //! line.
 //!
+//! A command line that leaves a word's form is refused with the usage and, behind it, one closing line that
+//! names the first place, from the left, at which it leaves the form: the words stand in the usage's order,
+//! and a shard, a volume ID and a count each have one spelling.
+//!
 //! Each command acquires the state directory's owner lock without waiting and holds it throughout the client's
 //! lifetime. If another command or owner holds that directory's lock, the command exits with [`FAILED`].
 
@@ -16,13 +20,18 @@ use kestrike::host::LabQualification;
 use kestrike::host::lab::{lab_client, lab_provision};
 use kestrike::net::ownership::Shard;
 
-use super::{DONE, FAILED, Lab, REFUSED};
+use super::{DONE, FAILED, Lab, REFUSED, last, refused, valued};
 
 pub(crate) const UNWRITTEN: u8 = 8;
 /// `retire` and `abandon` return `UNKNOWN` when a write's outcome remains unresolved.
 pub(crate) const UNKNOWN: u8 = 12;
 
 const USAGE: &str = "usage: kestrike-owner retire --config FILE --shard ID --volume ID\n       kestrike-owner abandon --config FILE --shard ID --volume ID --others N";
+
+/// How a shard and a count are spelled, for the line that refuses another text behind `--shard` or `--others`.
+const SPELLED: &str = "written with no sign and no leading zero";
+/// The form of a volume ID, for the line that refuses another text behind `--volume`.
+const VOLUME: &str = "vol- and 1 to 17 lowercase hexadecimal digits";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asked {
@@ -45,23 +54,40 @@ fn number<N: std::str::FromStr + ToString>(word: &OsString) -> Option<N> {
 }
 
 impl<'a> Words<'a> {
-    fn read(word: &'static str, rest: &'a [OsString]) -> Option<Self> {
-        let [config, file, shard, id, flag, volume, count @ ..] = rest else {
-            return None;
+    /// The command line of `word`, `retire` or `abandon`, whose words behind it are `rest`.
+    ///
+    /// # Errors
+    ///
+    /// The first place, from the left, at which `rest` leaves the word's form: what [`valued`] refuses, a
+    /// text that is no shard, no volume ID or no count, with the form such a text has, or what [`last`]
+    /// refuses behind the form. The caller prints it in its closing line, behind the usage.
+    fn read(word: &'static str, rest: &'a [OsString]) -> Result<Self, String> {
+        let mut rest = rest.iter();
+        let file = valued(&mut rest, "--config", "FILE")?;
+        let id = valued(&mut rest, "--shard", "ID")?;
+        let shard = number(id).and_then(Shard::new).ok_or_else(|| {
+            let most = u32::MAX;
+            format!("--shard {id:?} is no shard, which is a whole number from 1 through {most}, {SPELLED}")
+        })?;
+        let name = valued(&mut rest, "--volume", "ID")?;
+        let volume = (name.to_str().and_then(VolumeId::new))
+            .ok_or_else(|| format!("--volume {name:?} is no volume ID, which is {VOLUME}"))?;
+        let asked = match word {
+            "abandon" => {
+                let others = valued(&mut rest, "--others", "N")?;
+                Asked::Abandon(number(others).ok_or_else(|| {
+                    let most = usize::MAX;
+                    format!("--others {others:?} is no count, which is a whole number from 0 through {most}, {SPELLED}")
+                })?)
+            }
+            _ => Asked::Retire,
         };
-        if config != "--config" || shard != "--shard" || flag != "--volume" {
-            return None;
-        }
-        let asked = match (word, count) {
-            ("retire", []) => Asked::Retire,
-            ("abandon", [flag, others]) if flag == "--others" => Asked::Abandon(number(others)?),
-            _ => return None,
-        };
-        Some(Self {
+        last(word, &mut rest)?;
+        Ok(Self {
             word,
             config: Path::new(file),
-            shard: Shard::new(number(id)?)?,
-            volume: VolumeId::new(volume.to_str()?)?,
+            shard,
+            volume,
             asked,
         })
     }
@@ -134,8 +160,12 @@ fn line(act: &Act, asked: Asked) -> String {
 impl Lab<'_> {
     pub(super) fn act(&mut self, word: &str, rest: &[OsString]) -> Option<u8> {
         let word = ["retire", "abandon"].into_iter().find(|own| *own == word)?;
-        let Some(words) = Words::read(word, rest) else {
-            return Some(self.ended(REFUSED, USAGE));
+        let words = match Words::read(word, rest) {
+            Ok(words) => words,
+            Err(left) => {
+                let line = format!("{USAGE}\n{}", refused(word, &left));
+                return Some(self.ended(REFUSED, line));
+            }
         };
         Some(self.acts(&words).unwrap_or_else(|status| status))
     }

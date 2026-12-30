@@ -100,6 +100,7 @@ use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
+use crate::lab::{last, refused, valued};
 
 /// The words behind `run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,41 +112,42 @@ pub(crate) struct Words {
 }
 
 impl Words {
-    pub(crate) fn read(words: &[OsString]) -> Option<Self> {
-        let [
-            config,
-            file,
-            incarnation,
-            number,
-            ended,
-            label,
-            takeover,
-            state,
-        ] = words
-        else {
-            return None;
+    /// The four options of the one form, each with its word, from the head of `words`.
+    ///
+    /// # Errors
+    ///
+    /// The first place, from the left, at which `words` leave the four: what the lab module's reader of an
+    /// option refuses, or a word that is no incarnation, no label or no takeover state, by the name the
+    /// usage text lists that word's values under.
+    fn options(words: &mut std::slice::Iter<'_, OsString>) -> Result<Self, String> {
+        let unlisted = |flag: &str, word: &OsString, named: &str| {
+            format!("{flag} {word:?} is no {named} of the usage")
         };
-        let flags = [(config, "--config"), (incarnation, "--incarnation")];
-        let flags = flags
-            .into_iter()
-            .chain([(ended, "--ended"), (takeover, "--takeover")]);
-        if flags.into_iter().any(|(word, flag)| word != flag) {
-            return None;
-        }
-        let number: u64 = number.to_str()?.parse().ok()?;
-        let (label, state) = (label.to_str()?, state.to_str()?);
-        let (_, ended) = LABELS.iter().find(|(word, _)| *word == label)?;
-        let (_, unsettled) = TAKEOVERS.iter().find(|(word, _)| *word == state)?;
-        Some(Self {
+        let file = valued(words, "--config", "FILE")?;
+        let number = valued(words, "--incarnation", "N")?;
+        let incarnation = (number.to_str())
+            .and_then(|number| number.parse().ok())
+            .and_then(Incarnation::new)
+            .ok_or_else(|| unlisted("--incarnation", number, "N"))?;
+        let label = valued(words, "--ended", "LABEL")?;
+        let (_, ended) = (LABELS.iter())
+            .find(|(word, _)| *label == **word)
+            .ok_or_else(|| unlisted("--ended", label, "LABEL"))?;
+        let state = valued(words, "--takeover", "STATE")?;
+        let (_, unsettled) = (TAKEOVERS.iter())
+            .find(|(word, _)| *state == **word)
+            .ok_or_else(|| unlisted("--takeover", state, "STATE"))?;
+        Ok(Self {
             config: PathBuf::from(file),
-            incarnation: Incarnation::new(number)?,
+            incarnation,
             ended: *ended,
             unsettled: *unsettled,
         })
     }
 
-    /// The command line of these words behind the binary's name, `run` first: the words [`read`](Self::read)
-    /// reads back, with the label by its word of [`LABELS`].
+    /// The command line of these words behind the binary's name, `run` first: the words
+    /// [`relayed`](Self::relayed) reads back with no status descriptor, with the label by its word of
+    /// [`LABELS`].
     pub(crate) fn written(&self) -> Vec<OsString> {
         let (config, incarnation) = (self.config.as_os_str(), self.incarnation.get());
         vec![
@@ -161,18 +163,31 @@ impl Words {
         ]
     }
 
-    /// The words of a start with the status descriptor a supervisor named behind them: the one form that
-    /// [`read`](Self::read) reads, alone or with `--status-fd D` as its last two words, where `D` is the
-    /// number under which the supervisor left the write end of its status pipe open. `None` for every
-    /// other command line, a `D` that is no number of a descriptor's type among them.
-    pub(crate) fn relayed(words: &[OsString]) -> Option<(Self, Option<RawFd>)> {
-        let (words, status) = match words {
-            [words @ .., flag, number] if flag == "--status-fd" => {
-                (words, Some(number.to_str()?.parse().ok()?))
+    /// The words of a start with the status descriptor a supervisor named behind them: the one form of the
+    /// four options, alone or with `--status-fd D` as its last two words, where `D` is the
+    /// number under which the supervisor left the write end of its status pipe open.
+    ///
+    /// # Errors
+    ///
+    /// The first place, from the left, at which `words` leave that form: what [`Self::options`] refuses, a
+    /// `D` that is no number of a descriptor's type, or the first word behind the form. The run prints it
+    /// in its closing line, behind the usage.
+    pub(crate) fn relayed(words: &[OsString]) -> Result<(Self, Option<RawFd>), String> {
+        let mut words = words.iter();
+        let read = Self::options(&mut words)?;
+        let supervised = (words.as_slice().first()).is_some_and(|flag| flag == "--status-fd");
+        let status = match supervised {
+            true => {
+                let number = valued(&mut words, "--status-fd", "D")?;
+                let status = number.to_str().and_then(|number| number.parse().ok());
+                Some(status.ok_or_else(|| {
+                    format!("--status-fd {number:?} is no number of a descriptor")
+                })?)
             }
-            words => (words, None),
+            false => None,
         };
-        Some((Self::read(words)?, status))
+        last("run", &mut words)?;
+        Ok((read, status))
     }
 
     /// [`written`](Self::written) with the words that name the status descriptor `status` behind it: the
@@ -577,9 +592,13 @@ impl Start<'_> {
 
     /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED).
     pub(crate) fn run(mut self, words: &[OsString]) -> u8 {
-        let Some((words, status)) = Words::relayed(words) else {
-            let _ = writeln!(self.err, "kestrike-owner: {}", usage());
-            return End::Refused.status();
+        let (words, status) = match Words::relayed(words) {
+            Ok(relayed) => relayed,
+            Err(left) => {
+                let closing = refused("run", &left);
+                let _ = writeln!(self.err, "kestrike-owner: {}\n{closing}", usage());
+                return End::Refused.status();
+            }
         };
         // The status descriptor is the supervisor's word, as the command line is: a number that names no
         // write end of a status pipe refuses the run.

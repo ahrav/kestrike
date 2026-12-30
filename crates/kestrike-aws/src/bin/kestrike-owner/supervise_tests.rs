@@ -139,7 +139,7 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
         };
         let written = started.written();
         assert_eq!(written[0], "run");
-        assert_eq!(Words::read(&written[1..]), Some(started));
+        assert_eq!(Words::relayed(&written[1..]), Ok((started, None)));
     }
 }
 
@@ -176,7 +176,7 @@ fn the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it() {
         };
         let written = started.written_for(5);
         assert_eq!(written[0], "run");
-        assert_eq!(Words::relayed(&written[1..]), Some((started, Some(5))));
+        assert_eq!(Words::relayed(&written[1..]), Ok((started, Some(5))));
     }
 }
 
@@ -227,7 +227,8 @@ fn a_supervision_s_end_names_the_word_s_status() {
 
 /// A command line of another form, a configuration that does not load and one whose key file stands under
 /// the supervisor's record's name each end `supervise` and `status` with status 2 and one text, the usage
-/// or the refusal, ahead of the record: no entry is made in the state directory. A word that loaded the
+/// with the closing line that names what leaves the form, written here by hand, or the refusal, ahead of
+/// the record: no entry is made in the state directory. A word that loaded the
 /// configuration without the admission the lab's other words pass would take the third.
 #[test]
 fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record() {
@@ -237,21 +238,31 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
     let absent = files.join("absent.conf");
     let absent = absent.to_str().expect("a path of text");
     let config = config.to_str().expect("a path of text");
-    for line in [
-        &[][..],
-        &["--config"],
-        &["--state", config],
-        &["--config", config, "more"],
+    let order =
+        "\"--state\" stands where --config is expected: the words stand in the usage's order";
+    // `WORD` stands for the word a row is run under.
+    for (line, left) in [
+        (&[][..], "it ends where --config is expected"),
+        (&["--config"], "--config stands with no FILE"),
+        (&["--state", config], order),
+        (
+            &["--config", config, "more"],
+            "\"more\" stands behind the last word of the form of WORD",
+        ),
     ] {
+        let told = |word: &str| {
+            let left = left.replace("WORD", word);
+            format!("{usage}kestrike-owner: {word}: the command line is refused: {left}\n")
+        };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(status(&words(line), &mut out, &mut err), 2, "{line:?}");
         assert_eq!(
             (out.as_slice(), err.as_slice()),
-            (&b""[..], usage.as_bytes())
+            (&b""[..], told("status").as_bytes())
         );
         let mut err = Vec::new();
         assert_eq!(own(&words(line), &mut err), 2, "{line:?}");
-        assert_eq!(err, usage.as_bytes());
+        assert_eq!(err, told("supervise").as_bytes());
     }
     let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join(RECORD_NAME);
     let (other_files, other_state, unplaced) = lab_host("supervise-unplaced", Some(named));
@@ -868,7 +879,8 @@ fn spelled(path: &Path) -> String {
 /// - a torn tail, a `start` line with another digest and no line feed, and a part of such a line that a
 ///   carriage return and a line feed close: the whole line ahead of it, with its digest, status 0.
 ///
-/// A command line of another form ends with status 2 and the usage, and one whose configuration does not
+/// A command line of another form ends with status 2, the usage and the closing line that names what leaves
+/// the form, and one whose configuration does not
 /// load with status 2 and the word's line, each with nothing printed. On a standard output opened for
 /// reading alone the word ends with status 1 and the line that names the stream. The state directory holds
 /// the mappings and the record as the case wrote it behind every answer: the word writes nothing there.
@@ -1034,13 +1046,19 @@ fn launched() {
     assert_eq!(answered_over(&unwritable, &files, &line), (Some(1), said));
     let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
                  kestrike-owner launch --config FILE\n";
-    for form in [
-        &["launch"][..],
-        &["launch", "--config"],
-        &["launch", "--state", config],
-        &["launch", "--config", config, "more"],
+    let order =
+        "\"--state\" stands where --config is expected: the words stand in the usage's order";
+    for (form, left) in [
+        (&["launch"][..], "it ends where --config is expected"),
+        (&["launch", "--config"], "--config stands with no FILE"),
+        (&["launch", "--state", config], order),
+        (
+            &["launch", "--config", config, "more"],
+            "\"more\" stands behind the last word of the form of launch",
+        ),
     ] {
-        let refused = (Some(2), String::new(), usage.to_owned());
+        let told = format!("{usage}kestrike-owner: launch: the command line is refused: {left}\n");
+        let refused = (Some(2), String::new(), told);
         assert_eq!(answered_into_files(&files, form), refused, "{form:?}");
     }
     let unloaded = "kestrike-owner: launch: the configuration is refused: File(Relative)\n";
@@ -1470,8 +1488,10 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
 }
 
 /// WORDS-RUN-NOTHING-REFUSED: each of the four words ends with status 2 and runs nothing, neither the bind
-/// command nor a request of the unit nor a wait, for a command line of another form, with the usage text;
-/// for a `start` whose bind program is no absolute path, the same; for a `start` or a `stop` whose FILE
+/// command nor a request of the unit nor a wait, for a command line of another form, with the usage text
+/// and, behind it, the closing line that names the first place, from the left, at which the line leaves the
+/// word's form, each written here by hand; for a `start` whose bind program is no absolute path, the same,
+/// with the program in the closing line; for a `start` or a `stop` whose FILE
 /// is a configuration that loads and is no `<i>.conf` of the unit's directory, by its place or by its
 /// ending, `owner.bak` and `owner` in that directory among them, or whose stem holds a letter no unit's
 /// name takes, with the line that says so; for a configuration that does not open, with the loader's own
@@ -1523,35 +1543,67 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         [&kill_files, &kill_state],
     ];
     let before = hosts.map(snapshot);
-    let lines: [&[&str]; 15] = [
-        &["start"],
-        &["start", "--config", config],
-        &["start", "--config", config, "--"],
-        &["start", "--config", config, BIND],
-        &["start", "--state", config, "--", BIND],
-        &[
-            "start",
-            "--config",
-            config,
-            "--",
-            "kestrike-bind",
-            "--volume",
-            VOLUME,
-        ],
-        &["start", "--config", config, "--", "./kestrike-bind"],
-        &["kill"],
-        &["kill", "--config"],
-        &["kill", "--state", config],
-        &["kill", "--config", config, "more"],
-        &["supervised-restart", "--config"],
-        &["supervised-restart", "--config", config, "--", BIND],
-        &["stop"],
-        &["stop", "--config", config, "now"],
+    let ends = |flag: &str| format!("it ends where {flag} is expected");
+    let stands = |word: &str, flag: &str| {
+        format!("\"{word}\" stands where {flag} is expected: the words stand in the usage's order")
+    };
+    let relative = |program: &str| format!("BIND-PROGRAM \"{program}\" is no absolute path");
+    let behind = |word: &str, form: &str| {
+        format!("\"{word}\" stands behind the last word of the form of {form}")
+    };
+    let unfiled = "--config stands with no FILE".to_owned();
+    let lines: [(&[&str], String); 15] = [
+        (&["start"], ends("--config")),
+        (&["start", "--config", config], ends("--")),
+        (
+            &["start", "--config", config, "--"],
+            "-- stands with no BIND-PROGRAM".to_owned(),
+        ),
+        (
+            &["start", "--config", config, BIND],
+            stands("/usr/local/bin/kestrike-bind", "--"),
+        ),
+        (
+            &["start", "--state", config, "--", BIND],
+            stands("--state", "--config"),
+        ),
+        (
+            &[
+                "start",
+                "--config",
+                config,
+                "--",
+                "kestrike-bind",
+                "--volume",
+                VOLUME,
+            ],
+            relative("kestrike-bind"),
+        ),
+        (
+            &["start", "--config", config, "--", "./kestrike-bind"],
+            relative("./kestrike-bind"),
+        ),
+        (&["kill"], ends("--config")),
+        (&["kill", "--config"], unfiled.clone()),
+        (&["kill", "--state", config], stands("--state", "--config")),
+        (
+            &["kill", "--config", config, "more"],
+            behind("more", "kill"),
+        ),
+        (&["supervised-restart", "--config"], unfiled),
+        (
+            &["supervised-restart", "--config", config, "--", BIND],
+            behind("--", "supervised-restart"),
+        ),
+        (&["stop"], ends("--config")),
+        (&["stop", "--config", config, "now"], behind("now", "stop")),
     ];
-    for line in lines {
+    for (line, left) in lines {
         let stood = run(&files, line);
+        let word = line[0];
+        let told = format!("{usage}kestrike-owner: {word}: the command line is refused: {left}\n");
         let said = (stood.status, stood.out.as_str(), stood.err.as_str());
-        assert_eq!(said, (Some(2), "", usage.as_str()), "{line:?}");
+        assert_eq!(said, (Some(2), "", told.as_str()), "{line:?}");
         assert_eq!((stood.ran.len(), stood.waits), (0, 0), "{line:?}");
     }
     let text = |file: &Path| file.to_str().expect("a path of text").to_owned();

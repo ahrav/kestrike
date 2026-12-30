@@ -167,6 +167,14 @@ pub(crate) fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
 }
 
+/// The words of `line` where it is the one form with no status descriptor's words behind it.
+fn one_form(line: &[OsString]) -> Option<Words> {
+    match Words::relayed(line) {
+        Ok((words, None)) => Some(words),
+        _ => None,
+    }
+}
+
 /// The one form reads into its four values, for each label's word with the label the written pairs give it
 /// and for each word of `--takeover`, and the incarnation reads through its whole type: the widest, 2^64 - 1,
 /// reads as itself. Every other command line reads as none: a word missing or added, the six words ahead of
@@ -180,7 +188,7 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
     for (named, label) in PAIRS {
         for (state, unsettled) in [("settled", false), ("unsettled", true)] {
             let line = with(&["--ended", named, "--takeover", state]);
-            let read = Words::read(&line).expect("the one form");
+            let read = one_form(&line).expect("the one form");
             assert_eq!(read.config, PathBuf::from("/etc/owner.conf"));
             assert_eq!(Some(read.incarnation), Incarnation::new(7));
             assert_eq!((read.ended, read.unsettled), (label, unsettled));
@@ -196,7 +204,7 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
         "--takeover",
         "unsettled",
     ];
-    let read = Words::read(&words(&widest)).expect("the widest incarnation");
+    let read = one_form(&words(&widest)).expect("the widest incarnation");
     assert_eq!(Some(read.incarnation), Incarnation::new(u64::MAX));
     let tail = ["--ended", "none", "--takeover", "settled"];
     let numbered = |number: &'static str| {
@@ -219,14 +227,14 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
         with(&["--ended", "none", "--takeover", "Settled"]),
     ];
     for line in &refused {
-        assert_eq!(Words::read(line), None, "{line:?}");
+        assert_eq!(one_form(line), None, "{line:?}");
     }
     for state in ["", "true", "false", "kept", "unknown"] {
         let line = with(&["--ended", "none", "--takeover", state]);
-        assert_eq!(Words::read(&line), None, "{line:?}");
+        assert_eq!(one_form(&line), None, "{line:?}");
     }
     let form = [&HEAD[..], &tail[..]].concat();
-    assert!(Words::read(&words(&form)).is_some(), "the one form");
+    assert!(one_form(&words(&form)).is_some(), "the one form");
     let others = [
         (0, "--conf"),
         (2, "--incarnations"),
@@ -236,7 +244,7 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
     for (at, other) in others {
         let mut line = form.clone();
         line[at] = other;
-        assert_eq!(Words::read(&words(&line)), None, "{line:?}");
+        assert_eq!(one_form(&words(&line)), None, "{line:?}");
     }
 }
 
@@ -412,11 +420,60 @@ fn private(path: &Path, text: &str) {
     file.write_all(text.as_bytes()).expect("the file's text");
 }
 
-/// A command line of another form than the one ends with status 2 and the usage text alone.
+/// A command line of another form than the one ends with status 2, the usage text and, behind it, the
+/// closing line that names the first place, from the left, at which it leaves the form, each written here
+/// by hand: an option that is missing, a word that is none of an option's listed values, a status
+/// descriptor's number that is none, and a word behind the form. A usage alone names none of them, and a
+/// reader that judged the label ahead of the incarnation would name the label in the row that holds both.
 #[test]
 fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
-    let (status, lines) = ran(&["--config", "/etc/owner.conf"]);
-    assert_eq!((status, lines), (2, format!("kestrike-owner: {USAGE}\n")));
+    let file = "/etc/owner.conf";
+    let one = line(Path::new(file), "7", "held");
+    let with = |tail: &[&'static str]| [&one[..], tail].concat();
+    let unlisted = |flag: &str, word: &str, named: &str| {
+        format!("{flag} \"{word}\" is no {named} of the usage")
+    };
+    let rows: [(Vec<&str>, String); 8] = [
+        (
+            vec!["--config", file],
+            "it ends where --incarnation is expected".to_owned(),
+        ),
+        (
+            line(Path::new(file), "0", "parked").to_vec(),
+            unlisted("--incarnation", "0", "N"),
+        ),
+        (
+            line(Path::new(file), "7", "parked").to_vec(),
+            unlisted("--ended", "parked", "LABEL"),
+        ),
+        (
+            [&one[..6], &["--takeover", "none"][..]].concat(),
+            unlisted("--takeover", "none", "STATE"),
+        ),
+        (
+            [&one[..6], &["--status-fd", "3"][..]].concat(),
+            "\"--status-fd\" stands where --takeover is expected: the words stand in the usage's order"
+                .to_owned(),
+        ),
+        (
+            with(&["--status-fd", "three"]),
+            "--status-fd \"three\" is no number of a descriptor".to_owned(),
+        ),
+        (
+            with(&["--status-fd"]),
+            "--status-fd stands with no D".to_owned(),
+        ),
+        (
+            with(&["more"]),
+            "\"more\" stands behind the last word of the form of run".to_owned(),
+        ),
+    ];
+    for (given, left) in rows {
+        let told = format!(
+            "kestrike-owner: {USAGE}\nkestrike-owner: run: the command line is refused: {left}\n"
+        );
+        assert_eq!(ran(&given), (2, told), "{given:?}");
+    }
 }
 
 /// The words of a supervisor's start read as the one form with the status descriptor's number behind it,
@@ -428,10 +485,10 @@ fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
 #[test]
 fn the_status_descriptor_s_words_read_behind_the_one_form_alone() {
     let one = line(Path::new("/etc/owner.conf"), "7", "held");
-    let read = Words::read(&words(&one)).expect("the one form");
-    assert_eq!(Words::relayed(&words(&one)), Some((read.clone(), None)));
+    let read = one_form(&words(&one)).expect("the one form");
+    assert_eq!(Words::relayed(&words(&one)), Ok((read.clone(), None)));
     let supervised = [&one[..], &["--status-fd", "12"][..]].concat();
-    assert_eq!(Words::relayed(&words(&supervised)), Some((read, Some(12))));
+    assert_eq!(Words::relayed(&words(&supervised)), Ok((read, Some(12))));
     let behind: [&[&str]; 4] = [
         &["--status-fd"],
         &["--status-fd", "three"],
@@ -440,10 +497,10 @@ fn the_status_descriptor_s_words_read_behind_the_one_form_alone() {
     ];
     for behind in behind {
         let line = [&one[..], behind].concat();
-        assert_eq!(Words::relayed(&words(&line)), None, "{line:?}");
+        assert_eq!(Words::relayed(&words(&line)).ok(), None, "{line:?}");
     }
     let ahead = [&["--status-fd", "3"][..], &one[..]].concat();
-    assert_eq!(Words::relayed(&words(&ahead)), None, "{ahead:?}");
+    assert_eq!(Words::relayed(&words(&ahead)).ok(), None, "{ahead:?}");
 }
 
 /// A status descriptor that is no write end of a status pipe ends the run with status 2 and the one line
@@ -2901,7 +2958,8 @@ fn full_device() -> std::fs::File {
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
 /// and two lines,
 /// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
-/// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
+/// behind the lab line, the lab module's usage with the closing line of that word's refused command line,
+/// and none of the entry's refusal: the status alone does not tell a word that
 /// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
 /// configuration. For each of eight of the lab words, `init`, `reset`, `retire`, `abandon`, `supervise`,
 /// `status`, `launch` and `run`, in its full
@@ -2935,8 +2993,11 @@ fn unanswered() {
         assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
     }
     let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
+    let closing =
+        "kestrike-owner: reset: the command line is refused: it ends where --config is expected\n";
     let answer = answered_over_a_pipe(&words(&["reset"]));
-    assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
+    let told = format!("{lab_line}{usage}{closing}");
+    assert_eq!(answer, (Some(2), told), "`reset`");
     let run: Vec<&str> = std::iter::once("run")
         .chain(line(Path::new("relative.conf"), "1", "none"))
         .collect();

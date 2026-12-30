@@ -6,7 +6,9 @@
 //! supervisor starts the run, in this order:
 //!
 //! 1. The command line is read: `N` is the incarnation its starter assigns the run, and `LABEL` the label of
-//!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text. `D` is
+//!    the volume's last end, or `none`. Another form ends the run with status 2, the usage text and, behind
+//!    it, the closing line that names the first place, from the left, at which the command line leaves the
+//!    form. `D` is
 //!    the number under which a supervisor left the write end of its status pipe open for the run: the run
 //!    takes a descriptor of its own on that end, and a `D` that names no such end ends the run with status 2
 //!    and one line that says so, ahead of the configuration.

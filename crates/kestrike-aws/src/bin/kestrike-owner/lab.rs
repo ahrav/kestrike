@@ -46,7 +46,10 @@
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
 //!
 //! Beside the three words the module holds [`pair`], the text of a patch set's two digests, which ends
-//! the binary's lab line.
+//! the binary's lab line, and the readers that each lab word but `format-set` reads its command
+//! line by: [`valued`], an option with its word, [`last`], the form's end, and [`filed`], the one form
+//! `--config FILE`. A command line that leaves its word's form ends on the closing line of [`refused`],
+//! behind the word's usage: the line names the first place, from the left, at which it leaves the form.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -145,6 +148,67 @@ pub(crate) fn format_set(
     rest.next().is_none().then(print)
 }
 
+/// The word behind `flag`, where the next two of `words` are `flag` and a word of its own.
+///
+/// # Errors
+///
+/// What leaves a form at this place, for the closing line of a refused command line: that the line ends
+/// where `flag` is expected, the word that stands in the place of `flag`, or that `flag` stands with no word
+/// behind it. `named` is the usage's name of that word. A word is written in Rust's debug form, which writes
+/// a control character of it as an escape.
+pub(crate) fn valued<'a>(
+    words: &mut std::slice::Iter<'a, OsString>,
+    flag: &str,
+    named: &str,
+) -> Result<&'a OsString, String> {
+    match words.next() {
+        None => Err(format!("it ends where {flag} is expected")),
+        Some(word) if word != flag => Err(format!(
+            "{word:?} stands where {flag} is expected: the words stand in the usage's order"
+        )),
+        Some(_) => words
+            .next()
+            .ok_or_else(|| format!("{flag} stands with no {named}")),
+    }
+}
+
+/// Holds `words` to their end: the form of `command` ends where they begin.
+///
+/// # Errors
+///
+/// The first of `words`, which stands behind the form's last word, as [`valued`] writes a word.
+pub(crate) fn last(
+    command: &str,
+    words: &mut std::slice::Iter<'_, OsString>,
+) -> Result<(), String> {
+    match words.next() {
+        Some(more) => Err(format!(
+            "{more:?} stands behind the last word of the form of {command}"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The file that `words`, the words behind `command`, name as `--config FILE`, the whole form of `init`,
+/// `reset`, `supervise`, `status` and `launch`.
+///
+/// # Errors
+///
+/// What [`valued`] refuses of the two words, or what [`last`] refuses behind them.
+pub(crate) fn filed<'a>(command: &str, words: &'a [OsString]) -> Result<&'a Path, String> {
+    let mut words = words.iter();
+    let file = valued(&mut words, "--config", "FILE")?;
+    last(command, &mut words)?;
+    Ok(Path::new(file))
+}
+
+/// The closing line of a command line of `command` that leaves the word's form at `left`, with no line
+/// feed: a refused command line ends on it, behind the word's usage, so the last line of the error stream
+/// names what was refused.
+pub(crate) fn refused(command: &str, left: &str) -> String {
+    format!("kestrike-owner: {command}: the command line is refused: {left}")
+}
+
 impl Lab<'_> {
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
@@ -154,9 +218,9 @@ impl Lab<'_> {
             "reset" => Self::reset,
             _ => return self.act(command, rest),
         };
-        let status = match rest {
-            [flag, file] if flag == "--config" => run(self, Path::new(file)),
-            _ => self.ended(REFUSED, USAGE),
+        let status = match filed(command, rest) {
+            Ok(file) => run(self, file),
+            Err(left) => self.ended(REFUSED, format!("{USAGE}\n{}", refused(command, &left))),
         };
         Some(status)
     }

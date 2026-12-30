@@ -172,6 +172,7 @@ use kestrike::host::link::StatusCell;
 use kestrike::host::time_namespace::Source;
 use kestrike::native::Handoff;
 
+use crate::lab::{filed, refused};
 use crate::run::{Words, exited};
 
 /// A stop request was carried out and no child is left; for `status`, the record was read and its lines
@@ -275,22 +276,21 @@ pub(crate) fn own(words: &[OsString], err: &mut dyn Write) -> u8 {
 }
 
 /// The configuration that the words `--config FILE` of `command` name, with its path, or the status of the
-/// refusal behind the line that says so: the usage text for another command line, and for the file the
-/// refusal of the loader or of the admission of its places, which `init`, `reset` and `run` pass as well.
+/// refusal behind the lines that say so: for another command line the usage text and, behind it, the
+/// closing line that names what leaves the form (`filed` and `refused` of the lab module), and for the file
+/// the refusal of the loader or of the admission of its places, which `init`, `reset` and `run` pass as well.
 fn configured(
     command: &str,
     words: &[OsString],
     err: &mut dyn Write,
 ) -> Result<(PathBuf, Config), u8> {
-    let [flag, file] = words else {
-        let _ = writeln!(err, "{USAGE}");
-        return Err(REFUSED);
+    let path = match filed(command, words) {
+        Ok(file) => file.to_owned(),
+        Err(left) => {
+            let _ = writeln!(err, "{USAGE}\n{}", refused(command, &left));
+            return Err(REFUSED);
+        }
     };
-    if flag != "--config" {
-        let _ = writeln!(err, "{USAGE}");
-        return Err(REFUSED);
-    }
-    let path = PathBuf::from(file);
     match loaded(command, &path, err) {
         Ok(config) => Ok((path, config)),
         Err(_) => Err(REFUSED),
