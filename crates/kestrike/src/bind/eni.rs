@@ -109,7 +109,8 @@
 //! IPv6 the capture therefore reads, behind the three programs' end, the
 //! kernel's own listing of the routes of every IPv6 table, `ipv6_route`
 //! (see `settled_table`), which no table's name narrows and which rests
-//! on the state of no one device, on every capture. It is the capture's
+//! on the state of no one device, on each capture that no refusal ahead
+//! of that read ends. It is the capture's
 //! second view of the device's IPv6 routes: the tool's listing can lack
 //! a route with no change on the host, since the kernel's dump prints
 //! the siblings of a multipath route as one record and goes on behind
@@ -117,10 +118,14 @@
 //! the kernel's own listing prints each route as a line of its own. A
 //! line of that listing on the device that is none of the kernel's own
 //! entries for it (see `kernel_line6`) refuses with `"routes"`, as a
-//! line outside the listing's form of ten fields does; a listing that
+//! line outside the listing's form of ten fields does. The listing
+//! prints no table and no protocol, so a line in an entry's shape may
+//! be a route of another table: the capture admits no more lines of an
+//! entry than the tool's listing holds routes of it, and a line beyond
+//! them refuses with `"routes"` as well. A listing that
 //! cannot be read, of which no two readings under a still census agree,
 //! or that is larger than the bound of a mount table refuses with
-//! `"ipv6_route"`, whatever the tool's listing shows. Where the IPv6
+//! `"ipv6_route"`, with a witness in the tool's listing and with none. Where the IPv6
 //! listing holds no witness and the namespace no address, that listing
 //! also decides whether the witness is asked: where it holds a route,
 //! the capture refuses with `"tables"`, as beside an
@@ -161,11 +166,13 @@
 //! ahead of its first judgment of any listing, so each of its answers
 //! behind their feed waits for the three finishes, inside each program's
 //! bounds. A refusal ahead of the feed leaves the three programs to their
-//! drops, each of which kills a listing run of the system kernel, for
-//! each of the two programs that list routes and rules the first run of
-//! a settled listing run, and awaits its reap for up to the tool runner's
-//! cleanup bound; no further run has started by then. Each of those two
-//! programs is a settled listing run (`Kernel::start_settled_listing`): the
+//! drops. The drop of the IPv6 program and that of the address listing
+//! each kills a listing run of the system kernel, for the IPv6 program
+//! the first run of its settled listing run, and awaits its reap for up
+//! to the tool runner's cleanup bound; the IPv4 program, which takes one
+//! command a process, has started none by then, and no further run has
+//! started. Each of the two programs that list routes and rules
+//! is a settled listing run (`Kernel::start_settled_listing`): the
 //! kernel flags no listing of routes or of rules whose table changed
 //! between two of its replies, so the capture runs each of the two again
 //! until two runs that count agree, with no run that counts between them,
@@ -639,9 +646,10 @@ pub(crate) struct IpShows<'k> {
 }
 
 impl<'k> IpShows<'k> {
-    /// Starts the three programs on `kernel`, the IPv6 program held to
-    /// the route census of `host`'s network namespace
-    /// ([`Host::shown_census`]).
+    /// Starts the IPv6 program and the address listing on `kernel`, the
+    /// IPv6 program held to the route census of `host`'s network
+    /// namespace ([`Host::shown_census`]), and takes the IPv4 program's
+    /// settled listing run, whose processes start at its finish.
     pub(crate) fn start(kernel: &'k dyn Kernel, host: &'k Host) -> io::Result<Self> {
         Ok(Self {
             ip: kernel.start_settled_listing("ip", &IP_SHOW, None)?,
@@ -1046,7 +1054,8 @@ pub enum EniError {
     /// IPv6, in one that holds none while the kernel's own listing of its IPv6
     /// routes holds a route (`"tables"`), on a host with IPv6 a line of
     /// that listing on the device that is none of the kernel's own entries
-    /// for it, or a line of it outside its form of ten fields (`"routes"`),
+    /// for it or stands beyond the routes the tool's listing holds of that
+    /// entry, or a line of it outside its form of ten fields (`"routes"`),
     /// or such a listing that cannot be read or settled or passes its bound
     /// (`"ipv6_route"`), an IPv4 rule that holds, as a word behind
     /// its priority, the device's name, a word of one of its altnames or
@@ -1726,8 +1735,10 @@ impl Host {
     /// IPv6 route listing in a network namespace that holds an IPv6
     /// address, or, on a host with IPv6, that holds none and whose IPv6
     /// route table the kernel lists a route in
-    /// (`"tables"`), the kernel's IPv6 route table holds a line on the
-    /// device that is none of the kernel's own entries for it, or a line
+    /// (`"tables"`), or, where no refusal of the tool's listings answers
+    /// first, the kernel's IPv6 route table holds a line on the
+    /// device that is none of the kernel's own entries for it or stands
+    /// beyond the routes the tool's listing holds of that entry, or a line
     /// outside its form (`"routes"`), or cannot be read on a host with
     /// IPv6 (`"ipv6_route"`), or the host's uevent
     /// counter is unreadable, is not a number or moved while the state was
@@ -1919,10 +1930,10 @@ impl Host {
         let input_device = input_device.ok_or(EniError::Unverifiable("ip"))?;
         // The three programs hold their commands from here. The IPv6
         // program and the address listing read the kernel from this feed
-        // on; the IPv4 program takes one command a process and starts its
-        // first at its finish, the first of the three finishes below, so
-        // each reads
-        // the kernel while the others do. Each is finished here,
+        // on. The IPv4 program takes one command a process and starts its
+        // first at its finish, the first of the three finishes below: its
+        // listings are read one behind the other, while those two run or
+        // behind their end. Each is finished here,
         // inside the bounds of its run, ahead of the first judgment of
         // any listing: a refusal below returns with no program left to
         // its drop but one, and a finish
@@ -2247,9 +2258,10 @@ impl Host {
         // The tool's listing can lack a route of the device with no change on the host: the kernel's dump
         // prints the siblings of a multipath route as one record and goes on behind the last of them, past
         // a route that stands between two of them, and every run lacks that route alike. The kernel's own
-        // listing prints each route as a line of its own, so on a host with IPv6 it is read on every
-        // capture, here, behind the three programs' end: a line on the device has to be one of the
-        // kernel's own entries for it, as each route of the device in the tool's listing has to be.
+        // listing prints each route as a line of its own, so on a host with IPv6 it is read on each
+        // capture that reaches this place, behind the three programs' end and behind each refusal
+        // above: a line on the device has to be one of the kernel's own entries for it, as each route
+        // of the device in the tool's listing has to be.
         if ipv6 {
             let table = (self.shown_table("ipv6_route"))
                 .map_err(|_| EniError::Unverifiable("ipv6_route"))?;

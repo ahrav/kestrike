@@ -260,7 +260,11 @@ pub trait Kernel {
     /// its route read runs. Both are left out of a route's printed line
     /// alone: a printed line that a priority leads is a rule's and counts
     /// as printed, and on a route's line the word behind `dev` is a
-    /// device's name and stays, whatever it spells.
+    /// device's name and stays, whatever it spells. The compare knows
+    /// that word by its spelling and not by its place among a route's
+    /// attributes: an operand that spells `dev`, as a names file can
+    /// name a table, a protocol, a scope, a realm or a type of service,
+    /// is taken for it, and the word behind it for a name.
     ///
     /// A run's output is compared in one of two forms (`compared`). An
     /// output that reads as one array of the tool's JSON for each command
@@ -349,10 +353,13 @@ pub trait Kernel {
     /// census moved across does not count, and its lines or elements still bind the
     /// answer, as those of a run that counts do. A
     /// reading that fails ends the read with its error. A census is valid
-    /// only for a program that takes every listing command on its standard
-    /// input and reads the kernel behind its feed: a program that lists by
-    /// its arguments can read the kernel ahead of the first
-    /// reading, which the feed takes, and must not be started with one. An input of zero bytes
+    /// only for a program of which no process reads the kernel ahead of
+    /// the feed, which takes the first reading: a program that takes
+    /// every listing command on its standard input, and one that takes
+    /// one command a process, whose processes start at the finish. A
+    /// process that this call starts and that lists by its arguments can
+    /// read the kernel ahead of that reading, and such a program must not
+    /// be started with one. An input of zero bytes
     /// is the one form that means no command: such a run lists nothing,
     /// and no reading is taken around it. Every other input takes the
     /// readings. With
