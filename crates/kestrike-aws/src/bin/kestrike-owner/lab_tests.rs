@@ -1276,6 +1276,18 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
     assert!(err.contains(refused), "{err}");
     assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
     stands(&record);
+    // The record of a cleared checkpoint is a local record as well: a link under its name ends the reset
+    // the same way.
+    std::fs::remove_file(&record).expect("the link's removal");
+    let dropped = state.join("checkpoint-drop");
+    placed(&dropped);
+    let before = snapshot([&files, &state]);
+    let (status, out, err) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let refused = "the entry \"checkpoint-drop\" of the state directory is no regular file";
+    assert!(err.contains(refused), "{err}");
+    assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
+    stands(&dropped);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
@@ -1620,7 +1632,8 @@ fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
 }
 
 /// `reset` refuses with status 1 while an owner holds the state directory's lock and removes nothing. With the
-/// lock free it empties the store's watermark and the volume's local record, keeps the key file, the host key,
+/// lock free it empties the store's watermark, the volume's local record and the record of a cleared
+/// checkpoint, keeps the key file, the host key,
 /// the assignment and the mappings byte for byte, and seeds nothing: the store directory stands empty. The
 /// assignment still verifies behind it, and a second `reset` removes nothing. The door's reset under another
 /// directory's lock is refused and removes nothing of either directory. A `reset` that the store
@@ -1649,6 +1662,8 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
         .map(drop)
         .expect("the store's client");
     std::fs::write(state.join("authority"), b"a local record").expect("the local record");
+    let dropped = state.join("checkpoint-drop");
+    std::fs::write(&dropped, b"the record of a cleared checkpoint").expect("the record");
     let before = snapshot([&files, &state]);
     let held = "kestrike-owner: reset: refused: the state directory's lock is held\n";
     assert_eq!(
@@ -1668,12 +1683,16 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
         invoked(&["reset", "--config", config], Some(INSTANCE)),
         (
             Some(DONE),
-            "reset: 2 entries removed\n".to_owned(),
+            "reset: 3 entries removed\n".to_owned(),
             String::new()
         )
     );
     assert_eq!(stored(), 0, "a reset seeds nothing");
     assert!(!state.join("authority").exists());
+    assert!(
+        !dropped.exists(),
+        "the next cycle's generations start again under no record of this one"
+    );
     assert_eq!(bytes(), kept);
     let lock = OwnerLock::acquire(&state).expect("the owner lock");
     lock.verified_assignment().expect("the assignment verifies");

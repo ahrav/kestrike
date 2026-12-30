@@ -745,7 +745,7 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
         unbrought,
         &mut client,
         given,
-        &mut recovery,
+        (&mut recovery, &mut |_| Ok(())),
         (&link.status, NonZeroU32::MIN),
         (|| rounds.round(), 1_000_000),
     );

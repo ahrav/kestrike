@@ -143,7 +143,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::cause::Cause;
 use super::duties::{CaptureRefusal, Duties, Linked, Periods, Records, STATUS_US};
 use super::exit::{Exit, Refusal, Rerun};
-use super::fallback::{Fallback, fall_back};
+use super::fallback::{Fallback, KeepDrop, fall_back};
 use super::fencer::{Admit, Connect, Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
@@ -160,7 +160,7 @@ use super::serve::{
     ended, progress_until, serve, teardown, wait_seen,
 };
 use super::time_namespace;
-use crate::bind::{NvmeBinding, identity_reach};
+use crate::bind::{DropRecord, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId};
 use crate::failover::bounds::Bounds;
@@ -1058,7 +1058,7 @@ pub fn settle<'s, 'a, 'm, P, D, T, S, L>(
     mut unbrought: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
     client: &mut Client<S, L>,
     refused: Option<NamedCheckpoint>,
-    recovery: &mut RecoveryStatus,
+    (recovery, keep_drop): (&mut RecoveryStatus, KeepDrop<'_>),
     (cell, tries): (&StatusCell, NonZeroU32),
     (now_us, patience_us): (impl FnMut() -> u64, u64),
 ) -> Settled<'s, 'a, 'm, P, D, T>
@@ -1072,7 +1072,8 @@ where
     // A bring-up whose own turn unwound names no open reason: its cause is its exit, whatever the volume's
     // metadata reads at the unwind.
     let by_exit = matches!(unbrought.exit, Exit::Rerun(Rerun::Unwound | Rerun::Cleared));
-    let fallen = contain(|| fall_back(gate, &mut unbrought, client, refused, recovery));
+    let clearing = (recovery, keep_drop);
+    let fallen = contain(|| fall_back(gate, &mut unbrought, client, refused, clearing));
     if fallen.is_err() {
         unbrought.exit = Exit::Rerun(Rerun::Unwound);
         unbrought.unpublished = None;
@@ -1360,6 +1361,9 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// it: a caller whose incarnation is one process gives `RecoveryStatus::NO_ATTEMPT`, so the attempts a
     /// status counts are this incarnation's own.
     pub recovery: &'r mut RecoveryStatus,
+    /// Keeps the record of a cleared checkpoint for the fallback of a bring-up that ends short, ahead of the
+    /// fallback's clear ([`fall_back`]), on the owner's thread.
+    pub keep_drop: &'r mut dyn FnMut(&DropRecord) -> std::io::Result<()>,
     pub attachment: Attachment<'s, P>,
     pub endpoint: Endpoint<'r, 'm, 'a, T>,
     /// The engine budget the volume's attach, the owner and the capture policy charge.
@@ -1768,6 +1772,7 @@ where
         device,
         clock,
         recovery,
+        keep_drop,
         attachment,
         endpoint,
         budget,
@@ -2031,7 +2036,7 @@ where
                     unbrought,
                     &mut client,
                     given,
-                    recovery,
+                    (&mut *recovery, &mut *keep_drop),
                     (cell, announce.tries),
                     bounded,
                 );

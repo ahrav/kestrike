@@ -10,6 +10,7 @@ use super::{
     Point, Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun, Waiting,
     begin, dutied, incarnate, settle, unserved, written,
 };
+use crate::bind::DropRecord;
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
@@ -281,6 +282,9 @@ impl Drop for Bursting {
 
 type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
 
+/// A case's writer of the record of a cleared checkpoint.
+type Keeping = Box<dyn FnMut(&DropRecord) -> std::io::Result<()>>;
+
 /// A case's vetting step: what the caller's closure answers the records of the role read with.
 type Vet = Box<
     dyn FnMut(
@@ -421,6 +425,8 @@ struct Drive<'d> {
     run: Run,
     /// The volume's recovery status that the caller hands the incarnation ([`Composition::recovery`]).
     recovery: RecoveryStatus,
+    /// The writer the fallback keeps the record of its clear through ([`Composition::keep_drop`]).
+    keep_drop: Keeping,
     /// The holder of the incarnation's inputs, whose volume the open line names.
     holder: Holder,
     /// Gives the open writer one whole line of another tag ahead of the incarnation, so the stream holds a
@@ -522,6 +528,7 @@ impl Drive<'_> {
             opens_refuse: None,
             run: run(2),
             recovery: RecoveryStatus::NO_ATTEMPT,
+            keep_drop: Box::new(|_| Ok(())),
             holder: *inputs().holder(),
             beside: false,
             vet: Box::new(admitted),
@@ -817,6 +824,7 @@ fn incarnation_over(
         opens_refuse,
         run: announced,
         recovery,
+        mut keep_drop,
         holder,
         beside,
         vet,
@@ -966,6 +974,7 @@ fn incarnation_over(
         },
         clock,
         recovery: &mut status,
+        keep_drop: &mut *keep_drop,
         attachment: Attachment {
             clock: physical,
             ..attachment(volume)
@@ -2790,7 +2799,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
             unbrought,
             &mut client,
             given,
-            &mut status,
+            (&mut status, &mut |_| Ok(())),
             handing,
             bounded,
         );
@@ -3095,7 +3104,7 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
             unbrought,
             &mut client,
             given,
-            &mut status,
+            (&mut status, &mut |_| Ok(())),
             handing,
             (now, u64::MAX),
         )
@@ -3183,7 +3192,7 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
                 unbrought,
                 &mut client,
                 handed,
-                &mut status,
+                (&mut status, &mut |_| Ok(())),
                 handing,
                 bounded,
             );

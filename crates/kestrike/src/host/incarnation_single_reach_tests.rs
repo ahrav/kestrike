@@ -456,6 +456,7 @@ where
         clock,
         time: &Source::INITIAL,
         recovery: &mut status,
+        keep_drop: &mut |_| Ok(()),
         attachment: attachment(&volume),
         endpoint: endpoint_on(&wire, &receive, owner_end),
         budget: &mut budget,

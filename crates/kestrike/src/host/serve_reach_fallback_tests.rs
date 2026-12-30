@@ -5,7 +5,8 @@ use crate::failover::records::{
     Ancestry, Host, Label, LabelState, NamedCheckpoint, Reach, ShardRecord, Suffix,
 };
 use crate::failover::retire::Target;
-use crate::host::fallback::{self, Fallback, fall_back, fall_back_owner};
+use crate::host::fallback::tests::fall_back;
+use crate::host::fallback::{self, Fallback, fall_back_owner};
 use crate::host::recover_reach_tests::{recovered, tenure};
 use crate::host::recover_tests::{own_holds, role_pair};
 use crate::host::renewal::Renewal;
@@ -45,7 +46,14 @@ where
 {
     let verdict = fallback::decided(owner, exit);
     let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
-    fall_back_owner(gate, owner, exit, verdict, given, (client, recovery))
+    fall_back_owner(
+        gate,
+        owner,
+        exit,
+        verdict,
+        given,
+        (client, recovery, &mut |_| Ok(())),
+    )
 }
 
 thread_local! {
@@ -1619,7 +1627,7 @@ fn on_a_sealed_area_coverage_withdrawn_across_the_confirming_reads_completion_ke
             &exit,
             decided,
             given,
-            (&mut client(&store), recovery),
+            (&mut client(&store), recovery, &mut |_| Ok(())),
         );
         let now = shard_now(&store).1;
         if lost == CoverageLost::Never {

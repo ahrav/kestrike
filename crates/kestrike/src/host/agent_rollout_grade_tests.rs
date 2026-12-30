@@ -530,7 +530,7 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
                         panic!("the load reached Live");
                     };
                     let gate = HostGate::qualified();
-                    crate::host::fallback::fall_back(
+                    crate::host::fallback::tests::fall_back(
                         &gate,
                         unbrought,
                         &mut client(&store),

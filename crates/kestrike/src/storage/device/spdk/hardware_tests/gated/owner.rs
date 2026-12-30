@@ -2005,6 +2005,8 @@ where
         let waited = taking.enrolled((lock, pair), &inputs, held, (arena, &turns, gated.time));
         waited.map_err(|(code, why)| clocked(Ending::named(code)(why)))?;
     }
+    // The gated owner's incarnation starts from the status of no attempt, whatever an earlier process of its
+    // state directory cleared, and its composition's writer keeps no record of a clear it sends.
     let mut status = RecoveryStatus::NO_ATTEMPT;
     let Some(started) = turns.read() else {
         return Err(Ending::clean("clock"));
@@ -2096,6 +2098,7 @@ where
         },
         clock: (gated.serving_clock)(),
         recovery: &mut status,
+        keep_drop: &mut |_| Ok(()),
         attachment: Attachment {
             storage,
             clock: provider,

@@ -675,6 +675,7 @@ fn later_start_on(
                 },
                 clock: Box::new(ZeroClock),
                 recovery: &mut recovery,
+                keep_drop: &mut |_| Ok(()),
                 attachment: attachment(&storage),
                 endpoint: endpoint(&wire, &receive),
                 budget: &mut EngineBudget::new(1 << 26),

@@ -1,5 +1,6 @@
+use super::tests::fall_back;
 use super::tests::{Planted, commits, incarnation, incarnation_clocked, owner};
-use super::{Decided, Fallback, Held, Plant, Verdict, fall_back, verdict};
+use super::{Decided, Fallback, Held, Plant, Verdict, verdict};
 use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::report::alarm_tests::{fired_on_entries, signal_on_entry};
 use crate::failover::report::{FellBack, Observed, RecoveryKind, RecoveryStatus, RefusedLoad};

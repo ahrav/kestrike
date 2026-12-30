@@ -2,8 +2,9 @@ use std::sync::atomic::Ordering;
 
 use super::{Lands, content, fill_then_publish, policy, shard_record, staged_over, staged_over_on};
 use crate::failover::records::{Ancestry, ShardRecord, Suffix};
+use crate::host::fallback::Fallback;
 use crate::host::fallback::reach_tests::Host;
-use crate::host::fallback::{Fallback, fall_back};
+use crate::host::fallback::tests::fall_back;
 use crate::host::recover_tests::own_holds;
 use crate::host::{Exit, HostGate};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};

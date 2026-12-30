@@ -1,8 +1,9 @@
+use super::tests::fall_back;
 use super::tests::{
     Planted, capped_volume, commits, limit_volume, other_encoding_block, other_encoding_volume,
     overlong_volume, owner,
 };
-use super::{Decided, Fallback, Held, Plant, Verdict, fall_back, verdict};
+use super::{Decided, Fallback, Held, Plant, Verdict, verdict};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Ancestry, CoveragePage, NamedCheckpoint, ShardRecord};
 use crate::failover::restart::tests::{own, shard_now};

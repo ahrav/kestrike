@@ -2031,6 +2031,48 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
     assert_eq!(told(Outcome::Waits(Role::Unnamed)), (7, unnamed.to_owned()));
 }
 
+/// The body starts its incarnation from the recovery status that the state directory's lock reads of the
+/// record of a cleared checkpoint, says the line of a record that did not read, and gives the composition a
+/// writer that keeps a clear's record through the same lock. No run of this module reaches the incarnation,
+/// so the case reads the body's text: it names no status of its own, the lock's read stands once, ahead of
+/// the composition and of the incarnation's call, with its line handed on, and the composition's writer is
+/// the one call of the lock's writer.
+#[test]
+fn the_body_starts_from_the_recovery_status_its_lock_reads_and_keeps_a_clear_s_record_through_it() {
+    let body = include_str!("tenure.rs");
+    let count = |text: &str| body.matches(text).count();
+    assert_eq!(
+        count("NO_ATTEMPT"),
+        0,
+        "the body names no status of its own"
+    );
+    let read = "    let (mut recovery, unread) = stage.lock.kept_status();\n    if let Some(line) = unread {\n        \
+                said(err, line);\n    }\n";
+    assert_eq!(
+        (count("kept_status("), count(read)),
+        (1, 1),
+        "one read, whose line is said"
+    );
+    let composed = "    let composition = Composition {\n";
+    let places = [read, composed, "        incarnate(\n"].map(|text| body.find(text));
+    let [Some(read), Some(composed), Some(called)] = places else {
+        panic!("the read, the composition and the incarnation's call: {places:?}");
+    };
+    assert!(read < composed && composed < called, "{places:?}");
+    let writer = "    let mut keep_drop = |record: &DropRecord| {\n        let kept = stage.lock.keep_drop(record);\n";
+    assert_eq!(
+        (count(".keep_drop("), count(writer)),
+        (1, 1),
+        "one writer, which keeps the record through the lock"
+    );
+    let lent = "        recovery: &mut recovery,\n        keep_drop: &mut keep_drop,\n";
+    assert_eq!(
+        body[composed..called].matches(lent).count(),
+        1,
+        "the composition lends the status and the writer"
+    );
+}
+
 /// CYCLE-ENDS-THE-RUN, the reading at an incarnation's end. The cycle is whole behind a client that came
 /// back with a tally that names no end and exits that did not unwind, a park's end by a changed role among
 /// them. It is ended where the tally or a turn names an end, and the whole tally is read first: a turn that

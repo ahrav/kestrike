@@ -349,6 +349,9 @@ mod derived_flags_tests;
 mod descriptor;
 #[cfg(test)]
 pub(crate) mod descriptor_tests;
+mod drop_record;
+#[cfg(test)]
+mod drop_record_tests;
 #[cfg(test)]
 mod earlier_boot_tests;
 mod eni;
@@ -593,6 +596,7 @@ pub(crate) use binder::{OPENED, STAND_IN_TYPE};
 pub(crate) use binder::{Trusted, VFIO, owned};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
+pub use drop_record::{DROP_RECORD_NAME, DropRecord};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id, one_station};
 #[cfg(any(test, feature = "measure", kestrike_lab))]

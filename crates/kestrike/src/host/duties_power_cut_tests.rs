@@ -34,7 +34,8 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::failover::evidence::Registrant;
 use crate::failover::records::Reach;
-use crate::host::fallback::{Fallback, fall_back};
+use crate::host::fallback::Fallback;
+use crate::host::fallback::tests::fall_back;
 use crate::host::serve::Custody;
 use crate::host::serve::loop_tests::{
     TRUSTED, staged_fresh, staged_over_on, staged_reading_on, staged_restart_as,

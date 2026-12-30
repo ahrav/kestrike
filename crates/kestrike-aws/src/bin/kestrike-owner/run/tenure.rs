@@ -525,6 +525,7 @@ where
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut recovery,
+        keep_drop: &mut |_| Ok(()),
         attachment: Attachment {
             storage,
             clock: lab_clock(),

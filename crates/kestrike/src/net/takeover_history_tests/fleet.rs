@@ -4205,7 +4205,7 @@ where
         unbrought,
         client,
         restores,
-        recovery,
+        (recovery, &mut |_| Ok(())),
         (status, tries),
         bounded,
     );

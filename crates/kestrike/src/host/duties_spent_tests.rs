@@ -593,7 +593,7 @@ fn restart_settled(
             unbrought,
             &mut client,
             given,
-            &mut status,
+            (&mut status, &mut |_| Ok(())),
             handing,
             bounded,
         )

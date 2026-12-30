@@ -1,4 +1,4 @@
-use super::{Account, Fallback, Held, PLANT, Plant, Verdict, decide, fall_back, identity};
+use super::{Account, Fallback, Held, PLANT, Plant, Verdict, decide, identity};
 use crate::failover::records::{Ancestry, Label, LabelState, NamedCheckpoint, Reach, ShardRecord};
 use crate::failover::restart::tests::shard_now;
 use crate::failover::serving::State;
@@ -33,6 +33,26 @@ thread_local! {
 
 #[path = "fallback_envelope_tests.rs"]
 mod envelope;
+
+/// [`super::fall_back`] for a case that reads no record of a clear: the fallback's parameters ahead of the
+/// record's writer, with a writer that keeps nothing and answers `Ok`.
+pub(crate) fn fall_back<'a, P, D, T, S, L>(
+    gate: &HostGate,
+    unbrought: &mut crate::host::serve::Unbrought<'_, 'a, '_, P, D, T>,
+    client: &mut Client<S, L>,
+    refused: Option<NamedCheckpoint>,
+    recovery: &mut crate::failover::report::RecoveryStatus,
+) -> Fallback
+where
+    P: crate::storage::Platform,
+    D: crate::storage::Disk,
+    T: crate::net::Datagrams<'a>,
+    S: Store,
+    L: crate::storage::store::WatermarkLog,
+{
+    let mut kept = |_: &crate::bind::DropRecord| Ok(());
+    super::fall_back(gate, unbrought, client, refused, (recovery, &mut kept))
+}
 
 fn under<R>(budget: usize, case: impl FnOnce() -> R) -> R {
     let before = BUDGET.replace(budget);

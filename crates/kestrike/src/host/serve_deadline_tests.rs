@@ -9,7 +9,8 @@ use super::tests::{
 use super::{Custody, bring_up};
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::tests::shard_now;
-use crate::host::fallback::{Fallback, Held, Verdict, fall_back};
+use crate::host::fallback::tests::fall_back;
+use crate::host::fallback::{Fallback, Held, Verdict};
 use crate::host::recover_tests::own_holds;
 use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};

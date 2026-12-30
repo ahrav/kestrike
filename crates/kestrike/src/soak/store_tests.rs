@@ -6771,6 +6771,8 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
         "authority-refused-0a1b",
         "authority-unconfirmed-0a1b",
         "authority.tmp",
+        "checkpoint-drop",
+        "checkpoint-drop.tmp",
     ];
     for name in kept.iter().chain(&local) {
         fs::write(state.join(name), name).unwrap();
@@ -6778,7 +6780,7 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     let store = state.join(STORE_DIR);
     assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
     let (removed, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
-    assert_eq!(removed, Ok(7));
+    assert_eq!(removed, Ok(9));
     let syncs_and_removals = |reached: &[(RecordStep, Option<Scripted>)]| -> String {
         (reached.iter())
             .filter_map(|(step, _)| match step {
@@ -6789,9 +6791,10 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
             .collect()
     };
     // The removals and the directory syncs in the order they ran: the sync of the store directory's own
-    // admission; the first removal and the sync behind it; the second removal; the four local records, each
-    // with its sync; and a sync ahead of the last entry's removal and one behind it.
-    assert_eq!(syncs_and_removals(&reached), "susuusususussus");
+    // admission; the first removal and the sync behind it; the second removal; the six local records, the
+    // record of a cleared checkpoint and its staging entry among them, each with its sync; and a sync ahead
+    // of the last entry's removal and one behind it.
+    assert_eq!(syncs_and_removals(&reached), "susuusususususussus");
     assert_eq!(names(&store), [""; 0]);
     let mut stands: Vec<&str> = kept.to_vec();
     stands.extend(["bind.lock", STORE_DIR]);

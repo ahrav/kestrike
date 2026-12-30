@@ -5,6 +5,7 @@
 use super::exit::Exit;
 use super::gate::HostGate;
 use super::serve::{Custody, Unbrought, named_read, take_named};
+use crate::bind::DropRecord;
 use crate::failover::records::{Label, LabelState, NamedCheckpoint, Reach, ShardRecord};
 use crate::failover::report::RecoveryStatus;
 use crate::failover::retire::Stale;
@@ -38,7 +39,13 @@ pub enum Held {
     Coverage,
     Root,
     Spent,
+    /// The record of the clear was not kept, so no clear was sent. [`decide`] returns no such hold: it is the
+    /// fallback's own, behind a verdict of drop.
+    Record,
 }
+
+/// The writer a fallback keeps the record of its clear through, ahead of the clear.
+pub type KeepDrop<'k> = &'k mut dyn FnMut(&DropRecord) -> std::io::Result<()>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -153,7 +160,7 @@ pub fn fall_back<'a, P, D, T, S, L>(
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
     client: &mut Client<S, L>,
     refused: Option<NamedCheckpoint>,
-    recovery: &mut RecoveryStatus,
+    (recovery, keep_drop): (&mut RecoveryStatus, KeepDrop<'_>),
 ) -> Fallback
 where
     P: Platform,
@@ -165,7 +172,7 @@ where
     let (decided, withheld) = unbrought.attempt();
     let fallen = match &mut unbrought.custody {
         Custody::Owner(owner) => {
-            let clearing = (client, recovery);
+            let clearing = (client, recovery, keep_drop);
             fall_back_owner(gate, owner, &unbrought.exit, decided, refused, clearing)
         }
         Custody::Driver { .. } | Custody::Volume { .. } => Fallback::Kept,
@@ -287,7 +294,7 @@ pub(crate) fn fall_back_owner<'a, P, D, T, S, L>(
     exit: &Exit,
     decided: Option<Decided>,
     refused: Option<NamedCheckpoint>,
-    (client, recovery): (&mut Client<S, L>, &mut RecoveryStatus),
+    (client, recovery, _keep_drop): (&mut Client<S, L>, &mut RecoveryStatus, KeepDrop<'_>),
 ) -> Fallback
 where
     P: Platform,

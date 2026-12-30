@@ -1489,6 +1489,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "HOST.KEY",
         "authority-refused-0a1b",
         "authority-unconfirmed-0a1b",
+        "checkpoint-drop",
+        "Checkpoint-DROP",
     ];
     for name in entries {
         let refused = with_keys(state.join(name));
@@ -1587,11 +1589,12 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     fs::remove_file(&near).unwrap();
     fs::remove_dir(&sub).unwrap();
     // A last link under a name no command removes, which names a regular file that a reset removes: a
-    // retained record of the state directory, and a file of the store directory. The walk reads the
-    // entries of the link's target.
+    // retained record of the state directory, the record of a cleared checkpoint, and a file of the store
+    // directory. The walk reads the entries of the link's target.
     let leaf = rig.files.path("leaf");
     let removes = [
         (state.join("authority-unconfirmed-0c0c"), None),
+        (state.join("checkpoint-drop"), None),
         (store.join("principals.1"), Some(store.clone())),
         // The key file's own staging name beside it, which the key file's write removes first.
         (rig.files.path("leaf.tmp"), None),

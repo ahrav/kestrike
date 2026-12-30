@@ -21,7 +21,8 @@ use crate::failover::report::{
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
-use crate::host::fallback::{Fallback, fall_back};
+use crate::host::fallback::Fallback;
+use crate::host::fallback::tests::fall_back;
 use crate::host::lane::Lane;
 use crate::host::link::{Incarnation, Link, Status};
 use crate::host::recover_tests::{Identity, own_holds};
