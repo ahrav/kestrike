@@ -25,7 +25,9 @@ KillSignal=SIGTERM
 TimeoutStopSec=40
 # A kernel memory kill of the owner leaves the supervisor running. The supervisor reads the kill as its child's
 # end and starts the next incarnation under its policy. On a host with no IOMMU that incarnation meets the mark
-# of the boot and ends refused, and each later one does, until the host restarts.
+# of the boot and proves the volume's controller and the recorded network function quiet. Where both proofs
+# pass, it removes the mark and ends, and the incarnation behind it serves. Where a claim or a proof is refused,
+# it ends refused, and each later one does, until a start's proofs pass or the host restarts.
 OOMPolicy=continue
 # The owner locks its hugepage arena and the readable mappings of each file it maps executable.
 LimitMEMLOCK=infinity

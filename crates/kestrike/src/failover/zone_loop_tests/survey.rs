@@ -34,7 +34,7 @@ use crate::failover::zone_loop::plan::{
 use crate::failover::zone_loop::slot::{MOVES_MAX, Slots};
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
-    Blocker, EnrollPhase, Exposure, Holds, ShardState, VerdictCounts, ZoneStatus,
+    Blocker, EnrollPhase, Exposure, Holds, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog};
@@ -2521,6 +2521,15 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
     }
 }
 
+/// The phase and the exit label under which each row of the two cases below reads its entry: as an owner's duties
+/// publish it, with neither, and as a bring-up that parked on its request publishes it, in the phase `parked`
+/// under the label `retire`. The planner reads the request from the serving state, the metadata outcome and the
+/// flip flag, so both forms read alike.
+const PUBLISHED: [Option<(OwnerPhase, crate::failover::report::Ended)>; 2] = [
+    None,
+    Some((OwnerPhase::Parked, crate::failover::report::Ended::Retire)),
+];
+
 #[test]
 fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
     use crate::failover::report::Metadata;
@@ -2537,24 +2546,29 @@ fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
         (Metadata::OtherDevice, Some(State::Recovering), false),
         (Metadata::BlankDevice, Some(State::Recovering), false),
     ] {
-        let mut scene = Scene::standby_needs(1);
-        scene.shards[0].entries = vec![owner_entry(1, |entry| {
-            entry.metadata = Some(metadata);
-            entry.serving = serving;
-        })];
-        let plan = scene.plan();
-        let state = state_of(&plan, 1);
-        let retirement = (
-            ShardState::RetirementRequested,
-            Some(Blocker::RetirementRequested),
-        );
-        assert_eq!(
-            state == retirement,
-            retires,
-            "{metadata:?} {serving:?}: {state:?}"
-        );
-        if retires {
-            assert!(plan.steps.is_empty());
+        for published in PUBLISHED {
+            let mut scene = Scene::standby_needs(1);
+            scene.shards[0].entries = vec![owner_entry(1, |entry| {
+                entry.metadata = Some(metadata);
+                entry.serving = serving;
+                if let Some((phase, ended)) = published {
+                    (entry.phase, entry.ended) = (Some(phase), Some(ended));
+                }
+            })];
+            let plan = scene.plan();
+            let state = state_of(&plan, 1);
+            let retirement = (
+                ShardState::RetirementRequested,
+                Some(Blocker::RetirementRequested),
+            );
+            assert_eq!(
+                state == retirement,
+                retires,
+                "{metadata:?} {serving:?} {published:?}: {state:?}"
+            );
+            if retires {
+                assert!(plan.steps.is_empty());
+            }
         }
     }
 }
@@ -2577,13 +2591,19 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
             State::Closed,
         ] {
             let stands = !matches!(serving, State::Withdrawn | State::Closed);
-            for flip in [false, true] {
+            for (flip, published) in [false, true]
+                .into_iter()
+                .flat_map(|flip| PUBLISHED.map(|published| (flip, published)))
+            {
                 let mut scene = Scene::standby_needs(1);
                 scene.shards[0].record.reach = reach;
                 scene.shards[0].entries = vec![owner_entry(1, |entry| {
                     entry.metadata = Some(Metadata::ForeignFormat);
                     entry.serving = Some(serving);
                     entry.flip = flip;
+                    if let Some((phase, ended)) = published {
+                        (entry.phase, entry.ended) = (Some(phase), Some(ended));
+                    }
                 })];
                 let plan = scene.plan();
                 let state = state_of(&plan, 1);
@@ -2595,10 +2615,13 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
                 assert_eq!(
                     signals,
                     (requested, requested),
-                    "{reach:?} {serving:?} flip {flip}: the state and the blocker both read the request or neither does: {state:?}"
+                    "{reach:?} {serving:?} flip {flip} {published:?}: the state and the blocker both read the request or neither does: {state:?}"
                 );
                 if state == retirement {
-                    assert!(plan.steps.is_empty(), "{reach:?} {serving:?} flip {flip}");
+                    assert!(
+                        plan.steps.is_empty(),
+                        "{reach:?} {serving:?} flip {flip} {published:?}"
+                    );
                 }
             }
         }
@@ -7461,6 +7484,72 @@ fn warm_up_lasts_until_every_source_completes_after_the_settle_time() {
             .warm_up
     );
     assert!(!surveyed(&mut fresh, START + settle).plan().holds.warm_up);
+}
+
+#[test]
+fn warm_up_lasts_over_records_whose_live_attaches_bind_no_instance_of_the_directory() {
+    let config = roomy_fixture(6, 2).zone.bounds.config().clone();
+    let settle = (2 * config.report_period_us).max(config.attach_settle_us);
+    // The instance each shard's live attach entry binds, and whether warm-up ends once the settle time passed.
+    let cases = [
+        ([Some(900), Some(901)], false),
+        ([Some(900), None], false),
+        ([Some(900), Some(2)], true),
+        ([None, None], true),
+    ];
+    for (bound, ends) in cases {
+        let mut fixture = roomy_fixture(6, 2);
+        for (number, of) in (1..=2).zip(bound) {
+            let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
+            let read = client.read::<VolumeRecord>(Key::Volume(volume(number)));
+            let read = read.unwrap();
+            let mut held = read.value().clone();
+            let entry = held.events.last_mut().unwrap();
+            assert_eq!(entry.kind, EventKind::Attach);
+            entry.instance = of.map(instance);
+            client.replace(&read, held).unwrap();
+        }
+        let first = surveyed(&mut fixture, START);
+        assert!(first.plan().holds.warm_up, "{bound:?}");
+        for tick in 0..40 {
+            let survey = surveyed(&mut fixture, START + settle + tick * 10 * S);
+            assert_eq!(survey.plan().holds.warm_up, !ends, "{bound:?} at {tick}");
+            assert_eq!(survey.status().holds.warm_up, !ends, "{bound:?} at {tick}");
+            assert!(
+                ends || survey.plan().steps.is_empty(),
+                "{bound:?} at {tick}"
+            );
+        }
+        if ends {
+            continue;
+        }
+        let warm = START + settle + 400 * S;
+        let unserved = fixture.zone.bounds.unserved_us();
+        let mut last = Vec::new();
+        for now in (warm..=warm + unserved).step_by(10 * S as usize) {
+            last = surveyed(&mut fixture, now).status().shards.clone();
+        }
+        let past = |row: &ShardStatus| row.unserved.is_some_and(|clock| clock.past);
+        assert!(
+            last.len() == 2 && last.iter().all(past),
+            "{bound:?}: {last:?}"
+        );
+        let mut listing = fixture.listing.clone().unwrap();
+        listing.version += 1;
+        let gone = HostEntry {
+            instance: instance(900),
+            state: DirectoryState::Retired,
+            ..entry(7, 1)
+        };
+        listing.hosts.push(gone);
+        fixture.listing = Some(listing);
+        let survey = surveyed(&mut fixture, warm + unserved + 10 * S);
+        assert!(
+            !survey.plan().holds.warm_up,
+            "{bound:?} beside a retired host"
+        );
+        assert!(!reserves(survey.plan()).is_empty(), "{bound:?}");
+    }
 }
 
 /// The status counts the verdict of every host of the zone: unknown until a host's report sequence advances, then

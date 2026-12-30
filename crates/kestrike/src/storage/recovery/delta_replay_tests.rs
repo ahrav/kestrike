@@ -3983,10 +3983,10 @@ fn one_command(session: u64, records: &[(u64, Record)]) -> Medium {
 }
 
 #[test]
-fn ebs_carries_one_suffix_block_a_command_nvme_16_with_no_wait_and_hdd_256_behind_its_wait() {
+fn ebs_and_nvme_carry_16_suffix_blocks_a_command_with_no_wait_and_hdd_256_behind_its_wait() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     use crate::storage::device::AttachShape;
-    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 16, 256]);
+    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [16, 16, 256]);
     assert_eq!(
         [Ebs, Nvme, Hdd].map(AttachShape::suffix_wait_ns),
         [0, 0, 215_000_000]

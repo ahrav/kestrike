@@ -813,6 +813,43 @@ fn a_sweep_the_fence_meets_at_a_get_leaves_no_counts_and_no_unserved_object() {
 }
 
 #[test]
+fn a_fence_at_a_sweep_s_last_get_leaves_no_counts_where_every_counted_object_was_served() {
+    let config = six();
+    let (objects, fill) = (config.shape.objects, config.shape.objects + 1);
+    let (whole, fenced) = driven(
+        &config,
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let Driven { fleet, live, .. } = &mut fleet;
+            let serving = live[0].as_mut().expect("s0's boot tenure");
+            let tenure = serving.tenure;
+            let mut turn = super::cell_turn(&mut fleet.flights, 0);
+            let world = &mut fleet.cells[0].world;
+            assert!(super::filled(world, serving, fill, &mut turn));
+            let last = world.objects.last().map(|object| object.n);
+            assert_eq!(
+                last,
+                Some(fill),
+                "premise: the sweep asks for the fill last"
+            );
+            drop(turn);
+            let mut sweep = |fence: Option<(usize, u8)>| {
+                fleet.fence_sweep = fence;
+                let swept = fleet.recovered(live, 0, tenure, 0, (false, false));
+                swept.expect("a sweep that stops on no wait");
+                let recovered = fleet.cells[0].recoveries.last();
+                (recovered.expect("the sweep's recovery").sweep, fleet.swept)
+            };
+            (sweep(None), sweep(Some((0, fill))))
+        },
+    );
+    let served = u32::from(objects);
+    assert_eq!(whole, (Some((served, served)), served));
+    assert_eq!(fenced, (None, served), "the fence at the GET of the fill");
+}
+
+#[test]
 fn a_recovery_reports_its_rounds_from_the_crash_its_owners_peak_and_its_storages_share() {
     let config = six();
     let mut draws = Draws::record(config.root);

@@ -23,7 +23,7 @@ use super::super::record::{
     Crc32c, ExpectedHeader, HeaderMismatch, RecordIdentity, RecordLayout, RunningCrc, ZeroRuns,
     window_crc,
 };
-use super::hit_checks::{HitChecks, HitNote, HitResult, Lent, Settled, hands};
+use super::hit_checks::{HitChecks, HitNote, HitResult, Lent, Settled, cut, hands};
 
 /// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,7 +55,20 @@ pub(crate) trait ChunkFold {
         None
     }
 
-    fn handed(&mut self, _op: ReadOp, _range: Range<u64>, _note: &HitNote, _result: &HitResult) {}
+    fn handed(
+        &mut self,
+        _op: ReadOp,
+        _range: Range<u64>,
+        _note: &HitNote,
+        _result: &HitResult,
+        _rest: Option<&HitResult>,
+    ) {
+    }
+
+    /// Whether `handed` can take a second command's result for a read whose first result the caller has yet to use.
+    fn holds_another(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -885,6 +898,14 @@ impl ReadRecord<'_> {
         verifying || self.lends()
     }
 
+    pub(super) fn checked(&self, hits: Option<&HitChecks>) -> bool {
+        let Self { stage, .. } = self;
+        match (stage, hits) {
+            (Stage::Verifying(verifying), Some(hits)) => verifying.done.is_back(hits),
+            _ => false,
+        }
+    }
+
     pub(super) fn newest(&self) -> &Command {
         self.ahead
             .last()
@@ -1141,12 +1162,16 @@ impl Command {
         let range = self.in_buffer(layout, &span);
         let first = layout.chunks(from, from + 1);
         let first = (first.end - first.start) as u32;
+        let at = carried.offset + span.start;
         let noted = carried.note.map(|note| super::hit_checks::Noted {
             note,
-            at: carried.offset + span.start,
+            at,
             total: carried.total,
         });
-        lent.hand(hits, range, first, layout.chunk_len(), noted)
+        let chunk = layout.chunk_len();
+        cut(at, range.len())
+            .is_some_and(|cut| lent.hand_two(hits, range.clone(), first, chunk, noted, cut))
+            || lent.hand(hits, range, first, chunk, noted)
     }
 
     /// Whether the read's `end` lies past this command's bytes.

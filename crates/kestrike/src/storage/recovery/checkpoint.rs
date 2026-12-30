@@ -267,6 +267,15 @@ pub(crate) const KEYED_VERSION: u32 = READ_FORM + 1;
 
 pub(crate) const MARKED_VERSION: u32 = KEYED_VERSION + 1;
 
+/// Unit 0's `form` and its `parts` word at [`KEYED_AT`] determine the slot's checkpoint family version.
+const fn version(form: Form, parts: u64) -> u32 {
+    match form {
+        Form::Rows | Form::Compact if parts & STATES_HAND != 0 => MARKED_VERSION,
+        Form::Rows | Form::Compact if parts & STATES_PAIR != 0 => KEYED_VERSION,
+        Form::Rows | Form::Compact => form as u32,
+    }
+}
+
 /// Captures write `WRITTEN_VERSION` as their checkpoint family version.
 pub(crate) const WRITTEN_VERSION: u32 = MARKED_VERSION;
 
@@ -306,6 +315,19 @@ const fn room(write: BlockWrite) -> usize {
 
 // The header of a one-unit record fits the header budget, so a unit's payload after its header holds `room` bytes.
 const _: () = assert!(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize <= UNIT_OVERHEAD);
+
+const _: () = assert!(
+    UNIT_OVERHEAD + HAND_END <= sector::SECTOR,
+    "unit 0's form and parts lie in sector 0, ahead of every sector tag"
+);
+
+pub(crate) fn stated_version(unit: &[u8; UNIT_LEN]) -> Option<u32> {
+    let payload = &unit[layout().1.header_bytes()..];
+    let form = u32::from_le_bytes(payload[FORM_AT..KEYED_AT].try_into().unwrap());
+    let parts = u64::from_le_bytes(payload[KEYED_AT..PAIR_AT].try_into().unwrap());
+    let form = Form::of(form).filter(|_| parts & !(STATES_PAIR | STATES_HAND) == 0)?;
+    Some(version(form, parts))
+}
 
 const fn stated(mask: u8) -> usize {
     let (mut at, mut bytes) = (0, 0);
@@ -1629,6 +1651,8 @@ pub struct SlotLoad {
     pub slot_found: u64,
     pub disputed_units: u32,
     pub(crate) pair: Option<KeyPair>,
+    /// `None` when no read of unit 0 passed its checks.
+    pub version: Option<u32>,
     /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
     pub second_reads: u32,
     /// What left [`first_unread_unit`](Self::first_unread_unit) unread, the end of the unit's own read where one
@@ -1659,6 +1683,7 @@ impl SlotLoad {
             slot_found: 0,
             disputed_units: 0,
             pair: None,
+            version: None,
             second_reads: 0,
             first_unit_read: None,
             first_lsn_read: None,
@@ -2200,6 +2225,13 @@ impl Tally {
 
     fn has_compact(&self) -> bool {
         self.forms[Form::Compact as usize].is_some()
+    }
+
+    fn version(&self) -> Option<u32> {
+        let stated = |form: &Form| self.forms[*form as usize] == Some(0);
+        let form = [Form::Rows, Form::Compact].into_iter().find(stated)?;
+        let parts = self.pair.map_or(0, |_| STATES_PAIR) | self.hand.map_or(0, |_| STATES_HAND);
+        Some(version(form, parts))
     }
 
     /// `past` compares the combined row count with `charged` when the tally includes `Form::Compact`.
@@ -3960,6 +3992,7 @@ impl SlotDecode {
             slot_found: found,
             disputed_units: self.disputed,
             pair: self.pair,
+            version: self.tally.version(),
             second_reads: self.reissued,
             first_unit_read: None,
             first_lsn_read: None,

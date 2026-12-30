@@ -337,6 +337,7 @@ where
         Err(error) => return Exit::Open(format!("the status writer's nonce draw: {error:?}")),
     };
     let mut announced = false;
+    let mut foreign = false;
     let directory_path = config.directory.clone();
     let facts = status::Run::of(config, std::env::var_os(status::INVOCATION).as_deref());
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), service.bounds.clone());
@@ -517,6 +518,17 @@ where
         report_refused();
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
+        }
+        let warming = tick.survey.status().holds.warm_up;
+        if !foreign && warming && tick.survey.observation().records_foreign() == Some(true) {
+            foreign = true;
+            cli::report(format_args!(
+                "tick {}: no live attach entry in store table {:?} names an instance of directory file {}, so the \
+                 loop holds every step",
+                tick.survey.status().tick,
+                service.table,
+                directory_path.display()
+            ));
         }
         let cap_below = tick.survey.status().cap_below;
         name_cap(

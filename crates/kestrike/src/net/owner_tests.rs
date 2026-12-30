@@ -39,6 +39,25 @@ use crate::sim::round::{Act, Actor, afresh, push_each, round};
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
 pub(crate) const PRINCIPALS: [u32; 2] = [0x0C11, 0x0C12];
 const KEYS: [[u8; 32]; 2] = [[0x6B; 32], [0x6C; 32]];
+pub(crate) const CROWD: [u32; 9] = {
+    let mut crowd = [0; 9];
+    let mut peer = 0;
+    while peer < crowd.len() {
+        crowd[peer] = PRINCIPALS[0] + peer as u32;
+        peer += 1;
+    }
+    crowd
+};
+static CROWD_KEYS: [[u8; 32]; 9] = {
+    let mut keys = [[0; 32]; 9];
+    let mut peer = 0;
+    while peer < keys.len() {
+        keys[peer] = [KEYS[0][0] + peer as u8; 32];
+        peer += 1;
+    }
+    keys
+};
+const _: () = assert!(CROWD[1] == PRINCIPALS[1] && CROWD_KEYS[1][0] == KEYS[1][0]);
 pub(super) const CAPS: Caps = Caps {
     slots: 4,
     window: 4,
@@ -158,7 +177,7 @@ pub(crate) const MEASURED_OWNER: OwnerConfig = OwnerConfig {
 pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
-        principal: PRINCIPALS[peer],
+        principal: CROWD[peer],
         caps: CAPS,
         fetch: FetchConfig {
             retry_us: 3_000,
@@ -187,6 +206,13 @@ pub(crate) fn entries() -> [KeyEntry<'static>; 2] {
             key: &KEYS[1],
         },
     ]
+}
+
+pub(crate) fn crowd_entries() -> [KeyEntry<'static>; 9] {
+    std::array::from_fn(|peer| KeyEntry {
+        principal: CROWD[peer],
+        key: &CROWD_KEYS[peer],
+    })
 }
 
 pub(super) fn pool() -> PacketPool<'static> {
@@ -609,7 +635,7 @@ pub(crate) fn sourced_client<'m>(
 
 pub(crate) fn sourced_client_of<'m>(
     peer: usize,
-    (slots, window): (u32, u32),
+    (slots, window, attempts): (u32, u32, u32),
     pool: &'m PacketPool<'m>,
     releases: &'m Releases,
     end: LinkEnd<'m>,
@@ -623,6 +649,10 @@ pub(crate) fn sourced_client_of<'m>(
             window,
             boxes: slots * window,
             ..base.fetch
+        },
+        upload: super::upload::UploadConfig {
+            attempts,
+            ..base.upload
         },
         ..base
     };
@@ -650,7 +680,7 @@ pub(crate) fn configured_client<'m>(
         sources,
         routes,
     };
-    let key = [entries()[peer]];
+    let key = [crowd_entries()[peer]];
     Client::initialize_with_nonce(
         config,
         memory,

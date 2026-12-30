@@ -771,8 +771,8 @@ fn done(taken: Taken) -> Completion {
     }
 }
 
-/// Waits for the return of the stop that the thread `stopper` runs, by a call of [`Runtime::stop`] or by the drop of the runtime, and gives what the thread returned. The wait stands within [`PROMPT`] of the gate's opening, which is the caller's line above the call. A stop still out at that bound fails the case with the count of the sends the driver's transport failed, so a stop that does not return fails its case where a bare join would hang it.
-fn stop_returned<T>(gate: &Gate, stopper: thread::JoinHandle<T>) -> T {
+/// Waits for the return of the stop that the thread `stopper` runs, by a call of [`Runtime::stop`] or by the drop of the runtime, and gives what the thread returned. The wait stands within [`PROMPT`] of this call, which a case that shut its gate makes directly behind the gate's opening. A stop still out at that bound fails the case with the count of the sends the driver's transport failed, so a stop that does not return fails its case where a bare join, or a stop on the case's own thread, would hang it.
+pub(super) fn stop_returned<T>(gate: &Gate, stopper: thread::JoinHandle<T>) -> T {
     let began = Instant::now();
     while !stopper.is_finished() {
         assert!(
@@ -2332,7 +2332,7 @@ fn a_loan_and_a_taken_completion_held_across_the_stop_stay_usable_and_return_the
     let after_us = handle.now_us();
     assert!(lent.write(b"ab"));
     assert_eq!(handle.counters().entries_in_use, 2);
-    let report = runtime.stop();
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
     assert_eq!(report.outcome, Outcome::Stopped);
     let stages = report
         .release
@@ -3892,7 +3892,8 @@ fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> (Outcome, u64, u64) {
     gate.passed(4);
     let refused = runtime.refused_reports();
     let returned = runtime.returned_starts();
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
     (outcome, refused, returned)
 }
 
@@ -3971,7 +3972,8 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
         "no other entry is lost"
     );
     assert_eq!(runtime.refused_reports(), 1, "and no other report refused");
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
 
 /// A terminal over another buffer than its start's reaches no request: the table hands it back, the shell counts it, and the get ends at its own deadline.
@@ -4130,7 +4132,8 @@ fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_per
             "the premise: the thread held the get through every turn"
         );
         gate.open();
-        assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+        let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+        assert_eq!(report.outcome, Outcome::Stopped);
     }
 }
 
@@ -4167,7 +4170,8 @@ fn behind_sends_that_fail_an_unsent_invalidate_leaves_the_polling_thread_its_per
         "the premise: the invalidate waited through every turn"
     );
     gate.open();
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
 
 /// The wait of a quiet miss's deadline, in microseconds: far above the time its polls take.
@@ -4360,7 +4364,8 @@ fn two_hundred_turns_beside_one_get_read_at_most_402_records_of_a_table_of_1_024
         "no turn allocated"
     );
     gate.open();
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
 
 /// ONE ANSWER A START, UNDER THE START'S KEY, where one turn starts, ends and retires several requests. With every owner dark the case holds the thread at its gate, fills the table with four gets, each with an intended instant of its own, and lets one turn pass. That turn takes the four starts, the driver ends each `OwnerUnavailable` with nothing sent, and the pass reports each one's terminal and, behind it, its retirement: it reads four records, one for each request, and the next turn reads none, since each entry left the list with its retirement. Each ticket reads its own terminal once, by the instant its get carried, and every entry is free behind its dropped completion. The table refused no report, so no retirement stood ahead of its terminal and none named a request that owed none. The two turns allocate nothing on the polling thread, with every entry of the table in the list at once.
@@ -5277,6 +5282,7 @@ fn a_start_s_polling_thread_blocks_the_three_write_signals_ahead_of_its_stages_a
     let _live = Live::enter();
     let bound = Bound::new("write-signals");
     let config = bound.config();
+    let (ends, ended) = mpsc::channel();
     let starter = thread::spawn(move || {
         for signal in WRITE_SIGNALS {
             let open = crate::net::serving::only(signal);
@@ -5302,10 +5308,13 @@ fn a_start_s_polling_thread_blocks_the_three_write_signals_ahead_of_its_stages_a
         let serving = turned.recv_timeout(PROMPT);
         let release = runtime.stop().release;
         let behind = write_signals_masked();
-        (given, built.try_recv(), serving, release, behind)
+        let _ = ends.send((given, built.try_recv(), serving, release, behind));
     });
+    // The starter waits one prompt time for its first turn at the most, and its stop is its last call ahead of the send.
+    let ended = ended.recv_timeout(2 * PROMPT);
     let (given, at_the_rig, between_turns, release, behind) =
-        starter.join().expect("the starter's thread returned");
+        ended.expect("the starter's stop returns, and the starter tells what it read");
+    starter.join().expect("the starter's thread returned");
     assert_eq!(
         given, [false; 3],
         "the premise: the starter's mask holds none of the three"
@@ -6127,6 +6136,33 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
         .expect("the stop joined its polling thread")
         .expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
+}
+
+#[test]
+fn the_public_start_refuses_the_record_of_an_owner_s_interface_ahead_of_every_stage() {
+    let _live = Live::enter();
+    let bound = Bound::new("owners-root");
+    let scene = Scripted::new();
+    let drive = Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    drive.write(&bound.root.join("mappings")).unwrap();
+    let owner = bound.root.join("owner.1");
+    std::fs::create_dir(&owner).unwrap();
+    std::fs::set_permissions(&owner, Permissions::from_mode(0o700)).unwrap();
+    let entry = owner.join("mappings");
+    mappings(false).write(&entry).unwrap();
+    let mut config = bound.config();
+    config.mappings = entry.clone();
+    match scene.public(config).0.err() {
+        Some(StartError::Config(ConfigError::Mappings(cause))) => {
+            let line = format!("{entry:?}: the record stands in an owner's directory of the drive");
+            assert!(cause.starts_with(&line), "{cause}");
+        }
+        other => panic!("refused as the configuration's: {other:?}"),
+    }
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 0);
 }
 
 /// The polling thread's core is one the native environment can name. A thread that is allowed a CPU at or above the environment's limit is bound to one CPU below it, the lowest it is allowed where it runs on none below; a thread whose allowed CPUs all lie below the limit keeps them; and a thread with no allowed CPU below the limit is refused at the thread's stage, with an unreadable core's cause and nothing to release. The limit is the case's own: the higher of two CPUs the kernel allows its thread, so the case needs no host of more CPUs than the environment's limit, and the kernel's own reading of the thread's affinity and CPU is what it holds each outcome to.

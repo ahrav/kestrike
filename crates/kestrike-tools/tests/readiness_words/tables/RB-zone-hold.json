@@ -12,5 +12,10 @@
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"section": "## What the code does"}],
    "in": ["The gate counts ends under the hold as well.",
-          "kept for twice the life that the rollout wants to have seen, the same builds halted with one shard on them"]}
+          "kept for twice the life that the rollout wants to have seen, the same builds halted with one shard on them"]},
+  {"case": "a_committed_zone_hold_bounds_a_build_that_takes_out_the_owners_its_hosts_stand_by_for",
+   "document": "docs/runbooks/failover/RB-zone-hold.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["at three unhealthy owner hosts no standby takes over.",
+          "give the next one only once the color before it has served as long as a fault should have had to show."]}
 ]}
