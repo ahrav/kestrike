@@ -2907,7 +2907,13 @@ rate the write of each run goes beside the read-back of the run ahead of it,
 so the pass has two commands out: where a command takes 2.2 ms, the 584 runs
 of 1,532,000 objects take 1.3 seconds, and 2.6
 one command at a time. The second command takes a place of the fills' writes
-while it is out. Where one pass follows another, two pressed passes fill the
+while it is out. A pressed pass asks up to 1,024 commands of 262,144 bytes a
+second. Under some 1,000 stated operations a second that is more than the
+volume carries, and the pass can hold uploads back: on a simulated volume four
+uploads of 241,664 bytes at once kept 0.76 of their rate beside a pass at 500
+operations, 0.75 at 1,000, 0.76 at 1,500, 0.91 at 2,000 and 0.97 at 4,000. One
+run each; no device ran.
+Where one pass follows another, two pressed passes fill the
 16,387 blocks of a table of 960,920 keys at 5,381 blocks a second on a
 volume that states no rate, by a count of the pass's units and 840
 nanoseconds an object

@@ -3784,6 +3784,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (runs, tenths_of(runs + 1), tenths_of(2 * runs)),
         (584, 13, 26)
     );
+    let asked = crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1 / (run * 4_096);
+    assert_eq!(asked, 1_024);
+    page.states(&format!(
+        "The second command takes a place of the fills' writes while it is out. A pressed pass asks up to {} \
+         commands of {} bytes a second. Under some 1,000 stated operations a second that is more than the volume \
+         carries, and the pass can hold uploads back: on a simulated volume four uploads of 241,664 bytes at once \
+         kept 0.76 of their rate beside a pass at 500 operations, 0.75 at 1,000, 0.76 at 1,500, 0.91 at 2,000 and \
+         0.97 at 4,000. One run each; no device ran.",
+        grouped(asked),
+        grouped(run * 4_096)
+    ));
     let (rate, left) = (2_400_u64, 4_600_u64);
     page.states(&format!(
         "On a simulated volume of 2.2 ms a unit command an owner of {} objects that wrote {} blocks a second had some \
