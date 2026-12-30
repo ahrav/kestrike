@@ -2765,7 +2765,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   to read one: judging an anchor can start the build of the source lister, the lister itself and
   Git's listing of the tracked files, and no interpreter. An `exec` of the bare name in a script's text,
   which the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of the class on a
-  program's name, and the second form of a literal's text takes both;
+  program's name, and the second form of a literal's text takes both where the source spells the
+  name in the line with the `exec` as that form reads it and the word behind the `exec` passes that
+  form's test;
 - in the text of a string literal of a Rust source, or in its code, a start in another way than
   the two forms. What the items above say passes is said of the class on a program's name: the two
   forms read each line by themselves, and a line that holds one is a starting line whatever that
