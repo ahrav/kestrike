@@ -969,3 +969,43 @@ fn a_record_whose_rewrite_ended_unwritten_is_no_source_again_and_its_first_write
     drop(other);
     settle(&mut dev.volume, &dev.control);
 }
+
+#[test]
+fn an_idle_owner_wakes_at_the_deadline_of_a_standing_rewrite_though_a_sweep_passed_its_ended_hit() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let other = publish_beside(&storage, &mut dev, 2);
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    let hit = dev.volume.read(lease.duplicate(), 100).unwrap();
+    let mut ends = Ends::default();
+    let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+    dev.control.hold(rewrite);
+    dev.volume.cancel_read(hit).unwrap();
+    poll(&mut dev, 10, &mut ends);
+    assert_eq!(ends.status(hit), Some(ReadStatus::Cancelled));
+    let earlier = dev.volume.read(other.duplicate(), 50).unwrap();
+    let slow = tokens(&dev, Operation::Read)[1];
+    dev.control.hold(slow);
+    poll(&mut dev, 50, &mut ends);
+    assert_eq!(
+        ends.status(earlier),
+        Some(ReadStatus::TimedOut),
+        "premise: a sweep of every read between the cancel and the deadline"
+    );
+    for now in [51, 99] {
+        poll(&mut dev, now, &mut ends);
+        assert_eq!(report(&dev).rewrites_abandoned, 0, "at {now}");
+    }
+    poll(&mut dev, 100, &mut ends);
+    assert_eq!(report(&dev).rewrites_abandoned, 1);
+    for token in [slow, rewrite] {
+        dev.control.release(token);
+    }
+    drop((lease, other));
+    settle(&mut dev.volume, &dev.control);
+}

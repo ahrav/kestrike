@@ -794,6 +794,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if !closed && !self.lost && quota > 0 && self.waiting.any() {
             self.submit_waiting(now, &mut quota, &mut bound, &mut submitted);
         }
+        if self.rewrites.any() {
+            bound = bound.min(self.rewrite_bound(now));
+        }
         // A full scan that stopped early keeps the old bound, which stays at or below the deadline of every unvisited record outside the ready set.
         self.next_deadline = if every && !finished {
             bound.min(self.next_deadline)

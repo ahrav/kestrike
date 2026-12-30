@@ -248,6 +248,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             && self.turn_write_room() >= parts
     }
 
+    pub(super) fn rewrite_bound(&self, now: u64) -> u64 {
+        (self.rewrites.held.iter().flatten())
+            .filter(|entry| entry.out() && !entry.quarantined)
+            .filter_map(|entry| self.reads.get(entry.read.slot, entry.read.generation))
+            .map(|record| record.deadline)
+            .filter(|deadline| *deadline > now)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
     pub(super) fn rewrite_step(&mut self, now: u64, stopped: bool, most: u32) -> u32 {
         let mut submitted = 0;
         for index in 0..REWRITES {
