@@ -36,10 +36,14 @@ impl Gone {
         } = named;
         let published = last.map(|last| last.incarnation);
         let incarnation = published.max(self.incarnation).unwrap_or(process);
-        let entry = last.and_then(|last| last.entry).map_or_else(
+        let mut entry = last.and_then(|last| last.entry).map_or_else(
             || VolumeEntry::unobserved(volume, shard),
             |entry| kept(&entry),
         );
+        // A kept entry's `recovery.attempts` belongs to the incarnation that published the status.
+        if published < Some(incarnation) {
+            entry.recovery.attempts = entry.recovery.attempts.map(|_| 0);
+        }
         let role = entry.role.or(fault.then_some(RecordedRole::Owner));
         Some(Status {
             target: last.and_then(|last| last.target),

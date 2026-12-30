@@ -1014,3 +1014,69 @@ fn an_owner_whose_start_published_no_status_is_told_as_a_fault_until_a_later_sta
         "the refused starts and then the one that serves: {told:?}"
     );
 }
+
+#[test]
+fn a_served_tenure_that_ended_with_no_plan_shows_fault_until_a_start_of_its_owner_serves_again() {
+    let stage = Stage::default();
+    let starts = AtomicU64::new(0);
+    let mut script = || {
+        let served = stage.count(|line| *line == Line::Served(0));
+        match (stage.count(began(0)), served) {
+            (3, 2) => stage.words[0].store(true, Ordering::Release),
+            (5, 3) => stage.stop.store(true, Ordering::Release),
+            _ => {}
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        if start.owner == 1 {
+            return frame(&stage, start, PLANNED);
+        }
+        let unwound = Part {
+            way: Way::Unwound,
+            ..PLANNED
+        };
+        let shown = start.ended;
+        let label = match starts.fetch_add(1, Ordering::AcqRel) {
+            0 => return frame(&stage, start, unwound),
+            2 => {
+                let ending = frame(&stage, start, PLANNED);
+                assert!(ending.planned, "premise: the third end is planned");
+                return Ending {
+                    label: Some(Ended::Rerun),
+                    ..ending
+                };
+            }
+            1 => shown,
+            3 => Some(Ended::Rerun),
+            _ => return frame(&stage, start, PLANNED),
+        };
+        stage.log(Line::Began {
+            owner: 0,
+            entry: start.entry,
+            ended: shown,
+        });
+        drop(start.seat);
+        stage.leave(0);
+        Ending {
+            label,
+            planned: false,
+            unpublished: None,
+            entry: start.entry,
+            last: false,
+            held: false,
+            lost: false,
+            done: false,
+        }
+    };
+    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
+    let lines = stage.lines.lock().unwrap().clone();
+    let shown = |(_, line): &(u64, Line)| match line {
+        Line::Began {
+            owner: 0, ended, ..
+        } => Some(*ended),
+        _ => None,
+    };
+    let shown: Vec<_> = lines.iter().filter_map(shown).collect();
+    let (fault, rerun) = (Some(Ended::Fault), Some(Ended::Rerun));
+    assert_eq!(shown, [None, fault, fault, rerun, rerun], "{lines:?}");
+}

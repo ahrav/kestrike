@@ -13,7 +13,9 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::alarm_tests::controls::{self, Step};
 use crate::failover::report::alarm_tests::{Deltas, Fired, Input, catalog, evaluate};
 use crate::failover::report::tests::view;
-use crate::failover::report::{Ended, HostReport, MAX_ENTRIES, Phase, VolumeEntry, Withdrawal};
+use crate::failover::report::{
+    Ended, HostReport, MAX_ENTRIES, Phase, Recovery, VolumeEntry, Withdrawal,
+};
 use crate::failover::serving::State;
 use crate::host::gone::{Gone, Named};
 use crate::host::link::{Incarnation, Status};
@@ -450,4 +452,40 @@ fn a_range_s_line_takes_a_cause_and_a_count_of_late_reports_from_its_own_entry_a
         [None, Some(4)],
         "the neighbour's count is not taken"
     );
+}
+
+#[test]
+fn a_start_that_ended_ahead_of_its_first_status_adds_no_recovery_attempt_to_its_range_s_count() {
+    let mut host = Host::new("range-attempts", 2);
+    let clean = own_entries(&met_rows()[0], "clean")[0];
+    let tried = |attempts| VolumeEntry {
+        recovery: Recovery {
+            attempts: Some(attempts),
+            ..clean.recovery
+        },
+        ..clean
+    };
+    let named = Named {
+        shard: Shard::new(2).unwrap(),
+        volume: host.ranges[1],
+        process: incarnation(7),
+    };
+    let last = host.own(1, tried(1), 8);
+    let refused = [9, 10].map(|start| {
+        let gone = Gone {
+            label: Some(Ended::Fault),
+            incarnation: Some(incarnation(start)),
+        };
+        gone.status(Some(&last), named).unwrap()
+    });
+    let recovered = host.own(1, tried(2), 11);
+    let counts = [last, refused[0], refused[0], refused[1], recovered].map(|status| {
+        let report = host.turn(&[status]);
+        let entry = report
+            .entries
+            .iter()
+            .find(|entry| entry.volume == named.volume);
+        entry.unwrap().recovery.attempts
+    });
+    assert_eq!(counts, [Some(1), Some(1), Some(1), Some(1), Some(3)]);
 }

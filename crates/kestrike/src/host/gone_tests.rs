@@ -1,7 +1,7 @@
 use super::{Gone, Named};
 use crate::failover::records::VolumeId;
 use crate::failover::report::alarm_tests::controls;
-use crate::failover::report::{Ended, Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::{Ended, Phase, RecordedRole, Recovery, VolumeEntry};
 use crate::failover::serving::State;
 use crate::host::link::{Incarnation, Status};
 use crate::net::ownership::Shard;
@@ -28,6 +28,10 @@ fn published(phase: Phase, serving: State) -> Status {
         serving: Some(serving),
         served: Some(70),
         withheld: true,
+        recovery: Recovery {
+            attempts: Some(2),
+            ..controls::owner().recovery
+        },
         ..controls::owner()
     };
     Status {
@@ -50,6 +54,7 @@ fn an_owner_that_published_nothing_is_reported_where_it_ended_by_a_fault_alone()
     let stopped = gone(Ended::Stopped, None);
     assert_eq!(stopped.status(None, named()), None);
     let status = gone(Ended::Fault, None).status(None, named()).unwrap();
+    assert_eq!(status.entry.unwrap().recovery.attempts, None);
     assert_eq!(
         (status.volume, status.shard, status.incarnation),
         (named().volume, named().shard, incarnation(5))
@@ -70,7 +75,7 @@ fn an_owner_that_published_nothing_is_reported_where_it_ended_by_a_fault_alone()
 #[test]
 fn the_last_status_of_a_serving_owner_is_not_offered_again_as_one_that_serves() {
     let last = published(Phase::Serving, State::Serving);
-    for (label, start, run) in [(Ended::Fault, 9, 9), (Ended::Stopped, 8, 8)] {
+    for (label, start, run, attempts) in [(Ended::Fault, 9, 9, 0), (Ended::Stopped, 8, 8, 2)] {
         let status = gone(label, Some(start)).status(Some(&last), named());
         let status = status.unwrap();
         assert!(!status.served());
@@ -87,6 +92,7 @@ fn the_last_status_of_a_serving_owner_is_not_offered_again_as_one_that_serves() 
         );
         let was = last.entry.unwrap();
         assert_eq!((entry.tenure, entry.served), (was.tenure, was.served));
+        assert_eq!(entry.recovery.attempts, Some(attempts));
         assert!(entry.encode().is_ok());
     }
     let last = published(Phase::Withdrawn, State::Withdrawn);
