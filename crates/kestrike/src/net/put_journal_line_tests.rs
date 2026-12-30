@@ -4,7 +4,7 @@ use super::frame::{Kind, Status};
 use super::owner::{DrainStage, OwnerConfig};
 use super::owner_drain_tests::fenced;
 use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
-use super::put::{PutConfig, take_progress_visits};
+use super::put::{GRANTS_AT, PutConfig, take_progress_visits};
 use super::put_ahead_tests::{NAME, PEER, acting, kinds, set};
 use super::put_claim_wait_tests::{JOURNAL, asks_until, open_log, open_log_over};
 use super::put_record_wait_tests::{granted, supplied};
@@ -338,6 +338,41 @@ fn waiting_puts_are_granted_in_begin_order_and_one_refusal_answers_every_later_o
                 1
             ),
             "the published PUT gives its room to key 12, ahead of key 13: {report:?}"
+        );
+    });
+}
+
+#[test]
+fn a_turn_whose_grants_are_spent_visits_no_put_of_the_line_and_the_next_turn_goes_on_with_it() {
+    run_wait_scene(storage_for_puts(16, 4), four_puts(4), |mut scene| {
+        open_log(&scene, 5);
+        for (peer, at, name) in [
+            (1, request(1, 1), 11),
+            (0, request(1, 1), 12),
+            (1, request(2, 1), 13),
+        ] {
+            prepared(&mut scene, peer, at, name);
+            scene.polls(1);
+        }
+        scene.polls(2);
+        assert_eq!(
+            scene.owner.put_report().run_waiters,
+            3,
+            "premise: three wait"
+        );
+        take_progress_visits();
+        GRANTS_AT.set(1);
+        log(&scene, |log| log.extend(16));
+        let turns = [(); 4].map(|()| {
+            scene.polls(1);
+            let granted = [1, 0].map(|peer| answers(&mut scene, peer).len());
+            (take_progress_visits(), granted)
+        });
+        GRANTS_AT.set(32);
+        assert_eq!(
+            turns,
+            [(1, [1, 0]), (1, [0, 1]), (1, [1, 0]), (0, [0, 0])],
+            "room for all three at one grant a turn: the visits, and the answers of the two clients"
         );
     });
 }
