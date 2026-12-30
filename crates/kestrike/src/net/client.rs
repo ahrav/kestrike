@@ -821,7 +821,24 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         index: u32,
         bytes: &[u8],
     ) -> Result<usize, SupplyRefused> {
-        self.upload.supply(&mut self.requests, id, index, bytes)
+        let Self {
+            upload,
+            requests,
+            sessions,
+            session_wires,
+            ring,
+            config,
+            ..
+        } = self;
+        upload.supply_with(requests, id, index, bytes, |epoch, wire, to| {
+            if !cfg!(target_arch = "aarch64") {
+                return None;
+            }
+            let nonces = of_session(sessions, *session_wires, epoch, wire)?;
+            ring.with_data_hash(OWNER, config.endpoint, nonces, |hash| {
+                hash.digest_with_crc_into(bytes, to)
+            })
+        })
     }
 
     pub fn put_outcome(&self, id: RequestId) -> Option<UploadOutcome> {
@@ -1539,6 +1556,10 @@ impl<D> Client<'_, D> {
     pub(super) fn reread(&mut self, read: fn(u16) -> u16) {
         self.upload.reread(read);
     }
+
+    pub(super) fn change_source(&mut self, slot: usize, at: usize) {
+        self.upload.slots_mut()[slot].change(at);
+    }
 }
 
 impl<D> Client<'_, D> {
@@ -2032,10 +2053,8 @@ pub(super) fn seal_data(
     }
     let mut digests = [[0; DATA_DIGEST_LEN]; GROUP];
     seal_tagged(ring, endpoint, frames, &mut digests, |at| {
-        staged[at]
-            .2
-            .and_then(|slot| slots.get(usize::from(slot)))
-            .map(SourceSlot::bytes)
+        let slot = slots.get(usize::from(staged[at].2?))?;
+        Some((slot.bytes(), slot.digest()))
     })
 }
 
@@ -2044,7 +2063,7 @@ fn seal_headers(ring: &KeyRing, endpoint: u32, frames: &mut [[u8; HEADER_LEN]]) 
     if let [frame] = frames {
         return usize::from(tag_frame(ring, endpoint, &[], frame));
     }
-    seal_tagged(ring, endpoint, frames, &mut [], |_| Some(&[]))
+    seal_tagged(ring, endpoint, frames, &mut [], |_| Some((&[], None)))
 }
 
 /// Whether a [`KeyRing::tags`] call of sixteen frames gives its last frame to the next call, given the `after` frames that follow it: when exactly one follows and `vector` reports no vector pass, so the last call tags a pair together. With the pass the call keeps its sixteenth frame, which fills a lane the pass runs whatever the count, and the frame that follows hashes alone. `vector` is asked only when one frame follows.
@@ -2062,7 +2081,7 @@ fn seal_tagged<'b>(
     endpoint: u32,
     frames: &mut [[u8; HEADER_LEN]],
     digests: &mut [[u8; DATA_DIGEST_LEN]],
-    body: impl Fn(usize) -> Option<&'b [u8]>,
+    body: impl Fn(usize) -> Option<(&'b [u8], Option<&'b [u8; DATA_DIGEST_LEN]>)>,
 ) -> usize {
     let mut sealed = 0;
     while sealed < frames.len() {
@@ -2074,15 +2093,14 @@ fn seal_tagged<'b>(
         let mut taken = 0;
         let mut scratch = digests.iter_mut();
         let mut input = |at: usize| {
-            let payload = [body(at)?, &[]];
+            let travels = (endpoint, Direction::ClientToOwner);
+            let (bytes, kept) = body(at)?;
+            if let Some(digest) = kept {
+                return ring.mac_input_digested(&frames[at], bytes.len(), travels, digest);
+            }
+            let payload = [bytes, &[]];
             match scratch.next() {
-                Some(digest) => ring.mac_input(
-                    OWNER,
-                    &frames[at],
-                    payload,
-                    (endpoint, Direction::ClientToOwner),
-                    digest,
-                ),
+                Some(digest) => ring.mac_input(OWNER, &frames[at], payload, travels, digest),
                 None => mac_input_for(&frames[at], payload, endpoint, Direction::ClientToOwner),
             }
         };
