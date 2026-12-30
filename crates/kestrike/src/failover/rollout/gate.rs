@@ -5535,12 +5535,13 @@ impl Gate {
                 .is_some_and(|(back, row)| back.outlives(row, observation, self.bounds.progress_us))
         };
         let outlived = &outlived;
-        let others = || {
-            (self.in_flight()).filter(move |action| Some(action.id) != except && !outlived(action))
+        let others = || (self.in_flight()).filter(move |action| Some(action.id) != except);
+        let held = |stays: bool| {
+            (others().filter(move |action| outlived(action) == stays)).map(|action| action.host)
         };
-        let mut hosts: Vec<Host> = others().map(|action| action.host).collect();
+        let mut hosts: Vec<Host> = held(false).collect();
         hosts.extend(self.moves.keys());
-        let mut own: Vec<Host> = Vec::new();
+        let mut own: Vec<Host> = held(true).collect();
         // An operation id is unique within one tenure, so a reported exit is keyed by its host and shard as well, and
         // an action of the gate accounts only for the exit its own host reports for its own shard.
         let mut foreign: BTreeSet<(u64, u32, [u8; 16])> = BTreeSet::new();
@@ -5600,6 +5601,8 @@ impl Gate {
                 hosts.push(fact.host);
             }
         }
+        own.sort_unstable();
+        own.dedup();
         let taking = |host| self.in_flight().any(|action| target(action) == Some(host));
         let alone = |&&host: &&Host| !hosts.contains(&host) && !taking(host);
         let rolls = own.iter().filter(alone).copied().collect();
