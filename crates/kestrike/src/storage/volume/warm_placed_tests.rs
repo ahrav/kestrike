@@ -14,7 +14,7 @@ use super::super::super::recovery::checkpoint::{Checkpoint, Members};
 use super::super::super::recovery::checkpoint_tests::payload_of;
 use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN};
 use super::super::super::recovery::delta_tests::{
-    move_body, placed_body, remove as removal, sealed_bodies,
+    move_body, placed_body, remove as removal, sealed_bodies, short_body,
 };
 use super::super::super::recovery::{CaptureEntry, LoadRefusal};
 use super::super::super::store_tests::shard;
@@ -671,6 +671,47 @@ fn a_removal_behind_a_move_takes_the_move_out_and_leaves_both_of_its_units_free(
             },
         );
     }
+}
+
+#[test]
+fn a_short_replace_behind_an_insert_and_its_move_frees_both_units_and_installs_its_member() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    let mut dev = attached(&storage, &buffers, &store);
+    publish(&storage, &mut dev, (3, PLAIN), None);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, _) = walk(&storage, counter);
+    let named = written(&mut dev, &cut);
+    finish(&storage, counter).unwrap();
+    let [former, page] = [1, 2].map(|n| {
+        let page = open_page(&storage, 1);
+        publish(&storage, &mut dev, (n, MEMBER), Some(page));
+        end_page(&storage, page, 0);
+        page
+    });
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (_, walked) = walk(&storage, counter);
+    let entry = |n| (walked.iter().find(|entry| entry.key == wide_key(n))).unwrap();
+    let session = dev.volume.authority.session().get();
+    let moved = TailPlace::new(700).unwrap();
+    let brought = Some((entry(2), Some(page.unit())));
+    let bodies = vec![
+        (4, placed_body(entry(1), former.unit())),
+        (6, move_body(entry(1), former.unit(), moved.unit())),
+        short_body(entry(1), Cause::Evict, session, brought),
+    ];
+    loaded(
+        (&store, named, session),
+        (bodies, &[]),
+        |storage, volume, _| {
+            assert_eq!(volume.recovery_report().warm.installed, 2);
+            let read = [former, moved, page].map(|unit| counted(storage, unit));
+            assert_eq!(read, [(0, false), (0, false), (1, false)]);
+            live(storage, volume);
+            assert_eq!(hit(storage, 1), None);
+            assert_eq!(hit(storage, 2), Some((TAIL, Some(page))));
+        },
+    );
 }
 
 #[test]

@@ -17,6 +17,8 @@ use super::super::publication::Kept;
 use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key, refs};
 use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
+use super::super::recovery::delta::Cause;
+use super::super::recovery::delta_tests::short_body;
 use super::super::recovery::session_at;
 use super::super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixShort};
 use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
@@ -718,6 +720,70 @@ fn a_record_with_no_row_in_a_member_s_former_slot_is_captured_and_recorded_with_
         assert_eq!(read.status, ReadStatus::Complete, "key {n}");
         assert!(read.bytes == bytes(len, u64::from(n)), "key {n}");
     }
+}
+
+#[test]
+fn a_replacement_on_a_shared_page_is_one_short_record_with_its_place_and_is_served_behind_a_restart()
+ {
+    const PART: usize = 16;
+    let a = first_tenure();
+    let later = |n: u8| body(n + 10);
+    let captured = |storage: &Storage<TestPlatform>, n: u8| {
+        let slot = found(storage, n).expect("an object").slot_index();
+        let pool = storage.pool();
+        let mut access = pool.lock().unwrap();
+        let captured = pool.capture_entry(&mut access.tables(), slot);
+        access.release();
+        captured.unwrap().0
+    };
+    let suffix = {
+        let (storage, arena) = (sharing(0), buffers());
+        let mut dev = second(&storage, &arena, &a);
+        put(&storage, &mut dev, 2, 3_000);
+        let session = dev.volume.session();
+        for (n, earlier) in [(1, true), (2, false)] {
+            let (old, before) = (captured(&storage, n), records(&storage));
+            assert_eq!(old.session != session, earlier, "premise: key {n}");
+            let fill = sent_as(&storage, &mut dev, &key(n), &later(n));
+            let page = place(&storage, &fill).unit();
+            dev.volume.flush_writes();
+            drive(&mut dev.volume, &dev.control);
+            assert_eq!(publish(&mut dev, fill), Ok(()));
+            assert_eq!(records(&storage), before + 1, "one record for both halves");
+            assert!(settle(&storage, &mut dev), "premise: it is durable");
+            let new = captured(&storage, n);
+            let (kind, body) = short_body(&old, Cause::Evict, session, Some((&new, Some(page))));
+            let journal = dev.control.device(0, layout().units as usize * UNIT);
+            let mut found = journal.windows(body.len()).enumerate();
+            let (at, _) = (found.find(|(_, held)| *held == body)).expect("the body laid by hand");
+            assert_eq!(
+                journal[at - PART..][..4],
+                [kind, 0, body.len() as u8, 0],
+                "key {n}: the part's kind and length"
+            );
+        }
+        recorded(&storage)
+    };
+    let (storage, arena) = (sharing(0), buffers());
+    let named = ShardRecord {
+        checkpoint: Some(a.named),
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..record()
+    };
+    let source = (&named, layout(), session_at(3, 6));
+    let mut dev = warm_device(&storage, &arena, &a.media, source, None, None).expect("warm");
+    assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
+    assert_eq!(dev.volume.recovery_report().warm.installed, 2);
+    let mut reader = storage.register().unwrap();
+    for n in [1, 2] {
+        let lease = lookup(&mut reader, &key(n), 4).expect("the later version is replayed");
+        let place = storage.pool().tail_places().get(lease.id().slot_index());
+        assert!(place.is_some(), "key {n}");
+        let read = read_back(&mut dev.volume, &dev.control, &lease);
+        assert_eq!(read.status, ReadStatus::Complete, "key {n}");
+        assert!(read.bytes == later(n), "key {n}");
+    }
+    assert_eq!(judged(&storage), Ok(()));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
