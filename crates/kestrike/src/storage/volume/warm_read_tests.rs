@@ -818,8 +818,29 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         (20, 24, 24, deep, "READ_DEPTH"),
         (12, 20, 20, shared, "the reservation share"),
         (3, 20, 20, plain, "the buffers"),
-        (12, 20, 5, plain, "the output bound"),
-        (12, 4, 20, plain, "the input bound"),
+        (
+            12,
+            20,
+            2,
+            plain,
+            "the table's depth over two windows of output",
+        ),
+        (
+            12,
+            2,
+            20,
+            plain,
+            "the table's depth over two windows of input",
+        ),
+        (3, 2, 2, plain, "the buffers over two windows"),
+        (20, 2, 2, deep, "READ_DEPTH"),
+        (
+            12,
+            2,
+            2,
+            staggered,
+            "the table's depth over two windows, reads landing out of order",
+        ),
         (
             12,
             20,
@@ -829,7 +850,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         ),
     ] {
         let room = usize::from(table.depth) - if table.reserving { share } else { 0 };
-        let mut bounds = [READ_DEPTH, room, maintenance as usize, input, output];
+        let mut bounds = [READ_DEPTH, room, maintenance as usize];
         bounds.sort_unstable();
         assert!(
             bounds[0] < bounds[1],
@@ -3668,15 +3689,18 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
                     held.input
                 );
                 let reads = prefix_reads(control).len();
-                assert!(reads <= 1, "tick {now}: {reads} slot reads issued");
+                assert!(
+                    reads <= 2,
+                    "tick {now}: {reads} slot reads issued over two buffers"
+                );
                 if held.input == filled {
                     reached = reached.or(Some(now));
                 }
                 if let Some(at) = reached {
                     assert_eq!(
                         (held.input, reads),
-                        (filled, 1),
-                        "tick {now}: the pool held a window and the guard at tick {at} and holds them with one slot read issued"
+                        (filled, 2),
+                        "tick {now}: the pool held a window and the guard at tick {at} and holds them with two slot reads issued"
                     );
                 }
                 assert!(
@@ -9502,6 +9526,8 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
 #[path = "warm_lost_unit_tests.rs"]
 mod lost_unit_tests;
 
+#[path = "warm_read_ahead_tests.rs"]
+mod ahead;
 #[path = "warm_read_last_unit_tests.rs"]
 mod last_unit;
 #[path = "warm_wrong_read_tests.rs"]

@@ -36,11 +36,10 @@
 //!   rate and uncertainty bounds. Deployment must configure the writer and recovering host with the same
 //!   [`ClockContract`]. A RESET root carries its writer's clock contract, and the warm attach compares the clock
 //!   with the scale in the recovering host's [`ClockContract`].
-//! - BOUNDED (read): a read is staged only under a window's reserved helper charge, a destination job under the
-//!   decode's guard bytes, and the reader's decode and replay estimate and [`warm_bytes`] are charged to the volume's
-//!   budget, which equals the plan's warm envelope (empty for a cold
-//!   attach), whose charges the one attempt a volume runs holds for the volume's life; attach refuses recovery limits
-//!   that hold less than one window or one guard.
+//! - BOUNDED (read): a destination job is staged only under the decode's guard bytes, and the reader's decode and
+//!   replay estimate and [`warm_bytes`] are charged to the volume's budget, which equals the plan's warm envelope
+//!   (empty for a cold attach), whose charges the one attempt a volume runs holds for the volume's life; attach
+//!   refuses recovery limits that hold less than one window or one guard.
 //! - HOST-LOSS-KEEPS-VOLUME: every end of the attempt withholds, closes or stops the readiness with the media
 //!   unchanged, and keeps the shard record; the volume stays retained for the next attach.
 //! - ALLOCATION-READY: every stage that writes the pool's tables reads the readiness word under the pool gate and
@@ -123,8 +122,8 @@ use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
-use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
-use super::super::device::{Disk, PoolKind};
+use super::super::checkpoint::{READ_DEPTH, READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
+use super::super::device::{DeviceRange, Disk, PoolKind, ReadDone};
 use super::super::extent::{ExtentLocator, HeldPhase, LOCATOR_LEN_LIMIT};
 use super::super::gate::GateError;
 use super::super::layout::record_len;
@@ -375,8 +374,8 @@ pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
 /// How a warm bootstrap's read of slot units or suffix blocks ended: with its bytes, or without them by the
 /// `ReadEnd` that its terminal or its final submit refusal gave. `Unreadable` carries the end where it is the status
 /// Unrecovered Read Error.
-pub(super) enum SlotEnd<'b> {
-    Read(&'b [u8]),
+pub(super) enum SlotEnd<'a> {
+    Read(ReadDone<'a>),
     Failed(ReadEnd),
     Unreadable(ReadEnd),
 }
@@ -406,12 +405,14 @@ pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<(), Metadat
     }
 }
 
-/// The warm bootstrap's read: the reader over the named slot and the suffix blocks, the window charge each read
-/// holds, and the source, whose coverage the stage takes.
-pub(super) struct Read {
+/// The warm bootstrap's read: the reader over the named slot and the suffix blocks, and the source, whose coverage
+/// the stage takes.
+pub(super) struct Read<'a> {
     reader: SlotReader,
     window: Charge,
     source: WarmSource,
+    /// Completed reads retain their buffers until the decode takes them.
+    pub(super) landed: Vec<(DeviceRange, SlotEnd<'a>)>,
 }
 
 /// The certified ends a warm load raises for the predecessor suffixes of `ancestry` from `cut`, as
@@ -1869,6 +1870,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
+        let buffers = self.arena.config().pool(PoolKind::Maintenance).count;
+        let reader = reader.reading_ahead(buffers as usize);
         let mut reader = match source.captures_until {
             Some(until) => reader.reading_units(self.metadata.retries, until),
             None => reader,
@@ -1890,14 +1893,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             reader,
             window: planned.charges().0,
             source,
+            landed: Vec::with_capacity(READ_DEPTH),
         }));
         self.metadata.phase = Phase::Warm;
     }
 
     /// The read's step: dispatches the destination jobs the pool reserves under the decode's guard bytes, stages the
-    /// reader's next reads into free metadata cells, each under a window's reserved charge and a maintenance buffer,
-    /// and once the reader is done finishes the load: a load stages the install, and a helper or allocator failure
-    /// ends the attempt `MetadataFailed` with the record kept.
+    /// reader's next reads into free metadata cells, each under a maintenance buffer, and once the reader is done
+    /// finishes the load: a load stages the install, and a helper or allocator failure ends the attempt
+    /// `MetadataFailed` with the record kept.
     fn read_step(&mut self) {
         let Some(reading) = self.metadata.reading.as_mut() else {
             return;
@@ -1924,19 +1928,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let window = reading.window;
         reading.reader.expire(self.recovery.now());
         resume_windows(&mut reading.reader, helpers, window);
+        self.take_landed();
+        let Some(reading) = self.metadata.reading.as_mut() else {
+            return;
+        };
+        let Some(helpers) = self.metadata.helpers.as_mut() else {
+            return;
+        };
         for cell in 0..self.metadata.commands.len() {
             if self.metadata.commands[cell].is_some() {
                 continue;
             }
-            if !helpers.reserve(window) {
+            let again = reading.reader.reads_again();
+            if again && !helpers.reserve(window) {
                 break;
             }
-            let Ok(buffer) = self.arena.acquire(PoolKind::Maintenance) else {
-                helpers.unreserve(window);
-                break;
-            };
-            let Some(range) = reading.reader.next_read() else {
-                helpers.unreserve(window);
+            let buffer = self.arena.acquire(PoolKind::Maintenance).ok();
+            let read = buffer.and_then(|buffer| Some((buffer, reading.reader.next_read()?)));
+            let Some((buffer, range)) = read else {
+                if again {
+                    helpers.unreserve(window);
+                }
                 break;
             };
             let unit = range.start() / IO_UNIT as u64;
@@ -1958,18 +1970,47 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.stage_warm(load, source.coverage, certified);
     }
 
+    pub(super) fn slot_read(&mut self, range: DeviceRange, end: SlotEnd<'a>) {
+        let accepting =
+            (self.metadata.helpers.as_ref()).is_some_and(super::helpers::Helpers::accepting);
+        match self.metadata.reading.as_mut().filter(|_| accepting) {
+            Some(reading) if reading.reader.ahead(range) => {
+                reading.landed.push((range, end));
+                self.take_landed();
+            }
+            _ => self.take_read(range, end),
+        }
+    }
+
+    fn take_landed(&mut self) {
+        while let (Some(reading), Some(helpers)) =
+            (&mut self.metadata.reading, &mut self.metadata.helpers)
+        {
+            let turn = |landed: &(DeviceRange, SlotEnd<'_>)| reading.reader.turn_of(landed.0);
+            let Some(at) = reading.landed.iter().position(turn) else {
+                return;
+            };
+            if !helpers.reserve(reading.window) {
+                return;
+            }
+            let (range, end) = reading.landed.swap_remove(at);
+            self.take_read(range, end);
+        }
+    }
+
     /// Takes the bytes of a completed slot read of `range`, or counts it unread for a failed one, and dispatches the
     /// window job under the read's charge; a suffix read releases the charge. A terminal after the attempt ended
     /// changes nothing, its charge released by the cancel.
-    pub(super) fn slot_read(&mut self, range: super::super::device::DeviceRange, end: SlotEnd<'_>) {
+    fn take_read(&mut self, range: DeviceRange, end: SlotEnd<'a>) {
         // The cancel released the read's charge, so a terminal after it copies and replays nothing.
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
         reading.reader.expire(self.recovery.now());
+        let len = range.byte_len() as usize;
         let bytes = match &end {
-            SlotEnd::Read(bytes) => Some(*bytes),
+            SlotEnd::Read(done) => Some(&done.bytes()[..len]),
             SlotEnd::Unreadable(_) | SlotEnd::Failed(_) => None,
         };
         let failed = bytes.is_none();
@@ -1986,7 +2027,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         let work = match end {
-            SlotEnd::Read(bytes) => reading.reader.completed_copy(range, bytes),
+            SlotEnd::Read(done) => reading.reader.completed_copy(range, &done.bytes()[..len]),
             SlotEnd::Unreadable(end) => reading.reader.unreadable(range, end),
             SlotEnd::Failed(end) => reading.reader.failed(range, end),
         };
