@@ -50,7 +50,14 @@
 //!   store job's on the lane's thread among them, behind each of which a store call may stand that no
 //!   tally counted, hold no proof that the cycle named no end, and the run ends as behind an end of the
 //!   cycle. The client's alarm behind a failed watermark write follows a request whose own outcome the
-//!   client knows, and its run ends by its exit.
+//!   client knows, and its run ends by its exit. The vetting step reads the tally as well
+//!   ([`vetted`]). The incarnation function calls it ahead of a start's sequence and, for a waiting role,
+//!   ahead of each enrollment, of each takeover and of
+//!   the takeover's compare-and-swap: behind a tally that names an end the step refuses with the end's
+//!   words, the end is kept for the run's status, and no enrollment and no takeover is written in that
+//!   cycle. A wait that neither enrolls nor takes over calls no vetting step, so it waits on behind such
+//!   an end, and the shard's write-back behind an enrollment stands behind no step: the run reads those
+//!   ends when its incarnation returns.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -328,6 +335,23 @@ pub(crate) fn lane_behind<S: Store, L: WatermarkLog, T>(
     }
 }
 
+/// The vetting step `vet` behind a client whose own tally names no end of the cycle, and no step behind
+/// one that does (CYCLE-ENDS-THE-RUN): the end is kept in `cycle` and the refusal holds the end's words,
+/// so a waiting role writes no enrollment and no takeover in a cycle that a store outcome ended.
+pub(crate) fn vetted<S: Store, L: WatermarkLog>(
+    cycle: &Cell<Option<CycleEnd>>,
+    client: &mut Client<S, L>,
+    vet: impl FnOnce(&mut Client<S, L>) -> Result<(), String>,
+) -> Result<(), String> {
+    match CycleEnd::of(&client.outcomes()) {
+        Some(end) => {
+            cycle.set(Some(end));
+            Err(end.to_string())
+        }
+        None => vet(client),
+    }
+}
+
 /// One call of the composition's `park` with the bound `bound_us`, under `parking` (STANDBY-WAITS). A call
 /// ahead of every stop marks the wait of a standby or an unnamed role, and a call behind the stop is an
 /// exit's park; both wait as the incarnation function asks of its `park`: until the view period
@@ -444,10 +468,13 @@ where
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
     let role = Cell::new(None::<Role>);
+    let cycle = Cell::new(None::<CycleEnd>);
     let vet =
         |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
             role.set(Some(named));
-            kestrike::host::ranges::vet(plan, client, named, volume, shard)
+            vetted(&cycle, client, |client| {
+                kestrike::host::ranges::vet(plan, client, named, volume, shard)
+            })
         };
     let install = Cell::new(None::<String>);
     let connect = || {
@@ -590,7 +617,6 @@ where
     };
     // The port the stop took out of the transport and stopped, for the release.
     let stopped_port = Cell::new(None::<EnaPort<'e>>);
-    let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
     let mut held = None::<(&'static str, Option<String>)>;

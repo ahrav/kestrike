@@ -60,7 +60,7 @@ use super::start::{
     Custody, Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on,
     permits_format,
 };
-use super::tenure::{Cycle, Outcome, Parking, Turns, Waited, lane_behind, park, reading};
+use super::tenure::{Cycle, Outcome, Parking, Turns, Waited, lane_behind, park, reading, vetted};
 use crate::lab_tests::{
     SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_table, snapshot,
     spawning, tabled, verified,
@@ -2317,6 +2317,20 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
     let unstarted = |_: &mut Option<Client<Unreachable, Marks>>| -> io::Result<bool> {
         panic!("no lane starts behind a cycle's end")
     };
+    for (client, end, words) in ended_cycles() {
+        let (cycle, mut failed) = (Cell::new(None), Some(client));
+        let refused = lane_behind(&cycle, &mut failed, unstarted);
+        let refused = refused.map_err(|error| (error.kind(), error.to_string()));
+        assert_eq!(refused, Err((io::ErrorKind::Other, words.to_owned())));
+        assert_eq!(cycle.get(), Some(end));
+        assert!(failed.is_some(), "the client stays in its place");
+    }
+}
+
+/// The two clients of a cycle that a store outcome ended, each with the end its tally names and the end's
+/// words: one that tallied one read as unavailable, and one that tallied one write as unknown.
+fn ended_cycles() -> [(Client<Unreachable, Marks>, CycleEnd, &'static str); 2] {
+    let opened = || Client::open(Unreachable, Marks).expect("a client");
     let mut unread = opened();
     let volume = VolumeId::new("vol-0123456789abcdef0").expect("a volume");
     assert!(unread.read_volume(volume).is_err(), "no read is answered");
@@ -2324,7 +2338,7 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
     let page = Key::Page(Shard::new(7).expect("a shard"), 0);
     let created = unknown.create(page, CoveragePage::default()).map(drop);
     assert_eq!(created, Err(StoreError::Unknown), "the write ends unknown");
-    let rows = [
+    [
         (
             unread,
             CycleEnd::Unavailable,
@@ -2335,14 +2349,33 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
             CycleEnd::Unknown,
             "cycle: a store request ended unknown",
         ),
-    ];
-    for (client, end, words) in rows {
-        let (cycle, mut failed) = (Cell::new(None), Some(client));
-        let refused = lane_behind(&cycle, &mut failed, unstarted);
-        let refused = refused.map_err(|error| (error.kind(), error.to_string()));
-        assert_eq!(refused, Err((io::ErrorKind::Other, words.to_owned())));
+    ]
+}
+
+/// CYCLE-ENDS-THE-RUN at the vetting step, which stands ahead of a waiting role's enrollment, of its
+/// takeover and of the takeover's compare-and-swap. Behind a client whose own tally names no end the step
+/// is called and its answer is the result. Behind a client that tallied one read as unavailable, and
+/// behind one that tallied one write as unknown, no step is called: the refusal holds the end's words and
+/// the end is kept for the run's status. A step that vetted the plan alone lets a standby enroll and take
+/// over behind a store outcome that ended its cycle, and fails the case at its two rows.
+#[test]
+fn no_vetting_step_passes_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
+    let opened = || Client::open(Unreachable, Marks).expect("a client");
+    let cycle = Cell::new(None);
+    let passed = vetted(&cycle, &mut opened(), |_| Ok(()));
+    assert_eq!((passed, cycle.get()), (Ok(()), None));
+    let plan = vetted(&cycle, &mut opened(), |_| Err("the plan's own".to_owned()));
+    assert_eq!(
+        (plan, cycle.get()),
+        (Err("the plan's own".to_owned()), None)
+    );
+    for (mut client, end, words) in ended_cycles() {
+        let cycle = Cell::new(None);
+        let refused = vetted(&cycle, &mut client, |_| {
+            panic!("no step is vetted behind a cycle's end")
+        });
+        assert_eq!(refused, Err(words.to_owned()));
         assert_eq!(cycle.get(), Some(end));
-        assert!(failed.is_some(), "the client stays in its place");
     }
 }
 
