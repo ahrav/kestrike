@@ -2364,6 +2364,44 @@ fn a_reset_keeps_the_key_file_the_keys_path_names_and_refuses_a_keys_path_it_can
     assert_eq!(ended, rows.map(|(row, refused)| (row, Err(refused), true)));
 }
 
+/// PLACES-BEFORE-LOCK: a `keys` path whose own spelling no path call reads is refused for both commands,
+/// with the read's error. A start opens the key file by the path as the configuration spells it, so a
+/// spelling that passes the limit of a path by separators it repeats, whose components a walk still reads
+/// one by one, names a key file that no start can open: the admission refuses it as a path under which no
+/// record write stages a file, with nothing written and no lock taken. An admission that walked the
+/// path's components and opened its directory by no path would admit it, and `init` would write a key file
+/// that every start refuses.
+#[test]
+fn a_keys_path_whose_spelling_no_path_call_reads_is_refused_ahead_of_the_lock() {
+    use std::os::unix::ffi::OsStringExt;
+    let rig = Rig::new();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let above = rig.files.path("above");
+    fs::DirBuilder::new().mode(0o700).create(&above).unwrap();
+    // The files directory, 4,096 separators and the directory's name: each component is a name the walk
+    // reads, and the path is longer than any path call takes.
+    let mut spelled = rig.files.path("").into_os_string().into_vec();
+    spelled.extend_from_slice(&[b'/'; 4_096]);
+    spelled.extend_from_slice(b"above/principals.1");
+    let keys = PathBuf::from(OsString::from_vec(spelled));
+    assert_eq!(
+        fs::symlink_metadata(&keys)
+            .map(drop)
+            .map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENAMETOOLONG)),
+        "the case needs a spelling that no path call takes"
+    );
+    let config = Config { keys, ..config };
+    let before = rig.entries();
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string();
+    assert_eq!(
+        Provision::admitted(&path, &config, &Host::system()).err(),
+        Some(Unplaced::Unstaged(Place::Keys, too_long))
+    );
+    assert_eq!(rig.entries(), before, "a refusal writes nothing");
+    assert!(!fs::exists(rig.state.path("bind.lock")).unwrap(), "no lock");
+}
+
 /// PLACES-BEFORE-LOCK: the admission both commands take holds the key file's name to the staging name the
 /// record writer stages the file under, looked up through a descriptor of the key file's directory as the
 /// write creates it. A name of 252 to 255 bytes, which the directory holds and whose staging name it does
