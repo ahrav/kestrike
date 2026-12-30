@@ -4742,7 +4742,12 @@ refuses as `Malformed` whatever the host's bound, and its remedy is the rewrite 
 states, under the same escalation. The page that takes the place of a damaged page that is rewritten is a
 saturated page at its fence or above: what the damaged page blocked cannot be read from it, so the
 store client refuses a page of entries there (`SuccessorRule::Blocked`, and `SuccessorRule::Saturation` over a page
-that reads saturated). A coverage refusal that
+that reads saturated). A damaged page that refuses as `Malformed` can stand in page format 1, in a shard of one
+page, and no client of this build writes that replacement over it: the store client writes page format 2 alone
+and refuses a page of that format over one stored in format 1 (`SuccessorRule::Blocked`), and a tenure's fence,
+the one write that changes a stored page's format, is not reached for a page that failed the fence's checks. The
+rewrite of such a page is blocked as this section states for every rewrite: escalate as it states there, and
+name the page's format, which `kestrike-record` prints as `format: 1`. A coverage refusal that
 carries a store error and ended `Exit::Held` pages `hold-store` ([the store hold](#a-restart-held-on-a-store-error)).
 A coverage refusal of none of those classes that carries no store class, `entries.recovery.check` `coverage` or,
 at a fresh activation, `unresolved-page`, on each start in a row, is a fence that ended with a page unfenced:
