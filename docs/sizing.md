@@ -1643,7 +1643,7 @@ tree take for each owner of one `nvme` drive:
   of each owner. The allowance holds what a replay of the whole delta
   region can leave standing, and that region has its full length from 16,384
   keys on
-  ([The delta region of a local volume](#the-delta-region-of-a-local-volume)).
+  ([The delta region of a volume](#the-delta-region-of-a-volume)).
 - **Queue pairs.** The owners share the pairs that the drive's controller grants
   in equal parts, and a drive that grants fewer than one an owner is refused.
 - **Reads of the store at a start.** A first start reads the volume record of
