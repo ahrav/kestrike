@@ -3895,6 +3895,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
          1,282 and 2,831 ms.",
     );
     page.states(
+        "a list of 97 in 100 of the first count kept room for 369 objects of 57,700 at the least",
+    );
+    page.states(
         "At `D` new entries a second on one shard, one for each invalidation of a new key and one for each \
          interval that lies apart from the key's others, three quarters of a room of `R` entries are used in \
          `3 x R / (4 x D)` seconds.",
