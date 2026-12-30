@@ -1,10 +1,5 @@
-//! The ordering plants' selection rule under each event order, and each
-//! ordering control: the drawn run forms the premise
-//! and is caught, and the same root with the selection that issued the
-//! selected GET given to another event ends with no effect. Both runs
-//! replay from their tapes. The directed cases of the selection rule carry
-//! the reversal of each pair of a premise, and one partition driven step
-//! by step forces each pair both ways through its sessions.
+//! The directed cases of the ordering plants' selection rule reverse each pair in a premise.
+//! One partition driven step by step forces each pair both ways through its sessions.
 //!
 //! The chooser picks each GET's issue, I, and with it the order of two
 //! issues offered together; it picks among CANCELs and among the events
