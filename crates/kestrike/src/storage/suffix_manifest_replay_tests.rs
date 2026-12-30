@@ -401,7 +401,9 @@ fn compare_rows(
         _ => record.ancestry.as_slice(),
     };
     let named = (named, record.cut, suffixes);
-    let session = manifest.session.get();
+    // The next tenure's reader makes the load of a `recover`, and an activation adds two to the session.
+    let next = if name == "recovered" { 2 } else { 0 };
+    let session = manifest.session.get() + next;
     let slot = loaded(image, manifest.set.layout(), named, session, load_limits(3))?;
     let GuardedLoad::Warm(entries) = slot.load() else {
         return Err("load refused".into());

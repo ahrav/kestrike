@@ -93,7 +93,7 @@ use super::recovery::CutIntact;
 use super::recovery::capture_tests::try_observed_completed;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
-use super::volume_fixture::Device;
+use super::volume_fixture::{Device, record_bytes};
 use super::writable_tests::reserve;
 use super::{
     AllocationId, CaptureEntry, CaptureError, Completed, EngineBudget, GuardedLoad, IO_UNIT,
@@ -754,13 +754,16 @@ impl<'s, 'a> Replay<'s, 'a> {
     }
 }
 
+/// The bytes of body that a fill of the replay streams, each its key's first byte.
+const BODY: usize = 20;
+
 /// A fill of `key` that the volume of `dev` has written whole, and the checkpoint entry it stands for.
 fn streamed<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, 'a>,
     key: crate::index::Key,
 ) -> Result<(Owner<'s, 'a>, CaptureEntry), String> {
-    let body = [key[0]; 20];
+    let body = [key[0]; BODY];
     let reserved = reserve(storage, &key, 4, body.len());
     let mut fill = reserved.map_err(|error| format!("reserve {error:?}"))?;
     dev.fill(&mut fill, &payload(&key, &body));
@@ -781,6 +784,13 @@ fn streamed<'s, 'a>(
         extents: vec![locator.bits()],
     };
     Ok((Owner::Fill(Box::new(fill)), entry))
+}
+
+/// The bytes of the record that [`streamed`] wrote for `entry`.
+pub(super) fn recorded(storage: &Storage<TestPlatform>, entry: &CaptureEntry) -> Vec<u8> {
+    let id = AllocationId::of_record_tag(entry.allocation);
+    let (metadata, body) = (&entry.key[..4], [entry.key[0]; BODY]);
+    record_bytes(storage, entry.key, id, entry.session, metadata, &body)
 }
 
 /// What stands behind a crash, with no storage.

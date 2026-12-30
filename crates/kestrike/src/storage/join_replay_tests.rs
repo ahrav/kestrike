@@ -5,12 +5,15 @@
 //! Each trace under `join_replay_fixtures` is one directed run, from the initial state to the first state at which its
 //! witness holds: five runs, 82 steps together. The storage is the capture replay's, three slots over four payload
 //! units. A volume over a simulated device holds it, under a layout whose prefix ends in four delta blocks. The media and
-//! the store double outlive the storage at a `lose`.
+//! the store double outlive the volume at a `lose`, and the storage is read no more. Four blocks lie below the least
+//! region of `open_suffix`, so the log opens by `open_suffix_under_refused_bounds`, over the ends of a warm load that the
+//! replay assumes and does not run.
 //!
 //! # The driver
 //!
-//! One production call serves a step that both models take, made by the capture driver. The suffix driver observes the
-//! record or the cut that this call left in the log.
+//! One production call serves a `publish`, a `remove` or a `start`, which both models take. The capture driver makes it,
+//! and the suffix driver observes the record or the cut that it left in the log. `complete` is the one other such step:
+//! the capture driver finishes the pass, and then the suffix driver publishes its cut.
 //!
 //! | Joint step | Calls |
 //! | --- | --- |
@@ -26,20 +29,40 @@
 //! | `certify` | the certified end written to the store's record, then read back and handed to the volume |
 //! | `extend` | the reserved end moved one block in the store's record, then in the log |
 //! | `land` | the device's execution of the front block's write, whose completion is never posted |
-//! | `lose` | the volume and the storage's drivers dropped |
+//! | `lose` | the log's unread blocks read, then the volume and the capture driver dropped |
 //! | `recover` | a load of the named checkpoint and the record's suffixes from the media, which installs nothing |
 //!
 //! `idOf` and `startCut`, the projection's own maps between the models, stand against the id that the suffix driver gave
-//! each publication and against the cut that the start sealed.
+//! each publication and against the cut that the start sealed. The pass's proof names the cut that the pass kept, at each
+//! `complete`.
+//!
+//! # What is compared
+//!
+//! - Ahead of a `lose`, the capture model's variables as the capture replay compares them, where the slot of a bound entry
+//!   is filling, and the suffix model's as the suffix replay does, but for the bytes of a pending block. A comparison that
+//!   took the block would make the volume's own write of it a resend, so its bytes are read on the medium once it lands.
+//!   What the log still holds behind the last state that a volume serves is read there, in no step of the models. The
+//!   suffix model's `live` set stands against the entries that the capture driver published.
+//! - At a `lose`, the region's units and the stored record. The capture model's record is held to the recorded state ahead
+//!   of it, and the phase to the dropped volume: neither reads the storage.
+//! - At a `recover`, the region's units, the checkpoint that the record names, and the load: its source, its entries and
+//!   the bytes of their records on the medium, the entries it excludes, the counts of superseded and dropped records, which
+//!   are 0 at each, the damage, the conflict and the suffixes with the end that the load reads. The rule by which a volume
+//!   raises a certified end behind a load is not called.
+//! - The suffix model's event against the step, and `idOf` against the driver's own names, which no storage answers. The
+//!   sealed block shows whose INSERT it holds.
+//!
+//! What the capture replay and the suffix replay compare nowhere stays so, the suffix model's `payload` among it, which
+//! the witness of `witnessSavedKept` reads from the trace.
 //!
 //! # What is not reached
 //!
 //! No owner and no owner thread run, and no takeover fences the lost tenure. No trace abandons a pass, installs a load or
-//! takes a step behind one. The model lets a removed entry's unit return without a `certify`, where the storage waits
+//! takes a step behind one. No publication is refused, and no block lands behind a `lose`: the driver has a call for
+//! neither. The model lets a removed entry's unit return without a `certify`, where the storage waits
 //! for the certified end.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::Ordering;
 
 use serde_json::Value;
 
@@ -48,44 +71,50 @@ use super::checkpoint::tests::{SESSION, open_suffix_under_refused_bounds, read};
 use super::checkpoint::{PossiblyNamed, SuffixBounds, certain_end};
 use super::device::BufferArena;
 use super::device::sim::{Media, media};
-use super::keyops_replay_tests::{altered, text};
-use super::publish_tests::{PAGE, index_config, storage_config, storage_from};
+use super::extent::ExtentLocator;
+use super::keyops_replay_tests::{altered, n, text};
+use super::owner_fixture::storage_from_configs;
+use super::publish_tests::{index_config, storage_config};
 use super::recovery::checkpoint_tests::canonical;
-use super::recovery::suffix::sealed_cut;
-use super::recovery::{Capture, CaptureEntry, GuardedLoad, LSN_SHIFT, LoadLimits};
+use super::recovery::suffix::{SuffixLog, sealed_cut};
+use super::recovery::{Capture, CaptureEntry, CaptureError, GuardedLoad, LSN_SHIFT, LoadLimits};
 use super::store::Client;
 use super::store::sim::{MemLog, Shared};
 use super::suffix_replay_tests::{self as suffix, Mutation};
 use super::test_platform::TestPlatform;
-use super::volume_fixture::{Device, MEDIA, arena_with};
-use super::{IO_UNIT, ServingAuthority, Session, Storage};
+use super::volume_fixture::{Device, MEDIA, arena_with, device_byte};
+use super::warm_sim::release_capture;
+use super::{DELTA_REPLAY_PLANT, DeltaReplayPlant, IO_UNIT, ServingAuthority, Session, Storage};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, NamedCheckpoint};
 use crate::failover::retire::Target;
 use crate::index::IndexConfig;
 
-/// One witness of the projection: its committed trace and the steps the trace records.
+/// One witness of the projection: its committed trace, the steps the trace records and the SHA-256 of its recipe, the
+/// compact JSON text of the array under `#meta`.
 struct Run {
     witness: &'static str,
     json: &'static str,
     steps: usize,
+    recipe: &'static str,
 }
 
 macro_rules! runs {
-    ($($witness:literal: $steps:literal;)*) => {
+    ($($witness:literal: $steps:literal, $recipe:literal;)*) => {
         [$(Run {
             witness: $witness,
             json: include_str!(concat!("join_replay_fixtures/", $witness, ".itf.json")),
             steps: $steps,
+            recipe: $recipe,
         }),*]
     };
 }
 
 static RUNS: [Run; 5] = runs![
-    "witnessSavedExcluded": 18;
-    "witnessSavedKept": 16;
-    "witnessReuseAfterDurable": 25;
-    "witnessLostMidPass": 11;
-    "witnessRefusedInPass": 12;
+    "witnessSavedExcluded": 18, "a7342920688f582fd5290305fd8cebf7dec509f3aaf01f1537ad9c211c5d251f";
+    "witnessSavedKept": 16, "6925b1fad7fde02a4098148aa467288c08f59fdadd3845106da04441727bbfce";
+    "witnessReuseAfterDurable": 25, "e602def5e553d80876b3cbcdea61a2a9f126909969d15db277cf71aacff59088";
+    "witnessLostMidPass": 11, "c417d49de4affa8a8d702c1d1ce36cf6b0d62acef0c45a2a1636366b8a417d6b";
+    "witnessRefusedInPass": 12, "112583b63cc4d9483cdb20d38c531189c476c66e67b858514b9af44f7196f6da";
 ];
 /// The model files that a trace pins: the member of its record that holds the SHA-256 of the whole file, and the file.
 const MODELS: [(&str, &[u8]); 3] = [
@@ -139,10 +168,16 @@ enum Driver {
     TickDropped,
     /// A `land` makes no call.
     LandDropped,
+    /// The slot that a `remove` retires waits for the block ahead of the REMOVE's.
+    PositionEarly,
+    /// The refused `remove` releases the pass in flight.
+    PassReleased,
     /// The load of a `recover` reads the named checkpoint and no suffix.
     SuffixUnread,
     /// The load of a `recover` reads the slot that the record named ahead of the pass's publication.
     StaleSlot,
+    /// The unit of the last entry of the checkpoint is zero on the medium ahead of the load of a `recover`.
+    PayloadLost,
 }
 
 /// One joint step.
@@ -160,8 +195,10 @@ enum Step {
 }
 
 impl Step {
-    /// The step a recipe entry names, as `bind(0, 1)`, `publish(0)` or `seal`.
+    /// The step a recipe entry names, as `bind(0, 1)`, `publish(0)` or `seal`, over the slots and the units that the
+    /// projection's `step` picks.
     fn parse(entry: &str) -> Option<Self> {
+        use capture::Step::{Bind, Publish, Release, Remove};
         Some(match entry {
             "seal" => Self::Seal,
             "land" => Self::Land,
@@ -172,7 +209,14 @@ impl Step {
             "recover" => Self::Recover,
             // The capture model's own crash and load are no steps of the projection.
             "crash" | "load" => return None,
-            _ => Self::Capture(capture::Step::parse(entry)?),
+            _ => Self::Capture(match capture::Step::parse(entry)? {
+                Bind { unit: 0 | 3, .. }
+                | Bind { slot: 2, .. }
+                | Publish(2)
+                | Remove(2)
+                | Release(2) => return None,
+                step => step,
+            }),
         })
     }
 }
@@ -218,7 +262,7 @@ struct Recovered {
     superseded_ids: BTreeSet<u64>,
     dropped_ids: BTreeSet<u64>,
     damage: bool,
-    chain: Vec<suffix::Earlier>,
+    conflict: bool,
 }
 
 /// What outlives the tenure: the store's client and the possibly named set, the media, the suffix driver and what stands
@@ -315,9 +359,7 @@ fn heap(layout: &Layout) -> Storage<TestPlatform> {
         fills: &[4],
         ..index_config(&[SLOTS], (1, 1), 2)
     };
-    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
-    storage.platform.ticks(&[Some(1)]);
-    storage
+    storage_from_configs(&config, &index)
 }
 
 /// The serving tenure: its storage, the volume that holds it and the capture driver over it.
@@ -371,6 +413,24 @@ impl<'s, 'a> Tenure<'s, 'a> {
         done
     }
 
+    /// The suffix log as it prints.
+    fn printed(&self, host: &mut Host) -> String {
+        self.world(host, |_, world| format!("{:?}", world.log()))
+    }
+
+    /// Whether the pass in flight may still submit a unit of its cut; `None` where no pass started.
+    fn submits(&self) -> Option<Result<(), CaptureError>> {
+        let counter = self.capture.counter?;
+        Some(self.storage.submit_capture_unit(counter, || ()))
+    }
+
+    /// Reads what the log still holds behind `st`, the last state that this tenure serves.
+    fn drained(&self, host: &mut Host, st: &State<'_>) -> Result<(), String> {
+        let last = st.suffix.clone();
+        let drained = self.world(host, |suffix, world| suffix.drained(world, last));
+        drained.map_err(|error| format!("suffix: {error}"))
+    }
+
     /// Publishes the entry bound to `slot`. The storage appends the INSERT, which the suffix driver observes.
     fn publish(
         &mut self,
@@ -392,37 +452,55 @@ impl<'s, 'a> Tenure<'s, 'a> {
             let states = (&before.suffix, &after.suffix);
             return self.world(host, |suffix, world| suffix.append(world, insert, states));
         }
-        host.suffix
-            .observe(insert, before.suffix.lsn_head << LSN_SHIFT);
+        host.suffix.observe(insert, None);
         Ok(())
     }
 
-    /// Evicts the entry of `slot`. The storage appends the REMOVE, which the suffix driver observes, or the log refuses it
-    /// and stands as it stood.
-    fn remove(&mut self, host: &mut Host, slot: usize) -> Result<bool, String> {
+    /// Evicts the entry of `slot`. The storage appends the REMOVE, which the suffix driver observes at the position that
+    /// the retired slot waits for, or the log refuses it. The log then prints as it did, the pass in flight may submit what
+    /// it could, and the log refuses the same record for the bound that the model's state reaches.
+    fn remove(
+        &mut self,
+        host: &mut Host,
+        slot: usize,
+        (before, after): (&State<'_>, &State<'_>),
+    ) -> Result<bool, String> {
         let live = self
             .capture
             .published(slot)
             .ok_or("remove without a member")?;
         let (_, unit) = self.capture.entry(live).ok_or("remove of no entry")?;
         let own = *host.ids.get(&live).ok_or("remove of no INSERT")?;
-        let printed = |host: &mut Host| self.world(host, |_, world| format!("{:?}", world.log()));
-        let ahead = printed(host);
-        let step = capture::Step::Remove(slot);
-        let taken = self.capture.act_attached(&mut self.dev, step)?;
-        if !taken {
-            let printed = self.world(host, |_, world| format!("{:?}", world.log()));
-            return match printed == ahead {
-                true => Ok(false),
-                false => Err("a refused removal changed the log".into()),
-            };
-        }
-        let tail = self.storage.pool().suffix_tail.load(Ordering::Acquire);
-        let position = tail
-            .checked_sub(1)
-            .ok_or("remove with no recorded position")?;
         let removal = Mutation::removal(slot as u8 + 1, unit as u64, own);
-        host.suffix.observe(removal, position);
+        let (printed, submits) = (self.printed(host), self.submits());
+        let step = capture::Step::Remove(slot);
+        if !self.capture.act_attached(&mut self.dev, step)? {
+            if host.driver == Driver::PassReleased {
+                assert!(release_capture(self.storage), "no pass to release");
+            }
+            if self.printed(host) != printed {
+                return Err("a refused removal changed the log".into());
+            }
+            if self.submits() != submits {
+                return Err("a refused removal released the pass".into());
+            }
+            let states = (&before.suffix, &after.suffix);
+            self.world(host, |suffix, world| suffix.append(world, removal, states))?;
+            return Ok(false);
+        }
+        let mut access = self.storage.pool().lock().ok_or("the pool gate")?;
+        let mut tables = access.tables();
+        let mut journal = tables.journal();
+        if host.driver == Driver::PositionEarly {
+            let ahead = journal.position(slot) - (1 << LSN_SHIFT);
+            journal.retire(slot, Some(ahead), None);
+        }
+        let position = journal.position(slot);
+        access.release();
+        if position >> LSN_SHIFT != before.suffix.lsn_head {
+            return Err("the retired slot waits for another block".into());
+        }
+        host.suffix.observe(removal, Some(position));
         Ok(true)
     }
 
@@ -434,12 +512,25 @@ impl<'s, 'a> Tenure<'s, 'a> {
         (before, after): (&State<'_>, &State<'_>),
     ) -> Result<bool, String> {
         let (storage, states) = (self.storage, (&before.suffix, &after.suffix));
+        // The volume writes a block that no comparison took ahead of it.
+        if matches!(step, Step::BlockDone | Step::Land)
+            && !self.printed(host).contains("outstanding: None, sent: 0,")
+        {
+            return Err("the front block was taken ahead of its write".into());
+        }
         match step {
             Step::Capture(capture::Step::Publish(slot)) => {
                 self.publish(host, slot, (before, after))?;
             }
-            Step::Capture(capture::Step::Remove(slot)) => return self.remove(host, slot),
+            Step::Capture(capture::Step::Remove(slot)) => {
+                return self.remove(host, slot, (before, after));
+            }
             Step::Capture(step) => {
+                if step == capture::Step::Start {
+                    // An unopened log seals its cut at 0, where no start of a trace does, so the cut read below is the
+                    // start's own and not that of the seal ahead of it.
+                    SuffixLog::default().seal_cut();
+                }
                 self.capture.act_attached(&mut self.dev, step)?;
                 match step {
                     capture::Step::Start => {
@@ -521,6 +612,18 @@ impl<'s, 'a> Tenure<'s, 'a> {
         capture.map_err(|error| format!("capture: {error}"))?;
         let suffix = self.world(host, |suffix, world| suffix.agree(world, &st.suffix));
         suffix.map_err(|error| format!("suffix: {error}"))?;
+        // The published entries, which the capture comparison held to the storage's slots, by the suffix model's names.
+        let live = (0..SLOTS).filter_map(|slot| {
+            let id = self.capture.published(slot)?;
+            let (_, unit) = self.capture.entry(id)?;
+            Some((*host.ids.get(&id)? as i64, slot as i64 + 1, unit))
+        });
+        let model = st.joint[format!("{SUFFIX}live")].as_array();
+        let model = model.ok_or("suffix: live set")?.iter();
+        let model = model.map(|r| (n(r, "id"), n(r, "key"), n(r, "unit")));
+        if live.collect::<BTreeSet<_>>() != model.collect() {
+            return Err("suffix: live set".into());
+        }
         host.ghosts(st)
     }
 }
@@ -536,10 +639,12 @@ impl Host {
         self.ghosts(st)
     }
 
-    /// Loads the checkpoint that the stored record names, with the record's suffixes, from the media, and compares what
-    /// the load gives with what the model's `recover` gives in the joint state `st`. The load installs nothing.
+    /// Loads the checkpoint that the stored record names, with the record's suffixes, from the media as the next tenure's
+    /// reader does, and compares what the load gives with what the model's `recover` gives in the joint state `st`. The
+    /// load installs nothing. `storage` gives the layout of a record alone.
     fn recovered(
         &mut self,
+        storage: &Storage<TestPlatform>,
         limits: LoadLimits,
         st: &State<'_>,
         model: &Recovered,
@@ -549,72 +654,122 @@ impl Host {
             Driver::SuffixUnread => &[],
             _ => record.ancestry.as_slice(),
         };
-        let named = match self.driver {
-            Driver::StaleSlot => Some(self.first),
-            _ => record.checkpoint,
-        };
-        let named = named.ok_or("no named checkpoint")?;
-        let media = self.media.borrow();
-        let image = &media[..self.prefix()];
-        let load = |suffixes| {
-            let named = (named, record.cut, suffixes);
-            let slot = suffix::loaded(image, self.possible.layout(), named, self.session, limits)?;
-            match slot.load() {
-                GuardedLoad::Warm(entries) => Ok((canonical(entries), slot)),
-                GuardedLoad::Cold { .. } => Err("load: refused".to_owned()),
-            }
-        };
+        // The low half of a session is twice its epoch, so the next activation's lies two past the lost tenure's.
+        let reader = self.session + 2;
+        let (chain, own) = st.suffix.suffixes();
+        if own.session != reader {
+            return Err("load: session".into());
+        }
         // The load's source is the slot that the pass's publication staged, or the first one where the pass was lost, with
         // the entries that the capture driver gave it.
         let (slot, source) = &self.published;
-        if named != *slot || load(&[])?.0 != canonical(source.clone()) {
+        if record.checkpoint != Some(*slot) {
+            return Err("load: named checkpoint".into());
+        }
+        let from = match self.driver {
+            Driver::StaleSlot => self.first,
+            _ => *slot,
+        };
+        let unit = |entry: &CaptureEntry| {
+            let extent = ExtentLocator::from_bits(entry.extents[0]);
+            device_byte(storage, extent)
+        };
+        if self.driver == Driver::PayloadLost {
+            let last = unit(source.last().expect("an entry of the checkpoint"));
+            self.media.borrow_mut()[last..last + IO_UNIT].fill(0);
+        }
+        let media = self.media.borrow();
+        let image = &media[..self.prefix()];
+        let load = |suffixes| {
+            let named = (from, record.cut, suffixes);
+            let slot = suffix::loaded(image, self.possible.layout(), named, reader, limits)?;
+            match slot.load() {
+                GuardedLoad::Warm(entries) => Ok((entries, slot)),
+                GuardedLoad::Cold { .. } => Err("load: refused".to_owned()),
+            }
+        };
+        let (held, _) = load(&[])?;
+        if held != canonical(source.clone()) {
             return Err("load: source".into());
         }
         let (entries, slot) = load(suffixes)?;
         let report = &slot.suffix;
         let superseded = report.superseded + slot.slot_superseded;
-        let withheld = report.withheld + slot.slot_withheld;
-        let whole = slot.damage.is_none() && slot.installable() && withheld == 0;
+        let whole = slot.damage.is_none() && slot.installable() && slot.slot_withheld == 0;
         let standing = self.suffix.standing(&model.recovered).map(canonical);
-        // The end that the load establishes for the last suffix: its first hole, or its reserved end without one.
-        let end = report.tails.last().map(|hole| hole.lsn);
-        let end = end.or(suffixes.last().map(|suffix| suffix.end));
+        // No load of a trace supersedes an entry, and each one it excludes is the checkpoint's, so the excluded entries are
+        // those that the suffixes take out of the source.
+        let gone = held.into_iter().filter(|entry| !entries.contains(entry));
+        let gone: Vec<CaptureEntry> = gone.collect();
+        let excluded = model.excluded_ids.iter();
+        let excluded = excluded.map(|id| self.suffix.entry(*id).cloned());
+        let excluded = excluded.collect::<Option<Vec<_>>>().map(canonical);
+        // The stored suffixes, the last one certified up to the end that the reader reports: its first hole, or its
+        // reserved end without one.
+        let mut ended = suffixes.to_vec();
+        if let Some(last) = ended.last_mut() {
+            last.certified = report.tails.last().map_or(last.end, |hole| hole.lsn);
+        }
+        let bytes = |entry: &CaptureEntry| {
+            let record = capture::recorded(storage, entry);
+            media[unit(entry)..].starts_with(&record)
+        };
+        let written = entries.iter().all(bytes);
         for (component, agrees) in [
             ("damage", whole != model.damage),
+            ("conflict", (report.withheld != 0) == model.conflict),
             ("recovered entries", Some(entries) == standing),
             (
                 "excluded",
-                report.excluded == model.excluded_ids.len() as u64,
+                report.excluded == gone.len() as u64 && Some(gone) == excluded,
             ),
             (
                 "superseded",
                 superseded == model.superseded_ids.len() as u64,
             ),
             ("dropped", report.dropped == model.dropped_ids.len() as u64),
-            (
-                "established end",
-                end == model.chain.last().map(|own| own.certified),
-            ),
+            ("established end", ended == chain),
+            ("record bytes", written),
         ] {
             if !agrees {
                 return Err(format!("load: {component}"));
             }
         }
         drop(media);
-        let region = self.world(&mut Capture::default(), |suffix, world| {
-            suffix.landed_units(world, &st.suffix)
+        let kept = self.world(&mut Capture::default(), |suffix, world| {
+            suffix.landed_units(world, &st.suffix)?;
+            suffix.named_checkpoint(world, &st.suffix)
         });
-        region.map_err(|error| format!("suffix: {error}"))?;
+        kept.map_err(|error| format!("suffix: {error}"))?;
         self.ghosts(st)
     }
 }
 
-/// Whether the joint state `st` is the one of turn `turn`, which `act` produced.
-fn stepped(st: &State<'_>, turn: usize, act: &str) -> Result<(), String> {
-    match (st.joint["turn"] == turn, text(st.joint, "act") == act) {
-        (true, true) => Ok(()),
-        (false, _) => Err("turn".into()),
-        _ => Err(format!("the storage took {act}")),
+/// The event that the suffix model's half of the joint action `act` records. An action with no such half keeps `ahead`.
+fn event<'e>(act: &'e str, ahead: &'e str) -> &'e str {
+    match act {
+        "bind" | "release" | "scan" => ahead,
+        "publish" => "fill",
+        "remove" => "evict",
+        "refusedRemove" => "refusedRange",
+        "start" => "startPass",
+        "complete" => "publishPass",
+        "blockDone" => "complete",
+        own => own,
+    }
+}
+
+/// Whether the joint state `st` is the one of turn `turn`, which `act` produced behind the suffix model's event `ahead`.
+fn stepped(st: &State<'_>, turn: usize, act: &str, ahead: &str) -> Result<(), String> {
+    if st.joint["turn"] != turn {
+        return Err("turn".into());
+    }
+    if text(st.joint, "act") != act {
+        return Err(format!("the storage took {act}"));
+    }
+    match st.suffix.ev == event(act, ahead) {
+        true => Ok(()),
+        false => Err("suffix: event".into()),
     }
 }
 
@@ -642,7 +797,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
     let buffers = arena_with(4, 9);
     let mut tenure = Some(Tenure::attached(&mut host, &storage, &buffers, session)?);
     let mut before = State::read(&trace, 0).map_err(at(0))?;
-    stepped(&before, 0, "init").map_err(at(0))?;
+    stepped(&before, 0, "init", "init").map_err(at(0))?;
     let started = tenure.as_ref().unwrap();
     (started.agree(&mut host, &before, None)).map_err(at(0))?;
     let mut taken = Vec::new();
@@ -650,7 +805,8 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
         let after = State::read(&trace, i).map_err(at(i))?;
         let act = match (step, &mut tenure) {
             (Step::Lose, serving @ Some(_)) => {
-                *serving = None;
+                let lost = serving.take().expect("a serving tenure");
+                lost.drained(&mut host, &before).map_err(at(i))?;
                 name.to_owned()
             }
             (Step::Recover, None) => name.to_owned(),
@@ -663,19 +819,24 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
                 }
             }
         };
-        stepped(&after, i, &act).map_err(at(i))?;
+        stepped(&after, i, &act, &before.suffix.ev).map_err(at(i))?;
         let agreed = match (&tenure, step) {
             (Some(tenure), _) => tenure.agree(&mut host, &after, Some(step)),
             (None, _) if after.capture != before.capture => {
                 Err("capture: the lost host's memory".into())
             }
             (None, Step::Recover) => suffix::state_under(&trace, i, SUFFIX)
-                .and_then(|model| host.recovered(limits, &after, &model)),
+                .and_then(|model| host.recovered(&storage, limits, &after, &model)),
             (None, _) => host.lost(&after),
         };
         agreed.map_err(at(i))?;
         taken.push(act);
         before = after;
+    }
+    if let Some(tenure) = &tenure {
+        tenure
+            .drained(&mut host, &before)
+            .map_err(at(taken.len()))?;
     }
     Ok(taken)
 }
@@ -727,6 +888,8 @@ fn committed_join_traces_replay() {
         let acts = replayed.unwrap_or_else(|error| panic!("{}: {error}", run.witness));
         assert_eq!(acts.len(), run.steps, "{}", run.witness);
         let trace = pinned(run.json).unwrap();
+        let recipe = trace["#meta"]["joins"]["recipe"].to_string();
+        assert_eq!(digest(recipe.as_bytes()), run.recipe, "{}", run.witness);
         let first = (0..=run.steps).find(|&i| holds(run.witness, &trace, i));
         assert_eq!(first, Some(run.steps), "{}", run.witness);
         for act in acts {
@@ -743,7 +906,8 @@ fn committed_join_traces_replay() {
 }
 
 /// A driver that departs from the table at one step disagrees at the state of that step, or at the later one that first
-/// reads what the step left out.
+/// reads what the step left out. The faithful driver disagrees at the load where the code's own fold of the suffix
+/// applies no removal.
 #[test]
 fn a_driver_that_departs_at_one_step_fails_at_a_named_state() {
     for (witness, driver, error) in [
@@ -768,6 +932,16 @@ fn a_driver_that_departs_at_one_step_fails_at_a_named_state() {
             "state 16: suffix: outstanding write",
         ),
         (
+            "witnessSavedKept",
+            Driver::PositionEarly,
+            "state 10: the retired slot waits for another block",
+        ),
+        (
+            "witnessRefusedInPass",
+            Driver::PassReleased,
+            "state 12: a refused removal released the pass",
+        ),
+        (
             "witnessSavedExcluded",
             Driver::SuffixUnread,
             "state 18: load: recovered entries",
@@ -777,10 +951,23 @@ fn a_driver_that_departs_at_one_step_fails_at_a_named_state() {
             Driver::StaleSlot,
             "state 16: load: source",
         ),
+        (
+            "witnessSavedKept",
+            Driver::PayloadLost,
+            "state 16: load: record bytes",
+        ),
     ] {
         let failed = replay(run(witness).json, driver).unwrap_err();
         assert_eq!(failed, error, "{witness} under {driver:?}");
     }
+    DELTA_REPLAY_PLANT.with(|plant| plant.set(Some(DeltaReplayPlant::NoExclusion)));
+    let planted = replay(run("witnessSavedExcluded").json, Driver::Faithful);
+    DELTA_REPLAY_PLANT.with(|plant| plant.set(None));
+    assert_eq!(
+        planted.unwrap_err(),
+        "state 18: load: recovered entries",
+        "a fold that applies no removal"
+    );
 }
 
 /// One edit of a recorded state: the witness, the state, the variable and its other value, and the disagreement.
@@ -818,10 +1005,15 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
     let rekeyed = serde_json::json!({ "#set": [
         { "slot": int(0), "key": int(1), "unit": int(1), "insert": int(0), "id": int(1) },
     ] });
+    let another = serde_json::json!({ "#map": [[int(1), int(2)]] });
     // The entry that joint turn 5 binds under the capture model's turn 3, named by the joint turn.
     let renamed = serde_json::json!({ "#set": [
         { "slot": int(1), "key": int(1), "unit": int(2), "insert": int(0), "id": int(5) },
     ] });
+    // The one stored suffix of `witnessSavedKept` as its load ends it, under the next tenure's session.
+    let rechained = serde_json::json!([
+        { "session": int(4), "start": int(0), "certified": int(2), "end": int(3) },
+    ]);
     let rows: Vec<Edit> = vec![
         (mid, 1, "C.bound", rekeyed, "capture: slot 0"),
         (mid, 5, "C.bound", renamed, "capture: slot 1"),
@@ -867,6 +1059,10 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
         (mid, 0, "S.reserved", int(4), "suffix: reserved end"),
         (mid, 0, "S.capacity", int(5), "suffix: capacity"),
         (mid, 0, "S.session", int(4), "suffix: session"),
+        (mid, 0, "S.session", u64::MAX.into(), "suffix: session"),
+        (mid, 2, "S.live", none.clone(), "suffix: live set"),
+        (mid, 2, "S.ev", "evict".into(), "suffix: event"),
+        (mid, 5, "S.ev", "fill".into(), "suffix: event"),
         (mid, 2, "S.open", nothing.clone(), "suffix: open record"),
         (mid, 3, "S.pending", none.clone(), "suffix: pending blocks"),
         (kept, 10, "S.held", none.clone(), "suffix: held units"),
@@ -883,14 +1079,20 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
         (mid, 10, "S.phase", "serving".into(), "suffix: phase"),
         (mid, 1, "turn", int(2), "turn"),
         (mid, 1, "act", "seal".into(), "the storage took bind"),
-        (
-            mid,
-            2,
-            "idOf",
-            serde_json::json!({ "#map": [[int(1), int(2)]] }),
-            "identity map",
-        ),
+        (mid, 2, "idOf", another.clone(), "identity map"),
+        (excluded, 17, "idOf", another.clone(), "identity map"),
+        (excluded, 18, "idOf", another, "identity map"),
         (mid, 9, "startCut", int(1), "start cut"),
+        (kept, 16, "S.session", int(2), "load: session"),
+        (kept, 16, "S.cut", int(0), "suffix: stored cut"),
+        (kept, 16, "S.named", false.into(), "suffix: stored name"),
+        (
+            kept,
+            16,
+            "S.base",
+            none.clone(),
+            "suffix: checkpoint entries",
+        ),
         (
             excluded,
             18,
@@ -912,8 +1114,17 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
             set(&[1]),
             "load: superseded",
         ),
+        (
+            "witnessReuseAfterDurable",
+            25,
+            "S.excludedIds",
+            set(&[2]),
+            "load: excluded",
+        ),
         (excluded, 18, "S.droppedIds", set(&[1]), "load: dropped"),
         (excluded, 18, "S.damage", true.into(), "load: damage"),
+        (kept, 16, "S.conflict", true.into(), "load: conflict"),
+        (kept, 16, "S.chain", rechained, "load: established end"),
         (
             excluded,
             18,
@@ -933,15 +1144,32 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
     }
 }
 
-/// A block of the region, which an edit of one unit alone changes.
+/// An edit of a region unit alone, which hides a block that landed and leaves the durable prefix and what a load gives as
+/// they stand, fails at its state: while the tenure serves, at its loss and at the load.
 #[test]
 fn a_region_unit_that_the_medium_does_not_hold_fails_at_its_state() {
-    let landed = altered(run("witnessLostMidPass").json, |trace| {
-        let ahead = trace["states"][3][format!("{SUFFIX}region")].clone();
-        trace["states"][4][format!("{SUFFIX}region")] = ahead;
-    });
-    let failed = replay(&landed, Driver::Faithful).unwrap_err();
-    assert_eq!(failed, "state 4: suffix: region unit 0");
+    let region = format!("{SUFFIX}region");
+    for (witness, hidden, i, error) in [
+        ("witnessLostMidPass", 3, 4, "state 4: suffix: region unit 0"),
+        (
+            "witnessSavedExcluded",
+            15,
+            17,
+            "state 17: suffix: region unit 2",
+        ),
+        (
+            "witnessSavedExcluded",
+            15,
+            18,
+            "state 18: suffix: region unit 2",
+        ),
+    ] {
+        let landed = altered(run(witness).json, |trace| {
+            let ahead = trace["states"][hidden][&region].clone();
+            trace["states"][i][&region] = ahead;
+        });
+        assert_eq!(replay(&landed, Driver::Faithful).unwrap_err(), error);
+    }
 }
 
 /// The hand chooses the entry of an eviction, and it takes slot 0 first: a recipe that removes slot 1 there fails at the
@@ -978,7 +1206,17 @@ fn a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         refused(&|record| record["steps"] = 10.into()),
         "fixture steps"
     );
-    for entry in ["crash", "load", "bind(3, 1)", "bind(1,, 2)", "seal(0)", ""] {
+    for entry in [
+        "crash",
+        "load",
+        "bind(3, 1)",
+        "bind(2, 1)",
+        "bind(0, 3)",
+        "bind(1,, 2)",
+        "publish(2)",
+        "seal(0)",
+        "",
+    ] {
         let failed = refused(&|record| record["recipe"][2] = entry.into());
         assert_eq!(failed, "state 3: recipe", "{entry}");
     }
