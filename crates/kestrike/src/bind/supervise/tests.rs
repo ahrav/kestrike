@@ -2518,6 +2518,111 @@ fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one
     );
 }
 
+fn unstarted_at_each_start(tag: &str, acts: &[&str]) -> (Vec<bool>, bool, Result<Stopped, Failed>) {
+    let stage = Stage::new(tag);
+    let cell = StatusCell::default();
+    let read = Mutex::new(Vec::new());
+    let laid: Vec<String> = (acts.iter().enumerate())
+        .map(|(at, act)| act.replace('?', &format!("b,w=go-{at}")))
+        .collect();
+    let acts: Vec<&str> = laid.iter().map(String::as_str).collect();
+    let (ended, _) = staged(&stage, &acts, &cell, &tenure, |stage| {
+        for (at, act) in acts.iter().enumerate() {
+            let began = until("a start", || stage.starts().get(at).cloned());
+            if ["f=starting", "f=serving"]
+                .iter()
+                .any(|frame| act.starts_with(frame))
+            {
+                let incarnation = format!("incarnation={} ", began.incarnation);
+                let sent =
+                    |line: &String| line.starts_with("status ") && line.contains(&incarnation);
+                until("its first status", || stage.record().into_iter().find(sent));
+            }
+            read.lock().unwrap().push(cell.unstarted());
+            stage.make(&format!("go-{at}"));
+        }
+        if !acts[acts.len() - 1].ends_with('i') {
+            until("the supervision's own return", || {
+                let free = Record::open(&stage.state, VolumeId::new("vol-0a").unwrap());
+                free.ok().flatten().map(drop)
+            });
+        }
+    });
+    (read.into_inner().unwrap(), cell.unstarted(), ended)
+}
+
+#[test]
+fn an_owner_reads_unstarted_from_its_third_start_in_a_row_that_ends_ahead_of_a_status() {
+    exact_child::run(
+        "bind::supervise::tests::an_owner_reads_unstarted_from_its_third_start_in_a_row_that_ends_ahead_of_a_status",
+        CHILD_DEADLINE,
+        || {
+            let killed = "f=serving,?,s";
+            let serves = "f=serving,t,?,i";
+            let rows: [(&str, &[&str], &[bool]); 7] = [
+                ("one-lift", &[killed, "?,x=10", serves], &[false; 3]),
+                (
+                    "refused-then-lifted",
+                    &[killed, "?,x=10", "?,x=10", serves],
+                    &[false; 4],
+                ),
+                (
+                    "refused",
+                    &[killed, "?,x=10", "?,x=10", "?,x=10", "?,x=10", serves],
+                    &[false, false, false, false, true, false],
+                ),
+                (
+                    "no-pages",
+                    &["?,x=1", "?,x=1", "?,x=1", "?,x=1", "t,?,i"],
+                    &[false, false, false, true, true],
+                ),
+                (
+                    "signals",
+                    &["?,s", "?,s", "?,s", "t,?,i"],
+                    &[false, false, false, true],
+                ),
+                (
+                    "a-status-between",
+                    &[
+                        "?,x=10",
+                        "?,x=10",
+                        "f=starting,?,x=7",
+                        "?,x=10",
+                        "?,x=10",
+                        "t,?,i",
+                    ],
+                    &[false; 6],
+                ),
+                (
+                    "a-later-link-version-between",
+                    &[
+                        "?,x=10",
+                        "?,x=10",
+                        "f=later,?,x=7",
+                        "?,x=10",
+                        "?,x=10",
+                        "t,?,i",
+                    ],
+                    &[false; 6],
+                ),
+            ];
+            for (name, acts, expected) in rows {
+                let (read, _, ended) = unstarted_at_each_start(name, acts);
+                assert_eq!(read, expected, "{name}");
+                assert!(matches!(ended, Ok(Stopped::Requested)), "{name}: {ended:?}");
+            }
+            for (name, acts) in [
+                ("last-at-once", &["?,x=9"][..]),
+                ("last", &[killed, "f=serving,?,x=9"]),
+            ] {
+                let (read, resting, ended) = unstarted_at_each_start(name, acts);
+                assert_eq!((read, resting), (vec![false; acts.len()], true), "{name}");
+                assert!(matches!(ended, Ok(Stopped::Last(9))), "{name}: {ended:?}");
+            }
+        },
+    );
+}
+
 /// A child that a signal ends behind its last frame leaves no status with its end: no hand-over opens, and
 /// the cell keeps the status it held. The cell is held while the shell takes the child's frames, the last
 /// of them a closing status, and then takes a status of the case's own, which a hand-over of that closing

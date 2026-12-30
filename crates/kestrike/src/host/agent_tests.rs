@@ -1299,6 +1299,57 @@ fn the_report_sums_the_statuses_refused_for_their_link_version_beside_no_entry_o
     );
 }
 
+#[test]
+fn a_report_names_the_unstarted_owner_of_a_host_whose_shard_another_host_owns() {
+    let placement = placement();
+    let (ours, theirs) = ([record(1, OWN, Some(11))], [record(1, 11, None)]);
+    let mut agent = agent();
+    let first = [reporting_status(1)];
+    let mut sealed = Vec::new();
+    for (at, (records, counted)) in [
+        (&ours, Some(0)),
+        (&theirs, Some(0)),
+        (&theirs, Some(1)),
+        (&theirs, Some(1)),
+        (&theirs, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = at as u64 * RESTART_GRACE_US;
+        let out = agent.turn(
+            now,
+            Inputs {
+                statuses: if at == 0 { &first } else { &[] },
+                unstarted_owners: counted,
+                sync: Some(Synced {
+                    records,
+                    directory: &directory(1, &placement),
+                }),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        let report = out.report.as_ref().expect("a report each period");
+        let HostReport { host, entries, .. } =
+            Reader::default().accept(report, reader_key).unwrap();
+        let missing = host.producer_missing;
+        sealed.push((host.unstarted_owners, entries.len(), missing, host.health));
+    }
+    let healthy = Some(Health::Healthy);
+    let of = |limit: u64| Members::Known { used: 0, limit };
+    assert_eq!(
+        sealed,
+        [
+            (Some(0), 1, of(1), healthy),
+            (Some(0), 0, of(0), healthy),
+            (Some(1), 0, of(0), healthy),
+            (Some(1), 0, of(0), healthy),
+            (None, 0, of(0), healthy),
+        ]
+    );
+}
+
 /// A sync that stops listing shard 2 keeps its fresh status: the next heartbeat still carries the process's entry,
 /// and the same process's statuses after the sync add only their increase.
 #[test]

@@ -48,7 +48,7 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use super::agent::Agent;
@@ -65,6 +65,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 pub const VERSION: u16 = 16;
 const _: () = assert!(crate::failover::report::SCHEMA == 15 && ENTRY_LEN == 697 && VERSION == 16);
 pub const REQUEST_MAX: usize = 128;
+pub const UNSTARTED: u32 = 3;
 pub const INBOX: usize = 8;
 
 const HEADER: usize = 3;
@@ -755,6 +756,7 @@ struct Slots {
     full: AtomicBool,
     slots: Mutex<[Option<Status>; 2]>,
     other_version: AtomicU64,
+    unsent: AtomicU32,
 }
 
 impl StatusCell {
@@ -793,6 +795,25 @@ impl StatusCell {
     /// Each take returns the other-version frame count accumulated since the previous take.
     pub fn take_other_version(&self) -> u64 {
         self.0.other_version.swap(0, Ordering::Relaxed)
+    }
+
+    pub fn start_sent(&self) {
+        self.0.unsent.store(0, Ordering::Relaxed);
+    }
+
+    pub fn start_ended_unsent(&self) {
+        let add = |count: u32| Some(count.saturating_add(1));
+        let _ = (self.0.unsent).try_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+
+    pub fn starts_rest(&self) {
+        self.0.unsent.store(UNSTARTED, Ordering::Relaxed);
+    }
+
+    /// `unstarted` returns true after [`UNSTARTED`] consecutive starts end without sending a status. `starts_rest` sets
+    /// the count directly to that threshold.
+    pub fn unstarted(&self) -> bool {
+        self.0.unsent.load(Ordering::Relaxed) >= UNSTARTED
     }
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of

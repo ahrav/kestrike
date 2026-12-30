@@ -2592,6 +2592,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/link.rs",
+     "symbol": "pub fn unstarted",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/bounds.rs",
      "symbol": "pub struct Bounds",
      "sha256": null
@@ -2616,6 +2621,7 @@
     "block-disputed",
     "holds-refused",
     "owner-report-stale",
+    "owner-unstarted",
     "read-defect",
     "read-failed",
     "read-failed-byte",
