@@ -16,9 +16,9 @@
 //! The transfer is an operation of the serving attempt, on a thread of its own: the lane's job over a client whose
 //! requests cross the attempt's proxy. The model's `planDrain` leaves the attempt serving. There the replay writes
 //! into the stored records what the job reads and the model has no part for: a checkpoint of the attempt's tenure, no
-//! spare, and one value of the stated limits for the owner and its standby. `transferStart` withdraws the attempt and
-//! starts the job, whose one read is answered and whose shard write is the model's request. The job's completion is the
-//! phase behind `transferReply` or `transferTimeout`.
+//! spare, and one value of the stated limits for the owner and its standby. `transferStart` withdraws the attempt for
+//! `Cause::Planned` and starts the job, whose one read is answered and whose shard write is the model's request. The
+//! job must end at that write's reply, and its completion is the phase behind `transferReply` or `transferTimeout`.
 //!
 //! # Device
 //!
@@ -29,7 +29,8 @@
 //!
 //! # Comparison
 //!
-//! After every step the stored shard record's owner, `E` and standby equal the model's, each attempt stands at the
+//! After every step the stored shard record's owner, `E` and standby equal the model's, the store's decisions so far
+//! are the model's `decided`, each attempt stands at the
 //! request or device call its phase names or ended with the result its phase names, the device events of each
 //! attempt are the ones the steps so far name, the attempts whose fencer connected are the model's `deviceActs`,
 //! the attempts that issued a Register, an Acquire or a preempt are the ones the model's `fencing` holds, and
@@ -655,6 +656,8 @@ enum Driver {
     KeepsCommand,
     /// The replay delivers no withdrawal at an observation or ahead of a transfer's job.
     KeepsServing,
+    /// The transfer's thread reads the active volume's record again behind the job's completion.
+    RereadsBehindTransfer,
     /// The replay delivers an attempt's own-holder Report ahead of its last check that the authority is closed.
     OpensEarly,
     /// The replay skips the model's `fenceMark`, so takeover step 1 sees an unmarked fence.
@@ -795,13 +798,16 @@ fn attempt(
 }
 
 /// The withdrawn owner's transfer of `read` to `target` as the inline lane's job. The result string opens with the
-/// model phase that [`Client::transfer`]'s result stands for; a refusal ahead of the shard write names none.
+/// model phase that [`Client::transfer`]'s result stands for; a refusal ahead of the shard write names none. With
+/// `rereads` the thread reads the active volume's record once more behind the job.
 fn transfer(
     read: Read<ShardRecord>,
     outgoing: Outgoing,
     target: crate::failover::records::Host,
+    rereads: bool,
 ) -> impl FnOnce(Proxy) -> String + Send + 'static {
     move |proxy| {
+        let (volume, mut again) = (Key::Volume(read.value().active), proxy.clone());
         let storage = storage(8);
         let client = Client::open(proxy, MemLog::default()).unwrap();
         let mut lane = Lane::inline(client, &storage);
@@ -816,6 +822,9 @@ fn transfer(
         let Some(Done::Transfer { transferred, .. }) = lane.poll() else {
             return "no completion".into();
         };
+        if rereads {
+            let _ = again.read(&volume);
+        }
         match transferred {
             Ok(_) => "transferred".into(),
             Err(StoreError::Refused(_)) => "transferRefused".into(),
@@ -879,6 +888,12 @@ impl Attempt {
         }
     }
 
+    /// Whether the running operation is the attempt's transfer: a sequence returns the boundary value as it ends, so an
+    /// attempt that holds one runs no sequence.
+    fn transfers(&self) -> bool {
+        self.op.is_some() && self.authority.is_some()
+    }
+
     /// Where the attempt stands: the kind of the request or the device call its sequence waits at, the first word
     /// of its result, `serving` for an attempt with no sequence, or `stopped`.
     fn stands(&self) -> String {
@@ -901,6 +916,8 @@ struct Replay {
     fresh: bool,
     driver: Driver,
     turn: Rc<Cell<u64>>,
+    /// The store's own decisions, by the process whose request it decided last.
+    decided: BTreeMap<u64, bool>,
     attempts: BTreeMap<u64, Attempt>,
 }
 
@@ -927,6 +944,7 @@ impl Replay {
             fresh,
             driver,
             turn: Rc::new(Cell::new(0)),
+            decided: BTreeMap::new(),
             attempts: BTreeMap::new(),
         };
         if fresh {
@@ -939,6 +957,7 @@ impl Replay {
         let bumped = seed
             .bump(&read)
             .map_err(|error| format!("the root's bump: {error:?}"))?;
+        replay.decided.insert(1, true);
         let session = Session::activate(bumped).map_err(|error| format!("{error:?}"))?;
         takeover_tests::designate(&replay.store, Some(takeover_tests::c_host()));
         let (bounds, own) = (bounds_of(limits()), pairs(false)[0]);
@@ -1141,10 +1160,12 @@ impl Replay {
             ));
         }
         attempt.outcome = Some(outcome);
+        self.decided.insert(id, committed);
         Ok(())
     }
 
-    /// The write's reply reaches attempt `id`'s sequence: the store's outcome, or `Unknown` for a lost reply.
+    /// The write's reply reaches attempt `id`'s sequence: the store's outcome, or `Unknown` for a lost reply. The
+    /// shard write is the transfer job's last request, so the job must end at its reply.
     fn reply(&mut self, id: u64, lost: bool) -> Result<(), String> {
         let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
         let outcome = match lost {
@@ -1155,6 +1176,10 @@ impl Replay {
         op.write_of(&Key::Shard(shard()))?;
         attempt.replied = true;
         op.answer(Reply::Write(outcome))?;
+        let ended = matches!(op.pending(), Message::Done(_));
+        if attempt.transfers() && !ended {
+            return Err("the transfer's job goes on behind its shard write".into());
+        }
         let silent = lost && attempt.kind == Kind::Fresh && self.stored()?.attempts == 0;
         let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
         let op = attempt.op.as_mut().ok_or("the sequence ended")?;
@@ -1240,6 +1265,9 @@ impl Replay {
             "reply" | "transferReply" => self.reply(id, false),
             "timeout" | "transferTimeout" => self.reply(id, true),
             "planDrain" => self.drain(id),
+            "transferStart" if observed(after, id) != Some("planned") => {
+                Err("the transfer starts behind no planned withdrawal".into())
+            }
             "transferStart" => {
                 self.observe(id, after)?;
                 self.hand_over(id)
@@ -1411,10 +1439,11 @@ impl Replay {
         let target = read.value().standby;
         let target = target.ok_or("the stored record names no standby")?;
         let volume = Key::Volume(read.value().active);
+        let rereads = self.driver == Driver::RereadsBehindTransfer;
         let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
         let (authority, _) = attempt.authority.as_ref().ok_or("no boundary value")?;
         let outgoing = Outgoing::of(authority.session());
-        let mut op = Op::start(transfer(read, outgoing, target))?;
+        let mut op = Op::start(transfer(read, outgoing, target, rereads))?;
         op.read_of(&volume)?;
         op.answer(Reply::Read(self.store.clone().read(&volume)))?;
         attempt.op = Some(op);
@@ -1481,14 +1510,17 @@ impl Replay {
             .collect()
     }
 
-    /// Where the model's phase puts an attempt: the stands it admits.
+    /// Where the model's phase puts an attempt: the stands it admits. A shard write is the transfer's in the phase
+    /// `transferring` alone, and a sequence's in each other phase that waits at one.
     fn phase(q: &Proc, fb: bool, attempt: &Attempt) -> Result<&'static [&'static str], String> {
-        let running = attempt.op.is_some();
+        let transfers = attempt.transfers();
+        let runs = attempt.op.is_some() && !transfers;
         Ok(match (attempt.kind, q.phase.as_str()) {
             (_, "reread") | (Kind::Takeover, "reported") => &["lineage"],
-            (_, "sent" | "reported" | "reportedHolder" | "transferring") => &["write"],
+            (_, "sent" | "reported" | "reportedHolder") if runs => &["write"],
+            (_, "transferring") if transfers => &["write"],
             (_, "ended") => &["stopped"],
-            (_, "active") if fb && running => &["write"],
+            (_, "active") if fb && runs => &["write"],
             (_, "active") if fb => &["fb", "serving"],
             (_, "withdrawn" | "draining") => &["fb", "serving"],
             (Kind::Fresh, "active") | (Kind::Takeover, "bumped") | (_, "records") => &["start"],
@@ -1594,7 +1626,7 @@ impl Replay {
                 }
                 _ => {}
             }
-            let first = attempt.kind == Kind::Fresh && attempt.op.is_some();
+            let first = attempt.kind == Kind::Fresh && attempt.op.is_some() && !attempt.transfers();
             let enabled = matches!(q.phase.as_str(), "active" | "draining") && fb && !first;
             match (self.admits(*id)?, enabled) {
                 (Ok(()), true) | (Err(_), false) => {}
@@ -1610,6 +1642,18 @@ impl Replay {
                     ));
                 }
             }
+        }
+        let decided = rows(var(st, "decided"), "decided")?;
+        let model = decided.iter().map(|(id, commits)| (id, commits.as_bool()));
+        if !model.eq(self
+            .decided
+            .iter()
+            .map(|(id, commits)| (id, Some(*commits))))
+        {
+            return Err(format!(
+                "the store decided {:?}, the model {decided:?}",
+                self.decided
+            ));
         }
         Ok(())
     }
@@ -2064,8 +2108,9 @@ fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
 
 /// The transfer's steps are compared at the step that takes them. With the store's decision dropped the reply finds no
 /// outcome, and with the reply dropped the next step finds the job at its write. The record's owner at the commit, the
-/// decision, the phase of the acknowledged transfer, and a row of `fb` cut to its key or written twice, each altered
-/// alone, fail at the altered state.
+/// decision at its step and one step later, the phase and the withdrawal's cause at the transfer's start, the phase of
+/// the acknowledged transfer, and a row of `fb` cut to its key or written twice, each altered alone, fail at the
+/// altered state.
 #[test]
 fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_tenure_replay() {
     let name = "handoff_target_reaches_fb";
@@ -2078,7 +2123,19 @@ fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_ten
         "restartRecords at 4: attempt 1 stands at write, the model's transferred at [\"transferred\"]"
     );
     type Edit = fn(&mut Value);
-    let cases: [(Edit, &str); 5] = [
+    let cases: [(Edit, &str); 8] = [
+        (
+            |t| row(state(t, 2, "procs"), 1)["phase"] = "active".into(),
+            "transferStart at 2: attempt 1 stands at write, the model's active at [\"fb\", \"serving\"]",
+        ),
+        (
+            |t| state(t, 2, "observations")["#set"][0]["#tup"][1] = "trigger".into(),
+            "transferStart at 2: the transfer starts behind no planned withdrawal",
+        ),
+        (
+            |t| *row(state(t, 4, "decided"), 1) = false.into(),
+            "transferReply at 4: the store decided {1: true}, the model ",
+        ),
         (
             |t| {
                 state(t, 1, "fb")["#map"][0].as_array_mut().unwrap().pop();
@@ -2236,6 +2293,21 @@ fn negative_control_a_transfer_started_with_no_withdrawal_fails_at_its_start() {
         serving.unwrap_err(),
         "transferStart at 2: attempt 1 is admitted, the model has it transferring, fb true"
     );
+}
+
+/// A transfer's thread that sends one more request behind the job's completion fails at the step that returns the
+/// shard write's outcome, acknowledged, refused or unknown.
+#[test]
+fn negative_control_a_transfer_that_goes_on_behind_its_shard_write_fails_at_its_reply() {
+    for (name, reply) in [
+        ("handoff_target_reaches_fb", "transferReply at 4"),
+        ("handoff_refused_then_restart", "transferReply at 5"),
+        ("handoff_unknown_then_restart", "transferTimeout at 3"),
+    ] {
+        let error = replay(fixture(name), Driver::RereadsBehindTransfer).unwrap_err();
+        let behind = "the transfer's job goes on behind its shard write";
+        assert_eq!(error, format!("{reply}: {behind}"), "{name}");
+    }
 }
 
 #[test]
