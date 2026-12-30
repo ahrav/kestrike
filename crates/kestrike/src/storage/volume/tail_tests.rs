@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::claim_exit_tests::judged;
@@ -1722,6 +1724,8 @@ fn each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back() 
                 poll(&mut dev);
             }
         }
+        let unrecorded = u64::from(!way.starts_with("failed"));
+        assert_eq!(dev.volume.unrecorded_fills(), unrecorded, "{way}");
         if way != "lost" && way != "released" {
             assert!(!dev.volume.pages_stand(), "{way}");
             assert_eq!(refs(&storage, id), 1, "{way}: the anchor");
@@ -1779,6 +1783,53 @@ fn an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound()
     assert_eq!((found(&storage, 1), refs(&storage, id)), (None, 1));
     assert_eq!(records(&storage), before);
     assert!(!dev.volume.pages_stand());
+}
+
+#[test]
+fn an_answered_object_past_its_bound_gets_no_insert_once_the_busy_mutex_is_free() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let before = records(&storage);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let busy = storage.pool().capture_lock().unwrap();
+    end_pages(&mut dev);
+    land_with(&mut dev, 50_000);
+    assert!(dev.volume.pages_stand(), "the removal waits for the mutex");
+    drop(busy);
+    land_with(&mut dev, 50_001);
+    assert_eq!(records(&storage), before, "no INSERT behind the bound");
+    assert_eq!((found(&storage, 1), refs(&storage, id)), (None, 1));
+    assert!(!dev.volume.pages_stand());
+}
+
+#[test]
+fn a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let _ = dev.volume.close();
+    let busy = storage.pool().capture_lock().unwrap();
+    drive(&mut dev.volume, &dev.control);
+    poll(&mut dev);
+    drop(busy);
+    assert_eq!(found(&storage, 1), Some(id), "premise: the removal waits");
+    let lost = || storage.pool().capture_lost.load(Ordering::Relaxed);
+    let (held, holds) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _busy = storage.pool().capture_lock().unwrap();
+            let before = lost();
+            held.send(()).unwrap();
+            while lost() == before {
+                std::thread::yield_now();
+            }
+        });
+        holds.recv().unwrap();
+        assert!(dev.volume.release().is_ok(), "premise: the volume quiesced");
+    });
+    assert_eq!((found(&storage, 1), refs(&storage, id)), (None, 1));
 }
 
 #[test]
@@ -2010,6 +2061,8 @@ mod sealed {
         each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back,
         an_insert_that_meets_a_busy_mutex_is_tried_again,
         an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound,
+        an_answered_object_past_its_bound_gets_no_insert_once_the_busy_mutex_is_free,
+        a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index,
         a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end,
         a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit,
         a_fill_whose_page_ends_ahead_of_its_publication_follows_the_page,

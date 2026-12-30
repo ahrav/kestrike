@@ -619,6 +619,9 @@ enum End {
     /// flush interval in nanoseconds, and the third counts rounds from that round to the stop.
     Twin(u64, u64, u64),
     Page(u64),
+    /// The tenure stops as in `Page`, and the script holds the shared page's write. The fields are the teardown's
+    /// patience in microseconds and the round after the stop in which the script releases it.
+    PageLate(u64, u64),
     /// The power is cut behind an acknowledged INVALIDATE that the tenure took while a pass was in flight, where
     /// the store's record names the cut of the pass before.
     AheadOfThePublish,
@@ -701,7 +704,8 @@ fn restarted(end: End) -> Restarted {
     roll_tests::reset();
     let (config, mut plan, volume) = single_reach(64);
     let mut stepping = LAB;
-    if let End::Page(_) = end {
+    let paged = matches!(end, End::Page(_) | End::PageLate(..));
+    if paged {
         plan.configured.volume.shared_tails = true;
         plan.storage = (plan.configured.validate()).expect("the plan's storage with shared tails");
     }
@@ -727,6 +731,7 @@ fn restarted(end: End) -> Restarted {
             | End::Busy
             | End::Twin(..)
             | End::Page(_)
+            | End::PageLate(..)
     );
     let flush_ns = match end {
         End::Put(flush_ns) | End::Replace(flush_ns) | End::Page(flush_ns) => Some(flush_ns),
@@ -742,7 +747,8 @@ fn restarted(end: End) -> Restarted {
         | End::Refused(_)
         | End::Closing(_)
         | End::Contended(..)
-        | End::Shut(_) => Some(215_000_000),
+        | End::Shut(_)
+        | End::PageLate(..) => Some(215_000_000),
         _ => None,
     };
     if let Some(flush_ns) = flush_ns {
@@ -763,6 +769,7 @@ fn restarted(end: End) -> Restarted {
     | End::Away(patience_us)
     | End::Refused(patience_us)
     | End::Closing(patience_us)
+    | End::PageLate(patience_us, _)
     | End::Contended(patience_us, _)
     | End::Shut(patience_us) = end
     {
@@ -787,16 +794,29 @@ fn restarted(end: End) -> Restarted {
     let mut rested = false;
     let mut late = None;
     let (mut asked, mut answered, mut owed) = (None::<u64>, (false, false), None::<u64>);
-    let mut own_sectors = None;
+    let (mut own_write, mut held) = (None, None);
     let script = &mut |round: &mut Round<'_, '_>| {
-        if matches!(end, End::Page(_)) {
+        if paged {
             crate::storage::warm_sim::permit_tails(round.storage);
-            for candidate in round.control.candidates(Stage::Execute) {
+            let ready = round.control.ready(Stage::Execute);
+            let candidates = round.control.candidates(Stage::Execute);
+            for (token, candidate) in ready.into_iter().zip(candidates) {
                 let [.., write, much, less, high, mid, low] = candidate.0;
                 let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
-                if sent == 2 * KEYS && write == 1 && unit >= round.layout.units {
-                    own_sectors.get_or_insert(u16::from_be_bytes([much, less]));
+                if sent < 2 * KEYS || write == 0 || unit < round.layout.units {
+                    continue;
                 }
+                let sectors = u16::from_be_bytes([much, less]);
+                let (own, _) = *own_write.get_or_insert((token, sectors));
+                let holds = matches!(end, End::PageLate(..)) && own != token && held.is_none();
+                if holds && round.control.try_hold(token).is_ok() {
+                    (held, refused) = (Some(token), refused + 1);
+                }
+            }
+            if let (End::PageLate(_, release), Some(token)) = (end, held)
+                && after == release
+            {
+                round.control.release(token);
             }
         }
         if rested {
@@ -1023,6 +1043,7 @@ fn restarted(end: End) -> Restarted {
         let (n, version) = match end {
             End::Put(_)
             | End::Page(_)
+            | End::PageLate(..)
             | End::Away(_)
             | End::Refused(_)
             | End::Closing(_)
@@ -1045,7 +1066,7 @@ fn restarted(end: End) -> Restarted {
             return;
         }
         let mut object = ring_object(n, version);
-        if matches!(end, End::Page(_)) && n == KEYS {
+        if paged && n == KEYS {
             object.resize(IO_UNIT, 0xA5);
         }
         match put(
@@ -1131,8 +1152,12 @@ fn restarted(end: End) -> Restarted {
     if matches!(end, End::Contended(..)) {
         crate::storage::SUFFIX_BUSY.set(0);
     }
-    let own = matches!(end, End::Page(_)).then_some((IO_UNIT / 512) as u16);
-    assert_eq!(own_sectors, own, "premise: the body's tail lies on a page");
+    let own = paged.then_some((IO_UNIT / 512) as u16);
+    assert_eq!(
+        own_write.map(|(_, sectors)| sectors),
+        own,
+        "premise: the body's tail lies on a page"
+    );
     let tail = super::TAIL.take();
     let kept = super::OWNER_KEPT.replace(false);
     let rolls = roll_tests::starts();
@@ -1148,7 +1173,7 @@ fn restarted(end: End) -> Restarted {
     let script = &mut |round: &mut Round<'_, '_>| {
         installed = round.installed;
         let read_back = wanted.get(read.len());
-        let read_back = read_back.filter(|(n, _)| !matches!(end, End::Page(_)) || *n < KEYS);
+        let read_back = read_back.filter(|(n, _)| !paged || *n < KEYS);
         let Some(&(n, _)) = read_back else {
             round.stop.store(true, Ordering::Relaxed);
             return;
@@ -1281,6 +1306,24 @@ fn a_stop_in_the_turn_of_an_upload_answered_ahead_of_its_shared_page_leaves_it_f
         assert_eq!((left.wanted.len(), left.installed), (9, 9), "{flush_ns}");
         assert!(left.read == served_as_wanted(&left.wanted[..8]));
     }
+}
+
+#[test]
+fn a_stop_whose_allowance_ends_ahead_of_an_answered_fill_s_page_counts_that_fill() {
+    let left = restarted(End::PageLate(40_000, 300));
+    assert_eq!(left.refused, 1, "premise: the page's write was held");
+    assert_eq!(
+        (left.rolls, &left.exits),
+        (0, &(Exit::Fault(LEFT_ONE.to_owned()), Exit::Stopped)),
+        "{left:?}"
+    );
+    assert_eq!(left.tail, Some(crate::net::Tail::Records(1)), "{left:?}");
+    assert_eq!(
+        (left.wanted.len(), left.installed),
+        (9, 8),
+        "the restart misses the answered fill: {left:?}"
+    );
+    assert!(left.read == served_as_wanted(&left.wanted[..8]));
 }
 
 #[test]

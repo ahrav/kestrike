@@ -290,6 +290,7 @@ pub struct VolumeReport {
     pub kept_refused: u64,
     pub pages_read: u64,
     pub rows_waited: u64,
+    pub rows_dropped: u64,
     /// Bytes of arrived reads that ticks folded into their running header and chunk checksums, each tick within its `validate_bytes` budget.
     pub validated_bytes: u64,
     /// Reads whose `Done` carried `HeaderMismatch(Key)` at the first extent:

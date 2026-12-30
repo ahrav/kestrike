@@ -7992,6 +7992,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.pages_stand()
     }
 
+    pub(crate) fn unrecorded_fills(&self) -> u64 {
+        self.volume.unrecorded_fills()
+    }
+
     /// Records the planned transfer to `target` the driver submitted, while [`Owner::close`] has closed admission,
     /// the authority stands withdrawn for `Cause::Planned` with no flip request and no transfer is recorded:
     /// `serve::ended` then keeps the withdrawn tenure polling, with nothing received or sent, until the driver
@@ -8152,7 +8156,8 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     pub tail: Tail,
 }
 
-/// One reading of the journal's pending records at an owner's shutdown.
+/// One reading, at an owner's shutdown, of the journal's pending records and of the answered fills that no
+/// record names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tail {
     Records(u64),
