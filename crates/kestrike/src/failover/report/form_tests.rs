@@ -101,6 +101,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let fifteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
     let fourteen = sealed_as::<ENTRY_13>(14, id, &counted, &[counting], (1, 0));
+    let sixteen = sealed_as::<ENTRY_16>(16, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -109,7 +110,8 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             twelve.len(),
             thirteen.len(),
             fourteen.len(),
-            fifteen.len()
+            fifteen.len(),
+            sixteen.len()
         ),
         (
             336 + 518,
@@ -118,7 +120,8 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             354 + 573,
             354 + 611,
             354 + 611,
-            363 + 697
+            363 + 697,
+            363 + 701
         )
     );
     let sixth = Reader::default().accept(&fourteen, key).unwrap();
@@ -126,6 +129,11 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let seventh = Reader::default().accept(&fifteen, key).unwrap();
     assert_eq!((seventh.schema, seventh.host), (15, counted));
     assert_eq!(seventh.entries, vec![counting]);
+    let eighth = Reader::default().accept(&sixteen, key).unwrap();
+    assert_eq!((eighth.schema, eighth.host), (16, counted));
+    assert_eq!(eighth.entries, vec![counting]);
+    let whole = 6..fifteen.len() - TAG_LEN;
+    assert_eq!(sixteen[whole.clone()], fifteen[whole]);
     let behind = 48 + 274;
     assert_eq!(fifteen[6..behind], fourteen[6..behind]);
     assert_eq!(fifteen[behind..behind + 9], [0; 9]);
@@ -200,13 +208,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let part = &eleven[eleven.len() - TAG_LEN - 30..eleven.len() - TAG_LEN];
     assert_eq!(part, expected);
     assert_eq!(eleven[48 + 256..48 + 265], [1, 0, 0, 0, 0, 0, 0, 0, 7]);
-    for found in [8_u16, 16] {
+    for found in [8_u16, 17] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Schema { found }));
     }
-    for found in [9_u16, 10, 12, 13, 14, 15] {
+    for found in [9_u16, 10, 12, 13, 14, 15, 16] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
@@ -747,7 +755,7 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
     );
     assert_eq!(
         (22 * 4_096 - bytes.len(), 22 * 4_096 - MAX_LEN),
-        (16_414, 533),
+        (16_414, 21),
         "REPORT-BOUNDED's 90,112 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
@@ -1124,6 +1132,14 @@ pub(crate) fn fourteenth(entry: VolumeEntry) -> VolumeEntry {
         store_silent: None,
         exceeded: None,
         grown_bytes: None,
+        ..fifteenth(entry)
+    }
+}
+
+pub(crate) fn fifteenth(entry: VolumeEntry) -> VolumeEntry {
+    VolumeEntry {
+        unanswered: None,
+        get_refusals: GetRefusals::UNAVAILABLE,
         ..entry
     }
 }
@@ -1277,6 +1293,46 @@ fn an_entry_s_last_41_bytes_are_the_volume_s_four_exceeded_times_its_grown_capac
             );
         }
     }
+}
+
+#[test]
+fn a_schema_16_entry_carries_the_device_s_unanswered_commands_behind_the_697_bytes_of_schema_15() {
+    let plain = kept(Some(5), Some(3), Some(3));
+    let id = (host(1), &KEY, [9; 16]);
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[plain], (1, 0));
+    let read = |member: [u8; 4]| {
+        let bytes = behind_an_entry(&fifteen, 16, &[], &member);
+        assert_eq!(bytes.len(), 363 + 701);
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, report.entries.len()), (16, 1));
+        let again = sealed_as::<ENTRY_16>(16, id, &state(), &report.entries, (1, 0));
+        assert_eq!(again, bytes);
+        report.entries[0]
+    };
+    for (member, unanswered) in [
+        ([255; 4], None),
+        ([0; 4], Some(0)),
+        ([0, 0, 1, 2], Some(258)),
+        ([255, 255, 255, 254], Some(4_294_967_294)),
+    ] {
+        let stated = VolumeEntry {
+            unanswered,
+            ..plain
+        };
+        assert_eq!(read(member), stated, "{member:?}");
+        assert_eq!(
+            sealed_as::<ENTRY_15>(15, id, &state(), &[stated], (1, 0)),
+            fifteen
+        );
+        let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), fifteen);
+    }
+    let over = VolumeEntry {
+        unanswered: Some(u32::MAX),
+        ..plain
+    };
+    let bytes = over.encode_as::<ENTRY_16>().unwrap();
+    assert_eq!(bytes[697..], [255, 255, 255, 254]);
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
