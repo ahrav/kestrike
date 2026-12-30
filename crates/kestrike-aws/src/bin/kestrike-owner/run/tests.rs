@@ -66,8 +66,8 @@ use super::start::{
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading, reread};
 use crate::lab_tests::{
-    SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_table, snapshot,
-    spawning, tabled, verified,
+    SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_layout, seed_table,
+    seed_volume, snapshot, spawning, tabled, verified,
 };
 
 /// The usage text, whole.
@@ -638,9 +638,12 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
 /// status 2, the status of a refused value of the plan, and one line that names the word that seeds one.
 /// Each stands ahead of the owner lock: the run leaves every entry of the two directories as it stood, no
 /// lock file among them, and the table was sent the one read of the volume's record at the most and no
-/// write. Over the table a seed left, the same
+/// write. A record whose layout the configuration does not plan ends the run refused as well, by the plan
+/// over the recorded layout: a start that planned such a volume as one with no record would pass its plan
+/// and take the lock. Each run opens its store once, which the count of opens behind each run holds; a run
+/// that opened a second time for its plan would double it. Over the table a seed left, the same
 /// command line passes its plan and ends at the assignment, under the lock. A run that planned a volume
-/// with no record as a fresh one, as a run over the state directory's file store did, would pass the plan
+/// with no record as a fresh one would pass the plan
 /// over the empty table and take the lock.
 #[test]
 fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead_of_the_owner_lock()
@@ -660,6 +663,22 @@ fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead
     let unseeded = "kestrike-owner: run: the table kestrike-lab holds no record of the volume \
                     vol-0123456789abcdef0: a cycle starts with `reset --config FILE fresh`\n";
     assert_eq!((run(), table.calls()), ((2, unseeded.to_owned()), (1, 0)));
+    assert_eq!(table.opens(), 2, "each run opens its store once");
+    // A record whose layout the configuration does not plan: the fixture's 64 entries, where the file's
+    // 1,024 keys plan 1,088. The run plans from the record and ends refused, ahead of the lock.
+    seed_volume(&state, &mapping(DeviceKind::Ebs, 0x8061), seed_layout());
+    let (status, lines) = run();
+    let unplanned = "kestrike-owner: run: the configuration is refused for the mapped ebs device \
+                     0000:00:1f.0: ";
+    assert!(
+        status == 2 && lines.starts_with(unplanned) && lines.lines().count() == 1,
+        "{status}: {lines}"
+    );
+    assert_eq!(
+        (table.opens(), table.calls().1),
+        (3, 1),
+        "one open and no write"
+    );
     seed_table(&config);
     let seeded = table.calls();
     table.set_away(true, false);
@@ -667,6 +686,7 @@ fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead
                 returned no value\n";
     assert_eq!(run(), (1, away.to_owned()));
     assert_eq!(table.calls(), (seeded.0 + 1, seeded.1));
+    assert_eq!(table.opens(), 4, "each run opens its store once");
     table.set_away(false, false);
     assert!(
         !state.join("bind.lock").exists(),
@@ -681,6 +701,7 @@ fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead
         state.join("bind.lock").exists(),
         "the seeded run took the owner lock"
     );
+    assert_eq!(table.opens(), 5, "each run opens its store once");
     removed([files, state]);
 }
 
