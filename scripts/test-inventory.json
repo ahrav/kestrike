@@ -4764,6 +4764,7 @@
             "host::duties::status_tests::store_window_tests::a_denied_owner_s_held_invalidate_ends_its_tenure_with_no_row_fired",
             "host::duties::status_tests::store_window_tests::a_row_fires_while_an_owner_refuses_mutations_behind_refused_store_writes",
             "host::duties::status_tests::store_window_tests::a_row_fires_while_an_owner_s_store_reads_fail_and_its_writes_commit",
+            "host::duties::status_tests::store_window_tests::an_owner_whose_store_reads_fail_past_its_journal_s_room_refuses_changes_and_serves_its_hits",
             "host::duties::status_tests::store_window_tests::control_a_held_invalidate_that_commits_leaves_the_owner_serving_with_no_row_fired",
             "host::duties::status_tests::store_window_tests::control_a_row_fires_while_an_owner_refuses_mutations_behind_unknown_store_writes",
             "host::duties::status_tests::store_window_tests::control_no_row_fires_over_a_window_in_which_the_store_answers",
