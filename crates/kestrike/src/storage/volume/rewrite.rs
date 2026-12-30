@@ -182,9 +182,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             if let Some(token) = entry.token {
                 let (slot, generation) = (entry.read.slot, entry.read.generation);
-                let timed_out = (self.reads.get(slot, generation)).is_some_and(|record| {
-                    matches!(record.stage, Stage::Rewrite(None)) && record.deadline <= now
-                });
+                let timed_out =
+                    (self.reads.get(slot, generation)).is_some_and(|record| record.deadline <= now);
                 if timed_out && !entry.quarantined && self.table.cancel(token).is_ok() {
                     self.report.quarantines += 1;
                     self.rewrite_unwritten(&entry, true);
