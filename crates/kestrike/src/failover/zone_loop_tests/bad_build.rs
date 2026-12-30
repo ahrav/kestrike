@@ -618,15 +618,18 @@ impl Day {
     }
 
     fn take_over(&mut self) {
-        let records = self.records();
-        let declared = self.declared(&records);
-        for record in records {
+        for record in self.records() {
             let number = record.shard.get();
-            let fenced = || marked(&self.cell.volume(number), record.owner);
-            if !self.nominated(&record, &declared) || !fenced() {
+            let volume = self.cell.volume(number);
+            let waits = |&named: &Host| {
+                named != record.owner && !self.quiet(named) && volume.enrolled(named).is_some()
+            };
+            let Some(successor) = record.standby.filter(waits) else {
+                continue;
+            };
+            if !marked(&volume, record.owner) {
                 continue;
             }
-            let successor = record.standby.unwrap();
             let mut client = owner_client(self.cell.store());
             let read = client.read::<ShardRecord>(Key::Shard(shard(number)));
             let read = read.unwrap();
