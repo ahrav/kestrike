@@ -898,7 +898,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let room_bytes = 1_u64 << 20;
     page.states(&format!(
-        "Leave {} bytes above the printed count: that holds {} moves of 16 bytes",
+        "Leave {} bytes above the `requested` that a refusal printed: that holds {} moves of 16 bytes",
         grouped(room_bytes),
         grouped(room_bytes / 16)
     ));
@@ -4813,7 +4813,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "So 65,536 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971.",
     );
     page.states(
-        "On a simulated volume of 16.1 GB that stated 16,000 operations, the passes filled that region: in a third \
+        "On a simulated volume of 15 GiB that stated 16,000 operations, the passes filled that region: in a third \
          of the tenths of a second no PUT was published, and the longest waited 1.4 s.",
     );
     let permille = |region: u64| 1_000 * read(900_000).0 / (region / 2 * unit);

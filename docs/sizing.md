@@ -255,9 +255,10 @@ hit took these times:
 | 38,400,000 | 0.63 us | 0.49 us |
 | 85,721,088 | 0.66 us | 0.51 us |
 
-The start's line `bytes in 2 MiB pages:` says which of the two an owner has. The
+The start's line `bytes in 2 MiB pages:` says which of the two an owner has. A
 maintenance call that gives an evicted object's slot back took 0.9 to 1.0 us at
-each of these sizes.
+600,000, 38,400,000 and 85,721,088 objects, in pages of 2 MiB and with four times
+the least work a turn; it was not read at 9,600,000.
 
 An owner on `hdd` that starts on an empty disk can stay in a worse state than
 one whose volume was filled in the order its keys were first written. The
@@ -892,8 +893,8 @@ volume and reads no record. Where the `layout:` line of the volume's record
 states more `entries` than the `layout` line that `plan` prints under the
 file's values, the budget does not hold the recorded layout, and the exit
 says nothing of that volume; fewer `entries` in the record are no stop. Leave
-1,048,576 bytes above the printed count: that holds 65,536 moves of 16
-bytes, and the host holds that much more for the owner. A build that changes
+1,048,576 bytes above the `requested` that a refusal printed: that holds
+65,536 moves of 16 bytes, and the host holds that much more for the owner. A build that changes
 what it charges for an entry moves the charge by that change for each entry,
 which no fixed room holds, and a file that omits the key at the most keys of
 the table above has no room at all. So ahead of a wave the target build's
@@ -2365,7 +2366,7 @@ its next start to read: at the stated bytes, at 83,886,080 a second on `ebs`
 where none are stated, and at the pressed share on the other kinds. So 65,536
 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971. An
 `ebs` volume under 16 GiB keeps the least region whatever rate it states. On a
-simulated volume of 16.1 GB that stated 16,000 operations, the passes filled
+simulated volume of 15 GiB that stated 16,000 operations, the passes filled
 that region: in a third of the tenths of a second no PUT was published, and the
 longest waited 1.4 s. Make such a volume 16 GiB or more. On a volume of 64 GiB:
 
