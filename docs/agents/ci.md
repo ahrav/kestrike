@@ -510,6 +510,25 @@ Pull requests and pushes to `main` run, in dependency order:
    that starts from an empty target directory gains nothing from it. With
    it off Cargo's dev profile would take 16 codegen units, so the lane
    sets the 256 that it takes with it on.
+   `CARGO_PROFILE_DEV_OPT_LEVEL=1` also keeps the links of the kernel
+   crate's test targets short on aarch64. A branch there reaches 128 MiB,
+   and in an executable with more code than that GNU `ld` lays stubs for
+   the calls that reach farther. `ld` 2.41 then walks its table of stubs
+   again and again, also in a link by hand without the
+   `--fix-cortex-a53-843419` that `rustc` passes for this target, and the
+   seconds of the link grow about as the stubs times the sections of code.
+   Two trees of 2026-12-30, the library's test target on Cargo's plain dev
+   profile, on one host at the same time:
+
+   | Code | Sections of code | Stubs | Link by GNU `ld`, one CPU | Link by the toolchain's `rust-lld` |
+   |---|---|---|---|---|
+   | 177 MiB | 785,486 | 27,904 | 423 s | 2 s |
+   | 191 MiB | 832,946 | 54,950 | 963 s | 3 s |
+
+   At level 1 the second tree's library test target holds 104 MiB of code
+   and its `cell_unit` 99 MiB, each with no stub. A build of a test target
+   that begins to take minutes longer is read by its code first:
+   `size -A EXECUTABLE` prints `.text` in bytes, against 134,217,728.
    Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
    kernel crate's six whole-tree targets at once, and the two checks
    together passed the 12,288 MiB that a runner's service then had: 12,443
