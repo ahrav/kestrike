@@ -71,7 +71,7 @@ impl Crossing {
     }
 }
 
-/// What the first incarnation left, read ahead of the drop of its every value.
+/// What the first incarnation left, read ahead of the drop of what it ran with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct First {
     exit: Exit,
@@ -253,8 +253,9 @@ struct Across {
     sealed: Vec<Sealed>,
     reads: Vec<Read>,
     last: (Wave, Option<Reason>),
-    /// Whether the shard record named a checkpoint at each call of the first incarnation's writer, under
-    /// [`Caller::Reads`].
+    /// Whether the shard record named a checkpoint at each write of the record through the owner lock, under
+    /// [`Caller::Reads`]: the write of the first incarnation's writer, or under a late crossing the case's
+    /// own write behind that incarnation's end.
     named: Vec<bool>,
     /// The record's bytes as the first incarnation left them in the state directory, `None` for no file.
     kept: Option<Vec<u8>>,
@@ -374,8 +375,10 @@ fn crossed(crossing: Crossing) -> Across {
         fell: ran.status.fallen_back(),
     };
     let left = ran.status;
-    // Every value of the first incarnation ends here: its writer and the owner lock went with its drive, and
-    // its recovery status goes with what it left. The state directory and the world go on.
+    // The first incarnation's values end here: its writer and the owner lock went with its drive. Two things
+    // of it stay with the case: `left`, a copy of its recovery status, which only `Caller::Carries` hands
+    // the second incarnation, and the case's own handle of the store client's log, which nothing reads
+    // behind this point. The state directory and the world go on.
     drop(ran);
     if let Some(record) = given.take() {
         let lock = OwnerLock::acquire(&dir).expect("the owner lock");
@@ -693,16 +696,16 @@ fn restore(world: &World) {
     medium.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&sound.borrow()[at..at + IO_UNIT]);
 }
 
-/// The rule of the record's order over one crossing: the record's writer ran once, at a shard record that
-/// still named the checkpoint, and its call left the record. `named` holds, for each call of the writer,
-/// whether the shard record named a checkpoint at that call, and `kept` the record's bytes as the first
-/// incarnation left them.
+/// The rule of the record's order over one crossing: the record was written through the owner lock once, at
+/// a shard record that still named the checkpoint, and that write left the record. `named` holds, for each
+/// write of the record through the lock, whether the shard record named a checkpoint at that write, and
+/// `kept` the record's bytes as the first incarnation left them.
 fn kept_ahead(named: &[bool], kept: Option<&[u8]>) -> Result<(), &'static str> {
     match (named, kept) {
         ([true], Some(_)) => Ok(()),
-        ([true], None) => Err("the writer's call left no record"),
-        ([], _) => Err("the record's writer was not called"),
-        _ => Err("the record's writer ran behind the clear"),
+        ([true], None) => Err("the record's write left no record"),
+        ([], _) => Err("the record was not written"),
+        _ => Err("the record was written behind the clear"),
     }
 }
 
@@ -712,9 +715,12 @@ fn kept(run: &Across) {
     assert_eq!(run.kept.as_deref(), Some(&KEPT[..]));
 }
 
-/// Control of [`kept_ahead`]: a record that is written behind the clear fails the rule. The first
-/// incarnation's writer keeps nothing, and the case writes the record that writer was given through the
-/// owner lock once the clear has committed.
+/// Control of [`kept_ahead`]: a record that is published behind the clear fails the rule. The fallback
+/// calls the composition's writer ahead of its clear here as in every crossing; that writer keeps nothing
+/// and answers `Ok`, and the case writes the record the writer was given, through the owner lock, once the
+/// clear has committed. The control so delays the record's publication behind the commit and leaves the
+/// fallback's call of its writer where it stands: it holds the rule to the place of the record's write, and
+/// shows nothing of the place of that call.
 #[test]
 fn control_a_record_written_behind_its_clear_fails_the_rule_of_the_record_s_order() {
     let run = crossed(Crossing {
@@ -724,14 +730,15 @@ fn control_a_record_written_behind_its_clear_fails_the_rule_of_the_record_s_orde
     cleared(&run);
     assert_eq!(
         kept_ahead(&run.named, run.kept.as_deref()),
-        Err("the record's writer ran behind the clear")
+        Err("the record was written behind the clear")
     );
 }
 
 /// The cause stands across the end of the owner that cleared. The first incarnation's writer owns the owner
-/// lock of the state directory, and every value of that incarnation is dropped behind its end, the lock and
-/// the recovery status among them. The second incarnation starts from what the lock, taken anew, reads of
-/// the directory: the record's bytes are [`KEPT`], and each entry of the cold open reports the refusal and
+/// lock of the state directory, and the lock ends with that incarnation's drive. The second incarnation is
+/// handed nothing of the first's memory: it starts from what the lock, taken anew, reads of the directory,
+/// and the copy of the first's recovery status that the fixture keeps goes to no incarnation under this
+/// caller. The record's bytes are [`KEPT`], and each entry of the cold open reports the refusal and
 /// the cause. With the record removed between the two, the same crossing reports neither, so the status
 /// crosses in the file and in no memory of the process.
 #[test]
@@ -861,16 +868,24 @@ fn a_record_kept_ahead_of_a_clear_the_store_refused_is_reported_by_no_warm_load_
 
 /// A fallback whose record is not kept sends no clear: the shard record keeps its checkpoint behind the
 /// restart's bump alone, the fallback answers the hold of the record, and the held final status goes out to
-/// the free cell as behind every hold.
+/// the free cell as behind every hold. The store requests the incarnation had issued at the writer's call are
+/// reads of the volume record, of the shard record and of the shard's coverage pages, and three writes: the
+/// restart's bump of the shard record, whose value still names the checkpoint, and one of each of the two
+/// coverage pages. Between that call and its stop the incarnation issued no further request, and behind the
+/// stop none. The status the cell takes names the held tenure as its target, and its entry reads the held
+/// phase and its label, an unloadable load, and the load's refusal and cause.
 #[test]
 fn a_fallback_whose_record_is_not_kept_sends_no_clear_and_hands_the_held_final_status_over() {
     let world = World::warm(true);
     let link: &'static Link = Box::leak(Box::default());
     let calls = Rc::new(RefCell::new(Vec::new()));
     let given = Rc::clone(&calls);
+    // The requests the world's store has taken ahead of the incarnation, and the store for the writer's count.
+    let (store, seeded) = (world.store.clone(), world.store.0.borrow().asked());
     let drive = Drive {
         keep_drop: Box::new(move |record| {
-            given.borrow_mut().push(*record);
+            let asked = store.0.borrow().asked() - seeded;
+            given.borrow_mut().push((*record, asked));
             Err(std::io::Error::other(
                 "the state directory refused the record",
             ))
@@ -899,11 +914,35 @@ fn a_fallback_whose_record_is_not_kept_sends_no_clear_and_hands_the_held_final_s
         fell_back: FELL,
         tenure: cleared,
     };
+    // Each store request ahead of the stop by its kind; a write of the shard record is the restart's bump
+    // where its value names a checkpoint, and a clear where it names none.
+    let trace: Vec<&str> = (ran.before_stop.iter())
+        .filter_map(|request| match request {
+            Request::Read(Key::Volume(_)) => Some("volume"),
+            Request::Read(Key::Shard(_)) => Some("shard"),
+            Request::Read(Key::Page(..)) => Some("page"),
+            Request::Write(Key::Page(..), _) => Some("page-write"),
+            Request::Write(Key::Shard(_), Write::Exact { value, .. }) => {
+                let written = <ShardRecord as crate::failover::records::Record>::decode(value);
+                let named = written.is_ok_and(|written| written.checkpoint.is_some());
+                Some(if named { "bump" } else { "clear" })
+            }
+            Request::Device(_) => None,
+            _ => Some("other"),
+        })
+        .collect();
+    let reads = ["volume", "shard", "page"];
+    let writes: Vec<&str> = (trace.iter().copied())
+        .filter(|kind| !reads.contains(kind))
+        .collect();
+    assert_eq!(writes, ["bump", "page-write", "page-write"], "{trace:?}");
     assert_eq!(
         calls.take(),
-        [record],
-        "the writer's one call, with the load's refusal and cause and the fallback's tenure"
+        [(record, trace.len() as u64)],
+        "the writer's one call, with the load's refusal and cause and the fallback's tenure, behind every \
+         store request the incarnation issued ahead of its stop"
     );
+    assert_eq!(ran.recorder.take(), [], "no store request behind the stop");
     assert_eq!(ran.status.fallen_back(), None);
     assert_eq!(ran.events, ["short", "handed", "told", "stop"]);
     assert_eq!(
@@ -917,6 +956,22 @@ fn a_fallback_whose_record_is_not_kept_sends_no_clear_and_hands_the_held_final_s
         (last.phase, last.ended, last.run()),
         (Phase::Held, Some(Label::Held), run(2))
     );
+    assert_eq!((last.tenure, last.target), (None, Some(cleared)));
+    let entry = last.entry.expect("the final status's entry");
+    assert!(entry.held_load(), "{entry:?}");
+    assert_eq!(
+        (entry.phase, entry.ended),
+        (Some(Phase::Held), Some(Label::Held))
+    );
+    assert_eq!(
+        (entry.metadata, entry.load_refusal, entry.load_cause),
+        (
+            Some(Metadata::Unloadable),
+            Some(FELL.refusal),
+            Some(FELL.cause)
+        )
+    );
+    assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
 }
 
 /// The stale rule holds over a record that is read. Behind a committed clear the record is written again

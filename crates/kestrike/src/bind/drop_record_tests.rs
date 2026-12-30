@@ -35,6 +35,13 @@ const FELL: FellBack = FellBack {
     cause: LoadCause::Saved,
 };
 
+/// A record that no writer of a case writes: `Unreadable` is the tenth refusal and `Limit` the second cause,
+/// the tenure is `(6, 13, 2)`, and the crc32c of the 28 bytes is `0x7910A70B`.
+const LAID: [u8; 32] = [
+    1, 0, 0, 0, 10, 2, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0x0B,
+    0xA7, 0x10, 0x79,
+];
+
 fn tenure(generation: u64, owner: u64, attempts: u32) -> Target {
     Target {
         generation: ShardGeneration::new(generation).unwrap(),
@@ -150,6 +157,10 @@ fn the_writer_passes_a_leftover_at_its_staging_name_and_fails_over_a_directory_a
 /// that notes the record's refusal, cause and tenure where the kept record stands, at a first reading and at a
 /// second, with the record's bytes as they stood behind both; and the status of no attempt beside the line of
 /// the refusing check for a record whose bytes its group can read and for a directory at the record's name.
+/// Over the 32 bytes of [`LAID`], laid by hand into a state directory that no writer wrote into, it gives the
+/// status that notes their refusal, cause and tenure, which no writer of the process was given: the note comes
+/// from the file. Over a symbolic link at the record's name that points at a private record it gives the
+/// status of no attempt beside the line of the read, and the link and its target stand as they stood.
 #[test]
 fn the_reader_notes_a_kept_record_and_gives_no_attempt_and_a_line_for_one_that_is_not_private() {
     let state = State::new();
@@ -192,6 +203,38 @@ fn the_reader_notes_a_kept_record_and_gives_no_attempt_and_a_line_for_one_that_i
         "{line:?}"
     );
     fs::remove_dir(&file).unwrap();
+
+    let owner_only = fs::Permissions::from_mode(0o600);
+    let fresh = State::new();
+    fs::write(fresh.path(DROP_RECORD_NAME), LAID).unwrap();
+    fs::set_permissions(fresh.path(DROP_RECORD_NAME), owner_only.clone()).unwrap();
+    let laid = DropRecord {
+        fell_back: FellBack {
+            refusal: LoadRefusal::Unreadable,
+            cause: LoadCause::Limit,
+        },
+        tenure: tenure(6, 13, 2),
+    };
+    assert_eq!(fresh.lock.kept_status(), (noting(&laid), None));
+
+    let linked = State::new();
+    let (link, target) = (linked.path(DROP_RECORD_NAME), linked.path("elsewhere"));
+    fs::write(&target, KEPT).unwrap();
+    fs::set_permissions(&target, owner_only).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (status, line) = linked.lock.kept_status();
+    assert_eq!(status, RecoveryStatus::NO_ATTEMPT);
+    let read = unread("its read as a private file of the directory's user of at most 32 bytes: ");
+    let read = read.1.unwrap();
+    assert!(
+        line.as_deref().is_some_and(|line| line.starts_with(&read)),
+        "{line:?}"
+    );
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    assert_eq!(linked.bytes("elsewhere").as_deref(), Some(&KEPT[..]));
+    let mode = fs::metadata(&target).unwrap().mode();
+    assert_eq!(mode & 0o7777, 0o600);
 }
 
 /// `record()` sealed by hand in [`KEPT`], with `change` applied to its first 28 bytes and the crc32c of the
@@ -257,17 +300,26 @@ fn the_record_encodes_to_its_32_bytes_and_decodes_from_them_with_each_refusal_an
         ]
     );
     assert_eq!(DropRecord::decode(&bytes), Ok(wide));
+    // `E` stands up to the largest attempt counter a shard record holds, 2^31 - 2.
+    let last = DropRecord {
+        tenure: tenure(3, 7, 0x7FFF_FFFE),
+        ..record()
+    };
+    let bytes = last.encode().unwrap();
+    assert_eq!(bytes[24..28], [0xFE, 0xFF, 0xFF, 0x7F]);
+    assert_eq!(DropRecord::decode(&bytes), Ok(last));
 }
 
 /// A departure from the form behind the checksum: its name, and the change of the record's first 28 bytes that
 /// makes it.
 type Departure = (&'static str, fn(&mut [u8]));
 
-/// The encoder refuses a cause the fallback does not drop behind, and the decoder refuses, each by its own
-/// check, every departure from the form: another length, another version, a checksum that does not match,
-/// a refusal's or a cause's code outside its table, a padding byte that is not zero, and a generation or an
-/// owner of zero. The departures behind the checksum are sealed with their own crc32c, so the field's check
-/// is the one that refuses.
+/// The encoder refuses a cause the fallback does not drop behind and an `E` that no clearing tenure holds,
+/// and the decoder refuses, each by its own check, every departure from the form: another length, another
+/// version, a checksum that does not match, a refusal's or a cause's code outside its table, a padding byte
+/// that is not zero, a generation or an owner of zero, and an `E` of zero or above the largest attempt counter
+/// a shard record holds. The departures behind the checksum are sealed with their own crc32c, so the field's
+/// check is the one that refuses.
 #[test]
 fn the_codec_refuses_a_cause_that_holds_and_each_departure_from_the_form_by_its_own_check() {
     for cause in [LoadCause::Clock, LoadCause::Later] {
@@ -276,6 +328,14 @@ fn the_codec_refuses_a_cause_that_holds_and_each_departure_from_the_form_by_its_
             ..record()
         };
         assert_eq!(held.encode(), Err(RecordError::Field), "{cause:?}");
+    }
+    // No activated owner clears at `E` = 0, and no shard record holds an `E` of 2^31 - 1 or above.
+    for attempts in [0, 0x7FFF_FFFF, u32::MAX] {
+        let unheld = DropRecord {
+            tenure: tenure(3, 7, attempts),
+            ..record()
+        };
+        assert_eq!(unheld.encode(), Err(RecordError::Field), "E = {attempts}");
     }
     let decode = |bytes: &[u8]| DropRecord::decode(bytes);
     assert_eq!(decode(&KEPT[..31]), Err(RecordError::Length));
@@ -296,7 +356,7 @@ fn the_codec_refuses_a_cause_that_holds_and_each_departure_from_the_form_by_its_
         };
         assert_eq!(decode(&torn), Err(refused), "byte {at}");
     }
-    let fields: [Departure; 8] = [
+    let fields: [Departure; 10] = [
         ("the refusal's code 0", |head| head[4] = 0),
         ("the refusal's code 13", |head| head[4] = 13),
         ("the cause's code 0", |head| head[5] = 0),
@@ -305,6 +365,10 @@ fn the_codec_refuses_a_cause_that_holds_and_each_departure_from_the_form_by_its_
         ("the second padding byte", |head| head[7] = 1),
         ("a generation of zero", |head| head[8..16].fill(0)),
         ("an owner of zero", |head| head[16..24].fill(0)),
+        ("an E of zero", |head| head[24..28].fill(0)),
+        ("an E of 2^31 - 1", |head| {
+            head[24..28].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0x7F]);
+        }),
     ];
     for (departure, change) in fields {
         assert_eq!(

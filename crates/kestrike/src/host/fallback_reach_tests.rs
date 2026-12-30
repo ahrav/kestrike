@@ -710,8 +710,11 @@ fn a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause
     assert_eq!(shard_now(&store), bumped(before));
 }
 
+/// A decision planted to drop passes a load that holds. Over a load refused under an untrusted clock it
+/// reaches the arm that clears, which holds on the record: the cause `Clock` is one the record of a cleared
+/// checkpoint holds no code for. Over an unread unit it clears.
 #[test]
-fn negative_control_a_planted_decision_drops_through_a_load_that_holds() {
+fn negative_control_a_planted_decision_passes_a_load_that_holds_to_the_arm_that_clears() {
     let gate = HostGate::qualified();
     for plant in [None, Some(Plant::ReadsVariant)] {
         let (store, media) = warm_volume();
@@ -736,7 +739,7 @@ fn negative_control_a_planted_decision_drops_through_a_load_that_holds() {
             });
         match plant {
             None => assert_eq!(fallen, Fallback::Held(Held::Cause)),
-            Some(_) => assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}"),
+            Some(_) => assert_eq!(fallen, Fallback::Held(Held::Record)),
         }
     }
     for plant in [None, Some(Plant::IgnoresUnread)] {
@@ -766,6 +769,46 @@ fn negative_control_a_planted_decision_drops_through_a_load_that_holds() {
 }
 
 type Make = fn() -> Storage<TestPlatform>;
+
+/// No clear goes out without a record. A verdict of drop, planted over a load refused under an untrusted
+/// clock, reaches the arm that clears beside the cause `Clock`, which the record of a cleared checkpoint
+/// holds no code for: the fallback calls no writer, issues no shard request, notes nothing in the recovery
+/// status and ends held on the record, and the shard record keeps its checkpoint behind the restart's bump.
+#[test]
+fn a_drop_whose_cause_the_record_cannot_hold_sends_no_clear_and_ends_held_on_the_record() {
+    let gate = HostGate::qualified();
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    let before = shard_now(&store);
+    let volume = storage(1);
+    let _planted = Planted::new(Plant::ReadsVariant);
+    let host = Host::over((&store, &registry, &media), &volume);
+    let mut calls = 0;
+    let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    let fallen = host
+        .clocked(ScriptedClock::untrusted())
+        .run(|brought, _, _, given| {
+            let Err(unbrought) = brought else {
+                panic!("the load reached Live under an untrusted clock");
+            };
+            let warm = owner(unbrought).recovery_report().warm;
+            assert_eq!(warm.cause, Some(LoadCause::Clock));
+            let at = requests(&store);
+            let mut keep = |_: &crate::bind::DropRecord| {
+                calls += 1;
+                Ok(())
+            };
+            let mut client = client(&store);
+            let clearing = (&mut recovery, &mut keep as super::KeepDrop<'_>);
+            let fallen = super::fall_back(&gate, unbrought, &mut client, given, clearing);
+            assert_eq!(requests(&store), at, "no clear is sent: no shard request");
+            fallen
+        });
+    assert_eq!(fallen, Fallback::Held(Held::Record));
+    assert_eq!(calls, 0, "no record is made, so no writer is called");
+    assert_eq!(recovery.fallen_back(), None);
+    assert_eq!(shard_now(&store), bumped(before));
+}
 
 #[test]
 fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
