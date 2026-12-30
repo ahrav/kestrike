@@ -440,6 +440,25 @@ fn a_gate_over_a_log_reads_no_release_toward_a_target_that_the_log_names() {
 }
 
 #[test]
+fn a_gate_opened_behind_hits_lost_over_the_controller_s_log_reads_nothing_of_the_release() {
+    let (mut gate, mut world, commands) = wave();
+    all_answer(&mut world, SOUND);
+    let canary = step(&mut gate, &mut world, commands).admitted[0];
+    lands(&gate, &mut world, &canary, LOST);
+    assert_eq!(of(&step(&mut gate, &mut world, Vec::new())), HALTED);
+    assert_eq!(gate.logged(), [], "the canary is verified");
+    let mut gate = Gate::new(bounds());
+    gate.presume(Order::of(RUN_S, 0));
+    gate.rebuild([canary], [], None, world.now_us).unwrap();
+    step(&mut gate, &mut world, Vec::new());
+    let resumed = step(&mut gate, &mut world, vec![resumption()]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    let again = vec![start(A, release(1, NEW))];
+    let (order, last) = runs(&mut gate, &mut world, again, |_| LOST);
+    assert_eq!((&order[..], last), (&[5, 2][..], UNREAD));
+}
+
+#[test]
 fn a_release_toward_a_target_that_an_owner_was_restarted_toward_reads_one_that_was_not() {
     for handed in [false, true] {
         let (mut gate, mut world, commands) = wave();
