@@ -1505,8 +1505,9 @@ second and a table of 96, 14.0 ms at 32,000 and a table of 192, and at a
 table of 16 19.3 ms at 1,000 and 48.2 ms at 356, each cell at 0.977 or more
 of its stated rate. At 356 operations a second that reading stands 1.8 ms
 under the 50 ms that half the deadline leaves. Both readings are
-measurements, and the provider guarantees no such time. A
-deeper table adds no throughput on such a volume, and it lengthens a Report's
+measurements, and the provider guarantees no such time. For commands of one
+size that the volume did not join, a deeper table added no throughput on such a
+volume, and it lengthens a Report's
 wait on a volume that gives less than its rate: on one volume that gave half
 of its 16,000 operations a second, a Report behind 160 to 189 open commands
 waited 87 to 93 ms at the median.
@@ -1549,6 +1550,27 @@ first is the one that the volume ends on.
 Past the first two a request takes longer. Past the journal's room and past
 the certified end a PUT waits and then ends refused, with none of its bytes
 sent, and the caller sends it again.
+
+**On a volume of 16,000 operations a second with a standby, plan at most
+11,000 PUTs a second.** A standby's host is attached to the volume beside the
+owner's. One operation a body is then the most and no plan. One `io2` volume
+of that rate was read three times on one day, full and evicting, with PUTs of
+8,076, 8,192, 15,743 and 241,011 bytes in equal parts by count and the second
+host attached and idle. Sent all that it takes, the owner wrote 1,085, 1,106
+and 1,118 MB/s, where a bare program that sends each large body in four pieces
+and each small body alone wrote 2,185 and 2,179. The owner carried nine tenths
+of that program's rate in none of the three. Some 15,900 PUTs a second, evenly
+spaced, were carried for 96 s, and with a queue standing the owner gave out
+11,500 to 13,600 a second. The client of these readings sent the three larger
+sizes behind the owner's answer to each, where the product's client sends
+their first fragments ahead of it, so the product may stand lower. The 11,000
+are 0.7 of the stated operations: an inference from these readings, and none
+of them ran at it. The hits, the
+journal's blocks and the passes take from the same operations, and no burst
+was read. With one host attached, a bare program whose writes the volume joins
+wrote 3,594 MB/s for the 1,771 to 1,783 of the one above; it was not read with
+two. No volume stated between 16,000 and 256,000 operations was read with two
+hosts.
 
 **A slow store ends such a volume while its journal has room.** Runs of
 another session, one a row, on a simulated volume and store: 14,400 PUTs a
