@@ -22,7 +22,7 @@
 //! | A link object | `ifindex` an unsigned whole number that fits 32 bits, `ifname` a string, `altnames` absent or an array of strings; every other member unread | one of the three of another type, or `ifindex` or `ifname` absent; an `ifindex` with a sign, a fraction or an exponent; an element that is no object; two objects with one `ifindex` |
 //! | The link object at a release's interface index | as every link object, and `link_type` and `address`, each a string | one of the two absent or of another type |
 //! | The object of an address listing | one object in the array, a link object whose `ifname` is the device the listing was asked for, with `addr_info` an array | another count of objects; another `ifname`; `addr_info` absent or of another type |
-//! | An address of `addr_info` | an object whose `family` is `inet6`, unread; an object whose `family` is `inet`, with `label` the device's name, `local` an IPv4 address outside 127.0.0.0/8, `prefixlen` an unsigned whole number of 32 at the most and `scope`; and of the others `metric` an unsigned whole number that fits 32 bits, `broadcast` an IPv4 address, `noprefixroute`, `secondary` and `dynamic` each `true`, and `valid_life_time` and `preferred_life_time` each a number | an element that is no object; another `family` or none; another `label` or none; `address`, a peer's; `deprecated`; every member this row does not name, as `anycast`, `protocol` and `tentative`; a named member of another type; `local` or `prefixlen` absent |
+//! | An address of `addr_info` | an object whose `family` is `inet6`, with `local` an IPv6 address, and of the others `prefixlen` an unsigned whole number of 128 at the most, `scope` and `protocol` each a string, `metric` an unsigned whole number, every member that is `true`, as the tool prints each state of an address, and `valid_life_time` and `preferred_life_time` each a number; an object whose `family` is `inet`, with `label` the device's name, `local` an IPv4 address outside 127.0.0.0/8, `prefixlen` an unsigned whole number of 32 at the most and `scope`; and of the others `metric` an unsigned whole number that fits 32 bits, `broadcast` an IPv4 address, `noprefixroute`, `secondary` and `dynamic` each `true`, and `valid_life_time` and `preferred_life_time` each a number | an element that is no object; another `family` or none; another `label` or none; `address`, a peer's; `deprecated`; every member this row does not name, as `anycast`, `protocol` and `tentative`; a named member of another type; `local` or `prefixlen` absent; in an `inet6` object every member its part of the row does not name, as `address`, `label` and `anycast`, and `local` absent |
 //! | The `scope` of an address under `-N` | the string `0`, the number of the global scope | every other value; `scope` absent |
 //! | An entry of a neighbor listing | `dst` an IPv4 address in a string; `lladdr` absent or a string; `state` absent or an array of strings; `protocol` absent or a string; `dev` absent or a string; `proxy` read by its presence, whatever it holds; every other member unread | an element that is no object; `dst` absent, of another type or no IPv4 address; `lladdr`, `state`, `protocol` or `dev` of another type |
 //! | The listing of one device's ordinary entries | each entry in its row, its `dev` absent, as the tool prints none in a listing asked by a device, or the name the listing was asked by | a `dev` of another name; a `dst` that an earlier entry of the array holds, with the same members or others |
@@ -91,15 +91,16 @@
 //! word: under `-4` the tool leaves a device with no IPv4 address out of
 //! the listing, and the array would hold no object to read `addr_info`
 //! from. The object then holds the device's IPv6 addresses beside the
-//! IPv4 ones; the capture reads those from the kernel's own table, so an
-//! `inet6` object is passed over. In one `ip` process an address listing
+//! IPv4 ones; the capture takes those from the kernel's own table and
+//! reads the local address of each `inet6` object as a second view of
+//! them, which it holds against the table. In one `ip` process an address listing
 //! behind a link listing prints no `addr_info`: the member is required, so
 //! such a listing is refused and not read as a device with no address.
 
 use std::fmt;
 use std::fmt::Write as _;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use super::canonical_number;
 use super::eni::parse_mac;
@@ -724,12 +725,16 @@ pub(crate) struct Addressed {
     /// order: `<local>/<prefixlen>`, then ` brd <broadcast>`,
     /// ` metric <metric>` and ` noprefixroute` where the address has them.
     pub(crate) addresses: Vec<String>,
+    /// The local address of each `inet6` object of the listing, in listed
+    /// order, whatever state the object gives it.
+    pub(crate) addresses6: Vec<Ipv6Addr>,
 }
 
 /// The device `device` of `listing`, the array
 /// `ip -json -details -N addr show dev <device>` printed: its interface
 /// index, its alternative
-/// names and its IPv4 addresses.
+/// names, its IPv4 addresses and the local address of each of its IPv6
+/// addresses.
 ///
 /// # Errors
 ///
@@ -749,8 +754,9 @@ pub(crate) fn addressed(listing: &[Value], device: &str) -> Result<Addressed, Re
     let Some(Value::Array(listed)) = member(link.members, "addr_info") else {
         return Err(Refusal::Member("addr_info"));
     };
-    let mut addresses = Vec::new();
+    let (mut addresses, mut addresses6) = (Vec::new(), Vec::new());
     for object in listed {
+        addresses6.extend(address6(object)?);
         addresses.extend(address(object, device)?);
     }
     let altnames = (link.altnames.iter())
@@ -760,7 +766,43 @@ pub(crate) fn addressed(listing: &[Value], device: &str) -> Result<Addressed, Re
         index: link.index,
         altnames,
         addresses,
+        addresses6,
     })
+}
+
+/// The local address of `object`, an element of `addr_info`, where its
+/// family is `inet6`; `None` for every other element, which [`address`]
+/// judges. The tool prints each state of an address as a member that is
+/// `true`: every such member is part of the row and changes nothing.
+///
+/// # Errors
+///
+/// [`Refusal::Address`] with `addresses` for an `inet6` object outside its
+/// row of the form.
+fn address6(object: &Value) -> Result<Option<Ipv6Addr>, Refusal> {
+    const OUTSIDE: Refusal = Refusal::Address("addresses");
+    let Value::Object(members) = object else {
+        return Ok(None);
+    };
+    if !matches!(member(members, "family"), Some(Value::String(family)) if family == "inet6") {
+        return Ok(None);
+    }
+    let mut local = None;
+    for (name, value) in members {
+        match (name.as_str(), value) {
+            ("family", _) => {}
+            ("local", Value::String(address)) => {
+                local = Some(address.parse::<Ipv6Addr>().map_err(|_| OUTSIDE)?);
+            }
+            ("prefixlen", Value::Number(length)) if *length <= 128 => {}
+            ("scope" | "protocol", Value::String(_)) => {}
+            ("metric", Value::Number(_)) => {}
+            ("valid_life_time" | "preferred_life_time", Value::Number(_) | Value::OtherNumber) => {}
+            (_, Value::Bool(true)) => {}
+            _ => return Err(OUTSIDE),
+        }
+    }
+    local.map(Some).ok_or(OUTSIDE)
 }
 
 /// The address `object` describes, an element of `addr_info` in the

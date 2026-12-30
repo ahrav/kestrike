@@ -149,7 +149,9 @@
 //! host whose `iif` or `oif` the kernel does not mark as detached and no
 //! link of the capture's link listing holds as a name (`unheld6`), which
 //! may select the device by a name it has lost, and any IPv6 address beyond one link-local
-//! address. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
+//! address, in the kernel's address table or, as a second view of the
+//! device's addresses, among the `inet6` objects of its address listing,
+//! where an address the table did not give refuses whatever its state. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
 //! in the local table, so the capture returns `"routes"`. A
 //! route through a nexthop object, `nhid N`, refuses in either family, since
 //! `route replace` needs the object and the kernel removes it with the
@@ -1049,7 +1051,9 @@ pub enum EniError {
     /// altnames, or whose `src` or `dst` is its link-local address, or an
     /// IPv6 rule attached to a name that no link of the capture's link
     /// listing holds (`"rules"`),
-    /// an IPv6 address beyond one link-local address (`"ipv6"`), a master
+    /// an IPv6 address beyond one link-local address, or one in the
+    /// device's address listing that the kernel's table did not give
+    /// (`"ipv6"`), a master
     /// (`"master"`), or a device of its network namespace stacked on the
     /// device (`"upper"`); release
     /// replays the MTU, link state and IPv4 state.
@@ -1984,7 +1988,17 @@ impl Host {
             index,
             altnames,
             addresses,
+            addresses6,
         } = addressed(device, netdev)?;
+        // The device's listing is the second view of its IPv6 addresses, behind the kernel's table: an
+        // address the listing holds and the table did not give arrived between the two, or the table's
+        // listing lost it.
+        if addresses6
+            .iter()
+            .any(|address| Some(*address) != link_local)
+        {
+            return Err(EniError::Unverifiable("ipv6"));
+        }
         let names = rule_names(netdev, &altnames);
         let mut rules = Vec::new();
         // What the kernel derives each address's local-table entries from.

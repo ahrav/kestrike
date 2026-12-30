@@ -899,7 +899,13 @@ with `deprecated` where it is deprecated, and with `addresses` where
 its object in the address listing holds a member outside those named
 above, as `tentative` or `protocol`, or one of them in another type or
 range, as a prefix length above 32; an IPv6 address of the ENI
-other than one link-local address refuses it with `ipv6`. On a link that
+other than one link-local address refuses it with `ipv6`. The address
+listing is a bind's second view of the ENI's IPv6 addresses, behind the
+kernel's own table, `/proc/net/if_inet6`: an IPv6 address in it that
+the table did not give, as one that arrived between the two reads,
+refuses with `ipv6` as well, whatever its state, tentative or
+deprecated among them, and an IPv6 object of the listing outside its
+form, as one with a peer's address, refuses with `addresses`. On a link that
 is up, an IPv4 address of the ENI that is the broadcast address of
 another of its addresses, that address's `brd` or the last address of its
 prefix, refuses the bind with `broadcast`. The kernel's local table holds
