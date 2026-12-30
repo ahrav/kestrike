@@ -291,6 +291,15 @@ struct Stated {
     done: Option<(usize, usize)>,
 }
 
+impl Stated {
+    /// Whether the write shares a byte with the `len` bytes at `start`. A range that begins where the write
+    /// ends, or ends where it begins, shares none. Each range a line states was admitted as a device range,
+    /// whose end fits.
+    fn meets(&self, (start, len): (u64, u64)) -> bool {
+        self.start < start + len && start < self.start + self.len
+    }
+}
+
 fn digest(value: &Value) -> Option<String> {
     let digest = value.as_str()?;
     digest_formed(digest).then(|| digest.to_owned())
@@ -1093,9 +1102,7 @@ impl Retained {
         self.parked = parked(line);
         if let Some(hold) = self.parked.as_ref().filter(|hold| !hold.kept) {
             let ranged = (hold.start, u64::from(hold.len));
-            // Each range a line states was admitted as a device range, whose end fits.
-            let end = ranged.0 + ranged.1;
-            let meets = |write: &Stated| write.start < end && ranged.0 < write.start + write.len;
+            let meets = |write: &Stated| write.meets(ranged);
             let held = |at: &usize| {
                 let write = &self.writes[*at];
                 (write.start, write.len) == ranged && matches!(write.fate, Fate::Flying)
@@ -1143,7 +1150,10 @@ impl Retained {
 /// write, stated ahead of the hold's write, that the hold's state names ahead of it
 /// under those regions ([`preempted`]), whatever that write's terminal under a `-write` state with no
 /// point and with its completion under every other state: the wrapper's hold takes the first write its
-/// state names.
+/// state names. The reason as well, for a record whose last line states a kept hold, with a point or
+/// with none, behind a write with neither a `completed` nor a `refused` line that shares a byte with the
+/// held range ([`outstanding`]): the wrapper keeps no hold while an earlier write over the range is still
+/// with a driver, and a tenure has one driver.
 pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
@@ -1276,7 +1286,9 @@ pub(crate) fn replay_within(
     // names ahead of it is one the wrapper's hold would have taken: a `-write` state is asked of every
     // such write, whatever its terminal, and every other state of those with a completion's line.
     // Either way the record is no history of a tenure's hold, and no trip record beside it is read as
-    // one.
+    // one. Neither is a record whose kept hold, pointed or not, stands behind a write with no terminal
+    // over a byte of the held range: the wrapper ends its arming while such a write is still with a
+    // driver. That rule is asked behind the state's and the point's, which keep their own words.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
     let mut counted = None;
     if let Some(hold) = &parked {
@@ -1308,6 +1320,12 @@ pub(crate) fn replay_within(
             };
             return Err(format!(
                 "{WRITES} states the hold of a write that is not the first its state names: {why}"
+            ));
+        }
+        if let Some(number) = outstanding(ahead, hold) {
+            return Err(format!(
+                "{WRITES} states a kept hold behind the write {number}, which has no terminal and \
+                 stands over a byte of the held range"
             ));
         }
     }
@@ -1444,6 +1462,27 @@ fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) 
     };
     let ahead: Vec<_> = ahead.iter().filter_map(asked).collect();
     refuted(of, regions, &ahead, (hold.start, hold.len))
+}
+
+/// `outstanding` is the number of the first write of `ahead`, the writes the record states ahead of the
+/// kept hold `hold`, that has neither a `completed` nor a `refused` line and shares a byte with the held
+/// range: `None` where the record states none, and for a landed hold, which keeps its own rule
+/// ([`Retained::take`]).
+///
+/// Where its hold would take a write, the wrapper asks whether a write that a driver may still hold
+/// shares a byte with that write's range, and ends its arming with an `unheld` line where one does: such
+/// a write may land behind the read at the hold, and what the range held at the hold would not be known.
+/// It asks so at every hold, with a point or without. A write leaves the wrapper's list at its refusal
+/// and once its completion is handed on, each of which the record states; where its token is submitted
+/// again, which latches the record; and at its driver's proven stop, of which the record states nothing.
+/// A tenure of the gated owner runs one driver, and a stopped driver refuses the read at a later hold, so
+/// the rule makes no exception for a stop: a record the wrapper wrote states no such write ahead of a
+/// kept hold's line, and a reader that took one could read as the held unit bytes that the earlier write
+/// left.
+fn outstanding(ahead: &[Stated], hold: &Parked) -> Option<usize> {
+    let held = (hold.start, u64::from(hold.len));
+    let out = |write: &Stated| matches!(write.fate, Fate::Flying) && write.meets(held);
+    ahead.iter().position(out).filter(|_| hold.kept)
 }
 
 /// `ended` is the byte behind the last one that a write's line, a read's line, a hold's line or the line of

@@ -10408,6 +10408,15 @@ fn kept_behind(
     text.into_bytes()
 }
 
+/// The replay's refusal of a record whose kept hold stands behind the write `number`, which the record
+/// states with neither a `completed` nor a `refused` line over a byte of the held range.
+fn kept_behind_a_write_still_out(number: u64) -> String {
+    format!(
+        "{WRITES} states a kept hold behind the write {number}, which has no terminal and stands over \
+         a byte of the held range"
+    )
+}
+
 /// The wrapper asks its hold at a write's submit, ahead of the write's line and of the driver, and keeps the
 /// write the hold names. So under a `-write` state with no point, a record that states, ahead of a kept
 /// hold's line, a write that the hold's state names is no history of a hold, whatever that write's
@@ -10419,11 +10428,14 @@ fn kept_behind(
 /// either slot's; under `segment-write` a payload write; under `header-write` a payload write that starts
 /// below the completed payload write before it; under `suffix-write` a unit of the delta region behind a
 /// completed payload write. An earlier write of another shape than the state names is still taken, refused
-/// or with no terminal: a root slot's write and two units at the activation record's unit under
-/// `activation-write`, the activation record's write and two units across the root area's end under
-/// `root-slot-write`, and a unit of the delta region ahead of a held segment. So is a write of another
+/// or with no terminal: a root slot's write under `activation-write`, the activation record's write and
+/// two units across the root area's end under `root-slot-write`, and a unit of the delta region ahead of
+/// a held segment. So is a write of another
 /// shape whose completion states a failure, under the two states of the open: with a failed `nvme` status
-/// and with the status `unsent` alike. Only a completed write counts
+/// and with the status `unsent` alike. Two units at the activation record's unit under `activation-write`
+/// are taken where the driver refused them. With no terminal they stand over the held unit: the state's
+/// rule names them no more than it does the refused ones, and the replay refuses that record by its rule
+/// of a write with no terminal over the held range, in that rule's words. Only a completed write counts
 /// among the writes the state names a later one by: a refused payload write past the completed one raises
 /// nothing, so a payload write with no terminal below it stands ahead of a held header, and a unit of the
 /// delta region that the driver refused ahead of the payload write stands ahead of a held suffix block.
@@ -10436,6 +10448,9 @@ fn a_kept_hold_behind_an_earlier_write_that_its_state_names_does_not_replay_what
         "is not the first its state names",
         "a write stated ahead of it, whatever its terminal, is one the state names",
     );
+    // The one row whose write the state does not name and that stands, with no terminal, over the held
+    // unit: the state's rule passes it, and the rule of a write still out refuses it in its own words.
+    let over_the_held_unit = "two units at the activation record's unit, no terminal";
     let stated = |number: u64, unit: u64, units: u8| {
         write(number, unit * UNIT, &pieces_of(number as u8 + 1, units))
     };
@@ -10629,13 +10644,18 @@ fn a_kept_hold_behind_an_earlier_write_that_its_state_names_does_not_replay_what
     let read = |refused: Option<String>| match refused {
         None => "taken".to_owned(),
         Some(why) if why.contains(not_first) && why.contains(any_end) => "refused".to_owned(),
+        Some(why) if why == kept_behind_a_write_still_out(0) => "still out".to_owned(),
         Some(why) => why,
     };
     let (mut gave, mut expected) = (Vec::new(), Vec::new());
     for (what, instant, ahead, at, refuses) in rows {
         let replayed = replay(&kept_behind(instant, regions, &ahead, at));
         gave.push((what, instant.name(), read(replayed.err())));
-        let word = if refuses { "refused" } else { "taken" };
+        let word = match (refuses, what == over_the_held_unit) {
+            (true, _) => "refused",
+            (false, true) => "still out",
+            (false, false) => "taken",
+        };
         expected.push((what, instant.name(), word.to_owned()));
     }
     assert_eq!(gave, expected);
@@ -10668,6 +10688,116 @@ fn a_pointed_record_keeps_its_rule_behind_a_refused_write_of_its_point_s_shape()
         && why
             .contains("a write stated ahead of it, whatever its terminal, is one the state names");
     assert!(by_the_rule, "under no point: {why:?}");
+}
+
+/// Where its hold would take a write, the wrapper asks whether a write that a driver may still hold
+/// shares a byte with that write's range, and ends its arming with an `unheld` line where one does; a
+/// tenure has one driver. So a record that states, ahead of a kept hold's line, a write with neither a
+/// `completed` nor a `refused` line over a byte of the held range is none the wrapper writes. The replay
+/// refuses it by a rule of its own, whose words name that write by its number and say nothing of the
+/// state's first write. The rows state the regions their holds were armed by, the delta region from unit
+/// 21 and the payload from unit 32.
+///
+/// Under each of the five `-write` states the earlier write is one the state does not name: two units
+/// that end at the activation record's unit; two units from the root area's second unit, which is no
+/// slot's shape; two units across the payload's first byte; a payload write ahead of every completed one;
+/// and a unit of the delta region ahead of the fill. With no terminal each refuses the record. Each
+/// record replays where that write completed whole, completed as a failure or was refused. Under
+/// `header-write` a write with no terminal on each side of the held unit shares an edge with it and no
+/// byte, and the record replays.
+///
+/// A record can meet this rule and the rule of the state's first write, and the refusal is then that
+/// rule's. Under `segment-write` with the payload from the first checkpoint slot's unit, a payload write
+/// with no terminal at the held unit, behind a completed write of the root area, is the tenure's first
+/// payload write.
+#[test]
+fn a_kept_hold_behind_an_earlier_write_with_no_terminal_over_its_range_does_not_replay() {
+    let regions = ((21 * UNIT, 32 * UNIT), false);
+    let stated = |number: u64, unit: u64, units: u8| {
+        write(number, unit * UNIT, &pieces_of(number as u8 + 1, units))
+    };
+    let done = |number: u64, unit: u64| vec![stated(number, unit, 1), completed(number, true)];
+    // A write that ends where the held unit begins, and one that begins where it ends, share no byte
+    // with it.
+    let beside = [vec![stated(0, 35, 1), stated(1, 37, 1)], done(2, 40)].concat();
+    let edges = replay(&kept_behind(Instant::HeaderWrite, regions, &beside, 36));
+    assert_eq!(edges.map(drop), Ok(()), "a write on each side");
+    // The record that meets both rules: the state's rule is asked first, and the words are its own.
+    let first_payload = [
+        write(0, 0, &piece(3)),
+        completed(0, true),
+        write(1, FILL, &piece(9)),
+    ];
+    let at_fill = (PAYLOAD_AT_FILL, false);
+    let both = kept_behind(
+        Instant::SegmentWrite,
+        at_fill,
+        &first_payload,
+        FIRST_SLOT_UNIT,
+    );
+    let why = replay(&both).err().unwrap_or_default();
+    let by_the_state = why.contains("is not the first its state names")
+        && why
+            .contains("a write stated ahead of it, whatever its terminal, is one the state names");
+    assert!(
+        by_the_state && !why.contains("has no terminal"),
+        "the state's rule first: {why:?}"
+    );
+    // Each row: the state, the earlier write's first unit and its count of units, the lines behind that
+    // write's end, and the held unit.
+    let rows = [
+        (Instant::ActivationWrite, (7, 2), Vec::new(), 8),
+        (Instant::RootSlotWrite, (1, 2), Vec::new(), 1),
+        (Instant::SegmentWrite, (31, 2), Vec::new(), 32),
+        (Instant::HeaderWrite, (36, 1), done(1, 40), 36),
+        (Instant::SuffixWrite, (22, 1), done(1, 40), 22),
+    ];
+    // The earlier write's ends, and what the replay gives for each.
+    let ends = [
+        ("no terminal", None, Err(kept_behind_a_write_still_out(0))),
+        ("completed whole", Some(completed(0, true)), Ok(())),
+        ("completed as a failure", Some(completed(0, false)), Ok(())),
+        ("refused", Some(refused(0)), Ok(())),
+    ];
+    let (mut gave, mut expected) = (Vec::new(), Vec::new());
+    for (instant, (unit, units), behind, at) in rows {
+        for (what, ended, replays) in &ends {
+            let earlier = std::iter::once(stated(0, unit, units)).chain(ended.clone());
+            let ahead: Vec<Value> = earlier.chain(behind.clone()).collect();
+            let replayed = replay(&kept_behind(instant, regions, &ahead, at));
+            gave.push((instant.name(), *what, replayed.map(drop)));
+            expected.push((instant.name(), *what, replays.clone()));
+        }
+    }
+    assert_eq!(gave, expected);
+}
+
+/// A pointed record is held to the rule of a write with no terminal over a kept hold's range, behind its
+/// point's own rule: the wrapper asks at a point's hold as it asks at a state's. Under `header-write`
+/// behind one publication, the record states a payload write at unit 36, a block of the delta region
+/// published at unit 21, a payload write completed at unit 40 and the kept header at unit 36. Where the
+/// write at 36 completed whole, the record replays with its one publication counted: a point's rule
+/// counts a payload write at its line, and that write's completion publishes nothing. Where it has no
+/// terminal, the point's rule passes the record as well, and the replay refuses it in the words of the
+/// rule of a write with no terminal.
+#[test]
+fn a_pointed_kept_hold_behind_an_earlier_write_with_no_terminal_over_its_range_does_not_replay() {
+    let regions = ((21 * UNIT, 32 * UNIT), true);
+    let stated = |number: u64, unit: u64| write(number, unit * UNIT, &piece(number as u8 + 1));
+    let done = |number: u64, unit: u64| vec![stated(number, unit), completed(number, true)];
+    let published = [done(1, 21), done(2, 40)].concat();
+    let replayed = |earlier: Vec<Value>| {
+        let ahead = [earlier, published.clone()].concat();
+        let replayed = replay(&kept_behind(Instant::HeaderWrite, regions, &ahead, 36));
+        replayed.map(|replay| (replay.pointed, replay.published))
+    };
+    assert_eq!(
+        replayed(done(0, 36)),
+        Ok((true, Some(1))),
+        "completed whole"
+    );
+    let still_out = Err(kept_behind_a_write_still_out(0));
+    assert_eq!(replayed(vec![stated(0, 36)]), still_out, "no terminal");
 }
 
 /// How the publish of a case's trip record ends.
@@ -11886,10 +12016,13 @@ fn a_kept_read_that_no_read_of_its_piece_leaves_is_none_of_a_report_s() {
 /// failure. Three are not, and keep `check:completed-write`. A hold of one sector over a settled piece of
 /// a whole unit: the trip record says nothing of the piece's bytes behind the sector. A completed write
 /// that was lost under the unit ahead of the hold: the piece reads as the hold recorded it, which is not
-/// what the write settled, while another piece of the unit is torn. And a qualified write with no
-/// terminal that lies across the unit's end and reads as a mix of its two images, beside a piece of the
-/// unit that reads as neither. Each hold is a header's, kept: the held write starts below a payload
-/// write that completed ahead of it, which a completed write under the unit does not contradict.
+/// what the write settled, while another piece of the unit is torn. And a qualified write whose completion
+/// states a failure, which lies across the unit's end and reads as a mix of its two images, beside a piece
+/// of the unit that reads as neither. Each hold is a header's, kept: the held write starts below a payload
+/// write that completed ahead of it, which a completed write under the unit does not contradict. The last
+/// record with no terminal for the write across the unit's end is none the wrapper writes, which keeps no
+/// hold while an earlier write over the range is still with a driver: it does not replay, the reading
+/// states that refusal and no unit, and the check reads `check:reading`.
 #[test]
 fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_required_passes() {
     let scratch = Scratch::new();
@@ -11948,7 +12081,7 @@ fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_require
     let classes = vec!["old", "torn"];
     assert_eq!(read(&lost), (classes, stored.clone()), "a lost write");
     // The unit covers the first two of the cases' pieces. A qualified write over the second and the
-    // third has no terminal: the piece inside the unit reads as it stood and the one outside as the
+    // third failed: the piece inside the unit reads as it stood and the one outside as the
     // write's, and the unit's first piece reads as neither image.
     let (stood, flying) = (pieces_of(0x50, 2), pieces_of(0x60, 2));
     let across = [
@@ -11957,6 +12090,7 @@ fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_require
         write(2, two, &stood),
         completed(2, true),
         write(3, two, &flying),
+        completed(3, false),
     ];
     assert_eq!(
         across[4]["qualified"],
@@ -11968,6 +12102,22 @@ fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_require
     held_under(dir, header, &lines, (one, &unit, &pieces_of(0x70, 2)));
     let mixed = laid(&[&piece(0x11), &stood[..PIECE], &flying[PIECE..]]);
     assert_eq!(read(&mixed), (vec!["torn", "old"], stored), "a mix across");
+    // The same record with no terminal for the write across the unit's end: that write may still land
+    // over the unit's second piece, and the wrapper keeps no hold behind one. The record does not
+    // replay, over the same medium.
+    let still_out = &lines[..lines.len() - 1];
+    held_under(dir, header, still_out, (one, &unit, &pieces_of(0x70, 2)));
+    let medium = |settled: &[Judged]| observed(&mut Stored::of(&mixed), settled);
+    let report = taken(dir, &start(2), Road::Kernel, medium).unwrap();
+    let refused = kept_behind_a_write_still_out(3);
+    assert_eq!(report.observed.unread, Some(refused), "the write still out");
+    assert_eq!(
+        (report.writer, report.held.is_some()),
+        (None, false),
+        "no record and no unit"
+    );
+    let (result, _) = checked_at(dir, header, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD), "the write still out");
 }
 
 #[test]

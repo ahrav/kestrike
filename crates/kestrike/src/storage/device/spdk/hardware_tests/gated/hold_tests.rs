@@ -3166,7 +3166,8 @@ fn a_write_the_driver_did_not_take_counts_for_nothing_and_the_second_slot_is_tol
 /// its range is refused as behind a full queue, ahead of the driver and of any line, and a write apart
 /// from the range passes on: the hold stands at the first write, whose bytes the medium holds. Where an
 /// earlier write over the range is still with the driver at the hold, the arming ends behind its line and
-/// the write passes on, with no trip record.
+/// the write passes on, with no trip record. The record then states that earlier write with no terminal,
+/// the arming's end and no hold, and it replays.
 #[test]
 fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one() {
     let arena = arena();
@@ -3215,6 +3216,15 @@ fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one()
     // SAFETY: as above.
     let passed = unsafe { case.held.submit_write(token(2), units(8, 1), memory(1, 1)) };
     assert_eq!(passed, Ok(()), "the write passes on with the arming ended");
+    // Ahead of any pick the earlier write has no terminal, and the record the wrapper wrote states the
+    // arming's end over its range and no hold. It replays: an `unheld` line's range is no held one.
+    let lines = case.lines();
+    let lined = ["write", "completed", "refused", "unheld", "held"]
+        .map(|member| stated(&lines, member).len());
+    assert_eq!(lined, [2, 0, 0, 1, 0], "{lines:?}");
+    let text = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+    let replayed = super::reading::replay(&text).map(|replay| replay.parked);
+    assert_eq!(replayed, Ok(None), "the record of the arming that ended");
     assert_eq!(case.picked(), [1, 2]);
     let lines = case.lines();
     let unheld = stated(&lines, "unheld");

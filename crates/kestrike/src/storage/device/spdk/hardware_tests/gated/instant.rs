@@ -79,6 +79,9 @@ cell's check with ok false and check:reading where that reading does not stand w
 check:completed-write where a piece read short or with other bytes, but for a failure that is the held
 unit's alone, which reads check:held-unit. A cell-writes that states, ahead of a kept hold's line, a write
 that the hold's state names is no record of a hold and reads check:reading, whatever that write's terminal.
+Neither is one that states, ahead of a kept hold's line, under a point or under none, a write with neither
+a completed nor a refused line over a byte of the held range: it reads check:reading as well, and a landed
+hold keeps its rule.
 With an instant the cycle's first tenure also holds the first write that the instant names: it reads the
 write's range through its driver, keeps the write of a -write state from the device or withholds the
 completion of a -landed state's, appends the hold's line to cell-writes, makes the mark cell-trip-pending
