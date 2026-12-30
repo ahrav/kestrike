@@ -17,7 +17,9 @@
 //!   refuses, or an assignment that does not verify or that the admission of a start refuses, for its
 //!   zone or its deletion observation among its reasons, `init` ends short and writes
 //!   nothing. It never writes the
-//!   configuration.
+//!   configuration. Over the root of a drive that several owners share it takes each owner's lock behind the root's
+//!   and writes the host key and an assignment for that owner's range in each `owner.<k>` as well, and its line ends
+//!   with the word that no shipped build starts several owners.
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
@@ -232,7 +234,7 @@ impl Lab<'_> {
         let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
             return self.ended(FAILED, "init: the host's zone cannot be read");
         };
-        let (lock, mut swept) = match self.locked("init", &config) {
+        let (lock, swept) = match self.locked("init", &config) {
             Ok(locked) => locked,
             Err(status) => return status,
         };
@@ -240,8 +242,10 @@ impl Lab<'_> {
         // The lock is released ahead of the line, so a stream that blocks holds no owner out.
         let (ended, removed) = provision.write(&lock, host, az.trim());
         drop(lock);
-        swept.extend(removed);
         self.swept("init", &swept, &config.state);
+        for (state, report) in &removed {
+            self.swept("init", report, state);
+        }
         match ended {
             Ok(files) => self.ended(DONE, format!("init: {files}")),
             Err(ended) => self.ended(FAILED, format!("init: {ended}")),

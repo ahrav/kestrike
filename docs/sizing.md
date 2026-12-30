@@ -1365,7 +1365,9 @@ tree take for each owner of one `nvme` drive:
   address, bound in a directory of its own
   ([the state root](runbooks/failover/RB-bind-volume.md#the-root-of-a-drive-that-several-owners-share)).
   The owners share one base UDP port, so a client tells them apart by
-  address.
+  address. Behind these binds one `init` of a lab build over the owners'
+  configuration writes the host key and the assignment of each owner's range
+  into each `owner.<k>`.
 - **Processors.** An owner of a local drive asks five: one to poll on, one for
   recovery and three for its body checks. The check of a process of several
   owners asks the same five of each owner's share (`OWNER_PROCESSORS` in
