@@ -766,6 +766,11 @@ impl<P: Platform, D: Disk, C: Connect<D>> restart::Device for Fencer<'_, P, D, C
     fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
         self.reservation(preempt.pair(), ReservationCommand::PreemptLineage(preempt))
     }
+
+    #[cfg(test)]
+    fn reads_under(&mut self, fenced: &Fenced) {
+        let _ = self.fenced_unit(fenced, 0, None);
+    }
 }
 
 impl<P: Platform, D: Disk, C: Connect<D>> takeover::Device for Fencer<'_, P, D, C> {
