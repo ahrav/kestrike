@@ -3465,15 +3465,24 @@ fn an_unversioned_invalidation_above_the_landing_tenure_leaves_the_capture_unvou
     if !revived_at(&served, hit) {
         unexpected.push(format!("AboveTheLanding: {:?}", check(&served)));
     }
-    for vouched in [
-        Unversioned::Absent,
-        Unversioned::BehindTheHit,
-        Unversioned::AheadOfTheServedCapture,
-    ] {
+    for vouched in [Unversioned::Absent, Unversioned::BehindTheHit] {
         let held = check(&above(vouched).0);
         if !matches!(held, Verdict::Pass(_)) {
             unexpected.push(format!("{vouched:?}: {held:?}"));
         }
+    }
+    // The last hit is no revival here either. The middle restore stands
+    // behind its own tenure's acknowledged invalidation, beside that
+    // tenure's attempt, which supplies no restore from the cut, so the key
+    // is undecided.
+    let (served, hit) = above(Unversioned::AheadOfTheServedCapture);
+    let held = check(&served);
+    let undecided = matches!(
+        held,
+        Verdict::Inconclusive(Inconclusive::Republished { .. })
+    );
+    if revived_at(&served, hit) || !undecided {
+        unexpected.push(format!("AheadOfTheServedCapture: {held:?}"));
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }

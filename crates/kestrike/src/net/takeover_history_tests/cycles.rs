@@ -112,8 +112,8 @@ use super::super::fetch::Outcome as Fetched;
 use super::super::frame::Status;
 use super::super::observe::{Lenses, tables};
 use super::{
-    Event, GetRecord, Script, Serving, Source, World, add_account, hold, interval, publish,
-    restart_tests, serve, serve_taken,
+    Event, GetRecord, Script, Serving, Source, World, add_account, hold, interval,
+    mark_first_restore, publish, restart_tests, serve, serve_taken,
 };
 
 pub(crate) mod census;
@@ -2829,7 +2829,9 @@ fn sampled(
 /// publication, capture, invalidation and damage row before the tenure, recorded below every activation, then the
 /// tenure's own events. The oracle admits at most `MAX_KEYS` keys and a bounded number of rows a history, so a run
 /// is judged one tenure and one group at a time: an earlier tenure's activation, restores and reads are left out,
-/// and its effects stay as effects below the judged tenure, which is how the retained set reads them.
+/// and its effects stay as effects below the judged tenure, which is how the retained set reads them. Where the
+/// tenure's first restore is of an object outside the group, its mark stands in its place
+/// ([`World::first_restores`]).
 ///
 /// # Panics
 ///
@@ -2840,9 +2842,13 @@ fn windowed(
     group: &[u8],
     window: &std::ops::Range<usize>,
 ) -> crate::oracle::History {
+    let first_restores = world.first_restores();
     let mut script = Script::new();
     for (at, event) in world.events[..window.end].iter().enumerate() {
         if event.object().is_some_and(|n| !group.contains(&n)) {
+            if let Some(&(tenure, cut)) = first_restores.get(&at).filter(|_| at >= window.start) {
+                mark_first_restore(&mut script, tenure, cut);
+            }
             continue;
         }
         let left = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
@@ -2868,6 +2874,67 @@ fn windowed(
 
 const UNWINDOWED: &str =
     "a seeded cycle's world records no checkpoint drop and no load refused on a journal block";
+
+/// A tenure's window holds the place of its first restore in every key group, also where the group leaves out the
+/// restored object. The second tenure restores objects 1 and 3 and evicts object 2, which carries the provider
+/// witness and stands in a group of its own. The eviction behind the restores fails as a restore of a live-only
+/// entry. Ahead of them it is the recovery's refusal, though the first tenure's restores stand ahead of it.
+#[test]
+fn a_window_times_an_eviction_by_a_first_restore_of_another_key_group() {
+    use super::{Answer, CUT, content, first, missed};
+    let tenures = [Tenure { g: 3, a: 10 }, Tenure { g: 3, a: 12 }];
+    let judged = |late: bool| {
+        let mut world = World::new(3, false);
+        assert_eq!(world.key_groups(), [vec![3, 1], vec![2]]);
+        let published = |event: &Event| matches!(event, Event::Publish { n: 2, .. });
+        let at = world.events.iter().position(published);
+        (world.events).insert(at.expect("the publication"), Event::Untrusted { n: 2 });
+        for (nth, tenure) in tenures.into_iter().enumerate() {
+            let cut = Some(CUT);
+            world.events.push(Event::Activate { tenure, cut });
+            let evicted = Event::Evict {
+                n: 2,
+                label: first(2),
+                durable: true,
+            };
+            let mut evicted = (nth == 1).then_some(evicted);
+            world.events.extend(evicted.take_if(|_| !late));
+            for n in [1, 3] {
+                let (label, cut) = (first(n), CUT);
+                (world.events).push(Event::Restore {
+                    n,
+                    label,
+                    tenure,
+                    cut,
+                });
+            }
+            world.events.extend(evicted);
+            for n in [1, 3] {
+                let answer = Answer::Hit(first(n), content(n, first(n)));
+                let high_water = Some(tenure);
+                (world.events).push(Event::Read {
+                    n,
+                    tenure,
+                    high_water,
+                    answer,
+                });
+            }
+            world.events.push(missed(2, tenure));
+        }
+        judged(&world)
+    };
+    let late = judged(true);
+    assert_eq!(
+        (late.retained, late.accounts.len()),
+        (Some("a recovery restored a live-only entry"), 2)
+    );
+    let early = judged(false);
+    let served: Vec<_> = (early.accounts.iter())
+        .map(|account| (account.members, account.served))
+        .collect();
+    assert_eq!((early.retained, served), (None, vec![(2, 2), (2, 2)]));
+    assert!(!early.inconclusive && early.other.is_none());
+}
 
 /// The oracle's judgment of a run.
 struct Judgment {

@@ -8,13 +8,16 @@
 //!
 //! The retained set is the one [`retention`](super::retention) judges: the
 //! entries the activation's cut captured, less those an acknowledged
-//! invalidation, a supersession or a recorded expiry or eviction removed,
+//! invalidation, a supersession or a recorded expiry, eviction or
+//! visibility end removed,
 //! and less the live-only entries, which that module defines and which no
 //! account counts as a member.
 //! Retention removes an entry for an effect below the activated tenure, an
-//! expiry or eviction counting when recorded before the activation, and for
-//! an invalidation in the activated tenure before the entry's first restore
-//! there, or anywhere in that tenure when it never restores the entry. No
+//! expiry, an eviction or a visibility end counting when recorded behind the
+//! capture and before the activation, a visibility end only where it reports
+//! no removal ahead of the capture, and for
+//! an invalidation in the activated tenure where that tenure never restores
+//! the entry. No
 //! other effect removes an entry: a member that an acknowledged
 //! invalidation, a publication of another label of its key, an expiry or an
 //! eviction ends after its restore and before a lookup serves it stays in
@@ -22,12 +25,23 @@
 //! history that applies such an effect to a member serves the member first.
 //! An entry that leaves the set only through a cancelled or timed-out
 //! publication, replacement or invalidation, which may or may not have
-//! landed, makes the judgment inconclusive where no fact row settles it,
-//! since the history records no evidence that the entry left. A cancelled
-//! or timed-out publication or replacement of a captured entry's own label
-//! is a known effect: the capture shows that a publication of that label
-//! landed, and the publication's version decides which interval
-//! invalidations cover the entry.
+//! landed, is an unknown exclusion where no fact row settles it, since the
+//! history records no evidence that the entry left. So is an entry outside
+//! the set that is
+//! live-only once candidates and removals are read without those rows, except
+//! the publications and
+//! replacements of a captured key and label, and not in the whole history:
+//! the clock sample of a row left out can be what rules out the entry's
+//! witnessed publication. The key search orders the whole history in both
+//! views. The judgment is inconclusive for the first unknown exclusion once
+//! `check` passes and every member of each activation is served or excused. A
+//! cancelled or timed-out publication or
+//! replacement of a captured entry's own label is a known effect: the
+//! capture shows that a publication of that label landed, and the
+//! publication's version decides which interval invalidations cover the
+//! entry. Where which of two attempts at a captured label landed decides
+//! whether another entry of the key was superseded, the account names no
+//! unknown exclusion.
 //! Under a live cancelled or timed-out invalidation of the entry's key
 //! invoked ahead of the activation, a fact row of that key and the entry's
 //! label recorded ahead of the activation can decide whether the entry is a
@@ -108,7 +122,7 @@ use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::retention::{
     captured_in, damaged_before, damages, dropped_count, excluded_by_unknown, publications,
-    refusals, retained_set, segments,
+    refusals, retained_set, retained_without, segments,
 };
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
@@ -155,7 +169,8 @@ pub(crate) struct Preserved {
 /// The verdict of `check` when it is not a pass; then a `Restart` violation
 /// naming the first member of a retained set that was neither served nor
 /// excused, in any activation; then `UnknownExclusion` naming the first
-/// captured entry that only an unknown outcome removes from a retained set.
+/// captured entry whose exclusion from a retained set rests on an unknown
+/// outcome; then the reason of a key search that stopped without an answer.
 /// A `Restart` violation of an activation names a revived exclusion ahead of
 /// an unserved member, and an entry that a fact row settles ([`last_read`])
 /// is no unknown one.
@@ -173,12 +188,13 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let log = ActivationLog::of(&rows).map_err(Verdict::Inconclusive)?;
     let mut judged = Vec::new();
     let mut unknown = None;
+    let stopped = std::cell::Cell::new(None);
     for activation in log.activations() {
         let Some(cut) = activation.cut else {
             continue;
         };
-        let retained = retained_set(&rows, &log, activation);
-        let unknowns = excluded_by_unknown(&rows, &log, activation, &retained);
+        let retained = retained_set(&rows, &log, activation, &stopped);
+        let unknown_at = |entry| excluded_by_unknown(&rows, &log, activation, entry, &stopped);
         let mut members = Vec::new();
         for entry in captured_in(&rows, activation, cut) {
             let last = |fact| last_read(&rows, activation, entry, fact);
@@ -193,14 +209,16 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                         rule: rule!(EXCLUSION_REVIVED),
                     }));
                 }
-                if among(&unknowns, entry) && read.is_some_and(speaks) {
+                if read.is_some_and(speaks) && !among(&retained, entry) && unknown_at(entry) {
                     unknown = unknown.or(Some(entry.op));
                 }
             } else if among(&retained, entry)
-                || read.is_some_and(|read| bound(&rows, &live, &log, activation, entry, read))
+                || read.is_some_and(|read| {
+                    bound(&rows, &live, &log, activation, entry, read, &stopped)
+                })
             {
                 members.push(entry);
-            } else if among(&unknowns, entry) {
+            } else if unknown_at(entry) {
                 unknown = unknown.or(Some(entry.op));
             }
         }
@@ -232,8 +250,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         }
         judged.push(account);
     }
-    match unknown {
-        Some(op) => Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })),
+    let unknown = unknown.map(|op| Inconclusive::UnknownExclusion { op });
+    match unknown.or(stopped.get()) {
+        Some(reason) => Err(Verdict::Inconclusive(reason)),
         None => Ok(judged),
     }
 }
@@ -290,8 +309,12 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
 /// whose fence it was read behind, the first one activated behind it. One
 /// that may take hold there or above may have removed the entry behind the
 /// read, so its row stays. A publication of another label whose own clock
-/// sample cannot fit the clock of its fill's tenure still counts here as one
-/// that may have removed the entry.
+/// sample fits no clock of its fill's tenure takes no hold and removes
+/// nothing here. The retained set is read on the rows without the settled
+/// invalidations while the key search orders the whole history
+/// ([`retained_without`]): a row left out can still explain a hit, and it
+/// makes no decided key undecided. A search that stops keeps its reason in
+/// `stopped`.
 fn bound(
     rows: &[&Row],
     live: &[&Row],
@@ -299,6 +322,7 @@ fn bound(
     activation: &Activation,
     entry: &Row,
     read: Ordinal,
+    stopped: &std::cell::Cell<Option<Inconclusive>>,
 ) -> bool {
     let fenced = (log.activations().iter())
         .find(|later| later.at > read)
@@ -311,9 +335,7 @@ fn bound(
     if settled.is_empty() {
         return false;
     }
-    let others = rows.iter().copied().filter(|row| !among(&settled, row));
-    let others: Vec<&Row> = others.collect();
-    among(&retained_set(&others, log, activation), entry)
+    retained_without(rows, &settled, log, activation, entry, stopped)
 }
 
 /// The first row of `activation`'s tenure that shows captured `entry` held

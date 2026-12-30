@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -16,9 +16,9 @@ use crate::failover::takeover::tests::{
 };
 use crate::oracle::ownership::{self, Step};
 use crate::oracle::{
-    Acceptance, BoundaryEvent, ClientId, CutId, DurableFact, Failure, Hypothesis, Inconclusive,
-    KeyId, Label, LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder,
-    Script, Tenure, Verdict, check_clients, preserved,
+    Acceptance, ActionKind, BoundaryEvent, ClientId, CutId, DurableFact, Failure, Hypothesis,
+    Inconclusive, KeyId, Label, LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved,
+    Recorder, Script, Tenure, Verdict, check_clients, preserved,
 };
 use crate::storage::device::sim::{Fault, ScriptReason, ScriptRefusal, SimControl, Stage};
 use crate::storage::gate_fixture::{
@@ -1723,7 +1723,8 @@ impl World {
     }
 
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the rows that name
-    /// no object ([`World::key_groups`]).
+    /// no object ([`World::key_groups`]) and the mark of each first restore that the group leaves out
+    /// ([`World::first_restores`]).
     ///
     /// # Panics
     ///
@@ -1742,6 +1743,7 @@ impl World {
             "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
         let mut used = self.used_drops().into_iter();
+        let first_restores = self.first_restores();
         let mut script = Script::new();
         for (at, event) in self.events.iter().enumerate() {
             let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
@@ -1755,9 +1757,30 @@ impl World {
                 }
                 let stale = self.stale_reads.contains(&at);
                 event.record_by(if stale { STALE_CLIENT } else { CLIENT }, &mut script);
+            } else if let Some(&(tenure, cut)) = first_restores.get(&at) {
+                mark_first_restore(&mut script, tenure, cut);
             }
         }
         script.finish()
+    }
+
+    /// The first restore of each activation from the cut it names, by its place in the world's events, with the
+    /// activated tenure and the cut. It is read over the whole history ahead of any projection onto a key group: a
+    /// restore of any object tells an eviction ahead of it, which may be the recovery's refusal, from a later one.
+    fn first_restores(&self) -> BTreeMap<usize, (Tenure, CutId)> {
+        let mut waiting: Vec<(Tenure, CutId)> = Vec::new();
+        let mut first = BTreeMap::new();
+        for (at, event) in self.events.iter().enumerate() {
+            match *event {
+                Event::Activate { tenure, cut } => waiting.extend(cut.map(|cut| (tenure, cut))),
+                Event::Restore { tenure, cut, .. } => {
+                    let activation = waiting.iter().position(|&named| named == (tenure, cut));
+                    first.extend(activation.map(|found| (at, waiting.swap_remove(found))));
+                }
+                _ => {}
+            }
+        }
+        first
     }
 
     /// A qualifying event counts as use across key groups when its tenure matches the row's tenure. An untagged
@@ -1884,7 +1907,10 @@ impl World {
 
     /// The verdict of the history of `group` beside the rows that name no object ([`World::key_groups`]). It holds for
     /// the whole history where [`World::damage_outside_reads`] does, which [`World::judged_history`] asserts: a group
-    /// lacks a reply to a GET of another group's object that closed the window of a later damage row.
+    /// lacks a reply to a GET of another group's object that closed the window of a later damage row. One order of
+    /// events parts the two as well: a mark ([`mark_first_restore`]) that lies between another tenure's drop of the cut
+    /// and a cold start is a cut record to the retention rules and ends the cold start's admission in the group's
+    /// history, where the whole history holds the restore in its place and passes.
     fn judged_group(&self, group: &[u8]) -> Result<Vec<Preserved>, Verdict> {
         preserved(&self.history(Some(group)))
     }
@@ -1988,6 +2014,16 @@ impl World {
         }
         Ok(total)
     }
+}
+
+/// Records in a key group's history the place of `tenure`'s first restore from `cut`, of an object the group does not
+/// hold ([`World::first_restores`]): a cut record that carries the tenure. The retention rules read it as the
+/// restore's place and as the tenure's use of the cut, and it restores no entry. It takes its ordinal from the
+/// group's own script, where the restore stands among the world's events.
+fn mark_first_restore(script: &mut Script, tenure: Tenure, cut: CutId) {
+    script.in_tenure(Some(tenure));
+    script.cut_recorded(EVIDENCE, cut);
+    script.in_tenure(None);
 }
 
 /// Adds `account`, one group's account of an activation, to `sum`, the account of the same activation over the
@@ -5977,6 +6013,120 @@ fn a_refused_load_that_answered_a_get_in_another_key_group_excuses_no_group() {
             let counts = (whole.members, whole.served, whole.dropped);
             assert_eq!((counts, whole.excused.len()), ((4, 0, 0), 4));
         }
+    }
+}
+
+/// The first restore of a tenure from its cut tells an early eviction from a late one in every key group. Of objects 1
+/// to 3, object 2 stands in a group of its own, and T1 restores objects 1 and 3 and evicts object 2.
+///
+/// Object 2 has the provider witness, so it is live-only. An eviction of it behind the restore of object 1 shows
+/// that T1 held it, also ahead of the restore of object 3, and the history fails at that eviction. Ahead of the first
+/// restore, and in a tenure that restores
+/// nothing, the eviction is the recovery's refusal and the history passes. Each activation has a first restore of
+/// its own: one that T1 made places no eviction of the tenure that activates behind it, and where T1's load was
+/// refused the first restore of the next tenure is that tenure's. With no witness object 2 is
+/// owed, and the same place tells a stale refusal from a plain loss.
+#[test]
+fn a_first_restore_in_one_key_group_times_an_eviction_in_another() {
+    let (t1, t2) = (Tenure { g: 3, a: 10 }, Tenure { g: 3, a: 12 });
+    let live_only = "a recovery restored a live-only entry";
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let evicts = || Event::Evict {
+        n: 2,
+        label: first(2),
+        durable: true,
+    };
+    let restores = |tenure| {
+        [1, 3].map(|n| Event::Restore {
+            n,
+            label: first(n),
+            tenure,
+            cut: CUT,
+        })
+    };
+    let reads = |tenure| {
+        let hit = |n| Event::Read {
+            n,
+            tenure,
+            high_water: Some(tenure),
+            answer: Answer::Hit(first(n), content(n, first(n))),
+        };
+        [hit(1), hit(3), missed(2, tenure)]
+    };
+    let judged = |witnessed: &[u8], behind: Vec<Event>| {
+        let mut world = World::new(3, false);
+        assert_eq!(world.key_groups(), [vec![3, 1], vec![2]]);
+        for &n in witnessed {
+            let published =
+                |event: &Event| matches!(event, Event::Publish { n: of, .. } if *of == n);
+            let at = world.events.iter().position(published);
+            let at = at.expect("the object's publication");
+            world.events.insert(at, Event::Untrusted { n });
+        }
+        let (tenure, cut) = (t1, Some(CUT));
+        world.events.push(Event::Activate { tenure, cut });
+        world.events.extend(behind);
+        let judged = world.judged_history();
+        let group = world.history(Some(&[2]));
+        let failed = match world.judged_group(&[2]) {
+            Err(Verdict::Violation(failed)) => {
+                (group.rows().iter()).find(|row| row.op == failed.op)
+            }
+            _ => None,
+        };
+        (judged, failed.map(|row| (row.kind, row.label)))
+    };
+    let late = || restores(t1).into_iter().chain([evicts()]).chain(reads(t1));
+    let early = || [evicts()].into_iter().chain(restores(t1)).chain(reads(t1));
+
+    let (failed, at) = judged(&[2], late().collect());
+    assert_eq!(violated(failed), (Obligation::Restart, live_only));
+    assert_eq!(at, Some((ActionKind::Evict, Some(first(2)))));
+    let [one, three] = restores(t1);
+    let between = [one, evicts(), three].into_iter().chain(reads(t1));
+    let (failed, at) = judged(&[2], between.collect());
+    assert_eq!(violated(failed), (Obligation::Restart, live_only));
+    assert_eq!(at, Some((ActionKind::Evict, Some(first(2)))));
+    let served = account(judged(&[2], early().collect()).0);
+    assert_eq!((served.members, served.served), (2, 2));
+    let missed_all = (1..=3).map(|n| missed(n, t1));
+    let unrestored = [evicts()].into_iter().chain(missed_all).collect();
+    let none = account(judged(&[1, 2, 3], unrestored).0);
+    assert_eq!((none.members, none.served), (0, 0));
+
+    let again = |first: Vec<Event>| {
+        let (tenure, cut) = (t2, Some(CUT));
+        let mut events: Vec<Event> = restores(t1).into_iter().chain(reads(t1)).collect();
+        events.push(Event::Activate { tenure, cut });
+        events.extend(first);
+        events.extend(reads(t2));
+        judged(&[2], events).0
+    };
+    let refused = [evicts()].into_iter().chain(restores(t2)).collect();
+    let accounts = again(refused).expect("an early eviction in the second tenure");
+    assert_eq!(accounts.len(), 2);
+    let held = again(restores(t2).into_iter().chain([evicts()]).collect());
+    assert_eq!(violated(held), (Obligation::Restart, live_only));
+
+    let unit = crate::storage::warm_sim::block_unit(0);
+    let (tenure, cut) = (t1, CUT);
+    let mut refused = vec![
+        Event::Damaged { unit },
+        Event::LoadRefused { tenure, cut, unit },
+        Event::Activate {
+            tenure: t2,
+            cut: Some(cut),
+        },
+    ];
+    let [one, three] = restores(t2);
+    refused.extend([one, evicts(), three].into_iter().chain(reads(t2)));
+    let held = judged(&[2], refused).0;
+    assert_eq!(violated(held), (Obligation::Restart, live_only));
+
+    for (events, text) in [(late().collect(), lost), (early().collect(), stale)] {
+        let owed = violated(judged(&[], events).0);
+        assert_eq!(owed, (Obligation::Restart, text));
     }
 }
 

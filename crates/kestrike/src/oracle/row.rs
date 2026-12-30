@@ -77,7 +77,10 @@ pub(crate) struct Row {
     pub(crate) commands: Option<Vec<super::command::CommandEvidence>>,
     /// The tenure tag of a completed response; on a `Restart`, the tenure it
     /// activates; on a `Dropped` or a `LoadRefused` row, the tenure that
-    /// dropped the cut or whose load refused it.
+    /// dropped the cut or whose load refused it; on a `CutRecorded` row
+    /// behind that tenure's activation from the row's cut, the tenure whose
+    /// first restore from the cut the row marks. The retention check reads
+    /// such a row as the place of that restore.
     pub(crate) tenure: Option<Tenure>,
     /// Where a request's effect lands: the tenure its session was bound to
     /// when it was sent, or the client's high-water at send as a floor.
