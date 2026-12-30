@@ -42,9 +42,11 @@
 //!   behind the admission, which the same user or root can make, is not seen. The key file's directory is
 //!   held from its walk on, by the descriptor through which the walk judged it ([`judged`]): the admission
 //!   looks the staging name up through it, the provision looks the key file up, loads, creates and syncs it
-//!   through it, and a reset holds the key file through it, so a link on the `keys` path that names another
-//!   directory behind the walk sends nothing of either command into a directory no check judged. A start
-//!   resolves the path again, by the loader's own rules. The state directory has no
+//!   through it, so a link on the `keys` path that names another
+//!   directory behind the walk sends nothing of `init` into a directory no check judged. A start
+//!   resolves the path again, by the loader's own rules, so a reset holds the key file twice, through that
+//!   descriptor and by the `keys` path as it reads when the reset opens it, and refuses on a path it
+//!   cannot open ([`Provision::kept`]). The state directory has no
 //!   case folding: a lookup there matches a name byte for byte, which no code checks. Of an owner's entry the
 //!   refusal of names tells the spellings by
 //!   ASCII case and by such an ending and no more, a guard beyond that premise: a file system that gives a
@@ -1069,12 +1071,15 @@ impl Provision {
 
     /// The files a reset keeps, each held by a descriptor with its device and inode numbers as that
     /// descriptor reads them and the words a refusal names it by: the configuration, opened by its path,
-    /// and the key file where it stands, each with links followed. The key file's name is resolved in the
-    /// directory the admission judged, held from the admission's walk on, and in no path, and a link under
-    /// that name is followed because a reset removes no entry that is the key file under another name: where
-    /// a hand behind the admission made the name a link, the file the link names is the one held, so an
-    /// entry that is that file stays, and the hold compares numbers alone, so a link that leads elsewhere
-    /// can keep one file more and remove none more. The descriptor
+    /// and the key file, each with links followed. The key file is held twice, where both stand: the file
+    /// that the `keys` path names when the reset opens it, which is the file a later start reads, and the
+    /// file under the key file's name in the directory the admission judged, held from the admission's walk
+    /// on, which is the file this provision's `init` wrote. While the path names the judged directory the
+    /// two are one file. Where a hand behind the admission made the path name another directory, or made
+    /// the name a link, each file so named is held, because a reset removes no entry that is the key file
+    /// under another name; the hold compares numbers alone, so a path or a link that leads elsewhere can
+    /// keep one file more and remove none more. A `keys` path that cannot be opened, other than as one
+    /// that names nothing, ends the reset, as a start would end on it. The descriptor
     /// names the file and reads none of it. It is held, and not only read, because a file system may give an
     /// inode number for the life of the in-core inode alone: while a descriptor holds the file the number is
     /// the same at every read, so an entry that is this file reads these numbers for as long as the caller
@@ -1092,16 +1097,16 @@ impl Provision {
     /// and a key file that cannot be opened or read other than as absent.
     fn kept(&self) -> Result<Vec<(std::fs::File, Identity, &'static str)>, String> {
         // Each file's descriptor, with the path a refusal names it by, its words and whether a reset goes
-        // on where it does not stand.
+        // on where it does not stand. The key file is held twice: as the `keys` path names it now, and
+        // under its name in the judged directory.
         let config = crate::bind::opened_path(&self.config, libc::O_PATH, 0);
+        let named = crate::bind::opened_path(&self.keys, libc::O_PATH, 0);
+        let judged = self.above.entry(&self.name, libc::O_PATH, 0);
+        let key = "the principal key file";
         let files = [
             (config, &self.config, "the configuration", false),
-            (
-                self.above.entry(&self.name, libc::O_PATH, 0),
-                &self.keys,
-                "the principal key file",
-                true,
-            ),
+            (named, &self.keys, key, true),
+            (judged, &self.keys, key, true),
         ];
         let mut kept = Vec::new();
         for (named, path, what, optional) in files {
@@ -1478,7 +1483,8 @@ impl LabProvision {
     /// a reset that finds another directory under the store's name, one made there behind the admitted
     /// one's removal among them, removes nothing. The store directory is
     /// resolved by its name under the lock, once for that comparison and again by the removals, and the
-    /// key file is held through the descriptor the admission's walk left of its directory; a store directory made where none stood at the admission was judged
+    /// key file is held through the descriptor the admission's walk left of its directory and by its path
+    /// as well; a store directory made where none stood at the admission was judged
     /// against no place. Whatever was judged, the reset compares each entry it is about to remove, of the
     /// store directory and of the local records, with the configuration and the key file by device and
     /// inode, and removes nothing where an entry is one of them under another name. A move of the configuration

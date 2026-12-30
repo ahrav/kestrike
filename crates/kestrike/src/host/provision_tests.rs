@@ -608,9 +608,10 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     let mut lock = rig.lock();
     let reset = |lock: &mut OwnerLock| provision.reset(lock);
 
-    // The two files are held by a descriptor each, with the numbers the descriptor reads, which are their
-    // paths' numbers. The answer holds the files and not their names: a file that takes the key file's name
-    // behind it is another file, and the held one reads as it did.
+    // The configuration is held by one descriptor and the key file by two, as its path names it and
+    // under its name in the directory the admission judged, each with the numbers the descriptor reads,
+    // which are the paths' numbers. The answer holds the files and not their names: a file that takes the
+    // key file's name behind it is another file, and the held one reads as it did.
     let numbers = |path: &Path| identity(path).unwrap();
     crate::bind::CALLS.set(0);
     let held = provision.kept().unwrap();
@@ -624,7 +625,7 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     });
     assert_eq!(
         (opens, pins),
-        (2, [vec![true], vec![true]]),
+        (3, [vec![true], vec![true, true]]),
         "(the bind module's bounded opens the answer made, whether each descriptor that names [the \
          configuration, the key file] holds `O_PATH`): an open through the standard library's options counts \
          nothing there"
@@ -636,6 +637,7 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
         named,
         [
             (numbers(&config), "the configuration"),
+            (numbers(&keys), "the principal key file"),
             (numbers(&keys), "the principal key file")
         ]
     );
