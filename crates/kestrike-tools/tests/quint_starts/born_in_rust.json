@@ -7,6 +7,7 @@
     {"family": "payload", "cases": 112, "models": ["payload.qnt"]},
     {"family": "rewrite", "cases": 74, "models": ["rewrite.qnt"]},
     {"family": "tail", "cases": 75, "models": ["tail.qnt"]},
-    {"family": "displaced", "cases": 104, "models": ["displaced.qnt"]}
+    {"family": "displaced", "cases": 104, "models": ["displaced.qnt"]},
+    {"family": "shell", "cases": 19, "models": ["shell.qnt"]}
   ]
 }

@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 57] = [
+const MODELS: [(&str, &[&str]); 58] = [
     (
         "allowance.qnt",
         &[
@@ -539,6 +539,15 @@ const MODELS: [(&str, &[&str]); 57] = [
             "AnsweredOnce",
             "RefusedOnlyWhileBound",
             "WatermarkCoversAnswered",
+            "safety",
+        ],
+    ),
+    (
+        "shell.qnt",
+        &[
+            "deadlineEnabled",
+            "noWaiterAfterStop",
+            "oneTerminal",
             "safety",
         ],
     ),
