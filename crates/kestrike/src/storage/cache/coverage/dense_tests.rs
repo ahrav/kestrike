@@ -136,6 +136,29 @@ fn bytes_that_no_page_encodes_to_are_refused() {
             longer.push(byte);
             assert_eq!(decode(&longer), None, "{byte:#04x} behind {bytes:02x?}");
         }
+        // A set upper bit at another place leaves the count of set bits as stated, which no single changed bit
+        // does: the page names another fingerprint, or a bucket past the last.
+        let count = u32::from_le_bytes(*bytes.first_chunk().unwrap()) as usize;
+        let upper = 32..32 + (count + count.next_power_of_two()).div_ceil(8) * 8;
+        let (set, clear): (Vec<usize>, Vec<usize>) =
+            upper.partition(|bit| bytes[bit / 8] >> (bit % 8) & 1 == 1);
+        for (&from, &to) in set
+            .iter()
+            .flat_map(|from| clear.iter().map(move |to| (from, to)))
+        {
+            let mut moved = bytes.clone();
+            moved[from / 8] ^= 1 << (from % 8);
+            moved[to / 8] ^= 1 << (to % 8);
+            assert!(own(&moved), "bit {from} at {to} of {bytes:02x?}");
+        }
+        for _ in 0..200 {
+            let mut changed = bytes.clone();
+            for _ in 0..2 + rng.below(5) {
+                let bit = rng.below(8 * bytes.len() as u64) as usize;
+                changed[bit / 8] ^= 1 << (bit % 8);
+            }
+            assert!(own(&changed), "{changed:02x?} from {bytes:02x?}");
+        }
     }
     assert!(refused > 10_000, "{refused} changed pages were refused");
     // One entry of fingerprint 0 with the bytes `integers` behind it. An integer in two bytes that one byte states,
