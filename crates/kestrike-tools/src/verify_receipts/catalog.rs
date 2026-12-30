@@ -11,9 +11,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::checker::{CHECKERS, Checker, PROFILED, QUINT, TAG_COMPARE, checker_declaration};
+use super::domains::selector_fault;
 use super::fault::Fault;
 use super::lane::{Arch, Build, Mode};
-use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
+use super::placement::{LIBRARY_CRATE, Place, QEMU, Required, Resolved};
 use super::quint_cases::Runner;
 use super::quint_declaration::QuintDeclaration;
 use super::records::{absent, keyed, malformed, records_of};
@@ -26,7 +27,7 @@ use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::{ExpectedPanic, Reader, Start, live_text};
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::selection_of;
+use crate::selector::{Keepers, Kept, selection_of};
 use crate::text::text;
 use crate::{python, tla_check};
 
@@ -310,6 +311,8 @@ pub(super) struct Catalog<'a> {
     package: Option<Option<Text>>,
     /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run.
     library: &'a str,
+    /// The targets that keep the unit tests of the kernel crate, each tree read once.
+    keepers: Keepers,
     reader: Reader<'a>,
 }
 
@@ -341,6 +344,7 @@ impl<'a> Catalog<'a> {
             cases: HashMap::new(),
             package: None,
             library: LIBRARY_CRATE,
+            keepers: Keepers::default(),
             reader: Reader::new(top),
         }
     }
@@ -610,8 +614,9 @@ impl<'a> Catalog<'a> {
     /// hosts the workflow runs the job on. A lane that names a build of its own is read for
     /// that build on the runner's architecture alone, since its command compiles for no other:
     /// the test build under Miri for the lanes that run one crate's library under it, the
-    /// `loom` lane's build, the build of the `kani` lane's harnesses and the `asan` lane's
-    /// build under address sanitizer. A qualified lane is read for the workspace lane's test
+    /// `loom` lane's build, the build of the `kani` lane's harnesses, the `asan` lane's
+    /// build under address sanitizer and the plain test build that the `qemu` lane's
+    /// command compiles on its runner. A qualified lane is read for the workspace lane's test
     /// build on the one architecture that its entry names as its `arch`, or, for an entry
     /// that names none, on the runner's. Each of those lanes is [`Builds::Unread`] where that
     /// architecture is not established: a job the workflow gives no runner of one known
@@ -631,6 +636,9 @@ impl<'a> Catalog<'a> {
         }
         if job == ASAN {
             return own(Mode::Asan);
+        }
+        if job == QEMU {
+            return own(Mode::Plain);
         }
         let entry = match self.inventory {
             Value::Object(inventory) => match inventory.get("qualified") {
@@ -1121,7 +1129,10 @@ type Jobs<'j> = (&'j [Text], &'j dyn Fn(&str) -> Option<&'j WorkflowJob>);
 impl Catalog<'_> {
     /// `unresolved` returns why the cited `test` names no one test function where `resolved`
     /// places it for a record read for `builds`, or `None` for a test that does and for a
-    /// case of a checker's declaration, which lists it. A test that no holder, no committed
+    /// case of a checker's declaration, which lists it. A unit test that names one function
+    /// where it is placed is refused all the same where the target it is placed in drops it,
+    /// or where no target is proved to keep it ([`Self::dropped`]). A test that no holder,
+    /// no committed
     /// list and no entry of its lane places is refused: no source answers for it, and none is
     /// searched for. A test whose
     /// place, a holder's, another crate's, that of a target no holder answers for or the one
@@ -1140,7 +1151,8 @@ impl Catalog<'_> {
     ///
     /// `unresolved` propagates the faults of a source read and the faults of [`Self::origin`]
     /// for the place of a test, among them a
-    /// crate without a manifest. A read of a tools package's `src/tools/mod.rs` or
+    /// crate without a manifest, and the faults of [`Self::dropped`] for a test that a root
+    /// declares. A read of a tools package's `src/tools/mod.rs` or
     /// `tests/tools.rs` also returns the faults of the splice of the build script's module
     /// lists, each with the path it implicates: the listed directory for a listing that fails,
     /// the entry for one the build script refuses or whose status lookup fails, and the
@@ -1193,9 +1205,12 @@ impl Catalog<'_> {
                     return Ok(problem.map(|words| text!(*test, lane, ", and ", words)));
                 }
                 let declared = self.declares_test(test, krate, Origin::Library, builds)?;
-                return Ok(
-                    (!declared).then(|| text!(head(), "library of the ", *krate, " sources"))
-                );
+                if declared {
+                    let library = krate.to_str().unwrap_or_default().replace('-', "_");
+                    let target = &Text::from(library);
+                    return self.dropped(test, Place { krate, target }, &Origin::Library);
+                }
+                return Ok(Some(text!(head(), "library of the ", *krate, " sources")));
             }
             Resolved::Holder(place) | Resolved::Target(place) => (place, false),
             Resolved::Lane(place) => (place, true),
@@ -1231,15 +1246,61 @@ impl Catalog<'_> {
                 return Ok(Some(text!(listed, ", and ", reason)));
             }
         };
-        let declared = match origin {
-            Some(origin) => self.declares_test(test, place.krate, origin, builds)?,
-            None => false,
-        };
+        if let Some(origin) = &origin
+            && self.declares_test(test, place.krate, origin.clone(), builds)?
+        {
+            return self.dropped(test, place, origin);
+        }
         // A read of one root names its place by target and crate.
-        Ok((!declared).then(|| {
-            let target = text!("target ", place.target, " of the ", place.krate);
-            text!(head(), target, " sources")
-        }))
+        let target = text!("target ", place.target, " of the ", place.krate);
+        Ok(Some(text!(head(), target, " sources")))
+    }
+
+    /// Why the target of `place` is no target of the unit test `test`, which its root at
+    /// `origin` declares, or `None` for a test that the target's build keeps. A root that
+    /// brings in the unit-test attribute hands each test function to the `unit_test!` in
+    /// scope, which hands it to one root macro, and a target whose root expands that macro
+    /// to nothing drops the function ahead of type checking: the function stands in each
+    /// such root's text and is a test of one target, or of two for a direct test of a file
+    /// of commands, whose macro the library's root and `cell_unit`'s both expand to the
+    /// test. The targets are those the selector's check holds
+    /// the crate's sources to, by [`Keepers`], and a test whose `unit_test!` definitions
+    /// that check does not read is refused as kept by no proved target.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`Keepers::kept`].
+    fn dropped(
+        &mut self,
+        test: &Text,
+        place: Place<'_>,
+        origin: &Origin,
+    ) -> Result<Option<Text>, Fault> {
+        let root = match origin {
+            Origin::Library => "src/lib.rs".to_owned(),
+            Origin::Binary => "src/main.rs".to_owned(),
+            Origin::Target(target) => format!("tests/{target}.rs"),
+            Origin::Source(file) => format!("src/{file}"),
+        };
+        let krate = place.krate.to_str().unwrap_or_default();
+        let root = Path::new("crates").join(krate).join(root);
+        let kept = self.keepers.kept(self.top, &root, test);
+        let placed = text!(*test, " is placed in the target ", place.shown());
+        Ok(match kept.map_err(selector_fault)? {
+            Kept::Plain => None,
+            Kept::In(targets) if targets.iter().any(|kept| *place.target == *kept) => None,
+            Kept::In(targets) => {
+                let drops = ", whose build drops it: the `unit_test!` in scope hands the test \
+                             to the target ";
+                Some(text!(placed, drops, targets.join(" and ").as_str()))
+            }
+            Kept::Unread(problem) => {
+                let unproved = ", and no target is proved to keep it, since the selector's \
+                                check does not read the `unit_test!` definitions that decide \
+                                for it: ";
+                Some(text!(placed, unproved, problem))
+            }
+        })
     }
 
     /// The package that the declaration of the `kani` checker names as the one its harnesses

@@ -1,5 +1,9 @@
-//! Window cases bound each reach case at sixteen actions, check eleven directed runs and add one
-//! mutant for each listed invariant.
+//! Window cases bound each reach case at sixteen actions, check twelve directed runs and add one
+//! mutant for each listed invariant. The cases of a caller that lends its memory search the model's
+//! `stepInto`, check one more run and add the four mutants of [`LENT_MUTANTS`].
+
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 use super::dispatch::Module;
 use super::{Case, Family, Refusal, Traces, forms};
@@ -16,9 +20,10 @@ const BOUND: &str = "16";
 const WITNESSES: [&str; 60] = [
     "witnessGet", "witnessAck", "witnessCancelFrame", "witnessRefused", "witnessNothingDue", "witnessGrantAck",
     "witnessFinalAck", "witnessFinalAckRefused", "witnessFinalAckHeld", "witnessGapWait", "witnessFinalAckAtOnce",
-    "witnessFinalAckAgain", "witnessUnnamed", "witnessOpen", "witnessOpenDropsAck", "witnessOpenDropsRecord",
-    "witnessNextGet", "witnessNextGetRefused", "witnessNextGetHeld", "witnessSuperseded", "witnessLateAck",
-    "witnessOlderAck", "witnessReplayedAck", "witnessResend", "witnessResendLost", "witnessResendUnnamed",
+    "witnessFinalAckAgain", "witnessUnnamed", "witnessOpen", "witnessHandOverDropsAck",
+    "witnessHandOverDropsRecord", "witnessNextGet", "witnessNextGetRefused", "witnessNextGetHeld",
+    "witnessSuperseded", "witnessLateAck", "witnessOlderAck", "witnessReplayedAck", "witnessResend",
+    "witnessResendLost", "witnessResendUnnamed",
     "witnessSecondRung", "witnessExpired", "witnessBound", "witnessBoundAboveBase",
     "witnessTooLarge", "witnessHeld", "witnessGap", "witnessDuplicate", "witnessBelowBase", "witnessAtGrant",
     "witnessOtherManifest", "witnessHeldBack", "witnessComplete", "witnessMissing", "witnessPressure",
@@ -27,6 +32,52 @@ const WITNESSES: [&str; 60] = [
     "witnessReleaseAfterClose", "witnessClosed", "witnessCloseWaitsForCancel", "witnessClosedOwing",
     "witnessRetryGet", "witnessRetryAck", "witnessDeadline", "witnessDeadlineExposed", "witnessSessionEnd",
     "witnessSessionEndKeeps",
+];
+
+/// The step of a caller that lends its memory, and the bound of the safety search under it.
+const INTO: &str = "stepInto";
+const INTO_BOUND: &str = "14";
+
+/// Each witness is reached under [`INTO`].
+#[rustfmt::skip]
+const LENT_WITNESSES: [&str; 5] = [
+    "witnessCopied", "witnessCleared", "witnessDroppedCleared", "witnessPairAimed", "witnessCopiedTaken",
+];
+
+/// Two frames are checked together: fragment 0 binds `A` and is held as copied, and the frame of fragment 1
+/// fails its check. A second frame of fragment 1 passes, and the application takes both fragments.
+const LENT_RUN: (&str, &[&str], &str) = (
+    "window-run-copied",
+    &[
+        "poll(true)",
+        r#"copy(0, "A", true)"#,
+        r#"copy(1, "A", false)"#,
+        r#"verdict(0, "A", true)"#,
+        r#"verdict(1, "A", false)"#,
+        r#"copy(1, "A", true)"#,
+        r#"verdict(1, "A", true)"#,
+        "take",
+        "take",
+    ],
+    r#"r.handed == 2 and r.copied == Set(0, 1) and r.aimed == Set() and r.dest.get(0) == "A" and r.dest.get(1) == "A" and r.dest.get(2) == """#,
+);
+
+/// Each mutant names the invariant that rejects it.
+#[rustfmt::skip]
+const LENT_MUTANTS: [(&str, &str, &[&str], forms::Mutation); 4] = [
+    ("window-mutant-dropped-frame-leaves-its-bytes", "DroppedLeavesZeros",
+        &[r#"copy(0, "A", false)"#, r#"verdict(0, "A", false)"#],
+        (r#"else {...read, dest: s.dest.set(i, "")}"#, "else read")),
+    ("window-mutant-copied-ahead-of-the-verdict", "CopiedHoldsItsManifest",
+        &[r#"copy(0, "A", false)"#],
+        ("aimed: r.aimed.union(Set({idx: i, tag: m, ok: ok})),",
+         "aimed: r.aimed.union(Set({idx: i, tag: m, ok: ok})), copied: r.copied.union(Set(i)),")),
+    ("window-mutant-range-of-a-held-fragment-lent", "GoodRangeStays",
+        &[r#"copy(1, "A", true)"#, r#"verdict(1, "A", true)"#, r#"copy(1, "A", false)"#],
+        ("all {tock, aims, not(has(r, i)), r.aimed.size() < 2,", "all {tock, aims, r.aimed.size() < 2,")),
+    ("window-mutant-one-range-lent-to-two-frames", "CopiedHoldsItsManifest",
+        &[r#"copy(0, "A", true)"#, r#"copy(0, "A", false)"#, r#"verdict(0, "A", true)"#],
+        ("r.aimed.size() < 2, r.aimed.forall(a => a.idx != i), w' = w,", "r.aimed.size() < 2, w' = w,")),
 ];
 
 /// The GET, then fragments 0 and 1 of manifest `A`, the first of which binds it.
@@ -39,7 +90,7 @@ const LAST_A: &[&str] = &["take", "release(0)", "poll(true)", r#"data(2, "A")"#]
 /// The first poll waits out the gap; the link holds the final ACK on the second.
 const ACK_HELD: &[&str] = &["poll(true)", "pollHeld"];
 
-/// The request retires, the slot's next request begins and a poll sends its GET.
+/// The request retires, the client admits the slot's next request and a poll hands its GET over.
 const NEXT_GET: &[&str] = &["close", "open", "poll(true)"];
 
 /// Two polls find nothing due; the link loses the owner's retry frame.
@@ -49,7 +100,7 @@ const RUNG_LOST: &[&str] = &["poll(true)", "poll(true)", "resend(false)"];
 type Parts = &'static [&'static [&'static str]];
 
 #[rustfmt::skip]
-const RUNS: [(&str, Parts, &str); 11] = [
+const RUNS: [(&str, Parts, &str); 12] = [
     ("window-run-complete",
         &[WINDOW_A, LAST_A, &["take", "take", "release(1)", "release(2)", "close", "poll(true)", "poll(true)"]],
         r#"r.closed and r.outcome == "Complete" and r.handed == 3 and r.granted == 3 and w.record == "ack" and w.age == 2 and w.lost == 0"#),
@@ -75,6 +126,9 @@ const RUNS: [(&str, Parts, &str); 11] = [
     ("window-run-nextGet",
         &[WINDOW_A, LAST_A, NEXT_GET],
         r#"w.record == "get" and w.kept == "" and w.next == "bound" and w.age == 1 and w.lost == 0"#),
+    ("window-run-ackBetween",
+        &[WINDOW_A, LAST_A, &["close", "open", "poll(false)", "poll(true)", "poll(true)"]],
+        r#"w.record == "ack" and w.ack.reached == "former" and w.kept == "" and w.next == "bound" and w.age == 2 and w.lost == 1"#),
     ("window-run-ackLost",
         &[WINDOW_A, LAST_A, ACK_HELD, &["resend(true)", "poll(true)"]],
         r#"w.record == "ack" and w.rung == 1 and w.lost == 1 and w.age == 3"#),
@@ -83,7 +137,7 @@ const RUNS: [(&str, Parts, &str); 11] = [
         r#"r.ev.res == "expired" and w.record == "ladder" and w.rung == 2 and w.lost == 3 and w.age == 6"#),
     ("window-run-olderAck",
         &[WINDOW_A, LAST_A, ACK_HELD, NEXT_GET, &["arrive"]],
-        r#"r.ev.res == "older" and w.record == "get" and w.next == "bound" and not(w.crossed)"#),
+        r#"r.ev.res == "older" and w.record == "get" and w.next == "bound" and w.ack == {names: "former", reached: ""}"#),
 ];
 
 /// Each mutant's first field is the invariant that rejects it.
@@ -103,14 +157,14 @@ const MUTANTS: [(&str, Parts, forms::Mutation); 10] = [
          "outcome: outcome, cancelDue: cancel,")),
     ("SlotFreeAtOutcome", &[WINDOW_A, LAST_A, &["close"]],
         (r#"not(undecided(r)) and r.cancelDue == "")"#, r#"not(undecided(r)) and r.cancelDue == "" and not(owes(w)))"#)),
-    ("ClosedOwesOneAck", &[WINDOW_A, LAST_A, &["close", "open"]],
-        (r#"w' = {...w, next: "due", kept: ""}"#, r#"w' = {...w, next: "due"}"#)),
+    ("ClosedOwesOneAck", &[WINDOW_A, LAST_A, NEXT_GET],
+        (r#"{...k, next: "handed", kept: ""}"#, r#"{...k, next: "handed"}"#)),
     ("RecordEndsInBound", &[WINDOW_A, LAST_A, &["poll(true)", "poll(true)"]],
         (r#"kept: if (t.kept == "waiting") "due" else t.kept"#, "kept: t.kept")),
     ("RecordEndsInLadder", &[WINDOW_A, LAST_A, ACK_HELD, &["resend(true)", "poll(true)", "poll(true)", "resend(true)"]],
         (r#"if (k.kept == "") k else {...k, kept: "due"}"#, "k")),
     ("AckNamesItsGet", &[WINDOW_A, LAST_A, ACK_HELD, NEXT_GET, &["arrive"]],
-        (r#"if (k.next == "bound") k else if (awaits(k))"#, r#"if (k.next == "bound") {...k, crossed: true} else if (awaits(k))"#)),
+        (r#"if (holder(k) == names) holder(k) else """#, "holder(k)")),
 ];
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
@@ -139,7 +193,55 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             None,
         )?);
     }
+    let mut lent = forms::safety(FAMILY_NAME)?.fields().clone();
+    lent.name.push_str("-lent");
+    lent.step = Some(INTO.into());
+    lent.settings.insert("BOUND".into(), INTO_BOUND.into());
+    cases.push(Case::try_from(lent)?);
+    for witness in LENT_WITNESSES {
+        let mut f = forms::reach(FAMILY_NAME, witness)?.fields().clone();
+        f.step = Some(INTO.into());
+        f.settings.insert("BOUND".into(), BOUND.into());
+        cases.push(Case::try_from(f)?);
+    }
+    let (name, recipe, outcome) = LENT_RUN;
+    cases.extend(forms::directed(FAMILY_NAME, name, recipe, outcome)?);
+    for (name, invariant, recipe, mutation) in LENT_MUTANTS {
+        cases.push(forms::mutant(
+            FAMILY_NAME,
+            name.into(),
+            invariant,
+            &[recipe],
+            mutation,
+            None,
+        )?);
+    }
     Ok(cases)
+}
+
+/// A case that names [`INTO`] searches it; every other case takes the family's command, which passes no
+/// other step.
+fn argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    match (f.step.as_deref(), f.invariant.as_deref()) {
+        (Some(step), Some(invariant)) if step == INTO => {
+            let main = format!("{FAMILY_NAME}Case");
+            Ok(forms::verify_argv(
+                quint,
+                directory,
+                port,
+                &main,
+                invariant,
+                Some(step),
+            ))
+        }
+        _ => forms::instance_argv(case, quint, directory, port, FAMILY_NAME),
+    }
 }
 
 pub(super) const FAMILY: Family = Family {
@@ -149,8 +251,6 @@ pub(super) const FAMILY: Family = Family {
         cases,
     },
     inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
-    argv: |case, quint, directory, port, _| {
-        forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
-    },
+    argv: |case, quint, directory, port, _| argv(case, quint, directory, port),
     binds_traces: Traces::None,
 };

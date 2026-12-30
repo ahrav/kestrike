@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-this-build-reads-a-shared-page",
+  "kind": "contract-change",
+  "changed": "One clause changes in the invariant of the record deploy-gate-admission-grading-and-halts, the clause on the forms of a page that several objects share, and one test of the record takes another name; no other clause changes. The clause said that this build reads and writes none of the three versions. It says now that this build reads the three, record header version 4, checkpoint version 4 and suffix run version 5, and writes none of them: the gate admits it beside a build that reads none of them and beside their writer, in both orders, at a Start and at a Rollback. The refusals stay as they were, and so does the return that the gate admits, which now leads from this build to a build that reads none of the forms.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "The storage of this build decodes the header, the checkpoint form and the journal records of a shared page and serves a hit on an object whose last bytes stand in one. Declared as no reader, it would be refused beside each later writer, and no zone could reach one."
+  }
+}

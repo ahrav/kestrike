@@ -732,6 +732,20 @@ fn a_storage_without_watermarks_reports_no_domain() {
     assert!(reserve_big(&storage).is_ok());
 }
 
+#[test]
+fn a_refused_run_stays_noted_behind_a_shorter_and_an_empty_note_until_a_maintenance_call_reads_it()
+{
+    for later in [1, 0] {
+        let storage = storage_capped(UNITS, Some(watermarks(3, 1)), crate::storage::IO_UNIT + 1);
+        assert_eq!(storage.domain_report().unwrap().kept_run, 0);
+        storage.await_runs(0, 2, 1);
+        storage.await_runs(0, later, 2);
+        maintain(&storage);
+        let kept = storage.domain_report().unwrap().kept_run;
+        assert_eq!(kept, 2, "a note of {later} units behind one of 2");
+    }
+}
+
 /// With members present and zero in-flight units, the headroom step evicts one member at `low_units - 1` free
 /// units.
 #[test]
@@ -4298,6 +4312,44 @@ fn one_large_object_the_allowance_refuses_among_read_small_ones_keeps_the_object
 }
 
 #[test]
+fn an_oldest_member_that_exceeds_the_retired_allowance_leaves_the_hand_on_its_member() {
+    let cap = resident(8).len();
+    let storage = storage_arena(32, Some(spread_marks(11, 9)), cap, 1, 0, SLOTS);
+    let mut reader = storage.register().unwrap();
+    let mut slots = [usize::MAX; 7];
+    for n in 1..=6_u8 {
+        let units = if n == 1 { 8 } else { 1 };
+        let id = super::lookup_tests::publish(&storage, key(n), u64::MAX, &resident(units));
+        slots[usize::from(n)] = id.slot_index();
+        if n != 3 {
+            drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+        }
+    }
+    let lease = lookup(&mut reader, &key(6), RETRIES).unwrap();
+    super::attempt_tests::invalidate(&storage, &key(6)).unwrap();
+    let step = || {
+        let report = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+        let victim = match report.commit {
+            Some(Commit::Evicted { victim, .. }) => victim.slot_index(),
+            other => panic!("premise: a victim: {other:?}"),
+        };
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        (victim, access.tables().domain.hand as usize)
+    };
+    assert_eq!(step(), (slots[3], slots[4]), "premise: the hand");
+    storage.maintain.horizon.stand(5, 6);
+    assert_eq!(
+        step(),
+        (slots[2], slots[4]),
+        "key 1, of eight units, is older than the hits, and one retired unit under a lease leaves less than that of \
+         an allowance of nine. Of the members that fit, the one unread is key 2. The hand stays on key 4: the form \
+         that returns it to the refused member puts it on key 1, which it never left for"
+    );
+    drop(lease);
+}
+
+#[test]
 fn a_met_reading_ends_the_keeping_of_the_members_bound_ahead_of_it() {
     let storage = storage_with(Some(watermarks(12, 4)));
     assert_eq!(
@@ -4834,5 +4886,490 @@ fn a_call_that_cleared_the_marks_of_read_members_and_took_no_victim_leaves_the_n
         cleared >= 14 && taken >= 1,
         "premise: the calls ahead of the first victim cleared the marks of {cleared} members, and the call \
          behind them took {taken}"
+    );
+}
+
+/// Reads every key of `keys` once through one registration.
+fn read_each(burst: &Burst, keys: std::ops::Range<u32>) {
+    let mut reader = burst.storage.register().unwrap();
+    for n in keys {
+        assert!(
+            lookup(&mut reader, &burst_key(n), RETRIES).is_ok(),
+            "premise: key {n} stands"
+        );
+    }
+}
+
+#[test]
+fn a_call_over_1_300_read_residents_visits_512_members_and_the_third_call_takes_the_oldest() {
+    use super::evict::HAND_PASS;
+    let burst = Burst::at_rest(1_300, 4, true);
+    read_each(&burst, 0..1_300);
+    burst.publish(1);
+    let mut calls = Vec::new();
+    for _ in 0..3 {
+        let (report, removed) = burst.call(&mut generous());
+        calls.push((report.headroom.visited, removed, report.more_work));
+    }
+    assert_eq!(
+        HAND_PASS, 512,
+        "premise: the bound the counts below are worked from"
+    );
+    assert_eq!(
+        calls[..2],
+        [(512, vec![], true), (512, vec![], true)],
+        "each call's visits, the keys it removed and whether it asks for another call, at an allowance that \
+         funds 13,000 visits: the hand passes 512 read residents in each of two calls and each asks for the \
+         next. The wrong form visits all 1,302 members in the first call, as far as its allowance reaches"
+    );
+    assert_eq!(
+        (calls[2].0, &calls[2].1),
+        (278, &vec![0]),
+        "the third call passes the last 276 read residents and the object just published, returns to the \
+         tail and takes the oldest resident"
+    );
+}
+
+/// 1,000 residents of one unit under a mark of 80, of the free slots or with `units` of the free units, at rest
+/// with the mark just met. The volume then owes the mark one for each fill.
+fn at_a_mark_of_eighty(units: bool) -> Burst {
+    let (marks, held, slots) = match units {
+        true => (watermarks(80, 4), 1_000 + 80, 1_200),
+        false => (watermarks(2, 80), 2 * 1_080, 1_080),
+    };
+    let burst = Burst {
+        storage: storage_arena(held, Some(marks), 200, 1, 0, slots),
+        residents: 1_000,
+        published: Cell::new(0),
+    };
+    burst.publish(1_000);
+    let rest = maintain(&burst.storage);
+    let domain = rest.domain.expect("premise: the call reads the domain");
+    let read = match units {
+        true => domain.free_units,
+        false => domain.free_slots as u64,
+    };
+    assert_eq!((rest.evicted, read), (0, 80), "premise: {domain:?}");
+    burst
+}
+
+/// The keys that calls of `work` steps remove until one finds the marks met, and the most members a call visited.
+fn removed_until_met(burst: &Burst, work: usize) -> (Vec<u32>, usize) {
+    let (mut removed, mut most) = (Vec::new(), 0);
+    for _ in 0..4_000 {
+        let (report, keys) = burst.call(&mut WorkBudget::new(work));
+        removed.extend(keys);
+        most = most.max(report.headroom.visited);
+        if report.domain.is_some_and(|domain| !domain.short()) {
+            return (removed, most);
+        }
+    }
+    panic!("premise: the calls meet the marks: {removed:?}");
+}
+
+#[test]
+fn a_volume_that_owes_over_an_eighth_of_a_mark_takes_each_64th_read_resident_in_a_row_down_to_the_eighth()
+ {
+    let sixty_fourths = |victims: u32| (1..=victims).map(|row| 64 * row - 1);
+    for units in [false, true] {
+        for (fills, owed_over) in [(10, 0), (11, 1), (25, 15)] {
+            let burst = at_a_mark_of_eighty(units);
+            read_each(&burst, 0..1_000);
+            burst.publish(fills);
+            let (removed, most) = removed_until_met(&burst, 1 << 16);
+            let expected: Vec<u32> = sixty_fourths(owed_over)
+                .chain(0..fills as u32 - owed_over)
+                .collect();
+            assert_eq!(
+                removed, expected,
+                "{fills} fills owe a mark of 80 {fills}, of units: {units}, and one part in eight is 10. For \
+                 each victim owed beyond 10 the hand clears 63 marks and takes the 64th read resident. At 10 \
+                 it passes every read resident, returns to the tail at the objects just published and takes \
+                 the oldest residents, whose marks it cleared. The form with no bound takes the oldest in \
+                 each row, behind 1,000 visits; the form that bounds every walk takes a 64th resident at 10"
+            );
+            assert!(most <= super::evict::HAND_PASS, "{most} visits in a call");
+        }
+    }
+}
+
+#[test]
+fn a_row_of_read_residents_runs_on_through_calls_that_fund_fewer_visits_than_it_holds() {
+    let burst = at_a_mark_of_eighty(false);
+    read_each(&burst, 0..1_000);
+    burst.publish(11);
+    let least = burst.storage.maintain_minimum();
+    let (removed, most) = removed_until_met(&burst, least);
+    assert!(
+        most < 64,
+        "premise: a call at the storage's least of {least} steps ends inside a row: {most} visits"
+    );
+    assert_eq!(
+        removed,
+        [63, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "the first victim is the 64th read resident, over the calls that its row spans. The wrong form counts \
+         a row anew in each call, reaches no 64th resident and takes the oldest behind 1,000 visits"
+    );
+}
+
+#[test]
+fn a_whole_row_that_ends_at_an_object_just_published_and_read_takes_the_oldest_resident() {
+    let burst = at_a_mark_of_eighty(false);
+    burst.publish(40);
+    read_each(&burst, 0..1_040);
+    let (removed, _) = removed_until_met(&burst, 1 << 16);
+    let expected: Vec<u32> = (1..=15).map(|row| 64 * row - 1).chain(0..25).collect();
+    assert_eq!(
+        removed, expected,
+        "1,040 members are read and the volume owes 40 slots of a mark of 80. The hand takes the last read \
+         resident of 15 rows. The 16th row ends at key 1,023, one of the 40 bound since the marks were last \
+         met, so the hand passes it and the rest of them, returns to the tail and takes the oldest residents, \
+         whose marks it cleared. The form that ends a row at any member takes key 1,023 behind its PUT"
+    );
+}
+
+#[test]
+fn a_calm_mix_loses_its_unread_residents_alone_behind_rows_of_190_read_ones() {
+    let burst = at_a_mark_of_eighty(false);
+    let mut removed = Vec::new();
+    for round in 0..4 {
+        for row in 0..5 {
+            read_each(&burst, 200 * row..200 * row + 190);
+        }
+        burst.publish(10);
+        removed.extend(removed_until_met(&burst, 1 << 16).0);
+        assert_eq!(removed.len(), 10 * (round + 1), "a victim for each fill");
+    }
+    let unread: Vec<u32> = (0..4)
+        .flat_map(|row| 200 * row + 190..200 * row + 200)
+        .collect();
+    assert_eq!(
+        removed, unread,
+        "10 fills a round owe a mark of 80 one part in eight of it, so in each round the hand passes the 190 \
+         read residents at its place and takes the 10 unread ones behind them, and no read resident goes. The \
+         form that ends each walk at the 64th read resident takes three read ones in each round"
+    );
+}
+
+#[test]
+fn a_pass_over_600_unpublished_residents_reads_blocked_at_the_call_that_ends_it() {
+    let storage = storage_arena(2 * 604 + 2, Some(watermarks(2, 4)), 200, 1, 0, 604);
+    storage.platform.ticks(&[Some(1)]);
+    let burst = Burst {
+        storage,
+        residents: 0,
+        published: Cell::new(0),
+    };
+    let held: Vec<_> = (0..600_u32)
+        .map(|n| {
+            let mut claim = burst
+                .storage
+                .reserve(Some(4), Some(100), &mut generous())
+                .expect("premise: a free slot for each resident");
+            claim.mark_written();
+            let completed = claim.complete(burst_key(1_000 + n), u64::MAX, &mut generous());
+            let Ok(completed) = completed else {
+                panic!("premise: the resident binds");
+            };
+            completed
+        })
+        .collect();
+    burst.publish(1);
+    let blocked: Vec<bool> = (0..2)
+        .map(|_| burst.call(&mut generous()).0.blocked_by_readers_or_io)
+        .collect();
+    assert_eq!(
+        blocked,
+        [false, true],
+        "a pass from the tail over 600 residents that are bound and not published, and the object just \
+         published, ends in the second call of 512 visits, and that call reads the volume as blocked. The \
+         wrong form begins each call's walk anew, takes the second call's walk for a pass that began in the \
+         middle of the queue, and reads no call as blocked"
+    );
+    drop(held);
+}
+
+const SCENE_RESIDENTS: u32 = 2_000;
+
+/// A pool whose round holds more hits than the horizon needs to follow a list, 2^18: 19 for each of its residents.
+const HORIZON_RESIDENTS: u32 = 20_000;
+const SCENE_GETS: u32 = 19;
+
+#[derive(Clone, Copy)]
+enum SceneReads {
+    /// The first `hot` keys of the fill, drawn evenly; `marked` reads each
+    /// once ahead of the first fill.
+    Set { hot: u32, marked: bool },
+    /// The last `newest` keys written, drawn evenly.
+    Newest { newest: u32 },
+    /// The last `newest` keys written but one, and the first key of the fill as often as each of them.
+    NewestAndFirst { newest: u32 },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct SceneTally {
+    gets: u64,
+    missed: u64,
+    /// `missed` within the first `SCENE_RESIDENTS` fills.
+    missed_first_round: u64,
+    most_visits: usize,
+}
+
+/// A full pool of `SCENE_RESIDENTS` one-unit objects takes four times
+/// `SCENE_RESIDENTS` fills of new keys. Maintenance calls follow each fill
+/// until a call's report clears `more_work`, then `SCENE_GETS` reads follow,
+/// and a read that finds its key gone publishes the key again.
+fn read_scene(reads: SceneReads) -> SceneTally {
+    read_scene_of(SCENE_RESIDENTS, reads)
+}
+
+fn read_scene_of(residents: u32, reads: SceneReads) -> SceneTally {
+    let burst = Burst::at_rest(residents, 4, true);
+    let mut tally = SceneTally::default();
+    let mut written: Vec<u32> = (0..residents).collect();
+    let put = |n: u32, tally: &mut SceneTally| {
+        let mut claim = burst
+            .storage
+            .reserve(Some(4), Some(100), &mut generous())
+            .expect("premise: a free slot for each fill");
+        claim.mark_written();
+        let completed = claim.complete(burst_key(n), u64::MAX, &mut generous());
+        let published = completed.ok().unwrap().publish(RETRIES, &mut generous());
+        published.unwrap();
+        for call in 0.. {
+            let report = maintain(&burst.storage);
+            tally.most_visits = tally.most_visits.max(report.headroom.visited);
+            if !report.more_work {
+                break;
+            }
+            assert!(call < 64, "premise: the calls behind a fill come to rest");
+        }
+    };
+    if let SceneReads::Set { hot, marked: true } = reads {
+        read_each(&burst, 0..hot);
+    }
+    let mut draw = 14_u64;
+    for fill in 0..4 * residents {
+        put(residents + fill, &mut tally);
+        written.push(residents + fill);
+        let mut reader = burst.storage.register().unwrap();
+        for _ in 0..SCENE_GETS {
+            draw = draw
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let drawn = (draw >> 33) as usize;
+            let n = match reads {
+                SceneReads::Set { hot, .. } => (drawn % hot as usize) as u32,
+                SceneReads::Newest { newest } => {
+                    written[written.len() - 1 - drawn % newest as usize]
+                }
+                SceneReads::NewestAndFirst { newest } => match drawn % newest as usize {
+                    0 => 0,
+                    back => written[written.len() - back],
+                },
+            };
+            tally.gets += 1;
+            if lookup(&mut reader, &burst_key(n), RETRIES).is_err() {
+                tally.missed += 1;
+                tally.missed_first_round += u64::from(fill < residents);
+                put(n, &mut tally);
+                written.push(n);
+            }
+        }
+    }
+    assert_eq!(
+        tally.gets,
+        u64::from(4 * residents * SCENE_GETS),
+        "premise: 19 reads behind each fill, four for each resident"
+    );
+    assert!(
+        tally.most_visits <= super::evict::HAND_PASS,
+        "a maintenance call visited {} members",
+        tally.most_visits
+    );
+    let live = burst.storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let nodes = tables.queue().nodes();
+    super::policy::check_domain(&nodes, tables.domain, |slot| {
+        use super::tables::SlotState;
+        matches!(
+            live.gate_state(slot).0,
+            SlotState::Resident | SlotState::Retired
+        )
+    });
+    access.release();
+    tally
+}
+
+#[test]
+fn a_read_set_under_nine_tenths_of_a_full_pool_loses_no_read_object() {
+    for hot in [1_200, 1_600, 1_780] {
+        let tally = read_scene(SceneReads::Set { hot, marked: true });
+        assert_eq!(
+            tally.missed, 0,
+            "{hot} of 2,000 residents are read, 19 reads a fill, and each fill is a key nobody reads. The other \
+             residents and the fills stand ahead of the newest tenth, so each victim is an unread object: \
+             {tally:?}"
+        );
+    }
+}
+
+#[test]
+fn a_read_set_of_95_in_100_of_a_full_pool_loses_no_more_reads_than_5_308_of_152_000() {
+    let tally = read_scene(SceneReads::Set {
+        hot: 1_900,
+        marked: true,
+    });
+    assert!(
+        tally.missed <= 5_308,
+        "1,900 of 2,000 residents are read, more than the nine tenths the newest tenth leaves, so the hand \
+         clears each mark it meets, returns to the tail at the spared fills and takes read objects: {} of \
+         152,000 reads found their key gone, 3.5 in 100, which is the hand's count in this scene with its \
+         clearing spread over calls of 512 visits. A form that loses more than that here is no gain: \
+         {tally:?}",
+        tally.missed
+    );
+}
+
+#[test]
+fn readers_of_the_newest_quarter_half_and_eight_tenths_keep_their_keys_and_no_call_visits_over_512_members()
+ {
+    for (newest, most) in [(500, 0), (1_000, 15), (1_600, 304)] {
+        let tally = read_scene(SceneReads::Newest { newest });
+        assert!(
+            tally.missed <= most,
+            "every read asks a key drawn from the last {newest} keys written, 19 reads a fill, over a pool of \
+             2,000: {} of 152,000 reads found their key gone for a bound of {most} (none; 0.01; 0.2 in 100). \
+             The keys the readers have left stand at the tail with their marks, and the newest keys are the \
+             readers' next, so a hand that takes the newest unread keys, or that takes a member it has just \
+             cleared, loses keys the readers still ask: {tally:?}",
+            tally.missed
+        );
+    }
+}
+
+#[test]
+fn a_reader_of_the_newest_97_in_100_of_a_full_pool_loses_none_of_its_keys() {
+    for newest in [18_000, 19_400] {
+        let tally = read_scene_of(HORIZON_RESIDENTS, SceneReads::Newest { newest });
+        assert_eq!(
+            tally.missed, 0,
+            "every read asks a key drawn from the last {newest} keys written, 19 reads a fill, over a pool of 20,000. \
+             The keys that left the list are older than the hits, so each victim is one of them, though a read left \
+             its mark. The hand alone clears those marks and, behind them, the marks of keys that the reader still \
+             asks, and takes some of these: {tally:?}"
+        );
+    }
+}
+
+#[test]
+fn a_read_set_whose_hits_suffice_for_a_horizon_loses_no_read_object() {
+    for hot in [12_000, 17_800] {
+        let tally = read_scene_of(HORIZON_RESIDENTS, SceneReads::Set { hot, marked: true });
+        assert_eq!(
+            tally.missed, 0,
+            "{hot} of 20,000 residents, the oldest, are read, 19 reads a fill, and each fill is a key nobody reads. No \
+             member is older than the hits, so the hand selects and each victim is an unread object, as in a pool \
+             whose hits do not suffice. A horizon that rises as fast as it falls, or that names a member with no \
+             margin of age, gives up the oldest of the set: {tally:?}"
+        );
+    }
+}
+
+#[test]
+fn one_old_key_beside_a_list_of_the_newest_goes_once_a_round_and_no_key_of_the_list_goes() {
+    let reads = SceneReads::NewestAndFirst { newest: 18_000 };
+    let tally = read_scene_of(HORIZON_RESIDENTS, reads);
+    assert!(
+        tally.missed <= 5,
+        "the readers ask the last 17,999 keys written and the first key of the fill, each as often as any other. A \
+         round of the pool is 20,000 fills, and the oldest key goes once in each, so 80,000 fills lose it four times \
+         and at the most once more. A horizon at the oldest hit stands at the old key, so the hand clears marks as if \
+         no member were older than the hits: {tally:?}"
+    );
+}
+
+#[test]
+fn a_volume_that_owes_takes_the_members_older_than_the_hits_ahead_of_each_64th_read_resident() {
+    let burst = at_a_mark_of_eighty(false);
+    read_each(&burst, 0..1_000);
+    burst.storage.maintain.horizon.stand(27, 1_000);
+    burst.publish(25);
+    let (removed, _) = removed_until_met(&burst, 1 << 16);
+    let expected: Vec<u32> = (0..11)
+        .chain((1..=4).map(|row| 10 + 64 * row))
+        .chain(11..21)
+        .collect();
+    assert_eq!(
+        removed, expected,
+        "each of 1,000 residents was read, and the hits are rare below key 26. Key 26 has the step 27 and, \
+         behind 25 fills, an age of 998, of which one part in 64 is 15, so keys 0 to 10, of the steps 1 to 11, are \
+         older than the hits. They go first. The volume then owes 14 slots, four over one part in eight of its mark, \
+         and the hand takes the 64th read resident of four rows from key 11 on. It owes 10 behind them, passes the \
+         marks that are left and takes the ten oldest"
+    );
+}
+
+#[test]
+fn objects_just_published_and_read_stay_though_they_are_older_than_the_hits() {
+    let burst = Burst::at_rest(2, 4, true);
+    let mut reader = burst.storage.register().unwrap();
+    let leases = [0, 1].map(|n| lookup(&mut reader, &burst_key(n), RETRIES).unwrap());
+    burst.publish(4);
+    read_each(&burst, 2..6);
+    burst.storage.maintain.horizon.stand(6, 6);
+    let (report, removed) = burst.call(&mut generous());
+    assert_eq!(
+        (removed, report.blocked_by_readers_or_io),
+        (vec![], true),
+        "both older members are leased, and the hits are rare below the newest object. The four objects published \
+         since the volume last met its marks stay, each read once. A hand that takes every read member older than the \
+         hits takes three of them: {report:?}"
+    );
+    drop(leases);
+}
+
+#[test]
+fn the_first_round_behind_a_start_with_no_mark_loses_304_reads_of_a_set_of_1_200_and_none_behind_it()
+ {
+    let tally = read_scene(SceneReads::Set {
+        hot: 1_200,
+        marked: false,
+    });
+    assert!(
+        tally.missed_first_round <= 304 && tally.missed == tally.missed_first_round,
+        "1,200 of 2,000 residents are read from a start at which no member carries a mark: {} reads found \
+         their key gone in the first 2,000 fills and {} in all, for a bound of 304, each a key that no read \
+         had reached when the first victims left: {tally:?}",
+        tally.missed_first_round,
+        tally.missed
+    );
+}
+
+#[test]
+fn free_units_over_the_low_mark_beside_both_wanted_runs_leave_a_pool_of_small_members_at_rest() {
+    let read = DomainReport {
+        members: 7_432,
+        charge_units: 63,
+        used_units: 7_432,
+        low_units: 758,
+        min_free_slots: 0,
+        free_units: 806,
+        placeable_units: 126,
+        longest_run: 63,
+        kept_run: 63,
+        runs_free: 2,
+        runs_out: 0,
+        runs_wanted: 2,
+        ..ready(6).domain_report().unwrap()
+    };
+    assert!(
+        !read.runs_short(),
+        "premise: both wanted runs stand free: {read:?}"
+    );
+    assert!(
+        !read.short(),
+        "806 units stand free over a mark of 758 and both runs stand, so no one-unit member leaves: {read:?}"
     );
 }

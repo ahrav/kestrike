@@ -7,7 +7,8 @@
 //! version's line, its capture's address listing, the three listings of
 //! its capture's IPv6 program (the host's links, routes and rules) and
 //! each listing of the
-//! ENI's neighbor entries, and fails closed on each; a release that
+//! ENI's neighbor entries and the output of each run of a neighbor
+//! read's keyed proxy lookups, and fails closed on each; a release that
 //! restores an ENI reads that line and each of its two link listings, and
 //! fails its `network` step on any of them with the
 //! record kept. The form is narrower than JSON: it is what the JSON writer
@@ -25,7 +26,7 @@
 //! | The `scope` of an address under `-N` | the string `0`, the number of the global scope | every other value; `scope` absent |
 //! | An entry of a neighbor listing | `dst` an IPv4 address in a string; `lladdr` absent or a string; `state` absent or an array of strings; `protocol` absent or a string; `dev` absent or a string; `proxy` read by its presence, whatever it holds; every other member unread | an element that is no object; `dst` absent, of another type or no IPv4 address; `lladdr`, `state`, `protocol` or `dev` of another type |
 //! | The listing of one device's ordinary entries | each entry in its row, its `dev` absent, as the tool prints none in a listing asked by a device, or the name the listing was asked by | a `dev` of another name; a `dst` that an earlier entry of the array holds, with the same members or others |
-//! | The listing of every device's proxy entries | each entry in its row and with `proxy`, its `dev` absent for an entry of no device, which the kernel holds for every device, and else the name of its device | an entry without `proxy`; a `dst` that an earlier entry of the array holds for the same device, or for none where the entry has none |
+//! | The listing of every device's proxy entries, and the array of one keyed lookup of a proxy entry | each entry in its row and with `proxy`, its `dev` absent for an entry of no device, which a lookup for any device matches, and else the name of its device | an entry without `proxy`; a `dst` that an earlier entry of the array holds for the same device, or for none where the entry has none |
 //! | A route object of `ip -json -details -N route show table all` | `dst` a string; `type`, `table`, `protocol` and `scope` numbers in strings, each present; `dev` absent or a string; `encap` absent or an object, in a route and in an item of `nexthops`; `nexthops` absent or an array of objects, each with `dev` a string; `metric` absent or an unsigned whole number that fits 32 bits; `flags` absent or an array of strings; every other member unread by the row | an element that is no object; one of those members of another type; `type`, `dst`, `table`, `protocol` or `scope` absent, as each route of a listing of one table lacks `table`; a string `encap`, the form of 6.2.0, which prints the encapsulation's own members beside the route's, where a second `dst` is a member name twice and the output's row refuses it |
 //! | A route's device | the name in `dev`, and in each item of `nexthops`, is the `ifname` of exactly one object of the link array that the same `ip` process printed ahead of the routes; that object's `ifindex` decides whose route it is | a name that no object or two objects carry |
 //! | A rule object of `ip -json -details -N rule show` | `priority` an unsigned whole number that fits 32 bits; `src` a string; `dst`, `iif` and `oif` each absent or a string; `table` absent or a number in a string; every other member unread | an element that is no object; one of those members of another type; `priority` or `src` absent |
@@ -318,7 +319,8 @@ pub(crate) enum Value {
     /// An unsigned whole number that fits 64 bits.
     Number(u64),
     /// A number of another form: with a sign, a fraction or an exponent,
-    /// or past 64 bits. No member the binder reads takes one.
+    /// or past 64 bits. The two lifetimes of an address take one, and no
+    /// other member the binder reads does.
     OtherNumber,
     String(String),
     Array(Vec<Value>),
@@ -658,8 +660,9 @@ impl<'v> Link<'v> {
     }
 }
 
-/// The devices of `listing`, the array `ip -json -details link show`
-/// printed.
+/// The devices of `listing`, the array of a link listing: what
+/// `ip -json link show` printed at a restore, and what the `link show` of
+/// a capture's IPv6 program printed.
 ///
 /// # Errors
 ///
@@ -843,7 +846,8 @@ pub(crate) struct Neighbor<'v> {
     /// The entry's address, the member `dst`.
     pub(crate) address: Ipv4Addr,
     /// The name of the entry's device, the member `dev`, which the tool
-    /// prints in a listing asked by no device for an entry that has one.
+    /// prints for an entry that has one in a listing asked by no device
+    /// and in its answer to a keyed lookup of a proxy entry.
     pub(crate) device: Option<&'v str>,
     /// The entry's hardware address as the tool prints it, the member
     /// `lladdr`, where the entry holds one.
@@ -915,13 +919,15 @@ pub(crate) fn neighbors<'v>(
     }
 }
 
-/// The entries of `listing`, the array `ip -4 -json -N` printed for a
-/// `neigh show proxy` asked by no device: every proxy entry of the
-/// network namespace, in listed order. An entry of no device, which the
-/// kernel answers for on every device, holds no
+/// The entries of `listing`, an array `ip -4 -json -N` printed for proxy
+/// entries, in listed order: that of a `neigh show proxy` asked by no
+/// device, every proxy entry of the network namespace, or that of one
+/// `neigh get proxy` of a neighbor read's lookups, the entry the kernel
+/// found, which the read holds to its count, its address and its device.
+/// An entry of no device, which a lookup for any device matches, holds no
 /// [`device`](Neighbor::device). The tool prints the member `proxy` on
-/// each entry of that listing, so an entry without it shows an output
-/// that is not the listing asked for.
+/// each entry of either, so an entry without it shows an output
+/// that is not the one asked for.
 ///
 /// # Errors
 ///

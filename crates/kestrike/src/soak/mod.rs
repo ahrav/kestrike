@@ -35,6 +35,7 @@ mod acceptance_tests;
 mod bound;
 mod failure;
 mod inputs;
+mod marked;
 mod monitor;
 mod open;
 mod output;
@@ -57,6 +58,9 @@ mod monitor_tests;
 #[cfg(test)]
 mod reach_tests;
 mod receipt;
+mod release;
+#[cfg(test)]
+mod release_tests;
 mod run_lines;
 #[cfg(test)]
 mod scripted;
@@ -69,7 +73,7 @@ mod second_store_tests;
 #[cfg(test)]
 mod shared_store_tests;
 #[cfg(test)]
-mod stepped;
+pub(crate) mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
 mod unserving_tests;
@@ -83,8 +87,8 @@ pub use acceptance::{
 #[cfg(test)]
 pub(crate) use bound::complain_within;
 pub use bound::{
-    BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
-    soak_status, startup_notice,
+    BoundConfig, CLOCK_BRACKET_NS, CLOCK_READ_ATTEMPTS, SMOKE_BOUND, complain, names_mappings,
+    owner_clock_reading, soak_bound, soak_status, startup_notice,
 };
 pub(crate) use bound::{core_below, cpu_below, current_cpu};
 pub use failure::{FillCause, ReceiptError};
@@ -95,6 +99,7 @@ pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub(crate) use output::writers_joined;
 pub use receipt::Receipt;
 pub(crate) use receipt::digested;
+pub(crate) use release::OwnUnregister;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
@@ -548,7 +553,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closing: bool,
     unheard: bool,
     #[cfg(test)]
-    clock: Option<stepped::Stepped>,
+    pub(crate) clock: Option<stepped::Stepped>,
     #[cfg(test)]
     observe_cancel: Option<fn(&Read)>,
     events: Vec<ReadEvent<'a>>,
@@ -935,6 +940,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 | FillReserveError::Contended
                 | FillReserveError::Superseded
                 | FillReserveError::Corrupt
+                | FillReserveError::WritesFailed
                 | FillReserveError::HistoryUnready
                 | FillReserveError::HistoryFull,
             ) => {
@@ -1811,6 +1817,23 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    fn await_commands(&mut self) {
+        let Some(deadline) = self.volume.report_timeout() else {
+            return;
+        };
+        let (begun, bound) = (self.now(), deadline.min(self.patience_us()));
+        while self.witnesses.served
+            && self.failure.is_none()
+            && self.now().saturating_sub(begun) < bound
+        {
+            let table = self.volume.table_report();
+            if table.pending + table.abandoned == 0 {
+                break;
+            }
+            self.poll();
+        }
+    }
+
     /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
     /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
@@ -1862,6 +1885,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 AbortSite::FinalTake,
             );
         }
+        self.await_commands();
         let mut begun = self.now();
         let mut waited_behind = false;
         let quiesced = loop {

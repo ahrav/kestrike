@@ -15,7 +15,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
 use crate::failover::standbys::tests::{report_of, roomy};
-use crate::failover::standbys::{Attach, Census, Closed, Need, Population, own_entry_closed};
+use crate::failover::standbys::{Attach, Census, Closed, Need, Population, Zone, own_entry_closed};
 use crate::failover::takeover::tests::{c_host, c_pair};
 use crate::failover::zone_loop::config::{Fraction, ZoneBounds};
 use crate::failover::zone_loop::directory::{
@@ -34,11 +34,11 @@ use crate::failover::zone_loop::plan::{
 use crate::failover::zone_loop::slot::{MOVES_MAX, Slots};
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
-    Blocker, EnrollPhase, Exposure, Holds, ShardState, VerdictCounts, ZoneStatus,
+    Blocker, EnrollPhase, Exposure, Holds, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog};
-use crate::storage::store::{Client, Key, StoreError};
+use crate::storage::store::{Client, Key, Refusal as StoreRefusal, StoreError};
 use crate::storage::store_tests::{OWNER, record};
 
 use super::config::config_of;
@@ -306,6 +306,7 @@ impl Scene {
         let shards = (self.shards.iter())
             .map(|records| ShardView {
                 shard: records.record.shard,
+                owner: Some(records.record.owner),
                 records: Ok(Some(records.clone())),
             })
             .collect();
@@ -329,6 +330,7 @@ impl Scene {
                 census: Ok(self.census.clone()),
                 shards,
                 unnamed: Some(0),
+                unjudged: 0,
                 proved: BTreeMap::new(),
                 disks: BTreeMap::new(),
                 dropped: BTreeSet::new(),
@@ -380,6 +382,7 @@ fn plan_holding(
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -431,6 +434,7 @@ fn plan_at(
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -476,6 +480,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[(u32, u64)]) ->
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -494,6 +499,11 @@ fn plan_moving(scene: &Scene, bounds: &ZoneBounds, moving: &[u64]) -> Plan {
 
 /// The plan of `scene` at `START` under the loop's reading `moving` of the moves outside the deploy gate.
 fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan {
+    plan_beside(scene, bounds, moving, &[])
+}
+
+/// [`plan_under_moves`] with a restart of each host of `unproven` in the deploy gate's flight.
+fn plan_beside(scene: &Scene, bounds: &ZoneBounds, moving: &Moves, unproven: &[u64]) -> Plan {
     let exposure = Exposure::default();
     let context = Context {
         bounds,
@@ -513,6 +523,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving,
+        unproven: &unproven.iter().map(|&number| host(number)).collect(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -592,6 +603,50 @@ fn the_plan_chooses_no_host_under_a_move_as_a_new_standby_a_fresh_host_or_a_repl
     assert!(third.is_some_and(|third| third != host(OWNER) && third != other));
     let none = plan_moving(&scene, &bounds, &every(&scene));
     assert_eq!(replace_host(&none, 1), Some(None));
+}
+
+/// UNPROVEN-LAST: the plan passes over the host it would choose while the gate's flight holds a restart of it, and
+/// chooses it where every other host is under a move or has a restart in the flight too. The live owner keeps its
+/// replacement.
+#[test]
+fn a_host_with_a_restart_in_the_gate_s_flight_takes_a_new_role_only_where_no_other_host_qualifies()
+{
+    let bounds = bounds_with(|_| {});
+    let all = |scene: &Scene| -> Vec<u64> {
+        let hosts = scene.listing.hosts.iter();
+        hosts.map(|entry| entry.host.get()).collect()
+    };
+    let others = |scene: &Scene, left: u64| {
+        let hosts = all(scene).into_iter().filter(|&number| number != left);
+        Moves::Known(hosts.map(host).collect())
+    };
+    let mut lost = Scene::standby_needs(1);
+    lost.verdicts.insert(OWNER, HostEvidence::Lost);
+    for scene in [Scene::standby_needs(1), lost] {
+        let chosen = |moving: &Moves, unproven: &[u64]| {
+            let plan = plan_beside(&scene, &bounds, moving, unproven);
+            let [(1, chosen)] = reserves(&plan)[..] else {
+                panic!("one reservation");
+            };
+            chosen
+        };
+        let first = chosen(&Moves::NONE, &[]);
+        assert_ne!(chosen(&Moves::NONE, &[first]), first);
+        assert_eq!(chosen(&others(&scene, first), &[first]), first);
+        assert_eq!(chosen(&Moves::NONE, &all(&scene)), first);
+    }
+    let mut scene = Scene::standby_needs(1);
+    created_receipt(&mut scene.shards[0]);
+    let chosen = |moving: &Moves, unproven: &[u64]| {
+        let plan = plan_beside(&scene, &bounds, moving, unproven);
+        let chosen = replace_host(&plan, 1).flatten();
+        chosen.expect("a replacement host").get()
+    };
+    assert_eq!(chosen(&Moves::NONE, &[OWNER]), OWNER);
+    let drained = Moves::Known([host(OWNER)].into());
+    let first = chosen(&drained, &[]);
+    assert_ne!(chosen(&drained, &[first]), first);
+    assert_eq!(chosen(&others(&scene, first), &[first]), first);
 }
 
 pub(super) fn state_of(plan: &Plan, number: u32) -> (ShardState, Option<Blocker>) {
@@ -863,6 +918,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         unissued: &BTreeMap::new(),
         debts,
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -1581,6 +1637,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             unissued: &BTreeMap::new(),
             debts: &Debts::default(),
             moving: &Moves::NONE,
+            unproven: &BTreeSet::new(),
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             replacing: &BTreeSet::new(),
@@ -1866,6 +1923,8 @@ fn a_predecessor_s_sealed_store_refusal_gates_no_standby_reservation() {
     let store = [
         Check::Bump(StoreError::Unavailable),
         Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+        Check::Confirm(StoreError::Refused(StoreRefusal::Condition)),
+        Check::Confirm(StoreError::Unknown),
     ];
     for check in store {
         let plan = beside(sealed(check.clone()));
@@ -1905,6 +1964,8 @@ fn an_owner_s_sealed_store_refusal_beside_a_predecessor_s_device_hold_reserves_t
     let store = [
         Check::Bump(StoreError::Unavailable),
         Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+        Check::Confirm(StoreError::Refused(StoreRefusal::Condition)),
+        Check::Confirm(StoreError::Unknown),
     ];
     for check in store {
         let plan = beside(check.clone());
@@ -2462,6 +2523,15 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
     }
 }
 
+/// The phase and the exit label under which each row of the two cases below reads its entry: as an owner's duties
+/// publish it, with neither, and as a bring-up that parked on its request publishes it, in the phase `parked`
+/// under the label `retire`. The planner reads the request from the serving state, the metadata outcome and the
+/// flip flag, so both forms read alike.
+const PUBLISHED: [Option<(OwnerPhase, crate::failover::report::Ended)>; 2] = [
+    None,
+    Some((OwnerPhase::Parked, crate::failover::report::Ended::Retire)),
+];
+
 #[test]
 fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
     use crate::failover::report::Metadata;
@@ -2478,24 +2548,29 @@ fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
         (Metadata::OtherDevice, Some(State::Recovering), false),
         (Metadata::BlankDevice, Some(State::Recovering), false),
     ] {
-        let mut scene = Scene::standby_needs(1);
-        scene.shards[0].entries = vec![owner_entry(1, |entry| {
-            entry.metadata = Some(metadata);
-            entry.serving = serving;
-        })];
-        let plan = scene.plan();
-        let state = state_of(&plan, 1);
-        let retirement = (
-            ShardState::RetirementRequested,
-            Some(Blocker::RetirementRequested),
-        );
-        assert_eq!(
-            state == retirement,
-            retires,
-            "{metadata:?} {serving:?}: {state:?}"
-        );
-        if retires {
-            assert!(plan.steps.is_empty());
+        for published in PUBLISHED {
+            let mut scene = Scene::standby_needs(1);
+            scene.shards[0].entries = vec![owner_entry(1, |entry| {
+                entry.metadata = Some(metadata);
+                entry.serving = serving;
+                if let Some((phase, ended)) = published {
+                    (entry.phase, entry.ended) = (Some(phase), Some(ended));
+                }
+            })];
+            let plan = scene.plan();
+            let state = state_of(&plan, 1);
+            let retirement = (
+                ShardState::RetirementRequested,
+                Some(Blocker::RetirementRequested),
+            );
+            assert_eq!(
+                state == retirement,
+                retires,
+                "{metadata:?} {serving:?} {published:?}: {state:?}"
+            );
+            if retires {
+                assert!(plan.steps.is_empty());
+            }
         }
     }
 }
@@ -2518,13 +2593,19 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
             State::Closed,
         ] {
             let stands = !matches!(serving, State::Withdrawn | State::Closed);
-            for flip in [false, true] {
+            for (flip, published) in [false, true]
+                .into_iter()
+                .flat_map(|flip| PUBLISHED.map(|published| (flip, published)))
+            {
                 let mut scene = Scene::standby_needs(1);
                 scene.shards[0].record.reach = reach;
                 scene.shards[0].entries = vec![owner_entry(1, |entry| {
                     entry.metadata = Some(Metadata::ForeignFormat);
                     entry.serving = Some(serving);
                     entry.flip = flip;
+                    if let Some((phase, ended)) = published {
+                        (entry.phase, entry.ended) = (Some(phase), Some(ended));
+                    }
                 })];
                 let plan = scene.plan();
                 let state = state_of(&plan, 1);
@@ -2536,10 +2617,13 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
                 assert_eq!(
                     signals,
                     (requested, requested),
-                    "{reach:?} {serving:?} flip {flip}: the state and the blocker both read the request or neither does: {state:?}"
+                    "{reach:?} {serving:?} flip {flip} {published:?}: the state and the blocker both read the request or neither does: {state:?}"
                 );
                 if state == retirement {
-                    assert!(plan.steps.is_empty(), "{reach:?} {serving:?} flip {flip}");
+                    assert!(
+                        plan.steps.is_empty(),
+                        "{reach:?} {serving:?} flip {flip} {published:?}"
+                    );
                 }
             }
         }
@@ -2855,6 +2939,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -3646,6 +3731,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             unissued: &BTreeMap::new(),
             debts: &Debts::default(),
             moving: &Moves::NONE,
+            unproven: &BTreeSet::new(),
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             replacing: &BTreeSet::new(),
@@ -5251,6 +5337,7 @@ fn plan_seen(
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -5975,6 +6062,7 @@ fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -7400,6 +7488,83 @@ fn warm_up_lasts_until_every_source_completes_after_the_settle_time() {
     assert!(!surveyed(&mut fresh, START + settle).plan().holds.warm_up);
 }
 
+#[test]
+fn warm_up_lasts_over_records_whose_live_attaches_bind_no_instance_of_the_directory() {
+    let config = roomy_fixture(6, 2).zone.bounds.config().clone();
+    let settle = (2 * config.report_period_us).max(config.attach_settle_us);
+    // Each case gives the instance each shard's live attach entry binds, the directory's optional host instance from
+    // another zone, and whether warm-up ends after the settle time.
+    let cases = [
+        ([Some(900), Some(901)], None, false),
+        ([Some(900), None], None, false),
+        ([Some(900), Some(901)], Some(900), false),
+        ([Some(900), Some(2)], Some(900), true),
+        ([Some(900), Some(2)], None, true),
+        ([None, None], None, true),
+    ];
+    for (bound, elsewhere, ends) in cases {
+        let mut fixture = roomy_fixture(6, 2);
+        if let Some(of) = elsewhere {
+            let mut other = HostEntry {
+                instance: instance(of),
+                ..entry(8, 1)
+            };
+            other.placement.zone = Zone(2);
+            fixture.listing.as_mut().unwrap().hosts.push(other);
+        }
+        for (number, of) in (1..=2).zip(bound) {
+            let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
+            let read = client.read::<VolumeRecord>(Key::Volume(volume(number)));
+            let read = read.unwrap();
+            let mut held = read.value().clone();
+            let entry = held.events.last_mut().unwrap();
+            assert_eq!(entry.kind, EventKind::Attach);
+            entry.instance = of.map(instance);
+            client.replace(&read, held).unwrap();
+        }
+        let first = surveyed(&mut fixture, START);
+        assert!(first.plan().holds.warm_up, "{bound:?}");
+        for tick in 0..40 {
+            let survey = surveyed(&mut fixture, START + settle + tick * 10 * S);
+            assert_eq!(survey.plan().holds.warm_up, !ends, "{bound:?} at {tick}");
+            assert_eq!(survey.status().holds.warm_up, !ends, "{bound:?} at {tick}");
+            assert!(
+                ends || survey.plan().steps.is_empty(),
+                "{bound:?} at {tick}"
+            );
+        }
+        if ends {
+            continue;
+        }
+        let warm = START + settle + 400 * S;
+        let unserved = fixture.zone.bounds.unserved_us();
+        let mut last = Vec::new();
+        for now in (warm..=warm + unserved).step_by(10 * S as usize) {
+            last = surveyed(&mut fixture, now).status().shards.clone();
+        }
+        let past = |row: &ShardStatus| row.unserved.is_some_and(|clock| clock.past);
+        assert!(
+            last.len() == 2 && last.iter().all(past),
+            "{bound:?}: {last:?}"
+        );
+        let mut listing = fixture.listing.clone().unwrap();
+        listing.version += 1;
+        let gone = HostEntry {
+            instance: instance(bound[1].unwrap_or(900)),
+            state: DirectoryState::Retired,
+            ..entry(7, 1)
+        };
+        listing.hosts.push(gone);
+        fixture.listing = Some(listing);
+        let survey = surveyed(&mut fixture, warm + unserved + 10 * S);
+        assert!(
+            !survey.plan().holds.warm_up,
+            "{bound:?} beside a retired host"
+        );
+        assert!(!reserves(survey.plan()).is_empty(), "{bound:?}");
+    }
+}
+
 /// The status counts the verdict of every host of the zone: unknown until a host's report sequence advances, then
 /// live.
 #[test]
@@ -8680,6 +8845,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -8911,6 +9077,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             unissued: &BTreeMap::new(),
             debts: &Debts::default(),
             moving: &Moves::NONE,
+            unproven: &BTreeSet::new(),
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             replacing: &BTreeSet::new(),
@@ -11932,6 +12099,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -12407,6 +12575,7 @@ fn plan_stuck_of(
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),

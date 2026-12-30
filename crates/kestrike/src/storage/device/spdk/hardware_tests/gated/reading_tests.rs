@@ -7533,13 +7533,16 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
-/// record, and a gated owner its endings record, and no other command writes them. So one of them that stands
-/// at an earlier start with no tenure record is what is left of a tenure whose own record is gone, and the
-/// first-tenure rule takes it as an entered tenure: the device may hold that tenure's writes. For each of the
-/// five, standing alone, the endings record as an empty entry: a start
-/// and an owner that find no writes record begin none behind it; a record whose writer stands behind it is
+/// record, a gated owner eleven more: its endings record, its recording disk's four, its instant, loaded, successor,
+/// returned and gated records and its record of its last status; and the fixture owner one more, its hold record.
+/// No other command writes them. So one of them that stands at an earlier start with no tenure record is what is
+/// left of a tenure whose own record is gone, and the first-tenure rule takes it as an entered tenure: the device
+/// may hold that tenure's writes. For each of the sixteen, standing alone, those of the gated owner and the fixture
+/// owner as an empty entry, and the status and hold records as one that ends in a cut line too: a start and an
+/// owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
-/// is the same history with the entry away, which is admitted, replays and passes the check.
+/// is the same history with the entry away, which is admitted and replays: every fact of the reading passes, and the
+/// check then fails on the held unit alone, since these records state no hold ([`WHOLE`]).
 #[test]
 fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     use super::super::cell::commands::{refusal as refused_open, took_record};
@@ -7553,6 +7556,19 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("took", took_record(ordinal, SECOND_BOOT)),
             ("end", end_record(&base, ordinal, Ended::Failed)),
             ("endings", String::new()),
+            ("pending", String::new()),
+            ("fence", String::new()),
+            ("overwrite", String::new()),
+            ("readback", String::new()),
+            ("instant", String::new()),
+            ("loaded", String::new()),
+            ("successor", String::new()),
+            ("returned", String::new()),
+            ("gated", String::new()),
+            ("status", String::new()),
+            ("status", "{\"form\":1,\"run\":\"made".to_owned()),
+            ("hold", String::new()),
+            ("hold", "{\"form\":1,\"run\":\"made".to_owned()),
         ]
     };
     let stored: Vec<u8> = (0..9).flat_map(piece).collect();
@@ -7564,9 +7580,12 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
         let (result, _) = checked(dir, None, &passing_cell());
         (result["ok"].clone(), result["reason_code"].clone())
     };
-    let (passed, unread) = ((json!(false), json!(UNHELD)), (json!(false), json!(UNREAD)));
+    let (whole, unread) = (
+        (json!(WHOLE.0), json!(WHOLE.1)),
+        (json!(false), json!(UNREAD)),
+    );
     let first = Armed::First(HELD);
-    for at in 0..5 {
+    for at in 0..18 {
         // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -7621,7 +7640,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             (Some(2), 9),
             "{kind}"
         );
-        assert_eq!(check(dir), passed, "{kind}: with the entry away");
+        assert_eq!(check(dir), whole, "{kind}: with the entry away");
         // The start 1 entered its tenure and left the writes record; the start 2 left one record of its
         // owner's and no tenure record; the start 3 reads.
         let scratch = Scratch::new();
@@ -7646,7 +7665,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             (Some(1), 9),
             "{kind}"
         );
-        assert_eq!(check(dir), passed, "{kind}: with the entry away");
+        assert_eq!(check(dir), whole, "{kind}: with the entry away");
     }
 }
 
@@ -8040,7 +8059,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
         let held = &cell[cell.find("\npub(crate) fn owner_held<").expect("the hold")..];
         let held = &held[..held.find("\n}\n").unwrap()];
         assert!(
-            held.contains("\n    let exit = owned(base, ordinal, tenure);\n"),
+            held.contains("\n    let exit = owned(base, ordinal, step, tenure);\n"),
             "the hold runs the tenure through the owner entry: {held}"
         );
         let marks = Scratch::new();
@@ -8154,6 +8173,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
 /// in place would publish a report that is no cut one.
 #[test]
 fn a_report_cut_to_its_readers_bound_states_none_of_the_four_lists_it_held() {
+    let _memory = crate::host::plan::tests::holding_mib(560);
     let scratch = Scratch::new();
     let dir = scratch.path();
     tenured(dir, 1);
@@ -8662,6 +8682,7 @@ fn fact_of(dir: &Path, report: &Report) -> Option<&'static str> {
 /// held to the report's facts.
 #[test]
 fn each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requires() {
+    let _memory = crate::host::plan::tests::holding_mib(690);
     let sized = sizing::sized(&widened(&shape()), counted(&acts()), &BOUNDS).unwrap();
     let digests = |bytes: &[u8]| -> Vec<String> { bytes.chunks(PIECE).map(sha256_of).collect() };
     let [old, new, torn] = CLASSES;
@@ -9343,6 +9364,7 @@ fn activated_again(other: bool) -> (Trip, reading::Unit, Option<&'static str>) {
 /// fails as `check:held-unit`: such a unit shows neither a kept write nor a landed one.
 #[test]
 fn a_cycle_at_activation_write_over_the_record_an_earlier_cycle_left_holds_one_image_and_fails() {
+    let _memory = crate::host::plan::tests::holding_mib(440);
     let (trip, unit, fact) = activated_again(false);
     assert_eq!((trip.start, trip.len), (8 * UNIT, PIECE as u32));
     assert_eq!(
@@ -9359,6 +9381,7 @@ fn a_cycle_at_activation_write_over_the_record_an_earlier_cycle_left_holds_one_i
 /// back.
 #[test]
 fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requires() {
+    let _memory = crate::host::plan::tests::holding_mib(440);
     let (trip, unit, fact) = activated_again(true);
     assert_eq!((trip.start, trip.len), (8 * UNIT, PIECE as u32));
     assert_ne!(
@@ -9371,6 +9394,7 @@ fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requ
 
 #[test]
 fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over_zeros() {
+    let _memory = crate::host::plan::tests::holding_mib(560);
     let stale = "MetadataOutcome::StaleSession";
     // The device as an earlier cycle left it: one held at its first payload write, and one held at a
     // suffix block that landed, with that cycle's trip record.

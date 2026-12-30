@@ -479,6 +479,11 @@ fn a_restart_whose_bump_reply_is_unknown_commands_nothing_more_and_a_later_resta
     restart_unknown_on(1, true);
 }
 
+#[test]
+fn a_restart_whose_unknown_bump_did_not_commit_holds_and_its_standby_takes_the_shard_over() {
+    restart_unknown_on(1, false);
+}
+
 pub(super) fn restart_unknown_on(root: u64, commit: bool) {
     let config = Config::restart(root, Cell::Unknown { commit });
     let report = match commit {
@@ -897,12 +902,15 @@ pub(super) fn restart_record_read_fails_on(root: u64) {
     // The rerun served a tenure the shard activated by its arm run whole: no rule of this cell reads a served
     // tenure against the activations, so with the rerun's activation removed the report passes every rule and lacks
     // the witness. The rerun logged with no reservation command fails the minted rule first, and the witness read
-    // from the list is unreached.
+    // from the list is unreached. The rerun's tenure publishes at its open, so its Publish goes with the activation.
     let unactivated: fn(&mut Report) = |r| {
         let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
         let mut seen = false;
         (r.evidence.activations)
             .retain(|(of, ..)| *of != s3 || !std::mem::replace(&mut seen, true));
+        for tenure in hosts::publishers(r, SHARD) {
+            hosts::carried(r, SHARD, tenure, None);
+        }
     };
     assert_eq!(missing(unactivated), unwitnessed);
     assert_eq!(
@@ -1846,6 +1854,12 @@ pub(super) fn takeover_latency_on(root: u64) {
 fn an_unknown_takeover_compare_and_swap_that_committed_ends_in_a_lineage_restart_that_serves_warm()
 {
     takeover_unknown_on(1, true);
+}
+
+#[test]
+fn an_unknown_takeover_compare_and_swap_that_did_not_commit_is_taken_again_at_the_record_s_attempt()
+{
+    takeover_unknown_on(1, false);
 }
 
 pub(super) fn takeover_unknown_on(root: u64, commit: bool) {

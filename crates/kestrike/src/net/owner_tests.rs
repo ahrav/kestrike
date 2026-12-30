@@ -2,7 +2,10 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::task::Poll;
 
+use crate::storage::device::Operation;
+use crate::storage::device::sim::Event;
 use crate::storage::owner_fixture::{
     Device, Fault, Plant, QuiesceMode, SimControl, SimDisk, TestPlatform, arena, forge, invalidate,
     last_read, narrow, one_chain_storage, publish, publish_sequence, reserve, sequence_storage,
@@ -16,9 +19,9 @@ use crate::storage::{
 use super::adapters::fills_written;
 use super::auth::{KeyEntry, KeyError};
 use super::client::{Client, ClientConfig, ClientMemory, SessionState};
-use super::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
+use super::datagram::{DatagramError, Datagrams, Outgoing, Payload, PeerId, Received};
 use super::fetch::{Decider, FetchConfig, GAP_WAIT_US, Outcome, Releases};
-use super::frame::{MAX_WINDOW, Status};
+use super::frame::{Kind, MAX_WINDOW, Status};
 use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::owner::{
     Blockers, Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig, OwnerError, OwnerRekeyError,
@@ -30,15 +33,113 @@ use super::packet::{PacketLease, PacketPool};
 use super::parked::FollowConfig;
 use super::put::PutConfig;
 use super::requests::{RequestId, RequestTable};
-use super::serve::ServeConfig;
+use super::serve::{Fragment, Frames, Out, ServeConfig};
 use super::session::{Caps, RekeyError};
 use super::upload::UploadOutcome;
 use crate::oracle::Obligation::{Bytes, Isolation, Resources};
 use crate::sim::round::{Act, Actor, afresh, push_each, round};
 
+thread_local! {
+    /// While set, an owner's data rounds on this thread hand over every frame whole, a run's frames among them.
+    pub(crate) static WHOLE_FRAMES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Frames that a case builds itself, each handed over whole.
+pub(super) struct Whole<I>(pub(super) I);
+
+impl<I: Iterator> Iterator for Whole<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<'c, 'a, I: Iterator<Item = Out<'c, 'a>>> Frames<'c, 'a> for Whole<I> {
+    fn follow<'b>(&mut self, _: &mut [Payload<'b, 'a>; 2]) -> Option<Fragment>
+    where
+        'c: 'b,
+    {
+        None
+    }
+}
+
+/// The frames of an owner's data round, whose DATA fragments [`Owner::staged_digests`] marks as the round takes them.
+pub(super) struct Watched<'f, F> {
+    pub(super) frames: &'f mut F,
+    pub(super) marks: &'f mut (u64, u64),
+}
+
+impl<F> Watched<'_, F> {
+    fn mark(&mut self, offset: u64, digested: bool) {
+        let index = offset / u64::from(super::geometry::FRAGMENT_LEN);
+        if index < u64::from(u64::BITS) {
+            let marks = if digested {
+                &mut self.marks.0
+            } else {
+                &mut self.marks.1
+            };
+            *marks |= 1 << index;
+        }
+    }
+}
+
+impl<'c, 'a, F: Frames<'c, 'a> + Iterator<Item = Out<'c, 'a>>> Iterator for Watched<'_, F> {
+    type Item = Out<'c, 'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let frame = self.frames.next()?;
+        if frame.header.kind == Kind::Data {
+            self.mark(frame.header.offset, frame.digest.is_some());
+        }
+        Some(frame)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.frames.size_hint()
+    }
+}
+
+impl<'c, 'a, F: Frames<'c, 'a>> Frames<'c, 'a> for Watched<'_, F> {
+    fn follow<'b>(&mut self, payload: &mut [Payload<'b, 'a>; 2]) -> Option<Fragment>
+    where
+        'c: 'b,
+    {
+        if WHOLE_FRAMES.get() {
+            return None;
+        }
+        let fragment = self.frames.follow(payload)?;
+        self.mark(fragment.offset, fragment.digest.is_some());
+        Some(fragment)
+    }
+}
+
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
 pub(crate) const PRINCIPALS: [u32; 2] = [0x0C11, 0x0C12];
 const KEYS: [[u8; 32]; 2] = [[0x6B; 32], [0x6C; 32]];
+pub(crate) const CROWD: [u32; 9] = {
+    let mut crowd = [0; 9];
+    let mut peer = 0;
+    while peer < crowd.len() {
+        crowd[peer] = PRINCIPALS[0] + peer as u32;
+        peer += 1;
+    }
+    crowd
+};
+static CROWD_KEYS: [[u8; 32]; 9] = {
+    let mut keys = [[0; 32]; 9];
+    let mut peer = 0;
+    while peer < keys.len() {
+        keys[peer] = [KEYS[0][0] + peer as u8; 32];
+        peer += 1;
+    }
+    keys
+};
+const _: () = assert!(CROWD[1] == PRINCIPALS[1] && CROWD_KEYS[1][0] == KEYS[1][0]);
 pub(super) const CAPS: Caps = Caps {
     slots: 4,
     window: 4,
@@ -68,8 +169,10 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     get_reserve: 1,
     peer_get_reserve: 1,
     peer_put_reserve: 0,
+    common_gets: 0,
     maintain_work: 1 << 12,
     caller_maintains: false,
+    maintain_by_marks: false,
     put: PutConfig {
         puts: 2,
         peer_puts: 1,
@@ -84,6 +187,8 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         copy_bytes: ((BATCH + 1) * super::geometry::FRAGMENT_LEN) as usize,
         publish_tries: 4,
         publish_work: 1 << 12,
+        ahead: 0,
+        ahead_large: 0,
     },
     follow: FollowConfig {
         followers: 4,
@@ -156,7 +261,7 @@ pub(crate) const MEASURED_OWNER: OwnerConfig = OwnerConfig {
 pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
-        principal: PRINCIPALS[peer],
+        principal: CROWD[peer],
         caps: CAPS,
         fetch: FetchConfig {
             retry_us: 3_000,
@@ -185,6 +290,13 @@ pub(crate) fn entries() -> [KeyEntry<'static>; 2] {
             key: &KEYS[1],
         },
     ]
+}
+
+pub(crate) fn crowd_entries() -> [KeyEntry<'static>; 9] {
+    std::array::from_fn(|peer| KeyEntry {
+        principal: CROWD[peer],
+        key: &CROWD_KEYS[peer],
+    })
 }
 
 pub(super) fn pool() -> PacketPool<'static> {
@@ -233,6 +345,8 @@ thread_local! {
     /// Makes the next [`Mux`] reclaim on this thread read as one that recovered its device and left it open
     /// ([`Datagrams::recovered`]), until the reclaim behind it.
     pub(crate) static RECLAIM_RECOVERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// While set, the send calls each link of a [`Mux`] on this thread takes from there on: a call that a link is offered past that count fails the case with the endpoint and the call's number, and unsets the budget. Unset, as it stands for a case that sets none, a link takes each call it is offered. A case sets it ahead of a pass that owes each link a known count of sends and unsets it behind the pass, so a pass that offers a send again fails there, where it would go on without end at a link that fails every call.
+    pub(super) static SEND_BUDGET: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 /// What a [`Mux`] send answered, as its log of calls holds it.
@@ -258,7 +372,7 @@ enum Swallow {
     Spent,
 }
 
-/// The owner's transport over one simulated link per peer: the owner reaches peer `i` through link `i`, and each receive takes an equal share of the batch from every link, modelling a socket that interleaves its senders' datagrams; a later link's call error ends the batch with the count so far. It records the largest batch one `send` call carried, the calls that failed, the reclaim and receive calls, and the receives that followed a reclaim with no receive between. A test can have it log each `send` call ([`Mux::calls`]) and answer as a transport whose recovery is due ([`Mux::due_behind`]).
+/// The owner's transport over one simulated link per peer: the owner reaches peer `i` through link `i`, and each receive takes an equal share of the batch from every link, modelling a socket that interleaves its senders' datagrams; a later link's call error ends the batch with the count so far. It records the largest batch one `send` call carried, the calls that failed, the reclaim and receive calls, and the receives that followed a reclaim with no receive between. A test can have it log each `send` call ([`Mux::calls`]), answer as a transport whose recovery is due ([`Mux::due_behind`]), and hold each link to a budget of send calls ([`SEND_BUDGET`]).
 pub(crate) struct Mux<'a> {
     ends: Vec<LinkEnd<'a>>,
     strangers: Vec<LinkEnd<'a>>,
@@ -277,6 +391,8 @@ pub(crate) struct Mux<'a> {
     pub(super) room: Option<usize>,
     /// The count `egress_exceeded` answers with.
     pub(super) exceeded: Option<u64>,
+    /// The send calls each link was offered while [`SEND_BUDGET`] stood set, by endpoint.
+    budgeted: Vec<u32>,
     reclaimed: bool,
     /// Whether the latest reclaim took [`RECLAIM_RECOVERS`].
     recovered: bool,
@@ -286,6 +402,7 @@ pub(crate) struct Mux<'a> {
 impl<'a> Mux<'a> {
     pub(crate) fn new(ends: Vec<LinkEnd<'a>>) -> Self {
         Self {
+            budgeted: vec![0; ends.len()],
             ends,
             strangers: Vec::new(),
             largest_batch: 0,
@@ -417,9 +534,9 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         self.recovered
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.egress_reads += 1;
-        self.exceeded
+        Poll::Ready(self.exceeded)
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -462,6 +579,18 @@ impl<'a> Mux<'a> {
             let Some(end) = self.ends.get_mut(usize::from(datagram.peer.0)) else {
                 break;
             };
+            if let Some(budget) = SEND_BUDGET.get() {
+                let at = usize::from(datagram.peer.0);
+                self.budgeted[at] += 1;
+                let calls = self.budgeted[at];
+                if calls > budget {
+                    // Unset ahead of the unwind, so that no send of a destructor fails a second time.
+                    SEND_BUDGET.set(None);
+                    panic!(
+                        "the link of endpoint {at} is offered send call {calls}, past its budget of {budget}"
+                    );
+                }
+            }
             let taken = match end.send(&[Outgoing {
                 peer: PeerId(0),
                 ..*datagram
@@ -590,7 +719,7 @@ pub(crate) fn sourced_client<'m>(
 
 pub(crate) fn sourced_client_of<'m>(
     peer: usize,
-    (slots, window): (u32, u32),
+    (slots, window, attempts): (u32, u32, u32),
     pool: &'m PacketPool<'m>,
     releases: &'m Releases,
     end: LinkEnd<'m>,
@@ -604,6 +733,10 @@ pub(crate) fn sourced_client_of<'m>(
             window,
             boxes: slots * window,
             ..base.fetch
+        },
+        upload: super::upload::UploadConfig {
+            attempts,
+            ..base.upload
         },
         ..base
     };
@@ -631,7 +764,7 @@ pub(crate) fn configured_client<'m>(
         sources,
         routes,
     };
-    let key = [entries()[peer]];
+    let key = [crowd_entries()[peer]];
     Client::initialize_with_nonce(
         config,
         memory,
@@ -1397,12 +1530,12 @@ fn premature_returns_fail_the_byte_oracle() {
         duplicate: 30,
         ..Faults::default()
     };
-    let premature = afresh(|| transfer_twice(44, None, faults, &objects));
+    let premature = afresh(|| transfer_twice(52, None, faults, &objects));
     assert!(
         premature.altered > 0,
         "a reused buffer changed a datagram in flight"
     );
-    let counted = afresh(|| transfer_twice(44, Some(TxRelease::AtDelivery), faults, &objects));
+    let counted = afresh(|| transfer_twice(52, Some(TxRelease::AtDelivery), faults, &objects));
     assert_eq!(
         (counted.altered, counted.done),
         (0, [true, true]),
@@ -5030,8 +5163,10 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
         get_reserve: 1,
         peer_get_reserve: 1,
         peer_put_reserve: 0,
+        common_gets: 0,
         maintain_work: 1 << 12,
         caller_maintains: false,
+        maintain_by_marks: false,
         put: PutConfig {
             puts: 2,
             peer_puts: 1,
@@ -5046,6 +5181,8 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
             copy_bytes: 73_728,
             publish_tries: 4,
             publish_work: 1 << 12,
+            ahead: 0,
+            ahead_large: 0,
         },
         follow: FollowConfig {
             followers: 4,
@@ -8066,8 +8203,8 @@ fn a_get_over_two_read_buffers_sends_each_fragment_in_one_buffer_with_its_digest
     );
     assert_eq!(
         owner.staged_digests(),
-        (0b1101, 0b0010),
-        "the second of the four fragments lies in both buffers"
+        (0b1111, 0),
+        "the second of the four fragments lies in both buffers, and the walk ends its digest in the second"
     );
 }
 
@@ -9821,7 +9958,7 @@ fn two_requests_ended_in_one_turn_each_have_their_running_read_cancelled() {
 
 #[test]
 fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
-    let object = payload(900, 31);
+    let object = payload(40_000, 31);
     let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
     let buffers = arena(12);
     let receive = pool();
@@ -9843,8 +9980,17 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
         let id = client
             .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
             .unwrap();
-        let (token, next) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
-        gets.push((id, token));
+        let (second, next) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+        let events = control.events();
+        let mut reads = events.iter().rev().filter_map(|event| match event {
+            Event::Submitted(token, Operation::Read) => Some(*token),
+            _ => None,
+        });
+        assert_eq!(reads.next(), Some(second));
+        let first = reads.next().unwrap();
+        control.hold(first);
+        control.release(second);
+        gets.push((id, first));
         turn = next;
     }
     assert_eq!(owner.pass_visits(), (0, 2));
@@ -9877,6 +10023,7 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
     }
     assert_eq!(owner.pass_visits(), (1, 3));
     control.release(gets[0].1);
+    let mut bytes = Vec::new();
     drive(
         &mut [&mut client],
         &mut owner,
@@ -9884,9 +10031,76 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
         &nets,
         turn,
         200,
-        |clients| clients[0].outcome(gets[1].0).is_some(),
+        |clients| {
+            collect(clients[0], gets[1].0, &mut bytes);
+            clients[0].outcome(gets[1].0).is_some()
+        },
     );
     assert_eq!(client.outcome(gets[1].0), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+}
+
+#[test]
+fn a_whole_read_draws_no_grant_visit_and_a_quiet_turn_begins_no_reply_round() {
+    let object = payload(900, 31);
+    let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
+    let buffers = arena(12);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    for _ in 0..3 {
+        let id = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            200,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        assert_eq!(client.outcome(id), Some(Outcome::Complete));
+        assert_eq!(bytes, object);
+        assert!(client.retire(id));
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            20,
+            |_| false,
+        );
+        let rounds = owner.reply_rounds();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            20,
+            |_| false,
+        );
+        assert_eq!(owner.reply_rounds(), rounds, "20 quiet turns");
+    }
+    assert_eq!(owner.pass_visits().1, 0, "each read's one command holds it");
 }
 
 /// Microseconds the owner lets a GET wait: 50 turns of 100 us.

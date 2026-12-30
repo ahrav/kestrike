@@ -3,7 +3,9 @@
 /// out and released, the request's one outcome, the final ACK in the record the client keeps of the
 /// ended request, the GET of the slot's next request and the owner's record with its retries. Each
 /// step is one call on the fetch core, one frame of the owner or one of the owner's timers, with the
-/// result the call shows.
+/// result the call shows. A caller that lends its memory takes the steps of `stepInto`: the client
+/// writes a fragment's body into the caller's range of that fragment while it computes the frame's
+/// tag, ahead of the verdict, and the caller reads a range only behind a lease that says copied.
 module window {
   const BOUND: int
   type Event = {act: str, res: str, idx: int, tag: str}
@@ -11,19 +13,27 @@ module window {
     manifest: str, base: int, handed: int, granted: int, advertised: int, ackedBase: int, seenTo: int,
     burst: int, held: int -> str, leases: Set[int], released: int, outcome: str, getDue: bool,
     ackDue: bool, cancelDue: str, closed: bool, foreign: bool,
+    dest: int -> str, copied: Set[int], aimed: Set[Aim],
     ev: Event
   }
+  /// A DATA frame of fragment `idx` naming manifest `tag` whose body stands in the caller's range ahead of
+  /// its verdict; `ok` says whether it passes its tag and its session's check.
+  type Aim = {idx: int, tag: str, ok: bool}
   /// The wire slot behind `Complete`. `kept` is the record the client keeps of the ended request: its
   /// final ACK `waiting` out the gap wait, `due`, or `sent` with the record standing. `next` is the
-  /// slot's next request: `none`, its GET `due`, or `bound` at the owner. `record` is the owner's
-  /// record of the request: `serving`, then `awaits` the final ACK, then what ended it: `ack`, `get`,
-  /// `ladder` or `session`. `age` counts the client's polls behind the outcome while the owner awaits
-  /// the ACK, `lost` the frames refused, lost or held back among them, `rung` the owner's retries and
-  /// `retryAt` the age at which the next one is due. `late` is a final ACK the link holds back.
+  /// slot's next request: `none`, admitted with its GET `due`, its GET `handed` to the transport and lost,
+  /// so that it is due again, or `bound` at the owner. `record` is the owner's record of the request:
+  /// `serving`, then `awaits` the final ACK, then what ended it: `ack`, `get`, `ladder` or `session`.
+  /// `age` counts the client's polls behind the outcome while the owner awaits the ACK, `lost` the frames
+  /// refused, lost or held back among them, `rung` the owner's retries and `retryAt` the age at which the
+  /// next one is due. `late` is a final ACK the link holds back. `ack` is the last ACK that reached the
+  /// owner behind the outcome.
   type Slot = {
-    kept: str, next: str, record: str, rung: int, retryAt: int, age: int, lost: int, late: bool,
-    crossed: bool
+    kept: str, next: str, record: str, rung: int, retryAt: int, age: int, lost: int, late: bool, ack: Ack
   }
+  /// `names` is the request whose generation the ACK carries and `reached` the request whose record took the
+  /// frame, or nothing where the slot dropped it. A request is the slot's `former` one or its `next` one.
+  type Ack = {names: str, reached: str}
   var r: Request
   var w: Slot
   var turn: int
@@ -36,6 +46,8 @@ module window {
   pure val RETRY = 2
   /// The polls within which the final ACK leaves by itself: the gap wait and the poll that sends it.
   pure val QUIET = 2
+  /// What a range holds of a frame that fails its check; an empty text stands for zeros.
+  pure val UNCHECKED = "?"
   pure def event(act: str, res: str, idx: int, tag: str): Event = {act: act, res: res, idx: idx, tag: tag}
   pure def undecided(s: Request): bool = s.outcome == "none"
   pure def live(s: Request): bool = not(s.closed)
@@ -82,7 +94,7 @@ module window {
   pure def frame(s: Request, k: Slot): str =
     if (live(s) and s.cancelDue != "") "cancel" else if (live(s) and s.getDue) "get"
     else if (live(s) and bound(s) and s.ackDue) "ack" else if (k.kept == "due") "final"
-    else if (k.next == "due") "next" else "none"
+    else if (k.next == "due" or k.next == "handed") "next" else "none"
   pure def awaits(k: Slot): bool = k.record == "awaits"
   /// The kept record owes its final ACK.
   pure def owes(k: Slot): bool = k.kept == "waiting" or k.kept == "due"
@@ -91,34 +103,63 @@ module window {
   /// An owner's frame names the kept record: its final ACK is due at once.
   pure def drawn(k: Slot): Slot = if (k.kept == "") k else {...k, kept: "due"}
   pure def drew(k: Slot): str = if (k.kept == "waiting") "drawn" else if (k.kept == "sent") "again" else "dropped"
-  /// A final ACK reaches the owner. A slot that binds the next request reads the frame as an older
-  /// generation's and drops it; the request's own record takes it while it awaits it.
-  pure def acked(k: Slot): Slot = if (k.next == "bound") k else if (awaits(k)) {...k, record: "ack"} else k
-  pure def ackRead(k: Slot): str = if (k.next == "bound") "older" else if (awaits(k)) "ack" else "replay"
+  /// The request whose generation the owner's slot holds.
+  pure def holder(k: Slot): str = if (k.next == "bound") "next" else "former"
+  /// The request whose record the owner's slot gives an ACK that names request `names`: a slot that holds
+  /// another generation drops the frame.
+  pure def routed(k: Slot, names: str): str = if (holder(k) == names) holder(k) else ""
+  /// The final ACK reaches the owner, whose record of the request takes it while it awaits it.
+  pure def acked(k: Slot): Slot = {
+    val reached = routed(k, "former")
+    {...k, ack: {names: "former", reached: reached},
+      record: if (reached == "former" and awaits(k)) "ack" else k.record}
+  }
+  pure def ackRead(k: Slot): str =
+    if (routed(k, "former") != "former") "older" else if (awaits(k)) "ack" else "replay"
   /// The slot's next GET reaches the owner: it ends the record the slot binds and binds the next request.
   pure def superseded(k: Slot): Slot = {...k, next: "bound", record: if (awaits(k)) "get" else k.record}
+  /// A poll hands the slot's next GET to the transport: the client drops the kept record, and the GET
+  /// reaches the owner unless the link holds it back.
+  pure def handedOver(k: Slot, lands: bool): Slot = {
+    val s = {...k, next: "handed", kept: ""}
+    if (lands) superseded(s) else missed(s)
+  }
   /// The slot behind a poll that sent `kind` or was refused it: one more poll behind the outcome. The
   /// final ACK and the next GET reach the owner in the poll's turn unless the link holds the frame
-  /// back, and a poll that sends no final ACK ends the gap wait.
+  /// back, and a poll that hands over neither ends the gap wait.
   pure def polled(k: Slot, kind: str, taken: bool, lands: bool): Slot = {
     val t = if (awaits(k)) {...k, age: k.age + 1} else k
+    val ripe = {...t, kept: if (t.kept == "waiting") "due" else t.kept}
     if (kind == "final" and not(taken)) missed(t)
     else if (kind == "final" and lands) acked({...t, kept: "sent"})
     else if (kind == "final") {...missed(t), kept: "sent", late: true}
-    else if (kind == "next" and taken and lands) superseded(t)
-    else if (kind == "next") missed(t)
-    else {...t, kept: if (t.kept == "waiting") "due" else t.kept}
+    else if (kind == "next" and taken) handedOver(t, lands)
+    else if (kind == "next") missed(ripe)
+    else ripe
   }
 
   action init = all {
     r' = {manifest: "", base: 0, handed: 0, granted: W, advertised: W, ackedBase: 0, seenTo: 0, burst: 0,
       held: Map(), leases: Set(), released: 0, outcome: "none", getDue: true, ackDue: false, cancelDue: "",
-      closed: false, foreign: false, ev: event("init", "", 0, "")},
+      closed: false, foreign: false, dest: FRAGS.mapBy(_ => ""), copied: Set(), aimed: Set(),
+      ev: event("init", "", 0, "")},
     w' = {kept: "", next: "none", record: "serving", rung: 0, retryAt: 0, age: 0, lost: 0, late: false,
-      crossed: false},
+      ack: {names: "", reached: ""}},
     turn' = 0
   }
-  action tick = all {turn < BOUND, turn' = turn + 1}
+  /// While a frame's body stands in the caller's memory ahead of its verdict, only frames take steps: the
+  /// client writes a body and reads its verdict inside one poll.
+  action tick = all {turn < BOUND, turn' = turn + 1, r.aimed == Set()}
+  action tock = all {turn < BOUND, turn' = turn + 1}
+  /// The request behind the verdict on a frame of fragment `i`. Where its body stood in the caller's range,
+  /// a fragment that the window took keeps the range and is held as copied, and each other frame leaves
+  /// zeros there; the event names the step `verdict`.
+  pure def behind(s: Request, i: int, lent: bool, kept: bool): Request = {
+    val read = {...s, aimed: s.aimed.filter(a => a.idx != i), ev: {...s.ev, act: "verdict"}}
+    if (not(lent)) s
+    else if (kept) {...read, copied: s.copied.union(Set(i))}
+    else {...read, dest: s.dest.set(i, "")}
+  }
   /// A poll with room for one frame: it folds the released grant in and sends the due frame, which the
   /// transport takes or refuses and the link delivers or holds back.
   action sends(taken: bool, lands: bool): bool = {
@@ -131,7 +172,7 @@ module window {
         else if (kind == "get") {...s, getDue: false, advertised: W, ev: event("poll", "get", 0, "")}
         else if (kind == "ack")
           {...s, ackDue: false, advertised: s.granted, ackedBase: s.base, ev: event("poll", "ack", s.base, "")}
-        else {...s, ev: event("poll", kind, 0, if (lands) "" else "held")},
+        else {...s, ev: event("poll", kind, 0, if (not(lands)) "held" else if (kind == "next") w.kept else "")},
       w' = polled(w, kind, taken, lands)
     }
   }
@@ -143,7 +184,8 @@ module window {
   /// fragment that brings the base to the fragment count decides `Complete`: the final ACK enters the
   /// kept record, to wait out one gap wait, and the owner awaits it. A fragment below the base is a
   /// resend, which makes the ACK due again. Behind `Complete` every fragment names the kept record.
-  action data(i: int, m: str): bool = {
+  /// With `lent` the frame's body stands in the caller's range of fragment `i`.
+  action arrives(i: int, m: str, lent: bool): bool = {
     val fits = undecided(r) and i >= r.base and i < r.granted and (not(bound(r)) or r.manifest == m)
     val seen = if (i + 1 > r.seenTo) i + 1 else r.seenTo
     val reach = if (seen - r.ackedBase > r.burst) seen - r.ackedBase else r.burst
@@ -152,18 +194,39 @@ module window {
     val s = settled(advanced(credited))
     val named = r.outcome == "Complete"
     val passed = event("data", if (named) drew(w) else "dropped", i, m)
-    all {tick,
-      r' = if (not(live(r))) {...r, ev: passed}
+    val kept = live(r) and fits and not(has(r, i)) and not(not(bound(r)) and m == "Big")
+    all {tock,
+      r' = behind(if (not(live(r))) {...r, ev: passed}
         else if (fits and not(has(r, i)) and not(bound(r)) and m == "Big")
           {...finished(r, "Failed", "Cancelled"), ev: event("data", "TooLarge", i, m)}
         else if (fits and not(has(r, i)))
           {...s, ev: event("data", if (not(undecided(s))) "Complete" else if (bound(r)) "held" else "bound", i, m)}
-        else {...r, ackDue: r.ackDue or (i < r.base and undecided(r)), ev: passed},
+        else {...r, ackDue: r.ackDue or (i < r.base and undecided(r)), ev: passed}, i, lent, kept),
       w' = if (named) drawn(w)
         else if (fits and not(has(r, i)) and s.outcome == "Complete")
           {...w, kept: "waiting", record: "awaits", retryAt: RETRY}
         else w
     }
+  }
+  /// A DATA frame whose body stays in its datagram.
+  action data(i: int, m: str): bool = arrives(i, m, false)
+  /// The client writes the body of a DATA frame of fragment `i` naming manifest `m` into the caller's range
+  /// of that fragment while it computes the frame's tag, ahead of the verdict. It lends the range only
+  /// where the frame fits the window and the fragment's place is empty, to one frame a range, and it
+  /// checks at most two frames together.
+  action copy(i: int, m: str, ok: bool): bool = {
+    val aims = live(r) and undecided(r) and r.base <= i and i < r.granted and (bound(r) implies r.manifest == m)
+    all {tock, aims, not(has(r, i)), r.aimed.size() < 2, r.aimed.forall(a => a.idx != i), w' = w,
+      r' = {...r, dest: r.dest.set(i, if (ok) m else UNCHECKED), aimed: r.aimed.union(Set({idx: i, tag: m, ok: ok})),
+        ev: event("copy", if (ok) "good" else "bad", i, m)}
+    }
+  }
+  /// The verdict on a frame whose body stands in the caller's range. A frame that passes is taken as
+  /// `arrives` takes it. A frame that fails leaves zeros in the range.
+  action verdict(i: int, m: str, ok: bool): bool = all {
+    r.aimed.contains({idx: i, tag: m, ok: ok}),
+    if (ok) arrives(i, m, true)
+    else all {tock, w' = w, r' = behind({...r, ev: event("verdict", "refused", i, m)}, i, true, false)}
   }
   /// An ERROR whose status is a miss, a pressure refusal or a failure.
   action error(kind: str): bool = {
@@ -194,10 +257,11 @@ module window {
         {...r, closed: true, held: Map(), ev: event("close", "true", 0, "")}
       else {...r, ev: event("close", "false", 0, "")}
   }
-  /// The application begins the slot's next request once the request retired: the client drops the
-  /// kept record, and the next request's GET is due.
+  /// The application begins the slot's next request once the request retired: the client admits it, and
+  /// its GET is due. The kept record stands, and its final ACK goes out ahead of that GET where it comes
+  /// due ahead of the hand-over.
   action open = all {tick, r.closed, w.next == "none",
-    w' = {...w, next: "due", kept: ""}, r' = {...r, ev: event("open", "", 0, w.kept)}
+    w' = {...w, next: "due"}, r' = {...r, ev: event("open", "", 0, "")}
   }
   /// A final ACK the link held back reaches the owner.
   action arrive = all {tick, w.late,
@@ -249,19 +313,30 @@ module window {
   val SlotFreeAtOutcome = (r.ev.act == "close" and r.ev.res == "false") implies
     (r.closed or undecided(r) or r.cancelDue != "")
   /// A retired request owes no CANCEL, no GET and no ACK of its own. What stays owed is the final ACK
-  /// of the kept record, behind `Complete` alone and until the slot's next request begins.
+  /// of the kept record, behind `Complete` alone and until the slot's next GET is handed to the transport.
   val ClosedOwesOneAck = (r.closed implies (r.cancelDue == "" and not(r.ackDue) and not(r.getDue))) and
-    (w.kept != "" implies r.outcome == "Complete") and (w.next != "none" implies w.kept == "")
+    (w.kept != "" implies r.outcome == "Complete") and
+    (Set("handed", "bound").contains(w.next) implies w.kept == "")
   /// While no frame was refused, lost or held back, the owner awaits the final ACK for fewer than
   /// `QUIET` polls behind the outcome.
   val RecordEndsInBound = (awaits(w) and w.lost == 0) implies w.age < QUIET
   /// The owner's retries number at most the frames refused, lost or held back and at most `RUNGS`, and
   /// a record that the ladder ended lost more than `RUNGS` frames.
   val RecordEndsInLadder = w.rung <= w.lost and w.rung <= RUNGS and (w.record == "ladder" implies w.lost > RUNGS)
-  /// No ACK of the ended request is taken for the request that uses the slot next.
-  val AckNamesItsGet = not(w.crossed)
+  /// An ACK that reached a record reached the record of the request it names.
+  val AckNamesItsGet = w.ack.reached != "" implies w.ack.reached == w.ack.names
+  /// A fragment that the window took as copied has its bound manifest's body in the caller's range, and
+  /// keeps it once handed out: the range that a lease says copied of holds the fragment.
+  val CopiedHoldsItsManifest = r.copied.forall(i => r.dest.get(i) == r.manifest)
+  /// No frame whose verdict is out stands in the range of a fragment taken as copied.
+  val GoodRangeStays = r.aimed.forall(a => not(r.copied.contains(a.idx)))
+  /// A range holds bytes only of a fragment taken as copied or of a frame whose verdict is out: a frame
+  /// that fails its check or that the window drops leaves zeros.
+  val DroppedLeavesZeros = FRAGS.forall(i =>
+    r.dest.get(i) == "" or r.copied.contains(i) or r.aimed.exists(a => a.idx == i))
   val safety = InWindow and BoundManifest and InOrder and CompleteNeedsAll and ExposedIsIncomplete and
-    SlotFreeAtOutcome and ClosedOwesOneAck and RecordEndsInBound and RecordEndsInLadder and AckNamesItsGet
+    SlotFreeAtOutcome and ClosedOwesOneAck and RecordEndsInBound and RecordEndsInLadder and AckNamesItsGet and
+    CopiedHoldsItsManifest and GoodRangeStays and DroppedLeavesZeros
 
   val witnessGet = r.ev.act == "poll" and r.ev.res == "get"
   val witnessAck = r.ev.act == "poll" and r.ev.res == "ack"
@@ -282,11 +357,11 @@ module window {
   val witnessOpen = r.ev.act == "open" and w.next == "due"
   val witnessNextGet = r.ev.act == "poll" and r.ev.res == "next" and w.next == "bound"
   val witnessNextGetRefused = r.ev.act == "poll" and r.ev.res == "refused" and r.ev.tag == "next"
-  val witnessNextGetHeld = r.ev.act == "poll" and r.ev.res == "next" and r.ev.tag == "held" and w.next == "due"
-  /// The slot's next request begins inside the gap wait, and the final ACK is never sent.
-  val witnessOpenDropsAck = r.ev.act == "open" and r.ev.tag == "waiting" and w.kept == ""
-  /// The slot's next request begins behind the final ACK's sending and drops the record.
-  val witnessOpenDropsRecord = r.ev.act == "open" and r.ev.tag == "sent" and w.kept == ""
+  val witnessNextGetHeld = r.ev.act == "poll" and r.ev.res == "next" and r.ev.tag == "held" and w.next == "handed"
+  /// The slot's next GET is handed over inside the gap wait, and the final ACK is never sent.
+  val witnessHandOverDropsAck = r.ev.act == "poll" and r.ev.res == "next" and r.ev.tag == "waiting" and w.kept == ""
+  /// The slot's next GET is handed over behind the final ACK's sending and drops the record.
+  val witnessHandOverDropsRecord = r.ev.act == "poll" and r.ev.res == "next" and r.ev.tag == "sent" and w.kept == ""
   val witnessSuperseded = r.ev.act == "poll" and w.record == "get"
   val witnessLateAck = r.ev.act == "arrive" and r.ev.res == "ack" and w.record == "ack"
   val witnessOlderAck = r.ev.act == "arrive" and r.ev.res == "older"
@@ -334,6 +409,17 @@ module window {
   val witnessSessionEndKeeps = r.ev.act == "endSession" and r.ev.res == "kept" and r.outcome == "Complete" and
     w.record == "session"
 
+  /// A fragment is held as copied.
+  val witnessCopied = r.ev.act == "verdict" and r.copied.contains(r.ev.idx) and has(r, r.ev.idx)
+  /// A frame that fails its check leaves zeros where its body stood.
+  val witnessCleared = r.ev.act == "verdict" and r.ev.res == "refused" and r.dest.get(r.ev.idx) == ""
+  /// A frame that passes its check and that the window drops leaves zeros where its body stood.
+  val witnessDroppedCleared = r.ev.act == "verdict" and r.ev.res == "dropped" and r.dest.get(r.ev.idx) == ""
+  /// Two frames checked together stand in two ranges.
+  val witnessPairAimed = r.aimed.size() == 2
+  /// The application takes a fragment whose lease says copied.
+  val witnessCopiedTaken = r.ev.res == "taken" and r.copied.contains(r.ev.idx)
+
   pure def manifestOf(b: int): str = if (b == 0) "A" else "B"
   pure def errorOf(a: int): str = if (a == 0) "Missing" else if (a == 1) "Pressure" else "Failed"
   /// Two picks parameterize every action, so a step has six picks for each of its fifteen choices.
@@ -342,5 +428,20 @@ module window {
     nondet b = Set(0, 1).oneOf()
     any {poll(b == 0), pollHeld, data(a, manifestOf(b)), data(a, "Big"), error(errorOf(a)), cancel,
       take, release(a), close, open, arrive, resend(b == 0), retry, deadline, endSession}
+  }
+  /// The steps of a caller that lends its memory: those of `step`, and the frames whose body the client
+  /// writes into that memory ahead of their verdict.
+  action stepInto = any {
+    step,
+    {
+      nondet a = FRAGS.oneOf()
+      nondet b = Set(0, 1).oneOf()
+      nondet ok = Set(true, false).oneOf()
+      any {copy(a, manifestOf(b), ok), verdict(a, manifestOf(b), ok)}
+    },
+    {
+      nondet a = FRAGS.oneOf()
+      any {copy(a, "Big", true), verdict(a, "Big", true)}
+    },
   }
 }

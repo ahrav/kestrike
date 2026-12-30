@@ -206,7 +206,7 @@ fn declared(name: &str) -> CaseFields {
     }
 }
 
-/// Of the 158 directed reach twins, 154 have `trace: null` in their frozen rows. The four with non-null
+/// Of the 159 directed reach twins, 155 have `trace: null` in their frozen rows. The four with non-null
 /// traces belong to `watermark`.
 const REACH_TWINS: [(&str, usize); 30] = [
     ("allowance", 2),
@@ -238,7 +238,7 @@ const REACH_TWINS: [(&str, usize); 30] = [
     ("visit", 2),
     ("watchdog", 2),
     ("watermark", 30),
-    ("window", 11),
+    ("window", 12),
 ];
 
 const TRACED_TWINS: [(&str, usize); 4] = [
@@ -297,7 +297,7 @@ fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_
     assert_eq!(found.collect::<Vec<_>>(), families);
     assert!(twins.values().all(|(_, refused_on_two)| *refused_on_two));
     let changed: usize = REACH_TWINS.iter().map(|(_, count)| count).sum();
-    assert_eq!(changed, 158);
+    assert_eq!(changed, 159);
     let mut outside: Vec<_> = listed
         .iter()
         .map(Case::fields)

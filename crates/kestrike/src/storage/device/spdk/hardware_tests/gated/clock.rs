@@ -50,6 +50,8 @@ under the scripted clock wrote that volume. A start and an owner under scripted 
 directory that holds cell-clock. An entry at that name of other bytes exits 2 under either word.
 Under segment a provider whose segment or marker device does not open ends the tenure with a refused open
 of the reason code clock-provider, ahead of every store and device write.
+Under segment the owner reads the provider once ahead of its first write to the state directory. A reading
+that is not trusted exits 2 with the reader's cause, with no tenure entered and nothing written.
 Under segment the open record holds two members more. clock is an object of provider (segment), reading
 (trusted, untrusted or unread) and reason (the reader's cause beside untrusted, else null): the volume's
 report of the provider's last reading at the turn that submits the record, which behind a warm load is that
@@ -152,6 +154,23 @@ impl Stated {
 
 fn refused(rule: &str) -> String {
     format!("{}: {rule}\n{WORDS}", Reader::name(CLOCK))
+}
+
+/// On provider open failure, `ahead` returns `Ok(())` so the tenure can report a refused open with reason code `clock-provider`.
+///
+/// # Errors
+///
+/// For `Trust::Untrusted(cause)`, `ahead` returns a `KESTRIKE_CELL_CLOCK` refusal that states `cause`.
+pub(crate) fn ahead(source: Source<'_>) -> Result<(), String> {
+    let Ok(mut clock) = (source.open)() else {
+        return Ok(());
+    };
+    match clock.read().trust {
+        Trust::Trusted => Ok(()),
+        Trust::Untrusted(cause) => Err(refused(&format!(
+            "a provider whose reading ahead of the tenure is trusted: the reader gave {cause:?}"
+        ))),
+    }
 }
 
 pub(crate) fn named(var: Var<'_>) -> Result<Provider, String> {

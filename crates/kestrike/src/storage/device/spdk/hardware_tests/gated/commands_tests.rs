@@ -1079,7 +1079,7 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::hold::tenured(") < withdrawn, "{body}");
+    assert!(at("takeover::tenured(") < withdrawn, "{body}");
     assert!(withdrawn < at("hand.until("), "{body}");
 }
 
@@ -3581,7 +3581,7 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
     let (tenure, _) = tenure.split_once("\n}\n").unwrap();
     let begun = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
     let ended = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
-    let serving = "super::hold::tenured(&mut rig, direct, arming, gated);\n";
+    let serving = "takeover::tenured(&mut rig, direct, arming, gated, taking);\n";
     let places = [begun, serving, ended].map(|span| {
         assert_eq!(tenure.matches(span).count(), 1, "{span}");
         tenure.find(span)
@@ -4591,6 +4591,90 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     );
 }
 
+#[test]
+fn each_committed_workload_file_of_a_plain_measure_sizes_and_attaches_the_gated_owner_of_its_kind_and_the_composed_file_ends_at_its_parse()
+ {
+    use super::super::cell::inputs::Reader;
+    use super::owner_reach_tests::{bound, checking, facts_of};
+    use crate::bind::DeviceKind;
+    use crate::storage::PoolKind;
+    let targets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../verification/measurement/targets");
+    let composed = "KESTRIKE_CELL_WORKLOAD: composition: the key is unknown";
+    let rows = [
+        ("workload-nvme.json", Some(DeviceKind::Nvme), None),
+        ("workload-ebs.json", None, None),
+        ("workload-hdd.json", Some(DeviceKind::Hdd), None),
+        ("workload-ebs-full.json", None, Some(composed)),
+    ];
+    let least = crate::net::owner_tests::OWNER.put.puts;
+    for (file, kind, refused) in rows {
+        let committed = std::fs::read(targets.join(file)).unwrap();
+        let stated: serde_json::Value = serde_json::from_slice(&committed).unwrap();
+        let word = kind.map_or_else(|| "ebs".to_owned(), |kind| kind.to_string());
+        assert_eq!(stated["kind"], word.as_str(), "{file}: the file's kind");
+        let width = u32::try_from(stated["rates"]["concurrency"].as_u64().unwrap()).unwrap();
+        let bytes = stated["sizes"]["volume_gib"].as_u64().unwrap() << 30;
+        let mut cycle = custody::Cycle::new();
+        std::fs::write(cycle.root.join("workload.json"), &committed).unwrap();
+        let given = [("BYTES", bytes.to_string()), ("KEYS", "32".to_owned())];
+        cycle
+            .vars
+            .extend(given.map(|(name, value)| (Reader::name(name), value)));
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&committed);
+        let crash = super::instants::Given::default();
+        let _supplied = kind.map(crate::storage::device::assume_supplies);
+        assert_eq!(sizing::selected(), kind, "{file}: the thread's kind");
+        let carried = super::commands::carried(&exercise, &digest, &crash, None);
+        if let Some(refused) = refused {
+            assert!(stated["composition"].is_object(), "{file}");
+            assert_eq!(carried, Err(refused.to_owned()), "{file}");
+            continue;
+        }
+        assert_eq!(stated.get("composition"), None, "{file}");
+        let (pattern, puts) = carried.unwrap_or_else(|why| panic!("{file}: {why}"));
+        let planned = kind.and_then(|_| super::super::cell::binding::puts(&word, None).unwrap());
+        assert_eq!(kind.is_some(), planned.is_some(), "{file}: the plan's PUTs");
+        let held = planned.map_or(width.max(least), |planned| width.clamp(least, planned));
+        assert_eq!(puts, held, "{file}: the PUTs in flight");
+        let (_, shape) = exercise.shaped(&committed, None).unwrap();
+        let kinded = sizing::kinded(shape).unwrap();
+        assert_eq!(kinded.record.is_some(), kind.is_some(), "{file}");
+        let (handed, _) = super::commands::handed(&kinded, (pattern, puts));
+        let placed = kinded.arena(TestPlatform::heap(4096));
+        let buffers = placed.config().pool(PoolKind::ReceiveWrite).count;
+        assert!(
+            sizing::put_cap(&handed) < buffers,
+            "{file}: {puts} PUTs and one more on {buffers} receive-write buffers"
+        );
+        let mut rig = Sim::shaped(&placed, &kinded);
+        let run = Run {
+            shape: kinded.clone(),
+            width: Some(puts),
+            pattern,
+            keys: exercise.keys,
+            ..Run::of(1)
+        };
+        let tenured = match kind {
+            Some(kind) => {
+                let mapped = super::owner_tests::entry(kind);
+                rig.facts = Some(match kind {
+                    DeviceKind::Nvme => |capacity| facts_of(DeviceKind::Nvme, capacity, 131_072),
+                    _ => |capacity| facts_of(DeviceKind::Hdd, capacity, 262_144),
+                });
+                tenured_by(&mut rig, &mut checking(&mapped), &bound(&mapped), run)
+            }
+            None => tenured_by(&mut rig, &mut Doubled::new(), &owner_setup(), run),
+        };
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.ended),
+            (Opened::Cold, "opened fresh", &None),
+            "{file}: {tenured:?}"
+        );
+    }
+}
+
 /// The command's handoff runs its tenure at the width [`super::commands::carried`] returned, where a handoff of
 /// the exercise shape's concurrency would run it at the least PUT cap. A workload file whose
 /// `rates.concurrency` reads 15 goes through `carried` into [`super::commands::handed`], by which the command's
@@ -4787,9 +4871,9 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     let line = |value: serde_json::Value| format!("{value}\n");
     let record = |owner: &str, named: serde_json::Value| {
         line(serde_json::json!({
-            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
+            "form": 3, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
-            "seed": SEED, "keys": KEYS, "queue": null,
+            "seed": SEED, "keys": KEYS, "queue": null, "ceiling_ns": 1_000_000, "recovery": null,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
         }))
     };
@@ -5133,9 +5217,11 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "carried(exercise, loaded.1, crash, shape.cpus)",
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
-        "Armed::lodged(&base.state, base, ordinal, crash)",
+        "Armed::unopposed(&base.state, base, ordinal, crash)",
+        "clock::entered(clock, &base.state, base, ordinal)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
+        "takeover::lodged(base, ordinal, crash.takeover)?;\n        Armed::lodged(&base.state, base, ordinal, crash)\n    };",
+        "commands::owner_held(&exercise.base, ordinal, Some(&lodge), |lock| {\n        let clean = tenure(",
         "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
@@ -5323,15 +5409,18 @@ fn opened_at(cycle: &custody::Cycle, ordinal: u64, accepted: bool) {
 
 /// `streamed` is the cycle that an armed gated start 1 leaves behind a stream of two rounds and a clean end:
 /// its start record, an accepted open with the four records of [`BESIDE_AN_OPEN`], and its armed record of two
-/// rounds. Each of the four holds a line that no reader ahead of a launch opens.
+/// rounds. The tenure record is the cell's own line, which the rule on a takeover's form opens ahead of a
+/// launch. Each of the other three holds a line that no reader ahead of a launch opens.
 fn streamed() -> custody::Cycle {
-    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::exercise::{Exercise, record_name, tenure_record};
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
     opened_at(&cycle, 1, true);
     for kind in BESIDE_AN_OPEN {
         std::fs::write(cycle.state.join(record_name(kind, 1)), b"{}\n").unwrap();
     }
+    let tenure = tenure_record(&cycle.base(), 1);
+    std::fs::write(cycle.state.join(record_name("tenure", 1)), tenure).unwrap();
     let exercise = Exercise::read(&cycle.var()).unwrap();
     assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
     cycle
@@ -5401,7 +5490,7 @@ fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_stands_with_no_
 #[test]
 fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_down_to_the_one_it_answers()
  {
-    use super::super::cell::exercise::{Exercise, composing, record_name};
+    use super::super::cell::exercise::{Exercise, composing, record_name, tenure_record};
     let _words = composing(Composition::Cache { named: None });
     let admitted = |cycle: &custody::Cycle| ahead_of(cycle).map(|answer| answer.is_ok());
     let same = [false, false, true, false];
@@ -5421,6 +5510,8 @@ fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_d
     for kind in ["tenure", "end"] {
         std::fs::write(cycle.state.join(record_name(kind, 2)), b"{}\n").unwrap();
     }
+    let tenure = tenure_record(&cycle.base(), 2);
+    std::fs::write(cycle.state.join(record_name("tenure", 2)), tenure).unwrap();
     assert_eq!(
         admitted(&cycle),
         same,
@@ -5537,28 +5628,40 @@ fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_
     use super::hold::Armed;
     use super::instant::Instant;
     let default = 1_000_000;
+    let today = |armed| super::commands::ceiling(armed, None, 160);
     for point in Instant::POINTS {
         let slot = point.name().starts_with("checkpoint");
-        let ceiling = super::commands::ceiling(Armed::Pointed(point), 160);
+        let ceiling = today(Armed::Pointed(point));
         let expected = if slot { 10_000_000_000 } else { default };
         assert_eq!(ceiling, expected, "{}", point.name());
-        let later = super::commands::ceiling(Armed::Later(point, 1), 160);
+        let later = today(Armed::Later(point, 1));
         assert_eq!(later, default, "{}: a later tenure", point.name());
     }
-    let plain = super::commands::ceiling(Armed::First(Instant::SegmentWrite), 160);
-    assert_eq!(
-        (plain, super::commands::ceiling(Armed::Nothing, 160)),
-        (default, default)
-    );
+    let plain = today(Armed::First(Instant::SegmentWrite));
+    assert_eq!((plain, today(Armed::Nothing)), (default, default));
+    let plan = 60_000_000_000;
+    let planned = |armed| super::commands::ceiling(armed, Some(plan), 160);
+    for armed in [
+        Armed::Pointed(Instant::SuffixWrite),
+        Armed::Later(Instant::SuffixWrite, 1),
+        Armed::First(Instant::SegmentWrite),
+        Armed::Nothing,
+    ] {
+        assert_eq!(planned(armed), plan, "{armed:?} under the plan's word");
+    }
+    for point in [Instant::CheckpointWrite, Instant::CheckpointLanded] {
+        let own = planned(Armed::Pointed(point));
+        assert_eq!(own, 10_000_000_000, "{} keeps its own", point.name());
+    }
     let source = include_str!("commands.rs");
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
-    let passed = "ceiling_ns: ceiling(armed, base.limit_s),";
+    let passed = "ceiling_ns: ceiling(armed, crash.ceiling_ns, base.limit_s),";
     let counts = [passed, "ceiling_ns:", "TIME_CEILING_NS"].map(|text| body.matches(text).count());
     assert_eq!(
         counts,
         [1, 1, 0],
-        "the start's tenure hands the owner its arming's ceiling"
+        "the start's tenure hands the owner its arming's ceiling, or the one its word names"
     );
 }
 
@@ -5593,7 +5696,7 @@ fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let handed = concat!(
-        "    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);\n",
+        "    let (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);\n",
         "    let stop_requested = requested.load(Ordering::Acquire);\n",
         "    road.caused(cause(\n",
         "        tenured.ended.as_deref(),\n",

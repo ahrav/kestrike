@@ -3004,6 +3004,10 @@ fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_wit
                 let last = history(&report, S3).last().expect("a record");
                 assert_eq!(last.standby, None, "{summary}");
                 assert!(fired(&report).contains("moved-unserved"), "{summary}");
+                // The owner's recovery ended early over the unsupported root, under the phase `recovering` with the
+                // label of a hold. The row reads the metadata of a report's entry: it fired, so a final status of an
+                // early end over that root reached an agent and a report sealed its entry.
+                assert!(fired(&report).contains("metadata-unsupported"), "{summary}");
                 assert_eq!(report.credit(), Verdict::Fail(cold_start, at), "{summary}");
             }
         }

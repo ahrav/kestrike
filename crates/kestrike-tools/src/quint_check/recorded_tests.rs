@@ -114,7 +114,16 @@ pub(super) fn noticed(line: &str) {
 }
 
 /// `BEHIND` lists `(family, model)` pairs whose recorded model text differs from the checkout's.
-const BEHIND: &[(&str, &str)] = &[];
+const BEHIND: &[(&str, &str)] = &[
+    ("identity", "identity.qnt"),
+    ("tenure", "tenure.qnt"),
+    ("saturation", "saturation.qnt"),
+    ("join", "saturation.qnt"),
+    ("settle", "settle.qnt"),
+    ("window", "window.qnt"),
+    ("prefix", "prefix.qnt"),
+    ("join", "prefix.qnt"),
+];
 
 /// `stands` requires [`BEHIND`] to name the recording exactly while its model differs from the checkout's.
 pub(super) fn stands(family: &str, model: &str, same: bool) -> Result<(), String> {
@@ -1582,7 +1591,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
         ("watermark", include_str!("watermark_recorded.json"), 146),
-        ("window", include_str!("window_recorded.json"), 94),
+        ("window", include_str!("window_recorded.json"), 96),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
     let born = names_tests::born();
@@ -1722,6 +1731,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
                     | "coverage"
                     | "creation"
                     | "detect"
+                    | "displaced"
                     | "keyops"
                     | "loss"
                     | "prefix"

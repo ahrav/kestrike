@@ -59,6 +59,7 @@ fn bounds() -> WatchBounds {
         shards: 8,
         per_tick: 4,
         self_suspect: 3,
+        sync: None,
     }
 }
 
@@ -271,6 +272,8 @@ impl Walk {
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
+                unread: None,
+                attempts: None,
             };
             let out = agent.turn(now, inputs);
             if let Some(report) = &out.report {

@@ -27,6 +27,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.storage.readiness.holds_past_open()
     }
 
+    pub(crate) fn holds_fills(&self) -> bool {
+        let readiness = &self.storage.readiness;
+        readiness.fill_hold().is_some() || readiness.awaits_publish()
+    }
+
     pub fn fills_held(&self) -> Option<FillHold> {
         let left = self.left_units();
         let restored = self.recovery.report().held_units;
@@ -48,6 +53,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.storage.readiness.replace(false);
         self.storage.readiness.hold_fills(false);
         self.return_left();
+    }
+
+    pub(crate) fn returning(&self) -> bool {
+        self.returning
     }
 
     pub(crate) fn lend_ahead(&mut self, ahead: bool) {

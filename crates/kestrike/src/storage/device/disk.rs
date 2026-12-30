@@ -332,6 +332,11 @@ pub unsafe trait Disk {
         })
     }
 
+    /// `long_write` returns the maximum write size in bytes that the driver accepts as one command.
+    fn long_write(&self) -> u32 {
+        self.geometry().max_transfer
+    }
+
     /// The driver returns the same reservation limits from driver-owned data throughout its lifetime, including after a stop.
     /// Returning `Some` requires an implementation of `submit_reservation` supporting those limits and of `check_reservation_report`.
     /// Outside test builds, the attach gate returns `Unfenced(Unsupported)` before issuing any medium command when `reservation_limits` and [`single_reach`](Self::single_reach) both return `None`.
@@ -401,6 +406,15 @@ pub unsafe trait Disk {
     /// The owner schedules `service` separately from latency-sensitive `pick_completions` calls.
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
+
+    fn service_waits(&self) -> bool {
+        false
+    }
+
+    /// Any thread can use the handle to request the device's statistics page and read the latest reading.
+    fn statistics_handle(&self) -> Option<super::spdk::StatisticsHandle> {
+        None
+    }
 
     fn ring(&mut self) -> u32;
 

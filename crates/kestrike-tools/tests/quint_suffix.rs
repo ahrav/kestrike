@@ -47,13 +47,13 @@ const PROVENANCE: &str = r#"{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
         "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"90a828c9080291cce4bb44f4838e7a86af9ec1e4"
+        "quint/suffix.qnt":"fdd964fea44ef1ecd39db60dc7ffac08358e388d"
     },
     "again":{
-        "commit":"920951169103139a8542aedb43ea89e3a80cb7a5",
+        "commit":"e39350c056ed706a4f71cd6b46e4975e7f70ba6b",
         "paths":["quint/suffix.qnt"],
         "rows":"the digest of the suffix.qnt copy in each row's results and files; and in the roster row the probe, the bound, the depth or the trace length and the digests of case.qnt and of quint.log of suffix-run-damagedTombReused, suffix-run-removedAgain, the reach twin of each and suffix-mutant-forgets-damaged-tombstone and of suffix-mutant-frontier-before-hole; the digest of case.qnt of suffix-run-frontierBehindHole and of its reach twin; the bound of suffix-safety, and the digest of its case.qnt in each row that starts it; the same parts and the property of suffix-mutant-transfer-before-publish, the absence of suffix-mutant-transfer-on-earlier-publish and the count of outcomes",
-        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, where the suffix model holds the closed end, the three roads of a planned transfer, the steps of a tenure whose ring turns and keeps its room behind a bad end, and a journal command of up to two blocks whose blocks name it, and blobs names the blob of the model's first module there; the probes of the seven cases whose probe is named print the depth or the count of states that the case's recipe there gives, one more than its actions, and every other part of each row stands as recorded"
+        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, where the suffix model holds the closed end, the three roads of a planned transfer, the steps of a tenure whose ring turns and keeps its room behind a bad end, a journal command of up to two blocks whose blocks name it, and as ghosts the record at the stop of all mutations and the host loss that ends a drain phase, and blobs names the blob of the model's first module there; the probes of the seven cases whose probe is named print the depth or the count of states that the case's recipe there gives, one more than its actions, and every other part of each row stands as recorded"
     }
 }"#;
 const ROSTER_LEN: usize = 119;
