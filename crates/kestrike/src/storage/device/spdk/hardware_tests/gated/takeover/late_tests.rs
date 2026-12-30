@@ -530,7 +530,37 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
     let aborted = ended(json!({"nvme": 0x1b << 1}), json!(0x1b));
     let kernel = |count: i32| ended(json!({"kernel": count}), Value::Null);
     let read = "/extents/3/read/terminal";
-    let rows: [(&str, i32, bool, Value); 42] = [
+    let rows: [(&str, i32, bool, Value); 46] = [
+        (
+            "a write ahead of the write of the extent below it",
+            1,
+            false,
+            row(&[
+                ("/extents/0/write/submitted_us", json!(5_001)),
+                ("/extents/1/write/submitted_us", json!(5_000)),
+            ]),
+        ),
+        (
+            "a read ahead of the read of the extent below it",
+            1,
+            false,
+            row(&[
+                ("/extents/2/read/submitted_us", json!(6_003)),
+                ("/extents/3/read/submitted_us", json!(6_002)),
+            ]),
+        ),
+        (
+            "two writes of one microsecond",
+            0,
+            true,
+            row(&[("/extents/1/write/submitted_us", json!(5_000))]),
+        ),
+        (
+            "two reads of one microsecond",
+            0,
+            true,
+            row(&[("/extents/3/read/submitted_us", json!(6_002))]),
+        ),
         (
             "an accepted read behind a write with no terminal",
             1,
