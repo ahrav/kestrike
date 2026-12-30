@@ -670,15 +670,17 @@ them.
 ### Step R1: Stop the reconciler before the restore
 
 - **Effect:** REVERSIBLE
-- **Precondition:** a restore is planned, or a read shows, as in step 1, that a client whose configuration names
+- **Precondition:** a restore is planned, a person takes a zone out of service
+  ([RB-control-plane](RB-control-plane.md#a-zone-taken-out-of-service)), or a read shows, as in step 1, that a client whose configuration names
   `{store_table}` withdrew under `Regression`, `Checkpoint` or `Namespace`. A client that withdrew under `Log`
   alone does not meet it, and neither does the reconciler's own client where
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3) read another table,
-  another state path or a record of a later format than the stopped build reads. Where neither holds and a `withdrawn-regression` page opened this section, go to step
+  another state path or a record of a later format than the stopped build reads. Where none holds and a `withdrawn-regression` page opened this section, go to step
   R3.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`, and such a unit on each host that a
-  line of their hold files names as the host of a takeover, as the Action's last paragraph lists them.
+  line of their hold files names as the host of a takeover, as the Action's last paragraph lists them. For a zone
+  taken out of service, that zone's unit and the units that its hold file names.
 - **Action:** on each of them, in one shell of root on its host, since root alone writes `{hold_file}`, take the unit's lock:
   `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`. Read no hold and write no line without `locked`. Where the open
   fails, the file stands as a hold, as the rule below states, and so does a name that no longer names

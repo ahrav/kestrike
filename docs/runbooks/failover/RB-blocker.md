@@ -2805,8 +2805,9 @@ While the remedy is open, the operator does not:
   `blocker`; [reading the reconciler status](README.md#reading-the-reconciler-status)). Then read the refusal's
   details, which the report does not carry: the root version and slot of `ForeignFormat` or `Unsupported`, the text
   of the incarnation's `Exit::Fault`, and the device's persistence unit. The command that shows an incarnation's
-  metadata outcome and exit text, and the one that shows a device's persistence profile, read
-  `TBD - BLOCKS EXECUTION`: no production binary prints them. `ForeignFormat` names one slot, the first that
+  metadata outcome and exit text reads `TBD - BLOCKS EXECUTION`: no production binary prints them. The slot lines of
+  the soak's acceptance mode print a mapped device's persistence readings, and a run of it beside a held owner is
+  `TBD - BLOCKS EXECUTION` ([RB-hold-device](RB-hold-device.md#a-recorded-acceptance-output)). `ForeignFormat` names one slot, the first that
   holds a whole root of another version, slot A first, and that slot's version alone (`foreign` in
   `storage/recovery/root.rs`): where it names slot B, slot A holds no such root, and where it names slot A,
   slot B's root version is a second reading, which no outcome carries: the scan of
@@ -3703,7 +3704,7 @@ record the entry and escalate to `{escalation_owner}` with it.
   entry (`entries.recovery.outcome` `completed`, then `entries.served` rising).
 - **Timeout:** `RESTART_GRACE_US` plus `{takeover_wait}`.
 - **Deviation:** no takeover after the grace with the supervisor held: follow step H1's deviation. A nomination
-  the arbiter declines `Quorum` raises no alarm, names its decline in no report field and, once the owner's host reads lost, shows as the blocker `StandbyStalled` past the loop's bound; one it declines `ClockUntrusted` shows as `detector.clock` `untrusted` in the standby host's reports and, once the owner's host reads lost, as that blocker ([a lost owner whose standby does not act](#a-lost-owner-whose-standby-does-not-act)); the
+  the arbiter declines `Quorum` names its decline in no report field and raises no alarm while the owner's host reads live. Once that host reads lost, the shard's row reads `QuorumUnreachable`, on which `quorum-unreachable` pages, where the standby's possible probers span fewer partitions than a quorum counts, and `StandbyStalled` past the loop's bound otherwise; one it declines `ClockUntrusted` shows as `detector.clock` `untrusted` in the standby host's reports and, once the owner's host reads lost, as that blocker ([a lost owner whose standby does not act](#a-lost-owner-whose-standby-does-not-act)); the
   standby host's `detector.nominations`, a count over all its shards since the agent started, gains none for it.
   Escalate to `{escalation_owner}` with the standby host's reports. The rerun incarnation stalls again: return
   to step T1.
@@ -3967,7 +3968,7 @@ of `Exit::Refused`, HOST-LOSS-KEEPS-VOLUME): the process releases the device, ke
   entry runs: it names the build that last served the volume only where evidence binds that owner's incarnation
   to the digest of its executable and step M1's check shows that digest equal to the report's, and the read of such evidence, the incarnation's launch record, reads
   `TBD - BLOCKS EXECUTION`, so record the last serving build's digest as unread and say so in the escalation.
-  The command that shows a device's persistence profile reads `TBD - BLOCKS EXECUTION`. A read of
+  A device's persistence readings are read as step M1 says. A read of
   the root area that fails ends the open `slot-unreadable` and proves neither. The one open that goes on past such a
   read is a warm open whose read nominal slot holds a valid root of the label's ID beside an unread nominal slot,
   where the bytes read clear each other layout's position in one of two ways: its returned first piece rules out a
