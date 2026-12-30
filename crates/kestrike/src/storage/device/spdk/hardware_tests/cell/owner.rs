@@ -444,7 +444,6 @@ impl Shape {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
-        volume.write_cut = values.read_buffer_bytes.unwrap_or(0);
         if let Some(parts) = self.record.as_ref().and_then(Record::parts) {
             volume.payload_parts = parts;
         }

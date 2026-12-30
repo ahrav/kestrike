@@ -318,6 +318,8 @@ fn same_person_gives_the_recorded_answer() {
     let handle = |text: &str| Text::from(text);
     assert!(same_person(&handle("\u{df}"), &handle("SS")));
     assert!(same_person(&handle(" \u{3000}Alice\n"), &handle("alice")));
+    assert!(same_person(&handle("@Alice"), &handle("alice ")));
+    assert!(!same_person(&handle("alice@one"), &handle("alice@two")));
     assert!(!same_person(&handle("\u{2c2f}"), &handle("\u{2c5f}")));
     assert!(same_person(&handle("\u{2c2f}"), &handle("\u{2c2f}")));
 }

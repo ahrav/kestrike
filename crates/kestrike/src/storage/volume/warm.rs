@@ -143,6 +143,7 @@ use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::tables::{Folded, Lane, Ordered, PoolAccess, Walk, lane_len, release_extent};
+use super::super::tail_page::{ReadPlaces, TailPlaces, TailUnits, adopt_tail_unit, tail_len};
 use super::super::{CacheVersion, MetadataOutcome};
 use super::attach::Volume;
 use super::helpers::{Charge, Job, Output, Panicked};
@@ -297,7 +298,8 @@ impl Planned {
         let shared = composed
             .index
             .map_or(0, |index| index.inventory().geometry_bytes);
-        let warm = warm_estimate(load, payload_units, (lanes, groups, shared))?;
+        let sizes = (lanes, groups, shared);
+        let warm = warm_estimate(load, payload_units, sizes, composed.tail_slots)?;
         let window = Charge::decode(read_len as usize);
         let charged = held.checked_mul(window.input.checked_add(window.output)?)?;
         let counted = super::super::recovery::checkpoint::SlotDecode::window_bytes(
@@ -481,6 +483,8 @@ pub(super) struct Convert {
     sample: (Option<u64>, Reading),
     record: ValidRecordConfig,
     max_units: u64,
+    tail_bound: u64,
+    places: Option<Arc<ReadPlaces>>,
     /// The tenure's session, which must admit every restored record.
     writer: u64,
 }
@@ -551,6 +555,7 @@ pub(super) struct Converted {
     /// For a `LoadCause::Clock` refusal, `reason` records any `ClockReason` that `ClockReason::of` derives from the
     /// deadline error and the clock reading.
     reason: Option<ClockReason>,
+    uncounted: u32,
     chunks: Vec<Chunk>,
 }
 
@@ -568,6 +573,10 @@ impl Converted {
     fn held(&self) -> bool {
         self.refusal.is_some() && !self.cause.is_some_and(LoadCause::droppable)
     }
+}
+
+fn bands(lanes: usize, tail_bound: u64) -> usize {
+    if tail_bound == 0 { lanes } else { 2 * lanes }
 }
 
 #[cfg(test)]
@@ -622,7 +631,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
         destination: job.destination,
         placed: Vec::with_capacity(if BEHIND { 0 } else { entries }),
         late: Vec::new(),
-        extents: vec![Vec::new(); split.lanes],
+        extents: vec![Vec::new(); bands(split.lanes, job.tail_bound)],
         left: Vec::new(),
         omitted: 0,
         expired: 0,
@@ -631,6 +640,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
         refusal: None,
         cause: None,
         reason: None,
+        uncounted: 0,
         chunks: Vec::with_capacity(job.chunks.len()),
     };
     let mut chunks = job.chunks.into_iter();
@@ -643,8 +653,9 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 locator.len_units() > 0
                     && locator.start_unit() + u64::from(locator.len_units()) <= split.payload_units
             };
+            let member = tail_len(entry.tail()).is_some();
             if !extents.iter().all(geometry)
-                || usize::from(entry.tail()) >= IO_UNIT
+                || (usize::from(entry.tail()) >= IO_UNIT && !member)
                 || slot_of(entry) >= split.slots
                 || at.max(index) > u32::MAX as usize
             {
@@ -717,12 +728,27 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 }
                 continue;
             };
+            let places = job.places.as_ref().filter(|_| member);
+            let place = places.and_then(|places| places.of(named.allocation, named.session));
+            let place = place.filter(|place| place.unit() < job.tail_bound);
+            if member && place.is_none() {
+                out.omitted += 1;
+                out.uncounted = out.uncounted.saturating_add(1);
+                out.left.extend_from_slice(extents);
+                continue;
+            }
             if BEHIND {
                 continue;
             }
             let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
             out.extents[band].push(bits);
-            (out.units, out.payload) = (out.units + units as usize, out.payload + payload as usize);
+            if let (Some(place), Some(places)) = (place, places) {
+                places.installs(named.allocation, place);
+                let band = ((place.unit() / 64) as usize / split.band).min(split.lanes - 1);
+                out.extents[split.lanes + band].push(place.locator().bits());
+            }
+            let payload = (payload as usize).min(units as usize * IO_UNIT);
+            (out.units, out.payload) = (out.units + units as usize, out.payload + payload);
             let placed = Placed {
                 // A record tag names its slot in 32 bits.
                 slot: slot_of(entry) as u32,
@@ -897,16 +923,15 @@ impl Marks {
         false
     }
 
-    fn unmarked<'c>(
-        &self,
-        converted: &'c [Converted],
-        lane: usize,
-    ) -> impl Iterator<Item = &'c u64> {
-        let mut skip = self.marked;
+    fn unmarked(
+        converted: &[Converted],
+        band: usize,
+        mut skip: usize,
+    ) -> impl Iterator<Item = &u64> {
         converted.iter().flat_map(move |piece| {
-            let passed = skip.min(piece.extents[lane].len());
+            let passed = skip.min(piece.extents[band].len());
             skip -= passed;
-            &piece.extents[lane][passed..]
+            &piece.extents[band][passed..]
         })
     }
 }
@@ -1032,6 +1057,29 @@ fn overlapped(held: &mut [u64], bands: impl IntoIterator<Item = (bool, Vec<(u64,
     overlap
 }
 
+/// `hold_tails` marks tail units from `tailed` and `left_out` in `held`, which already marks restored extents. It returns
+/// whether a restored extent holds a unit of `tailed`, and the count of tail units. A `left_out` unit inside a restored
+/// extent stays that extent's alone.
+fn hold_tails(
+    (held, tailed): (&mut [u64], &mut [u64]),
+    left_out: impl Iterator<Item = u64>,
+) -> (bool, usize) {
+    let overlap = held
+        .iter()
+        .zip(&*tailed)
+        .any(|(held, tail)| held & tail != 0);
+    for unit in left_out {
+        let word = (unit / 64) as usize;
+        tailed[word] |= 1 << (unit % 64) & !held[word];
+    }
+    let mut units = 0;
+    for (held, tail) in held.iter_mut().zip(&*tailed) {
+        units += tail.count_ones() as usize;
+        *held |= tail;
+    }
+    (overlap, units)
+}
+
 /// A piece of a left list holds at most this many runs: 64 KiB of run data in its own allocation.
 const LEFT_PIECE: usize = 1 << 12;
 
@@ -1078,6 +1126,7 @@ pub(super) fn warm_bytes(
     load: &SlotLoad,
     payload_units: u64,
     (lanes, index): (usize, &ValidatedIndex),
+    tail_slots: usize,
 ) -> Option<usize> {
     let groups = groups_of(index).1;
     let chunks: usize = load.shards.iter().map(Vec::len).sum();
@@ -1087,6 +1136,7 @@ pub(super) fn warm_bytes(
         (entries, chunks, load.shards.len()),
         payload_units,
         (lanes, groups, shared),
+        tail_slots,
     )
 }
 
@@ -1108,8 +1158,13 @@ fn warm_estimate(
     (entries, chunks, destinations): (usize, usize, usize),
     payload_units: u64,
     (lanes, groups, shared_bytes): (usize, usize, usize),
+    tail_slots: usize,
 ) -> Option<usize> {
-    let per_entry = 2 * size_of::<Placed>() + size_of::<Pair>() + size_of::<[u64; 7]>();
+    let (maps, tail) = match tail_slots {
+        0 => (1, 0),
+        _ => (2, size_of::<[u64; 3]>()),
+    };
+    let per_entry = 2 * size_of::<Placed>() + size_of::<Pair>() + size_of::<[u64; 7]>() + tail;
     // A lane's emptied list holds at least four words, and the pool's last free word holds fewer than 64 slots.
     let emptied = (entries / 64)
         .checked_add(4 * lanes + 1)?
@@ -1132,7 +1187,8 @@ fn warm_estimate(
         + size_of::<(usize, usize, &[Pair])>()
         + size_of::<Option<Result<usize, Option<PublishError>>>>();
     let run = size_of::<usize>() + size_of::<&[Placed]>();
-    let per_piece = lanes * (size_of::<Vec<u64>>() + 4 * run)
+    let per_piece = bands(lanes, tail_slots as u64) * size_of::<Vec<u64>>()
+        + lanes * 4 * run
         + size_of::<&[Chunk]>()
         + 2 * size_of::<Converted>();
     let vectors = destinations
@@ -1148,9 +1204,10 @@ fn warm_estimate(
         .checked_add(
             usize::try_from(payload_units.div_ceil(64))
                 .ok()?
-                .checked_mul(size_of::<u64>())?,
+                .checked_mul(maps * size_of::<u64>())?,
         )?
         .checked_add(vectors)?
+        .checked_add(tail_slots.checked_mul(size_of::<u64>())?)?
         .checked_add(emptied)?
         .checked_add(fixed)
 }
@@ -1305,13 +1362,27 @@ struct Marked<'w> {
 /// effects, that refusal and the bound to resume from; each of `runs` keeps the entries it did not install, a marked
 /// entry included.
 fn install_merged<'w>(
-    mut lane: Lane<'_>,
+    (mut lane, tails, places): (
+        Lane<'_>,
+        (TailUnits<'_>, TailPlaces<'_>),
+        Option<&ReadPlaces>,
+    ),
     (runs, chunks): (&mut [&'w [Placed]], &[&'w [Chunk]]),
     mut bound: usize,
     writer: u64,
 ) -> (Folded, Option<RestoreRefusal>, usize) {
     let mut left = INSTALL_RUN;
     let entry = |run: usize, placed: &Placed| placed.entry(chunks[run / 2]);
+    let mut install = |placed: &Placed, entry: &Loaded| {
+        lane.install(&placed.restored(entry), writer)?;
+        if tail_len(entry.tail()).is_none() {
+            return Ok(());
+        }
+        let allocation = entry.identity.allocation;
+        let place = places.and_then(|places| places.installed(allocation));
+        let place = place.ok_or(RestoreRefusal::TailRows)?;
+        adopt_tail_unit(tails, AllocationId::of_record_tag(allocation), place)
+    };
     // A round reads only the cells of slots it marked, and marking a slot writes its cell, so a window leaves the
     // cells of the one before in place.
     let mut cells: [Option<Marked<'w>>; WINDOW] = [None; WINDOW];
@@ -1332,9 +1403,7 @@ fn install_merged<'w>(
                         if left == 0 {
                             break;
                         }
-                        if let Err(refusal) =
-                            lane.install(&placed.restored(entry(owner, placed)), writer)
-                        {
+                        if let Err(refusal) = install(placed, entry(owner, placed)) {
                             *run = &all[taken..];
                             break 'installs Some(refusal);
                         }
@@ -1366,7 +1435,7 @@ fn install_merged<'w>(
                 else {
                     unreachable!("a marked slot holds its place: window {base}, slot {cell}")
                 };
-                if let Err(refusal) = lane.install(&placed.restored(mark.entry), writer) {
+                if let Err(refusal) = install(placed, mark.entry) {
                     break 'installs Some(refusal);
                 }
                 (marked, left) = (marked & (marked - 1), left - 1);
@@ -1588,6 +1657,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (Some(index), Some(_)) = (self.storage.index(), self.storage.live_pool()) else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
+        let payload_units = self.descriptor.geometry.payload_units();
         self.recovery.warm_load(&load);
         let unread = (load.damage.as_ref()).is_some_and(|damage| !damage.unread.is_empty());
         // A failed data unit that left no whole entry of the slot would commit the suffix alone over the retained set;
@@ -1613,9 +1683,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(()) if !suffix.other.is_empty() => {
                 Some((LoadRefusal::OtherEncoding, Some(LoadCause::Limit)))
             }
+            Ok(()) if suffix.crowded.is_some() && suffix.damage.is_empty() => {
+                Some((LoadRefusal::Entries, Some(LoadCause::Limit)))
+            }
             Ok(()) if !load.installable() => Some((LoadRefusal::StaleWrite, suffix.damage_cause())),
             Ok(()) if lost => Some((LoadRefusal::StaleWrite, loss)),
-            Ok(()) if load.slot_withheld > 0 || !suffix.withheld.is_empty() => {
+            Ok(()) if load.slot_withheld > 0 || suffix.withheld > 0 => {
                 Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
             }
             Ok(()) => None,
@@ -1624,7 +1697,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let refused = match refused {
             Some((LoadRefusal::OtherEncoding, _))
                 if WITHHELD_AHEAD_OF_ENCODING.with(std::cell::Cell::get)
-                    && (load.slot_withheld > 0 || !suffix.withheld.is_empty()) =>
+                    && (load.slot_withheld > 0 || suffix.withheld > 0) =>
             {
                 Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
             }
@@ -1632,9 +1705,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let slots = self.descriptor.slot_count;
         let lanes = (self.storage.recovery.helpers as usize).max(1);
-        let payload_units = self.descriptor.geometry.payload_units();
         let groups = groups_of(&index.geometry);
-        let fits = warm_bytes(&load, payload_units, (lanes, &index.geometry))
+        let tail_slots = super::composed::Composed::of(self.storage).tail_slots;
+        let fits = warm_bytes(&load, payload_units, (lanes, &index.geometry), tail_slots)
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
@@ -1803,10 +1876,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
-        let reader = match source.captures_until {
+        let mut reader = match source.captures_until {
             Some(until) => reader.reading_units(self.metadata.retries, until),
             None => reader,
         };
+        let slots = self.descriptor.slot_count;
+        let shares = self.storage.pool().image.tables.shares_tails();
+        self.metadata.places = shares.then(|| Arc::new(ReadPlaces::new(slots)));
+        if let Some(places) = &self.metadata.places {
+            reader.reading_places(Arc::clone(places));
+        }
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
             .expect("the reader checked its estimate against this budget");
@@ -1852,12 +1931,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let window = reading.window;
         reading.reader.expire(self.recovery.now());
         resume_windows(&mut reading.reader, helpers, window);
-        for cell in self
-            .metadata
-            .commands
-            .iter_mut()
-            .filter(|cell| cell.is_none())
-        {
+        for cell in 0..self.metadata.commands.len() {
+            if self.metadata.commands[cell].is_some() {
+                continue;
+            }
             if !helpers.reserve(window) {
                 break;
             }
@@ -1870,9 +1947,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 break;
             };
             let unit = range.start() / IO_UNIT as u64;
-            // The loop borrows the cells, so the read writes the staged command into its cell in place and counts it in
-            // `staged`, as `Metadata::stage` does.
-            *cell = Some(Command::unit(Target::Slot, unit, range, buffer));
+            let command = Command::unit(Target::Slot, unit, range, buffer);
+            self.metadata.commands.put(cell, command);
             self.metadata.staged += 1;
         }
         if !reading.reader.done() {
@@ -2044,9 +2120,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    fn tail_bound(&self) -> u64 {
+        let payload_units = self.descriptor.geometry.payload_units();
+        payload_units.min(self.storage.pool().tail_units().bound())
+    }
+
     fn dispatch_conversions(&mut self) {
         let (record, max_units, local) = (self.storage.record, self.max_units, self.storage.clock);
         let writer = self.authority.session().get();
+        let tail_bound = self.tail_bound();
+        let places = self.metadata.places.clone();
         let (Some(warm), Some(helpers)) =
             (self.metadata.warm.as_mut(), self.metadata.helpers.as_mut())
         else {
@@ -2076,6 +2159,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 sample: warm.sample,
                 record,
                 max_units: u64::from(max_units),
+                tail_bound,
+                places: places.clone(),
                 writer,
             };
             warm.converting +=
@@ -2114,6 +2199,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 warm.payload + converted.payload,
             );
             warm.omitted += converted.omitted;
+            if converted.uncounted != 0 {
+                self.recovery.warm_omits_places(converted.uncounted);
+                self.storage.readiness.hold_past_open(true);
+            }
             warm.expired += converted.expired;
             warm.converted.push(converted);
         }
@@ -2136,15 +2225,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn mark(&mut self) {
         let (cpus, local) = (self.storage.recovery.cpus, self.storage.clock);
         let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
+        let tail_bound = self.tail_bound();
+        let shares = tail_bound != 0;
+        let places = self.metadata.places.clone();
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
         let (destinations, lanes, band) = (warm.destinations, warm.split.lanes, warm.split.band);
+        let words = warm.split.payload_units.div_ceil(64) as usize;
+        let capacity = warm.split.payload_units.saturating_sub(reserve);
+        let past = |warm: &Warm| {
+            let lasting = (warm.units as u64).saturating_sub(warm.lapsing(&local)) > capacity;
+            lasting.then_some(LoadCause::Limit)
+        };
         if warm.marks.is_empty() {
-            let capacity = warm.split.payload_units.saturating_sub(reserve);
             if warm.units as u64 > capacity {
-                let lasting = (warm.units as u64).saturating_sub(warm.lapsing(&local)) > capacity;
-                let cause = lasting.then_some(LoadCause::Limit);
+                let cause = past(warm);
                 return self.refuse(LoadRefusal::Units, cause, None);
             }
             let mut routed = vec![0; destinations];
@@ -2157,14 +2253,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if visible.zip(routed).any(|(visible, count)| count > visible) {
                 return self.refuse(LoadRefusal::Limits, None, None);
             }
-            warm.held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
+            warm.held = vec![0; if shares { 2 * words } else { words }];
             warm.pairs = vec![Vec::new(); destinations];
             warm.marks.resize_with(lanes, Marks::default);
         }
         let (converted, checked) = (&warm.converted, (&warm.routing, &warm.groups));
-        let extents = |lane: usize| {
-            let bands = converted.iter().map(|piece| piece.extents[lane].len());
+        let members = |band: usize| {
+            let bands = converted.iter().map(|piece| piece.extents[band].len());
             bands.sum::<usize>()
+        };
+        let extents = |lane: usize| {
+            let tails = if shares { members(lanes + lane) } else { 0 };
+            members(lane) + tails
         };
         let pending = |(lane, marks): (usize, &Marks)| {
             lane + marks.grouped * lanes < destinations || marks.marked < extents(lane)
@@ -2177,18 +2277,29 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 dealt[lane] = Some((destination, pairs));
             }
         }
-        let mut bands: Vec<&mut [u64]> = warm.held.chunks_mut(band).collect();
+        let (held, tailed) = warm.held.split_at_mut(words);
+        let mut bands: Vec<&mut [u64]> = held.chunks_mut(band).collect();
         bands.resize_with(lanes, || &mut []);
-        let shares = warm.marks.iter_mut().zip(bands).zip(dealt);
+        let mut tail_bands: Vec<&mut [u64]> = tailed.chunks_mut(band).collect();
+        tail_bands.resize_with(lanes, || &mut []);
+        let bands = bands.into_iter().zip(tail_bands);
+        let work = warm.marks.iter_mut().zip(bands).zip(dealt);
         let results = spread(
-            shares.collect(),
+            work.collect(),
             |lane| busy[lane],
             &cpus,
-            |lane, ((marks, words), dealt)| {
+            |lane, ((marks, (words, tailed)), dealt)| {
                 let collided = dealt.is_some_and(|dealt| marks.group(converted, checked, dealt));
+                let (at, own) = (marks.marked, members(lane));
                 let run = (extents(lane) - marks.marked).min(INSTALL_RUN);
-                let extents = marks.unmarked(converted, lane).take(run);
+                let first = own.saturating_sub(at).min(run);
+                let extents = Marks::unmarked(converted, lane, at).take(first);
                 let marked = mark(words, lane * band, extents);
+                if run > first {
+                    let from = (at + first) - own;
+                    let tails = Marks::unmarked(converted, lanes + lane, from).take(run - first);
+                    mark(tailed, lane * band, tails);
+                }
                 marks.marked += run;
                 (collided, marked)
             },
@@ -2203,15 +2314,41 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if collided {
             return self.end(MetadataOutcome::Collided);
         }
-        warm.overlap |= overlapped(&mut warm.held, marked);
+        warm.overlap |= overlapped(&mut warm.held[..words], marked);
         if warm.marks.iter().enumerate().any(pending) {
             return;
+        }
+        if shares {
+            let slots = warm.split.lane;
+            let read =
+                |lane: usize, places: &ReadPlaces| places.rest(lane * slots..(lane + 1) * slots);
+            let shares = places.iter().flat_map(|places| vec![&**places; lanes]);
+            let rest = spread(shares.collect(), |_| true, &cpus, read);
+            let Some(rest) = rest.into_iter().collect::<Option<Vec<_>>>() else {
+                return self.end(MetadataOutcome::MetadataFailed);
+            };
+            let places = places.as_deref();
+            if let Some(places) = places {
+                places.leave(rest.into_iter().flatten());
+            }
+            let left = places.map_or(&[][..], ReadPlaces::left);
+            if left.iter().any(|&unit| unit >= tail_bound) {
+                self.storage.readiness.hold_past_open(true);
+            }
+            let counted = left.iter().copied().filter(|&unit| unit < tail_bound);
+            let (overlap, units) = hold_tails(warm.held.split_at_mut(words), counted);
+            warm.overlap |= overlap;
+            warm.units += units;
+            if warm.units as u64 > capacity && !warm.overlap {
+                let cause = past(warm);
+                return self.refuse(LoadRefusal::Units, cause, None);
+            }
         }
         if warm.overlap {
             return self.refuse(LoadRefusal::Overlap, Some(LoadCause::Saved), None);
         }
         let left = warm.converted.iter().flat_map(|piece| &piece.left);
-        (warm.left, warm.left_units) = hold_left(&mut warm.held, left);
+        (warm.left, warm.left_units) = hold_left(&mut warm.held[..words], left);
         warm.marks = Vec::new();
         warm.stage = Stage::Hold;
     }
@@ -2251,6 +2388,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The hold that rebuilds the allocator over a pristine pool with the extents of the restored and of the omitted
     /// entries held.
     fn hold(&mut self) {
+        let places = self.metadata.places.clone();
         let Some((pool, mut access)) = self.admitted() else {
             return;
         };
@@ -2271,6 +2409,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 ));
         if skipped {
             (warm.left, warm.left_units) = (Vec::new(), 0);
+        } else if let (true, Some(places)) = (restored, &places) {
+            let tailed = &warm.held[warm.split.payload_units.div_ceil(64) as usize..];
+            let marked = |unit: u64| {
+                let word = tailed.get((unit / 64) as usize);
+                word.is_some_and(|word| word >> (unit % 64) & 1 == 1)
+            };
+            for &unit in places.left().iter().filter(|&&unit| marked(unit)) {
+                pool.tail_units().omit(unit);
+            }
         }
         if restored {
             // ENDED-HOLDS: from here to the commit the storage keeps every slot this attempt installs, so its close
@@ -2304,6 +2451,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         let mut access = access.poison_on_unwind();
+        pool.tail_units().confirm();
         let mut left = (storage.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut tables = access.tables();
         let mut extents = tables.extents();
@@ -2394,6 +2542,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// unfolded membership words. A fold that panics poisons capture serialization before the panic leaves, also in a
     /// tick made while its thread already unwinds.
     fn install(&mut self) {
+        let places = self.metadata.places.clone();
         let (cpus, writer) = (self.storage.recovery.cpus, self.authority.session().get());
         let Some((pool, mut access)) = self.admitted() else {
             return;
@@ -2437,13 +2586,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let bounds = warm.merges.iter().map(|merge| merge.bound);
         let work = lanes.zip(runs.iter().cloned()).zip(bounds);
         let busy = |lane: usize| reserve[lane] > 0;
+        let tails = (pool.tail_units(), pool.tail_places());
+        let places = places.as_deref();
         let installed = spread(
             work.collect(),
             busy,
             &cpus,
             |_, ((lane, mut runs), bound)| {
                 let (fold, refusal, bound) =
-                    install_merged(lane, (&mut runs, &chunks), bound, writer);
+                    install_merged((lane, tails, places), (&mut runs, &chunks), bound, writer);
                 (fold, refusal, (bound, runs))
             },
         );
@@ -2488,6 +2639,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(refusal) = refusals.into_iter().next() {
             return match refusal {
                 RestoreRefusal::NotFree => self.refuse(LoadRefusal::Slot, None, None),
+                RestoreRefusal::TailRows => {
+                    self.refuse(LoadRefusal::Overlap, Some(LoadCause::Saved), None);
+                }
                 RestoreRefusal::Session => self.end(MetadataOutcome::MetadataFailed),
             };
         }
@@ -2620,6 +2774,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.stop();
         }
         warm.stage = Stage::Done;
+        self.metadata.places = None;
         self.recovery.warm_installed(warm.installed);
         if let Some(touches) = self.touches.as_mut().filter(|_| warm.installed > 0) {
             touches.loaded();
@@ -2657,6 +2812,9 @@ mod apart_sim_tests;
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
 #[cfg(test)]
+#[path = "warm_placed_tests.rs"]
+mod placed_tests;
+#[cfg(test)]
 #[path = "warm_read_tests.rs"]
 mod read_tests;
 #[cfg(test)]
@@ -2665,6 +2823,9 @@ pub(crate) mod sim_tests;
 #[cfg(test)]
 #[path = "suffix_sim_tests.rs"]
 mod suffix_sim_tests;
+#[cfg(test)]
+#[path = "warm_tail_tests.rs"]
+mod tail_tests;
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 mod tests;
