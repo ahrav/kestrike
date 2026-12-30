@@ -407,7 +407,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OFail",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn refuse_with<C, P: Platform>(", "digest": "f6b4f987990ed7e13d3708627457fcf821efc9b05fb834a515c4695fb74fb21c"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "2432204af7ab7d667d8ee37d23e45889981e088b80c29260ce02f296ede968be"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "f0bb8e127de9ff1c77d1d92f623b9505a1fac789784f43c3ab15c687a4d8ee87"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn live_frame<'s, 'a, C, P: Platform, D: Disk>(", "digest": "b7e8004bc35721dbd6109dcad288442ae8ee095e16d6d5ad2eb15d3f3a295456"}
       ],
       "note": "`refuse_with` sends PUT ERROR and `end` retains the terminal row and moves a priming or ready fill to `Draining`, the model's `Fail`. The causes reach it from PUT CANCEL (`live_frame`), a differing copy (`resent`), a fragment the fill took whose body fails its check (`refuse_place`), a frame its session no longer names at its settle (`settle_place`), a failed write (`progress`, and `fail_refused` for a ready fill whose write set holds a refusal that a flush saved), a revocation (`ReceiveError::Revoked` or `Contended` from `publish`, and from `end_revoked_waiters` and `end_revoked` for a PUT that waits for its place, the suffix log's room among them) and a lost volume (`receive_status`). The code fails in the step that observes the cause; the model lets `OFail` wait."
@@ -606,7 +606,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "End",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "2432204af7ab7d667d8ee37d23e45889981e088b80c29260ce02f296ede968be"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "f0bb8e127de9ff1c77d1d92f623b9505a1fac789784f43c3ab15c687a4d8ee87"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn retain(", "digest": "2f323488602bcaacd1fac4d13c59840a13844b5d254c1a81e42b5601d23e7fc6"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn finish<C: Chunk, F>(", "digest": "b1a3e36274974a8e6ad6da5f37ea9c5ce778a8471fc21930d724347da1785155"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn end_silently<C: Chunk, F>(", "digest": "8d25c9736f8365655f381a1c6bd10c72aff4af9a083edf46e24dcbe4519a7c82"},
