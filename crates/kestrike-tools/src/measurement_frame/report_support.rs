@@ -93,8 +93,8 @@ pub(crate) fn pinned(records: &Records) -> HashMap<Text, Vec<u8>> {
 }
 
 /// `held` maps each record path to the bytes [`pinned`] gives it, and [`CLAIMED`] to [`REGISTERED`].
-/// The record at [`CLAIMED`] is a fixture of the held read alone: no commit of a campaign's tree
-/// holds it.
+/// The record at [`CLAIMED`] is a fixture of the held read here; a case that reports over a real
+/// repository commits it at that path in the campaign's own tree.
 pub(crate) fn held(records: &Records) -> HashMap<Text, Vec<u8>> {
     let mut files = pinned(records);
     files.insert(Text::from(CLAIMED), REGISTERED.as_bytes().to_vec());

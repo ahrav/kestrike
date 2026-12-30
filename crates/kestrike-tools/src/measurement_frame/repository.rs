@@ -38,8 +38,8 @@ const LITERAL: &str = ":(literal)";
 /// where Cargo and the lister start, the environment of each child, the Cargo command, the timeout
 /// that `with_limit` sets and the limit of a blob. Each Git child starts in that environment
 /// without the variables of [`git::REPOSITORY_VARIABLES`], so Git reads the repository it finds
-/// from the root whatever those variables name; the Cargo and lister children start in it as it
-/// stands. [`tracked`] and
+/// from the root whatever those variables name; the lister child starts in it as it stands, and
+/// the Cargo child in it with `CARGO_ENCODED_RUSTFLAGS` set empty. [`tracked`] and
 /// `rust_declarations` cache in it the first successful listing of tracked files, the lister's path
 /// and the rows of each distinct source.
 pub struct Sources {
@@ -163,7 +163,8 @@ impl Sources {
 /// Faults: a lookup that ends in any other way than exit 0 or exit 1, a listing that ends in any
 /// other way than exit 0, and a `cat-file` start that ends in any other way than exit 0 or exit
 /// 1, a signal among them, each with the command, `<revision>:<path>` or the lookup, Git's status
-/// and its standard error; a Git that does not start; an environment of `sources`
+/// and its standard error; a Git that does not start, or whose output cannot be waited for; an
+/// environment of `sources`
 /// that holds a name Git cannot be given; a `revision` that cannot be encoded as an argument and,
 /// behind the first lookup, a `path` that cannot; a listing that is not one record of a mode, a
 /// kind, a full object id and `path`, ended by a NUL; a size that is no decimal number or is
