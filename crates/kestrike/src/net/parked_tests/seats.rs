@@ -67,10 +67,14 @@ fn standing_read(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<CommandToken>) {
     (id, held)
 }
 
-/// The state every case starts from. The owner counts its GETs by bytes under a limit of one byte, so a read
-/// starts only while the drive holds no other read, and it holds the standing read. Client 1's GET parks behind
-/// client 0's upload; the upload publishes; the woken GET's read of the published version finds the seat taken,
-/// and the GET leaves the parked table for the seat list of the large records, undecided.
+/// The state a case starts from whose GET joined an upload's fill and came to the seat list behind the upload's
+/// publication. Two cases build their own state: the case of a GET that joined no fill, whose GET finds the
+/// published object by its lookup and parks behind nothing, and the case near its deadline, which shapes the
+/// owner's egress first and holds time still ([`near_its_deadline`]). Here the owner counts its GETs by bytes
+/// under a limit of one byte, so a read starts only while the drive holds no other read, and it holds the
+/// standing read. Client 1's GET parks behind client 0's upload; the upload publishes; the woken GET's read of
+/// the published version finds the seat taken, and the GET leaves the parked table for the seat list of the
+/// large records, undecided.
 fn waiting(scene: &mut Scene<'_, '_>) -> Waiting {
     scene.owner.bound_gets(Some(1));
     let (standing, held) = standing_read(scene);
