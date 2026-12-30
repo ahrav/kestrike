@@ -5833,7 +5833,10 @@ Each line carries the members `stand_in` and `no_install` at 1, and none states 
 latency line follows from the stand-in's turns, and a throughput line prints no more than the cap
 of the rate given. The dry run prints `samples_sha256` and the file's digest on standard output,
 and on standard error one line of progress at each 65,536 fills of the load. `measure-pair lines`
-writes its notes and its observation of the steady phase on standard error.
+writes its notes and its observation of the steady phase on standard error. The case
+`measure::road::the_guide_s_first_line_without_a_device_prints_what_the_guide_says` of the crate's
+integration target runs the four commands that start a tool as the block above holds them, with
+its own build of the tools, and holds the last command's lines to the sentences above.
 
 ## The tool measure-pair
 
