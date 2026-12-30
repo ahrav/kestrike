@@ -1669,6 +1669,7 @@ fn a_wave_that_read_done_is_held_store_by_a_later_move_beside_a_withheld_deliver
     world.records.remove(&shard(2));
     world.inputs.inventory = false;
     let store = (State::Held, Some(Reason::Store));
+    let done = (State::Done, Some(Reason::HitsUnread));
     let command = removal(&world, 2);
     let recorded = tick(&mut gate, &mut world, vec![command]);
     assert_eq!((recorded.state, recorded.reason), store, "premise");
@@ -1676,7 +1677,7 @@ fn a_wave_that_read_done_is_held_store_by_a_later_move_beside_a_withheld_deliver
     let ended = tick(&mut gate, &mut world, vec![host_moved(4)]);
     assert_eq!(
         (ended.state, ended.reason),
-        (State::Done, None),
+        done,
         "premise: the color reads Done once the first move ends"
     );
     assert_eq!(gate.unreleased().count(), 1, "premise");
@@ -1687,7 +1688,7 @@ fn a_wave_that_read_done_is_held_store_by_a_later_move_beside_a_withheld_deliver
     assert_eq!(moving.decisions, [Decision::Accepted]);
     assert_eq!(
         (moving.state, moving.reason),
-        (State::Done, None),
+        done,
         "premise: a move beside a verified inventory holds nothing"
     );
     world.later(1);
@@ -1703,7 +1704,7 @@ fn a_wave_that_read_done_is_held_store_by_a_later_move_beside_a_withheld_deliver
     world.later(1);
     let freed = tick(&mut gate, &mut world, vec![host_moved_as(4, second)]);
     assert_eq!(freed.decisions, [Decision::Accepted]);
-    assert_eq!((freed.state, freed.reason), (State::Done, None));
+    assert_eq!((freed.state, freed.reason), done);
 }
 
 #[test]
