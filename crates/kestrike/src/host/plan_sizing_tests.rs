@@ -2408,7 +2408,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "Of those receive buffers {} hold the bytes of puts. A client sends up to {} fragments of a put of two \
          fragments or more ahead of READY, so the {} puts take at most {} buffers with them. They are part of the \
-         {} fragments of each put's window, so they add no buffer. The port asks for a receive ring of {} datagrams.",
+         {} fragments of each put's window, so they add no buffer. The port asks for a receive ring of up to {} \
+         datagrams.",
         grouped(u64::from(local.receive() - local.dataplane().reserve)),
         caps.put.ahead_large,
         caps.put.puts,
@@ -2682,7 +2683,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let waited_ms = caps.put.run_wait_us / 1_000;
     page.states(&format!(
-        "its PUTs stand together, each up to {waited_ms} ms, and then end failed with none of their bytes sent."
+        "its PUTs stand together, each up to {waited_ms} ms, and then end failed with none of their bytes \
+         sent but those ahead of READY."
     ));
     let carried_ms = (((kept_ms - 40) * 10).div_ceil(9) + waited_ms).div_ceil(3);
     page.states(&format!(
@@ -3455,7 +3457,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          for a record of the widest body, {span} blocks, for each PUT that holds a grant and for itself, and one \
          block more. The last {span} blocks ahead of each end of a tenure's journal therefore record removals \
          alone. A PUT that finds that room short waits for it while its client asks, until 3 ms ahead of its own \
-         deadline, and then ends failed with none of its bytes sent; where one step of the store can record the room, the wait makes that step due. A step of \
+         deadline, and then ends failed with none of its bytes sent but those ahead of READY; where one step of the store can record the room, the wait makes that step due. A step of \
          {} blocks holds {} grants at once, a step of {step} blocks {} and a step of {} blocks {}",
         small.step,
         (small.step - 1) / span,
@@ -3911,7 +3913,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "A PUT then waits for the room that a pass gives back, while its client asks, until 3 ms ahead of its own \
          deadline, and is refused with none of its bytes \
-         sent where none comes.",
+         sent but those ahead of READY where none comes.",
     );
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Hdd].map(crate::storage::AttachShape::pass_share),

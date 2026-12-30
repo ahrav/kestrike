@@ -1674,8 +1674,8 @@ datagrams in a poll and sends as many.
 Of those receive buffers 992 hold the bytes of puts. A client sends up to 16
 fragments of a put of two fragments or more ahead of READY, so the 23 puts take
 at most 368 buffers with them. They are part of the 32 fragments of each put's
-window, so they add no buffer. The port asks for a receive ring of 1,024
-datagrams.
+window, so they add no buffer. The port asks for a receive ring of up to
+1,024 datagrams.
 
 A record of one page, as an object of 1,000 bytes gives, shares its write
 command with others. Such records take adjoining units of one part of the
@@ -1848,7 +1848,7 @@ a call in up to 44 ms at the kind's rate. An owner on `nvme` keeps 8,068 slots
 and 134,766 units more for it than for the 80 ms it is told, 526 MiB of a
 drive. Beside a slower store a full owner runs out of free slots or units: its
 PUTs stand together, each up to 60 ms, and then end failed with none of their
-bytes sent. At nine tenths of the kind's rate that wait carries a store of up
+bytes sent but those ahead of READY. At nine tenths of the kind's rate that wait carries a store of up
 to 69 ms a call, and beside a slower one a full owner refuses fills. So does
 an owner whose reserve is one part in 16 of a smaller volume, sooner the
 smaller the volume is. An operator sees it in the host's
@@ -3184,7 +3184,7 @@ behind such a write:
   up to 100 blocks a second, more than its pace counts for a pass, and where
   its changes outrun the blocks that its settled passes give back, the owner
   sheds load. A PUT that finds the journal's room short waits for it and
-  then ends failed with none of its bytes sent, and a removal that needs a
+  then ends failed with none of its bytes sent but those ahead of READY, and a removal that needs a
   record is refused, each ahead of its acknowledgment. The cure is a shorter
   pass or fewer keys. Both passes are calculated from the region's blocks;
   no owner ran for them.
@@ -3225,7 +3225,7 @@ behind such a write:
   writes two: 8,000 large PUTs a second over a full table asked for 3,500 blocks
   a second on a device. Past the rate that the region carries it fills. A
   PUT then waits for the room that a pass gives back, while its client asks, until
-  3 ms ahead of its own deadline, and is refused with none of its bytes sent where none comes. A refused PUT ends
+  3 ms ahead of its own deadline, and is refused with none of its bytes sent but those ahead of READY where none comes. A refused PUT ends
   `ObjectPressure`, as it does where the table is full, and nothing acknowledged
   is lost: the caller sends it again. An owner of a build ahead of this one,
   whose pass keeps one share throughout, refused every PUT for 0.6 to 1.1
@@ -3328,7 +3328,7 @@ ahead of its reserved end for a record of the widest body, 5 blocks, for each
 PUT that holds a grant and for itself, and one block more. The last 5 blocks
 ahead of each end of a tenure's journal therefore record removals alone.
 A PUT that finds that room short waits for it while its client asks, until 3 ms
-ahead of its own deadline, and then ends failed with none of its bytes sent; where one step of the store can record
+ahead of its own deadline, and then ends failed with none of its bytes sent but those ahead of READY; where one step of the store can record
 the room, the wait makes that step due. A step of 64 blocks holds 12 grants
 at once, a step of 256 blocks 51 and a step of 2,048 blocks 409, so an owner whose plan has more PUTs
 than its step holds grants keeps the others waiting for a publication ahead
