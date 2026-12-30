@@ -102,17 +102,29 @@
 //!   lower-case letters, digits and hyphens, the edge, and a deadline five seconds ahead of the boot
 //!   clock. The owner that serves that state directory takes the request on its own thread, asks its
 //!   driver for one reading of the volume's statistics page and writes its answer beside the request.
-//!   That owner requests the same page by itself about once a second, so the ask takes the page of its
-//!   own receipt: it passes over one page of a command that was out at its request and answers the page
-//!   of a command that was submitted behind the request, up to three seconds behind it.
+//!   That owner requests the same page by itself about once a second, so the ask reads the driver's latest
+//!   publication behind its own service call and takes it by its own receipt: it passes over one page of a
+//!   command that was out at its request, and it takes as its own the latest publication that it reads
+//!   with its receipt ended, under the next number or the one behind it. That is the outcome that ended
+//!   the receipt, or a later one where the driver published one ahead of the ask's read, as a refused
+//!   submit of the owner's next page command does; no page of a command that was submitted ahead of the
+//!   request is answered. The ask holds its reading to three seconds from its request and ends at two
+//!   seconds behind the deadline, so a request that the owner takes later than four seconds behind the
+//!   word's start has less than three seconds, and where its answer has not left by then it ends there
+//!   with none. The three seconds allow for two holds of a volume that is asked for a page too soon, one
+//!   for a command of the owner's that was out at the request and one for the ask's own, only where each
+//!   clears in about a second: the hardware cases' cell states when an ask meets such a hold and not how
+//!   long the hold lasts, and no run has shown the third second. A page's line states the clock at which
+//!   the ask read the page, and the word prints it up to one of its looks later.
 //!   The word looks for the answer each 10 ms until two seconds behind the deadline, prints it on standard
 //!   output and removes it, and withdraws its own request at its end. An answer is the raw volume case's
 //!   lines of one reading and nothing else: the three lines of a page, or the one line
 //!   `{"page":AT,"state":WORD,"failed":REASON}` of a reading that gave none, whose state is `failed` (a
 //!   refused or failed page command, or a page that does not parse, or no clock reading behind the
-//!   request), `lost` (the driver's device is gone, at a `close`), `unanswered` (no reading inside three
-//!   seconds of the request), `out-of-sequence` (a publication behind the request that is neither the
-//!   ask's own by its receipt nor the one page of a command that was out at the request) or `unasked`
+//!   request), `lost` (the driver's device is gone, at a `close`), `unanswered` (the ask read no reading
+//!   inside three seconds of the request), `out-of-sequence` (a publication above the number the ask kept
+//!   that is neither taken as the ask's own by its receipt nor the one page of a command that was out at
+//!   the request) or `unasked`
 //!   (a deadline that had passed or stood more than five seconds ahead, a `close` whose run is not the
 //!   run of the last `open` that owner's incarnation answered, an earlier request's page command that has
 //!   not ended, or no clock reading for the request). An `open` gets no answer from an owner whose driver

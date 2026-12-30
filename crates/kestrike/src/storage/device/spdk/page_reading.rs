@@ -24,16 +24,23 @@ use crate::bind::supervise::page::{AHEAD_US, BEHIND_US, Edge, Request};
 
 /// How long a reading of the raw volume case may take from its request, in microseconds, before it is
 /// written as one that did not return. The bound is judged at the clock's read behind each service call of
-/// the driver and cuts no call short. It stands far below the driver's own threshold for a slow admin
-/// command. The ask holds its readings to a bound of its own, [`ASK_BOUND_US`].
+/// the driver, ahead of what the driver has published by then, and cuts no call short. It stands far below
+/// the driver's own threshold for a slow admin command. The ask holds its readings to a bound of its own,
+/// [`ASK_BOUND_US`].
 pub const BOUND_US: u64 = 1_000_000;
 
 /// How long a reading of the [`Ask`] may take from its request, in microseconds, before it is written as
 /// one that did not return: three times the raw volume case's bound, judged as that bound is. A serving
-/// owner requests the same page by itself, and the hardware cases' cell states that a volume holds back a
-/// page that is asked for sooner than about a second behind the last one's end. Such a hold can stand
-/// twice ahead of the ask's own page: once for a command of the owner's that was out at the request, and
-/// once for the ask's command behind it. The third second is margin.
+/// owner requests the same page by itself, and the hardware cases' cell gives two marks, one read on an
+/// `io2` volume and one on an `st1` volume, of about a second: a page that is asked for sooner than its
+/// mark behind the last one's end meets a hold. The marks say when an ask meets a hold, and not how long
+/// the hold lasts. Such a hold can stand twice ahead of the ask's own page, once for a command of the
+/// owner's that was out at the request and once for the ask's command behind it, so the bound allows for
+/// the two only where each clears in about a second, and the third second is an allowance that no run
+/// has shown. The bound promises no answer inside the word's wait: a request that the ask takes later
+/// than four seconds behind the word's start has less than three seconds before the ask's end at two
+/// seconds behind the deadline (TWO-SECONDS of [`Ask`]), and where its answer has not left by then it ends
+/// there with none.
 const ASK_BOUND_US: u64 = 3 * BOUND_US;
 
 /// The one line of a reading that gave no page, `at` a span's `open` or `close`, with its `state`, one
@@ -107,22 +114,24 @@ pub fn paged(
     lines
 }
 
-/// The reason of a reading of the raw volume case that the driver had not published at a clock's read
-/// [`BOUND_US`] behind its request, which read `asked_us`.
+/// The reason of a reading of the raw volume case that the case did not read inside [`BOUND_US`] of its
+/// request, which read `asked_us`.
 pub fn unanswered(asked_us: u64) -> String {
     late(asked_us, BOUND_US)
 }
 
-/// The reason of a reading that the driver had not published at a clock's read `bound_us` behind its
-/// request, which read `asked_us`: one sentence for the raw volume case under its bound and for the ask
+/// The reason of a reading that was not read inside `bound_us` of its request, which read `asked_us`: a
+/// clock's read behind a service call stood that far behind the request, whether or not the driver had
+/// published the reading by then. One sentence for the raw volume case under its bound and for the ask
 /// under its own.
 fn late(asked_us: u64, bound_us: u64) -> String {
     format!("the reading asked at {asked_us} did not return inside {bound_us} microseconds")
 }
 
-/// The reason of a reading that the driver published as number `sequence` where the number read ahead of
-/// the request was `before` and the reading's own number is another: for the raw volume case every number
-/// but the next, and for the ask the numbers its rule of the receipt refuses (RAW-ORDER of [`Ask`]).
+/// The reason of a reading that the driver published as number `sequence`, above the number `before` read
+/// ahead of the request, and that is not taken as the request's own: for the raw volume case every newer
+/// number but the next, whatever its receipt reads, and for the ask every publication above the number
+/// kept that its rule of the receipt neither passes over nor takes (RAW-ORDER of [`Ask`]).
 pub fn out_of_sequence(sequence: u64, before: u64) -> String {
     format!("the reading came out of sequence, as number {sequence} behind number {before}")
 }
@@ -175,11 +184,13 @@ struct Asked {
 /// turns of its serving loop. A step waits in no loop. Its one service call is the driver's own poll and
 /// can last as long as the device takes to answer the commands of a notice that is due, and the bound of
 /// three seconds and the end at two seconds behind the deadline are judged at the clock reading behind
-/// that call. The step that
-/// takes a request reads the clock twice ahead of its request, makes one service call of the driver and
-/// reads the clock once behind it; where it takes the request behind an ask that ended with no answer it
-/// makes two service calls, the first for its look at that ask's command. Every later step of the request
-/// makes one service call and reads the clock once behind it.
+/// that call. The ask reads the driver's latest publication behind its own service call and at no other
+/// place, so a page's line states the clock at which the ask read the page, which can stand behind the
+/// call of the owner's own turn that published it. The step that takes a request reads the clock twice
+/// ahead of its request, makes one service call of the driver and reads the clock once behind it; where
+/// it takes the request behind an ask that ended with no answer it makes two service calls, the first for
+/// its look at that ask's command. Every later step of the request makes one service call and reads the
+/// clock once behind it.
 ///
 /// Invariants the ask keeps:
 ///
@@ -198,25 +209,33 @@ struct Asked {
 ///   page command of its own that has not ended. Where the receipt reads ended the ask takes the request
 ///   in the same step.
 /// - RAW-ORDER: behind its request the ask judges each step's reading in the order of the raw volume
-///   case's reading, the bound first and then the driver's latest publication, and it reads that
-///   publication by its own receipt, where the raw case reads it by its number alone. A reading at or past
-///   the ask's bound ([`ASK_BOUND_US`]) is `unanswered`. A publication under the next number that leaves
-///   the ask's receipt open is another asker's, the page of a command that was out at the request: it is
-///   none, and the ask goes on. A publication under the next number or the one behind it, read with the
-///   receipt ended, is the ask's own, and its outcome is the answer. The driver publishes each outcome
-///   with the receipt of the consumption it answers, and a receipt never stands below one published
-///   before it, so the command of such a page was submitted behind the ask's request, for that request
-///   alone or also for one of another asker that was pending then: no page of a command that was
-///   submitted ahead of the request is answered. Every other publication is `out-of-sequence`: one read
-///   with the receipt ended under a later number, and a second one that leaves the receipt open. One that
-///   bears the number kept ahead of the request, or the number 0, which the driver gives no publication,
-///   is none. The ask keeps the first judgment it reaches, and a step whose clock gives no reading is
-///   judged `failed` ahead of the bound. The raw case is the one asker of its driver and holds each
-///   reading to the next number and to its own bound ([`BOUND_US`]). It differs beside that as well: it
-///   makes its service calls in one loop, inside one reading, and returns at its judgment, with its
-///   command possibly outstanding, and its `unanswered` line also states the failure the driver published
-///   where the call across the bound latched the device's loss. The ask judges one reading a step, writes
-///   the sentence of its bound alone, and holds its answer by ENDED-AND-TAKEN.
+///   case's reading, the bound first and then the driver's latest publication, which it reads behind its
+///   own service call and by its own receipt. A reading at or past the ask's bound ([`ASK_BOUND_US`]) is
+///   `unanswered`, whatever the driver has published by then. A publication under the next number that
+///   leaves the ask's receipt open is another asker's, the page of a command that was out at the request:
+///   it is none, and the ask goes on. The latest publication that the ask reads with its receipt ended,
+///   under the next number or the one behind it, is taken as the ask's own, and its outcome is the
+///   answer. That is the publication that ended the receipt, or a later outcome where one was published
+///   ahead of the ask's read. The owner's turn services the driver ahead of the hook, so where the
+///   owner's call publishes the ask's page and the hook's own call then publishes a further outcome
+///   inside that call, as the refused submit of a page command for a request that was pending does, the
+///   ask answers that later outcome, or reads `out-of-sequence` where it bears a third number. The driver
+///   publishes a page only with the receipt of the consumption whose command read it, and a receipt never
+///   stands below one published before it, so the command of a page that the ask reads with its receipt
+///   ended was submitted behind the ask's request: no page of a command that was submitted ahead of the
+///   request is answered. Every other publication above the number kept is `out-of-sequence`: one under a
+///   third number or a later one, whatever the receipt reads, and one under the second number that leaves
+///   the receipt open. One that bears the number kept ahead of the request, or the number 0, which the
+///   driver gives no publication, is none. The ask keeps the first judgment it reaches, and a step whose
+///   clock gives no reading is judged `failed` ahead of the bound. The raw case reads its receipt too: it
+///   takes a publication under the next number only with its receipt ended, and it refuses every newer
+///   number but the next, whatever the receipt reads, where the ask takes the second number with its
+///   receipt ended. The raw case is the one asker of its driver and holds each reading to its own bound
+///   ([`BOUND_US`]). It differs beside that as well: it makes its service calls in one loop, inside one
+///   reading, and returns at its judgment, with its command possibly outstanding, and its `unanswered`
+///   line also states the failure the driver published where the call across the bound latched the
+///   device's loss. The ask judges one reading a step, writes the sentence of its bound alone, and holds
+///   its answer by ENDED-AND-TAKEN.
 /// - ENDED-AND-TAKEN: an answer leaves only once the request's own receipt reads ended and the driver
 ///   states no read of the Changed Namespace List outstanding. The driver submits that read behind the
 ///   published outcome of a page request: behind a page command that ended, whatever the command's
@@ -285,9 +304,11 @@ impl Ask {
         };
         service();
         let now_us = clock();
-        // The receipt is read ahead of the latest reading: a publication between the two reads stands
-        // beside a receipt that was read open, so the judgment takes it for another asker's under the next
-        // number and refuses it beyond that, and never takes it for the ask's own.
+        // The receipt is read ahead of the latest reading, so the reading judged is never older than the
+        // publication that ended a receipt read ended. A publication between the two reads makes the
+        // reading later: beside a receipt read open the judgment takes it for another asker's under the
+        // next number and refuses it beyond that, and beside one read ended it is the later outcome of
+        // RAW-ORDER.
         let ended = self.handle.ended(asked.own);
         let latest = self.handle.latest();
         if asked.lines.is_none() {
@@ -383,9 +404,10 @@ impl Asked {
             let reason = late(self.asked_us, ASK_BOUND_US);
             return Some(pageless(at, "unanswered", &reason));
         }
-        // The publications behind the number kept, by the number of the latest. One that leaves the receipt
+        // The publications above the number kept, by the number of the latest. One that leaves the receipt
         // open is the page of a command that was out at the request. With the receipt ended, the latest of
-        // one or two is the page of a command that was submitted behind the request.
+        // one or two is taken as the ask's own: the outcome that ended the receipt, or a later one that
+        // was published ahead of this read.
         let behind = latest.filter(|reading| reading.sequence > self.before)?;
         match (behind.sequence - self.before, ended) {
             (1, false) => None,
