@@ -1,7 +1,5 @@
 //! `read` returns a model's text with `\r\n` and `\r` read as `\n`. The coverage family's inputs
-//! include `case.qnt`, which imports the mutated model under `bindings`. The replay case comes last and binds one
-//! committed trace for each run whose recipe holds no `repeat`, the run's recipe under the run's settings as the
-//! unchanged model takes it, which the replay against the coverage client drives.
+//! include `case.qnt`, which imports the mutated model under `bindings`.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -227,6 +225,30 @@ const MUTANTS: &[Planted] = &[
         &[(
             "live(t), fenced.get(t) == PAGES, wrote != Set(), answers, tick,",
             "live(t), wrote != Set(), answers, tick,",
+        )],
+    ),
+    (
+        "answer-on-a-write-that-did-not-carry-it",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "val wrote = writes.filter(i => blocked(p, results.get(i).page).contains((k, v)))",
+            "val wrote = writes",
+        )],
+    ),
+    (
+        "answer-on-an-unlearned-commit",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "and results.get(i).p == p and succeeded.contains(i))",
+            "and results.get(i).p == p and results.get(i).ok)",
+        )],
+    ),
+    (
+        "hold-leaves-the-resident",
+        "NoCoveredResidency",
+        &[(
+            "resident' = resident.exclude(Set((t, k, v))), refused' = refused,\n      keepStore, pending' = pending, nextId' = nextId, fenced'",
+            "resident' = resident, refused' = refused,\n      keepStore, pending' = pending, nextId' = nextId, fenced'",
         )],
     ),
 ];
@@ -471,6 +493,104 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
             "fenced.get(2) == PAGES and refused == Set((2, 1, 1)) and resident == Set((2, 2, 1))",
         ),
         (
+            "heldEntriesShareOneWrite",
+            [
+                first.clone(),
+                steps(&[
+                    "fill(1, 1, 1)",
+                    "hold(1, 1, 1, false)",
+                    "hold(1, 3, 1, true)",
+                    "cover(1, 0, true)",
+                    "applyId(3)",
+                    "replyId(3)",
+                ]),
+                fence(2, 0, 4),
+                fence(2, 1, 5),
+                steps(&["fill(2, 1, 1)", "fill(2, 3, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "nextId == 6 and pages.get(0).sat and resident == Set() and acks == Set() ",
+                "and refused == Set((2, 1, 1), (2, 3, 1))"
+            ),
+        ),
+        (
+            "heldBesideAWriteLeavesWithTheNext",
+            [
+                first.clone(),
+                steps(&[
+                    "hold(1, 1, 1, false)",
+                    "cover(1, 0, false)",
+                    "hold(1, 3, 1, true)",
+                    "applyId(3)",
+                    "replyId(3)",
+                    "cover(1, 0, true)",
+                    "applyId(4)",
+                    "replyId(4)",
+                ]),
+            ]
+            .concat(),
+            concat!(
+                "results.get(3).page.entries == Set((1, 1)) and pages.get(0).sat ",
+                "and owed(1, 0) == Set() and nextId == 5"
+            ),
+        ),
+        (
+            "answerWaitsForTheWriteThatCarriedIt",
+            [
+                first.clone(),
+                steps(&[
+                    "hold(1, 1, 1, false)",
+                    "cover(1, 0, false)",
+                    "hold(1, 3, 1, false)",
+                    "applyId(3)",
+                    "replyId(3)",
+                    "answer(1, 1, 1)",
+                    "cover(1, 0, false)",
+                    "applyId(4)",
+                    "replyId(4)",
+                    "answer(1, 3, 1)",
+                ]),
+            ]
+            .concat(),
+            concat!(
+                "acks == Set({ t: 1, k: 1, v: 1, id: 3 }, { t: 1, k: 3, v: 1, id: 4 }) ",
+                "and pages.get(0).entries == Set((1, 1), (3, 1))"
+            ),
+        ),
+        (
+            "answersBehindTheWithdrawal",
+            [
+                first.clone(),
+                steps(&[
+                    "hold(1, 1, 1, false)",
+                    "hold(1, 3, 1, false)",
+                    "cover(1, 0, false)",
+                    "applyId(3)",
+                    "replyId(3)",
+                    "hold(1, 2, 1, false)",
+                    "cover(1, 1, false)",
+                ]),
+                fence(2, 0, 5),
+                fence(2, 1, 6),
+                steps(&[
+                    "applyId(4)",
+                    "replyId(4)",
+                    "reread(1, 1)",
+                    "answer(1, 1, 1)",
+                    "answer(1, 3, 1)",
+                    "fill(2, 1, 1)",
+                    "fill(2, 3, 1)",
+                    "fill(2, 2, 1)",
+                ]),
+            ]
+            .concat(),
+            concat!(
+                "withdrawn == Set(1) and acks == Set({ t: 1, k: 1, v: 1, id: 3 }, { t: 1, k: 3, v: 1, id: 3 }) ",
+                "and refused == Set((2, 1, 1), (2, 3, 1)) and resident == Set((2, 2, 1))"
+            ),
+        ),
+        (
             "repeatRestsOnAcknowledgedWrite",
             [
                 first.clone(),
@@ -539,15 +659,13 @@ fn run_settings(steps: usize) -> Settings {
     settings
 }
 
-/// The runs that the replay holds a trace for: each run whose recipe holds no `repeat`, an action that the replay's
-/// driver has no arm for.
 fn replayed() -> Vec<(&'static str, Vec<String>, &'static str)> {
+    let undriven = |step: &String| step.starts_with("repeat(") || step.starts_with("answer(");
     let mut runs = runs();
-    runs.retain(|(_, recipe, _)| !recipe.iter().any(|step| step.starts_with("repeat(")));
+    runs.retain(|(_, recipe, _)| !recipe.iter().any(undriven));
     runs
 }
 
-/// The replay's traces, one for each run whose recipe holds no `repeat`, in the runs' order.
 pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
     let trace = |(name, recipe, _): (&str, Vec<String>, _)| {
         let bound = Settings::overlaid(CONSTANTS, &run_settings(recipe.len()));
