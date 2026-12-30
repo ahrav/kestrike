@@ -3157,7 +3157,7 @@ const EBS_REGION: u64 = 16_387;
 #[test]
 fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_second_where_it_has_doubled()
  {
-    let _memory = super::holding_mib(410);
+    let _memory = super::holding_mib(480);
     // An age of one nanosecond seals a block a turn, and the case counts blocks.
     let filled = filled_fresh(81_920, 8, Some(1));
     assert_eq!(delta_blocks(&filled.plan.layout()), EBS_REGION, "premise");
