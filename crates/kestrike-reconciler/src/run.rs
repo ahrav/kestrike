@@ -347,13 +347,16 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
-    let mut left = base::left(&Target {
+    let (mut left, unkept) = match base::left(&Target {
         zone,
         directory: directory_path.clone(),
         state: service.state.clone(),
         capped: service.capped,
         tick_us,
-    });
+    }) {
+        Ok(left) => (left, None),
+        Err(unkept) => (None, Some(unkept)),
+    };
     let mut held = left.as_ref().map(|left| left.held.clone());
     let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
@@ -364,6 +367,9 @@ where
         table_id(instance),
         service.state.display()
     ));
+    if let Some(unkept) = unkept {
+        cli::report(format_args!("{unkept}"));
+    }
     let (last_us, mut unstamped) =
         match status::sealed_stamp(state, service.writer, service.status_key) {
             Ok(last_us) => (Some(last_us), None),

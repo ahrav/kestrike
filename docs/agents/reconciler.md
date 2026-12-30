@@ -228,7 +228,10 @@ configuration, and no command ends by that signal.
   document's `sha256`, the new run reads them refused under the same rule,
   states that run's `directory_held` as its own, reads no store record and
   prints `tick 1: directory file <path>: refused by succession (Version) in the run before this one, which held version 7, ...`,
-  until the file's bytes are others. A file of other bytes is then its first
+  until the file's bytes are others. Where a `status.json` stands and the
+  run could not read it, the run prints the cause in one line that ends in
+  `this run keeps no refusal of the directory file from the run before it`,
+  and admits its first directory with no comparison. A file of other bytes is then its first
   directory. The run names each directory it admits on standard error. Its
   first reads
   `directory file <path>: admitted version 7 as this run's first directory, compared with no earlier directory`,

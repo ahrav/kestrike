@@ -124,7 +124,9 @@
   admits the refused file at its first tick and prints
   `admitted version N as this run's first directory, compared with no earlier directory`: the refused edit is in
   force from then on. A build whose `family=status.json reads=` leaves out the `writes=` of the build before it does
-  the same. So ahead of a planned restart that changes the executable, forward or back, read `directory_read` of the
+  the same, and one that has the rule prints `the status document <path> ...; this run keeps no refusal of the directory file from the run before it`
+  with the cause behind the table's `opened` line, as it does for each document that it could not read. That line is no
+  refusal of a start. So ahead of a planned restart that changes the executable, forward or back, read `directory_read` of the
   last `status.json`. Where it reads `refused` with a `succession`, make
   [the repair of the refused edit](README.md#the-repair-of-a-refused-edit) with the unit running, and restart
   behind a document that reads `admitted`. A run killed inside the publish of the first tick that refused a file
