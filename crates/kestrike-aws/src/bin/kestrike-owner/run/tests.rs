@@ -2320,6 +2320,41 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
     }
 }
 
+/// The wiring of the page ask, by the text of the tenure's file. The incarnation's hook, the closure of
+/// three parameters that `incarnate` is handed, runs the ask's turn ahead of its early return, the test
+/// of the turn clock against the check period, so a request is served on every turn and not once in ten
+/// milliseconds; that turn is the one place of the file whose code names the driver's service call, which
+/// it hands the ask as `owner.service_disk()`, so no turn with no request open polls the driver; and the
+/// turn stands behind one test of the hook's own value and one relaxed load of the flag. A hook that ran
+/// the ask behind the early return would serve a request once in a check period, and a second call of
+/// the service would poll the driver's admin queue on turns that no request asked for.
+#[test]
+fn the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_service_once() {
+    let tenure = include_str!("tenure.rs");
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let calls: Vec<&str> = tenure.lines().filter(code).collect();
+    let named = calls.iter().filter(|line| line.contains("service_disk"));
+    assert_eq!(named.count(), 1, "one line of code names the service call");
+    let head =
+        "|owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {\n";
+    let hooks: Vec<&str> = tenure.split(head).collect();
+    let [_, hook] = hooks[..] else {
+        panic!("the file holds the hook's head {} times", hooks.len() - 1);
+    };
+    let early = "if now.saturating_sub(checked) < CHECK_US {\n";
+    let (ahead, _) = hook.split_once(early).expect("the hook's early return");
+    let turn = concat!(
+        "                if paging.asked() || waiting.load(Ordering::Relaxed) {\n",
+        "                    paging.turn(&paged, || owner.service_disk());\n",
+        "                }\n",
+        "                ",
+    );
+    assert_eq!(
+        ahead, turn,
+        "the ask's turn alone stands ahead of the early return"
+    );
+}
+
 /// How long a case's end waits for each drain thread, and a waiting sink for its event: far beyond what a
 /// loaded runner holds a thread, so that no case reads a bound of the run's as a result.
 const WAIT: Duration = Duration::from_secs(60);

@@ -1,18 +1,19 @@
-//! The cases of the words `supervise`, `status` and `launch`: the label and the next start each status of
+//! The cases of the words `supervise`, `status`, `launch` and `page`: the label and the next start each status of
 //! `run` names,
 //! the command line the supervisor starts an incarnation with, the statuses of a supervision's end, the
 //! refusals ahead of the record, the read of a record, a supervision over stub children that end with
 //! statuses of `run`, the report a supervision seals over a state directory `init` provisioned, the two
 //! duties of the calling process that a process shows: a record write at the
-//! file size limit that fails as a write, and a standard error that nobody reads, and the three lines of
-//! `launch` over records the cases write and from a copy of the test executable whose file is replaced.
+//! file size limit that fails as a write, and a standard error that nobody reads, the three lines of
+//! `launch` over records the cases write and from a copy of the test executable whose file is replaced,
+//! and the answer of `page` over a state directory in which the case plays the owner's side by hand.
 //!
-//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The six
+//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The seven
 //! process cases run a word in a fresh process of this test executable. Two give the word a stub script
 //! as its program. In two the test executable is the executable the supervisor starts as its
 //! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
-//! standard error and a status that is no end of `run`. The last two answer `launch` through the module's
-//! entry with files in the place of the process's two output streams.
+//! standard error and a status that is no end of `run`. The last three answer `launch` and `page` through
+//! the module's entry with files in the place of the process's two output streams.
 
 use std::io;
 use std::os::fd::AsFd;
@@ -1307,4 +1308,216 @@ fn launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_caus
         "a lookup that failed"
     );
     removed([files, state]);
+}
+
+/// The case whose child answers `page` over a state directory in which the case plays the owner's side.
+const PAGE_CASE: &str = "supervise_tests::page_prints_its_answer_s_lines_alone_and_ends_with_status_1_where_no_answer_comes";
+
+/// A reading that returned a page, in the raw volume case's three lines, written out by hand: the counters
+/// with the two stamps and the sequence number, the read histogram's bins and the write histogram's.
+const PAGE_LINES: &str = concat!(
+    r#"{"page":"open","asked_us":7000001,"returned_us":7000902,"sequence":1,"#,
+    r#""read":{"ops":101,"bytes":303,"time_us":505},"write":{"ops":202,"bytes":404,"time_us":606},"#,
+    r#""exceeded":{"volume_iops_us":707,"volume_throughput_us":808,"instance_iops_us":909,"#,
+    r#""instance_throughput_us":1010}}"#,
+    "\n",
+    r#"{"page_read_latency":[[0,128,5],[128,256,7]]}"#,
+    "\n",
+    r#"{"page_write_latency":[[256,512,9]]}"#,
+    "\n",
+);
+
+/// A reading that gave no page, in the raw volume case's one line, written out by hand.
+const STATE_LINE: &str = concat!(
+    r#"{"page":"close","state":"unasked","failed":"this owner answered no open reading of the request's run"}"#,
+    "\n",
+);
+
+/// The boot clock in microseconds, read by the C library's call and by no code of the word.
+fn boot_us() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes one `timespec` through the pointer, which names this frame's value.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut now) },
+        0
+    );
+    u64::try_from(now.tv_sec).expect("a time behind the boot") * 1_000_000
+        + u64::try_from(now.tv_nsec).expect("a part of a second") / 1_000
+}
+
+/// An owner's side played by hand over the state directory `state`, on a thread of its own and by the
+/// standard library's file calls alone, with no code of the exchange: it waits for one request in the
+/// directory `page-requests`, an entry whose name opens with `request-` and does not end in the record
+/// writer's staging suffix, reads it and removes it, and, where `answer` holds lines, installs them as
+/// `answer-ID` at mode 0600 by a rename. The thread returns the request's `ID` and its text.
+fn owner_by_hand(
+    state: &Path,
+    answer: Option<&'static str>,
+) -> std::thread::JoinHandle<(String, String)> {
+    let exchange = state.join("page-requests");
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let name = loop {
+            let placed = |name: &String| name.starts_with("request-") && !name.ends_with(".tmp");
+            let names = entries(&exchange).into_iter();
+            let found = names
+                .filter_map(|name| name.into_string().ok())
+                .find(placed);
+            if let Some(name) = found {
+                break name;
+            }
+            assert!(Instant::now() < deadline, "no request was placed");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let text = std::fs::read_to_string(exchange.join(&name)).expect("the request's text");
+        std::fs::remove_file(exchange.join(&name)).expect("the request's removal");
+        let id = name["request-".len()..].to_owned();
+        if let Some(lines) = answer {
+            let staged = exchange.join(format!("by-hand-{id}"));
+            std::fs::write(&staged, lines).expect("the answer's bytes");
+            let private = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&staged, private).expect("the answer's mode");
+            let installed = exchange.join(format!("answer-{id}"));
+            std::fs::rename(&staged, installed).expect("the answer's name");
+        }
+        (id, text)
+    })
+}
+
+/// `page` through the module's entry, in a child that reads its own two streams, over a state directory in
+/// which the case plays the owner's side by hand ([`owner_by_hand`]):
+///
+/// - no directory `page-requests`, and one that others can read: status 1, nothing printed, and the line
+///   that says which;
+/// - an answer of three lines, a page: status 0, those bytes alone on standard output and nothing on
+///   standard error. The request the owner's side read holds the five lines of its form, the run and the
+///   edge the command line named, under the `ID` of its deadline and this process's ID, and its deadline
+///   stands five seconds ahead of the boot clock as the case read it around the word;
+/// - an answer of one line, a state, at a `close`: status 0 and that line alone;
+/// - an answer over a standard output opened for reading alone: status 1 and the line that names the stream;
+/// - an owner's side that takes the request and answers nothing, and no owner's side at all: status 1,
+///   nothing printed, and one line that says whether an owner took the request, each behind the seven
+///   seconds the word looks for;
+/// - a command line of another form, a run name of another form among them: status 2 and the usage; and a
+///   configuration that does not load: status 2 and the word's line.
+///
+/// Behind every answer the directory holds no entry: the word leaves neither its request nor its answer.
+fn paged() {
+    one_case_child();
+    let (files, state, config) = lab_host("page", None);
+    let config = config.to_str().expect("a path of text");
+    let line = |at: &'static str| ["page", "--config", config, "--run", "span-1", "--at", at];
+    let silent = |said: &str| {
+        (
+            Some(1),
+            String::new(),
+            format!("kestrike-owner: page: {said}\n"),
+        )
+    };
+    let absent = "no answer: the state directory holds no directory page-requests, which a serving owner \
+                  makes at its start";
+    assert_eq!(answered_into_files(&files, &line("open")), silent(absent));
+    let exchange = state.join("page-requests");
+    let mode = |mode| std::fs::Permissions::from_mode(mode);
+    std::fs::create_dir(&exchange).expect("the exchange's directory");
+    std::fs::set_permissions(&exchange, mode(0o755)).expect("a mode that others read");
+    let shared = "no answer: the directory page-requests is not of mode 0700 and of its state directory's \
+                  user";
+    assert_eq!(answered_into_files(&files, &line("open")), silent(shared));
+    std::fs::set_permissions(&exchange, mode(0o700)).expect("the owner's mode");
+
+    let ahead = boot_us();
+    let owner = owner_by_hand(&state, Some(PAGE_LINES));
+    let answer = (Some(0), PAGE_LINES.to_owned(), String::new());
+    assert_eq!(answered_into_files(&files, &line("open")), answer);
+    let behind = boot_us();
+    let (id, text) = owner.join().expect("the owner's side");
+    let (deadline, pid) = id.split_once('-').expect("an id of two parts");
+    assert_eq!(pid, std::process::id().to_string());
+    let deadline_us: u64 = deadline.parse().expect("a deadline");
+    assert!(
+        (ahead + 5_000_000..=behind + 5_000_000).contains(&deadline_us),
+        "{deadline_us} stands five seconds ahead of a reading between {ahead} and {behind}"
+    );
+    let form = format!("form 1\nid {id}\nrun span-1\nat open\ndeadline_us {deadline}\n");
+    assert_eq!(text, form);
+
+    let owner = owner_by_hand(&state, Some(STATE_LINE));
+    let answer = (Some(0), STATE_LINE.to_owned(), String::new());
+    assert_eq!(answered_into_files(&files, &line("close")), answer);
+    let (_, text) = owner.join().expect("the owner's side");
+    assert!(text.contains("\nrun span-1\nat close\n"), "{text}");
+
+    let owner = owner_by_hand(&state, Some(PAGE_LINES));
+    let unwritable = std::fs::File::open(config).expect("a descriptor opened for reading alone");
+    let refused = io::Error::from_raw_os_error(libc::EBADF);
+    let said = format!("kestrike-owner: page: standard output: {refused}\n");
+    let answer = answered_over(&unwritable, &files, &line("open"));
+    assert_eq!(answer, (Some(1), said));
+    owner.join().expect("the owner's side");
+
+    let late = "no answer came by two seconds behind the request's deadline: ";
+    let owner = owner_by_hand(&state, None);
+    let taken = silent(&format!("{late}an owner took the request"));
+    assert_eq!(answered_into_files(&files, &line("open")), taken);
+    owner.join().expect("the owner's side");
+    let unserved = silent(&format!("{late}no owner took the request"));
+    assert_eq!(answered_into_files(&files, &line("open")), unserved);
+    assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());
+
+    let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
+                 kestrike-owner launch --config FILE\n       \
+                 kestrike-owner page --config FILE --run NAME --at open|close\n";
+    for form in [
+        &["page"][..],
+        &["page", "--config", config],
+        &["page", "--config", config, "--run", "span-1"],
+        &[
+            "page", "--config", config, "--run", "span-1", "--at", "between",
+        ],
+        &[
+            "page", "--config", config, "--run", "Span-1", "--at", "open",
+        ],
+        &["page", "--config", config, "--run", "", "--at", "open"],
+        &[
+            "page", "--config", config, "--at", "open", "--run", "span-1",
+        ],
+        &["page", "--state", config, "--run", "span-1", "--at", "open"],
+        &[
+            "page", "--config", config, "--run", "span-1", "--at", "open", "more",
+        ],
+    ] {
+        let refused = (Some(2), String::new(), usage.to_owned());
+        assert_eq!(answered_into_files(&files, form), refused, "{form:?}");
+    }
+    let unloaded = "kestrike-owner: page: the configuration is refused: File(Relative)\n";
+    let relative = [
+        "page",
+        "--config",
+        "relative.conf",
+        "--run",
+        "span-1",
+        "--at",
+        "open",
+    ];
+    let refused = (Some(2), String::new(), unloaded.to_owned());
+    assert_eq!(answered_into_files(&files, &relative), refused);
+    assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());
+    removed([files, state]);
+}
+
+/// `page` prints the answer of the owner's side, a page's three lines or a state's one, alone on standard
+/// output and ends with status 0; with status 1 and an empty standard output where no answer comes, the
+/// directory is absent or refused, or standard output refuses the lines; and with status 2 on a refused
+/// command line or configuration ([`paged`]). At a head whose entry knows no such word the entry answers
+/// nothing and the case fails at its first answer. A word that printed a line of its own beside the
+/// answer, ended with status 0 behind an owner that took its request and gave no answer, or left its
+/// request behind fails at that row. The child's deadline runs from its start.
+#[test]
+fn page_prints_its_answer_s_lines_alone_and_ends_with_status_1_where_no_answer_comes() {
+    let deadline = Duration::from_secs(120);
+    child::run_through(alone, PAGE_CASE, deadline, paged);
 }
