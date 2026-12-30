@@ -912,9 +912,9 @@ its exact bytes at `Live`.
 
 No lane makes the behaviors again. Each fixture under
 `crates/kestrike/src/storage/recovery_replay_fixtures/` holds what a TLC built
-from the pinned jar's source commit, tlaplus `94d0c50`, printed in one run made
-by hand of this module beside `Recovery.tla`, under the constants of
-`Recovery.cfg`:
+from tlaplus commit `94d0c50`, which is older than the pinned jar's, printed in
+one run made by hand of this module beside `Recovery.tla`, under the constants
+of `Recovery.cfg`:
 
 ```tla
 ---------------------------- MODULE RecoveryRuns ----------------------------
