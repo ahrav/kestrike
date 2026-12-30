@@ -164,7 +164,10 @@ pages and the unit's `--engine-bytes` still hold. A pool of one buffer for
 two owners is refused ahead of every stage, as the other words the
 configuration's checks refuse are. Under four slots an endpoint
 the client sends no fragment ahead of READY; from four on, `k` puts of one
-fragment go ahead at once with `k + 1` slots. With one slot the puts in
+fragment go ahead at once with `k + 1` slots. A put of two fragments or more
+toward an owner on `nvme` sends up to 16 ahead, and the puts of a client take
+half of its slots for them at the most: 4 of the unit's eight. Lend 32 for an
+endpoint whose largest puts are to send their 16. With one slot the puts in
 flight leave one behind another:
 
 | Source slots a client | 1 | 2 | 4 | 6 | 8 | 16 |

@@ -891,7 +891,7 @@ impl AttachShape {
                 bodies_out: Some(7_300_000),
                 read_count: true,
                 put_ahead: 1,
-                put_ahead_large: 1,
+                put_ahead_large: 16,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
