@@ -136,7 +136,7 @@ use kestrike::storage::{
 
 use super::clock::Clocks;
 use super::hold::Unproven;
-use super::lines::{Counted, Under, kept_panic, offered, said, tell};
+use super::lines::{Counted, Last, Under, kept_panic, offered, said, tell};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -737,15 +737,8 @@ where
                     shaped = offered(out, under);
                 }
                 tell(out, &mut told, duties.named_version(owner));
-                let volume = owner.volume_report();
-                let absent = volume.clock.absent;
-                counted.get_or_insert_default().take(Counted {
-                    views: duties.views(),
-                    view_age_us: owner.authority_report().freshness_age_us,
-                    following_reads: volume.following_sent,
-                    kept_reads: volume.reads_kept,
-                    undated_fills: absent.total() - absent.of(Absent::LiveDeadlinePassed),
-                });
+                let age = owner.authority_report().freshness_age_us;
+                counted.get_or_insert_default().take(duties.views(), age);
                 let notes = owner.device_notes();
                 if notes != noted {
                     for line in notes.since(&noted) {
@@ -809,9 +802,6 @@ where
             |bound_us: u64| park(&parking, stop, &parked, bound_us, std::thread::sleep),
         )
     });
-    if let Some(counted) = counted {
-        said(err, counted);
-    }
     let (install, late) = (install.take(), late.take());
     // The relay has returned: each status the cell still holds and, behind them, the final status the
     // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).
@@ -827,9 +817,22 @@ where
         stopped,
         client,
         unpublished,
+        counted: last,
         ..
     } = ending;
     last_frames(unpublished.as_deref());
+    if let Some(mut counted) = counted {
+        counted.last = last.map(|(volume, puts)| {
+            let absent = volume.clock.absent;
+            Last {
+                following_reads: volume.following_sent,
+                kept_reads: volume.reads_kept,
+                undated_fills: absent.total() - absent.of(Absent::LiveDeadlinePassed),
+                journal_waits: puts.journal_waits + puts.record_waits,
+            }
+        });
+        said(err, counted);
+    }
     // The tally of the client's whole life names an end that the serving turns' gain did not
     // show: a request of the role read, of the sequence or of the park.
     let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));

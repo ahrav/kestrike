@@ -189,29 +189,44 @@ pub(crate) struct Counted {
     pub(crate) views: u64,
     /// The greatest age, on the serving clock, of the latest view that named the tenure, from its submission.
     pub(crate) view_age_us: Option<u64>,
+    /// The counts that the owner's shutdown read, `None` where it did not shut down.
+    pub(crate) last: Option<Last>,
+}
+
+/// What the volume counted over the whole tenure, behind its last publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Last {
     /// The reads the owner sends on its own behind a short GET.
     pub(crate) following_reads: u64,
     /// The read commands that took a record's last bytes from the engine's memory.
     pub(crate) kept_reads: u64,
     /// The published fills that the physical clock gave no durable deadline.
     pub(crate) undated_fills: u64,
+    /// The times a PUT waited for the journal's room, ahead of its payload or ahead of its publication.
+    pub(crate) journal_waits: u64,
 }
 
 impl Counted {
-    /// Takes the counts of `now` and keeps the greatest age.
-    pub(crate) fn take(&mut self, now: Self) {
-        let view_age_us = self.view_age_us.max(now.view_age_us);
-        *self = Self { view_age_us, ..now };
+    /// Takes the count of views that stands and keeps the greatest age.
+    pub(crate) fn take(&mut self, views: u64, view_age_us: Option<u64>) {
+        self.views = views;
+        self.view_age_us = self.view_age_us.max(view_age_us);
     }
 }
 
 impl std::fmt::Display for Counted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let age = (self.view_age_us).map_or("none".to_owned(), |age| age.to_string());
+        let said = |count: Option<u64>| count.map_or("none".to_owned(), |count| count.to_string());
+        let last = |count: fn(Last) -> u64| said(self.last.map(count));
         write!(
             f,
-            "tenure: views={} view_age_most_us={age} following_reads={} kept_reads={} undated_fills={}",
-            self.views, self.following_reads, self.kept_reads, self.undated_fills
+            "tenure: views={} view_age_most_us={} following_reads={} kept_reads={} undated_fills={} journal_waits={}",
+            self.views,
+            said(self.view_age_us),
+            last(|last| last.following_reads),
+            last(|last| last.kept_reads),
+            last(|last| last.undated_fills),
+            last(|last| last.journal_waits)
         )
     }
 }
