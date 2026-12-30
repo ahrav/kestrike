@@ -1335,6 +1335,14 @@ fn the_start_s_read_of_the_record_exits_1_where_the_reader_refuses_it_behind_an_
     let name = dir.join("cell-successor.1");
     let text = std::fs::read_to_string(&name).unwrap();
     let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // A second Report that lists nobody has no holder that differs from a pair that the record lacks.
+    let mut unnamed = value.clone();
+    unnamed["successor"]["pair"] = serde_json::Value::Null;
+    unnamed["reports"][1]["rows"] = serde_json::json!([]);
+    let nobody = crate::storage::gate_fixture::encode_report(2, &[]);
+    unnamed["reports"][1]["bytes"] = super::super::cell::tools::hex(&nobody).into();
+    std::fs::write(&name, format!("{unnamed}\n")).unwrap();
+    assert_eq!(recorded(dir, true, 0), 1, "no pair and no holder");
     drop(value["acts"].as_array_mut().unwrap().pop());
     std::fs::write(&name, format!("{value}\n")).unwrap();
     assert_eq!(recorded(dir, true, 0), 1, "a record with no mark act");
