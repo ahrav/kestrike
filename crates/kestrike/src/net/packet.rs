@@ -39,7 +39,7 @@
 
 use std::cell::Cell;
 
-use crate::storage::device::{Pool, PoolAnchor};
+use crate::storage::device::{Pool, PoolAnchor, Postings};
 use crate::storage::{
     Buffer, BufferArena, HoldError, IO_UNIT, NicHold, PacketLayout, Platform, PoolKind, RxPosted,
     SourceRange,
@@ -265,6 +265,15 @@ impl<'a> PacketPool<'a> {
         };
         lease.set_len(len);
         lease
+    }
+
+    #[inline(always)]
+    pub(crate) fn landing(&self) -> Landing<'_> {
+        Landing {
+            view: self,
+            postings: self.pool.postings(),
+            offset: self.layout.data_offset,
+        }
     }
 
     /// Whether `posted` is a posting of this view's pool.
@@ -503,6 +512,50 @@ impl PacketLease<'_> {
     /// The leased buffer's index in its pool and its incarnation.
     pub(crate) fn identity(&self) -> (u32, u64) {
         self.buffer.identity()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Landing<'p> {
+    view: &'p PacketPool<'p>,
+    postings: Postings<'p>,
+    offset: usize,
+}
+
+impl<'p> Landing<'p> {
+    /// # Safety
+    ///
+    /// The device finished writing buffer `index`, and `len` is at most the layout's data room.
+    #[inline(always)]
+    pub(crate) unsafe fn bytes(self, index: u32, len: usize) -> Option<&'p [u8]> {
+        let first = self.postings.at(index)?;
+        // SAFETY: the posting reserves the buffer for indexed access, the device has finished writing, and at least `len` bytes fit in the data room starting at `self.offset`.
+        Some(unsafe { std::slice::from_raw_parts(first.add(self.offset).as_ptr(), len) })
+    }
+
+    /// # Safety
+    ///
+    /// [`bytes`](Self::bytes) returned the bytes of buffer `index`, and its posting still stands.
+    #[inline(always)]
+    pub(crate) unsafe fn lease(self, index: u32, kept: std::ops::Range<usize>) -> PacketLease<'p> {
+        PacketLease {
+            // SAFETY: the posting of `index` stands, and the device finished writing the buffer.
+            buffer: unsafe { self.postings.complete(index) },
+            pool: self.view,
+            len: kept.len(),
+            used: PacketUse::Control,
+            start: kept.start,
+            padded: 0,
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The device finished writing buffer `index` and returned it.
+    #[cold]
+    pub(crate) unsafe fn refuse(self, index: u32) {
+        // SAFETY: the device finished writing the buffer and returned it.
+        unsafe { self.view.pool.unpost_run([Some(index)]) };
     }
 }
 
