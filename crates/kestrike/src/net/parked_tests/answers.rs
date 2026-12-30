@@ -351,19 +351,37 @@ fn resends_behind(wire: &Wire, request: u64, accepted: u64) -> Vec<u64> {
         .collect()
 }
 
-/// Whether `resends`, a GET's resends behind the last answer its reader took
-/// at `accepted`, are the `attempts` resends of a spent count, the first
-/// within one capped wait of that answer and each next one capped wait
-/// behind the one before. Returns with it the time one capped wait behind
-/// the last of them, at which the reader's own wait ends the GET.
-fn spent(resends: &[u64], accepted: u64, fetch: &FetchConfig) -> (bool, Option<u64>) {
+/// The time of the poll in which client 1 sent its last GET of `request`
+/// ahead of `accepted`, the poll in which it took the last answer that
+/// named the request: the GET that drew that answer.
+fn drew(wire: &Wire, request: u64, accepted: u64) -> Option<u64> {
+    (wire.gets.iter())
+        .filter(|(at, named)| *named == request && *at < accepted)
+        .map(|(at, _)| *at)
+        .next_back()
+}
+
+/// The terminal that a spent count gives a GET whose reader took its last
+/// answer behind the GET it sent at `drew`, or none where `resends`, the
+/// GET's resends behind that answer, are not those of a spent count:
+/// `attempts` of them, the n-th n capped waits behind `drew`, since an
+/// answer restarts the count and leaves the retry clock where the GET's
+/// send set it. The reader's own wait then ends the GET one capped wait
+/// behind the last. The times hold where the GET's wait has reached the
+/// capped length and each retry is polled at its time, as in the two cases
+/// that call this.
+fn spent(resends: &[u64], drew: u64, fetch: &FetchConfig) -> Option<(Outcome, Decider, u64)> {
     let capped = capped_us(fetch);
+    let due = |nth: u64| drew + nth * capped;
     let counted = resends.len() == fetch.attempts as usize
-        && resends
-            .first()
-            .is_some_and(|first| first - accepted <= capped)
-        && resends.windows(2).all(|pair| pair[1] - pair[0] == capped);
-    (counted, resends.last().map(|last| last + capped))
+        && (resends.iter().zip(1..)).all(|(at, nth)| *at == due(nth));
+    counted.then(|| {
+        (
+            Outcome::Failed(Status::OwnerUnavailable),
+            Decider::Wait,
+            due(u64::from(fetch.attempts) + 1),
+        )
+    })
 }
 
 /// An owner that stops answering one of two GETs parked side by side: both
@@ -372,8 +390,10 @@ fn spent(resends: &[u64], accepted: u64, fetch: &FetchConfig) -> (bool, Option<u
 /// the second goes on drawing its answers. The first GET ends
 /// `OwnerUnavailable` by its reader's own wait, measured from the poll in
 /// which the reader took its last answer: `attempts` resends behind that
-/// poll, one capped wait apart, and one capped wait behind the last of
-/// them. The second GET waits on, and ends only when the owner loses its
+/// poll, the first one capped wait behind the GET that drew the answer,
+/// since an answer restarts the count and not the retry clock, each next
+/// one capped wait behind the one before, and the end one capped wait
+/// behind the last of them. The second GET waits on, and ends only when the owner loses its
 /// volume and says so: an answering owner's own `OwnerUnavailable`, which
 /// the reader records as the owner's. The request driver gives a terminal
 /// an endpoint exactly where the decider is the owner, so the first ending
@@ -423,19 +443,15 @@ fn a_get_whose_owner_stops_answering_ends_owner_unavailable_by_its_own_wait() {
         let accepted = (wire.taken.iter().copied())
             .find(|taken| *taken > last)
             .expect("premise: the reader took the first GET's last answer in a poll behind the owner's send");
+        let drawn_at = drew(&wire, silent_wire, accepted)
+            .expect("premise: the reader sent a GET of the first request ahead of that poll");
         let resends = resends_behind(&wire, silent_wire, accepted);
-        let (counted, end) = spent(&resends, accepted, &fetch);
+        let expected = spent(&resends, drawn_at, &fetch);
         let ended = (scene.clients[1].terminal(silent))
             .map(|ended| (ended.outcome, ended.decided_by, ended.decided_us));
         assert!(
-            counted
-                && ended
-                    == end.map(|end| (
-                        Outcome::Failed(Status::OwnerUnavailable),
-                        Decider::Wait,
-                        end
-                    )),
-            "a get whose owner stops answering ends by its reader's own wait, {} resends one capped wait apart and one capped wait more behind the last answer it took: {ended:?}, behind {} resends that the reader sent from {accepted} on, at {resends:?}",
+            expected.is_some() && ended == expected,
+            "a get whose owner stops answering ends by its reader's own wait, {} resends one capped wait apart from the GET at {drawn_at} that drew its last answer, and one capped wait more behind the last answer it took: {ended:?}, behind {} resends that the reader sent from {accepted} on, at {resends:?}",
             fetch.attempts,
             resends.len()
         );
@@ -1960,9 +1976,10 @@ fn a_producers_failure_under_the_one_token_pacer_leaves_the_requests_error_and_n
 /// close on the owner sends no frame toward the reader, no ERROR among
 /// them, and the reader ends the GET by its own wait, as it ends a GET
 /// whose owner stops answering: `attempts` resends behind the poll in which
-/// it took its last answer, one capped wait apart, and one capped wait
-/// behind the last of them, `OwnerUnavailable` with the wait as its
-/// decider.
+/// it took its last answer, the first one capped wait behind the GET that
+/// drew that answer and each next one capped wait behind the one before,
+/// and one capped wait behind the last of them, `OwnerUnavailable` with the
+/// wait as its decider.
 #[test]
 fn an_owner_that_closes_under_a_parked_get_sends_nothing_and_its_reader_ends_the_get() {
     scene(&PRINCIPALS, |mut scene| {
@@ -1989,19 +2006,15 @@ fn an_owner_that_closes_under_a_parked_get_sends_nothing_and_its_reader_ends_the
             turn_watched(&mut scene, &mut wire, |_| false);
         }
         let accepted = *(wire.taken.last()).expect("premise: the reader took an answer");
+        let drawn_at = drew(&wire, request, accepted)
+            .expect("premise: the reader sent a GET of the request ahead of that poll");
         let resends = resends_behind(&wire, request, accepted);
-        let (counted, end) = spent(&resends, accepted, &fetch);
+        let expected = spent(&resends, drawn_at, &fetch);
         let ended = (scene.clients[1].terminal(id))
             .map(|ended| (ended.outcome, ended.decided_by, ended.decided_us));
         assert!(
-            counted
-                && ended
-                    == end.map(|end| (
-                        Outcome::Failed(Status::OwnerUnavailable),
-                        Decider::Wait,
-                        end
-                    )),
-            "a get whose owner closed ends by its reader's own wait, {} resends one capped wait apart and one capped wait more behind the last answer it took: {ended:?}, behind {} resends that the reader sent from {accepted} on, at {resends:?}",
+            expected.is_some() && ended == expected,
+            "a get whose owner closed ends by its reader's own wait, {} resends one capped wait apart from the GET at {drawn_at} that drew its last answer, and one capped wait more behind the last answer it took: {ended:?}, behind {} resends that the reader sent from {accepted} on, at {resends:?}",
             fetch.attempts,
             resends.len()
         );
