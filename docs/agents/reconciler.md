@@ -783,13 +783,18 @@ a second write that can commit, planned while the first debt charged, the
 volume's debt counts for its
 own placement as well, until the debt's evidence or its bound ends it. A
 write of a second reconciler that lands between two reads of one tick is
-charged at the next tick, and at no tick where the record no longer reads
-`fresh` with that one attach event by then, as behind a rejection by that
-tick's own step, with one exception: the restart read sends the
+charged at the first survey or restart read that reads its record as the
+loop admits it for a debt, at `fresh` with that one attach event. Where
+the next tick's survey reads the shard's records, that is the next tick,
+with one exception: the restart read sends the
 reads of its due volumes ahead of its other reads, so a receipt and an
 attach that land behind those reads and ahead of the pass's read of an
 omitted shard whose records name the volume are charged at that same
-tick. While the read is owed in that time, the plan
+tick. Where the record is rejected or takes a further event ahead of any
+such read, as by the step of the tick the write landed in, the write is
+charged at no tick. A debt that such a read has set stays until its
+evidence, the receipt's end or its bound ends it, whatever the record
+reads later. While the read is owed in that time, the plan
 gives no new attachment slot. A replacement with no attach event waits,
 and so does a standby start, at every attachment gauge: one that needs a
 new attachment slot, and one whose attach the volume record already holds.

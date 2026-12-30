@@ -247,6 +247,7 @@
           "survey sets the debt on that host, and nothing the loop reads or writes later moves it",
           "Until then count one debt against each host this proof covers",
           "Where that record reads `Active` or later, or holds a further event, or its one event no longer reads as an attach, count one debt against each host this proof covers, for `debt_max_us` at the most",
+          "No survey sets a debt by such a record: a debt that an earlier survey set on the record's host stays there",
           "a debt that an attach record write of the loop started stays on that write's host, which the record need not name",
           "The loop starts no debt of the volume behind a read that shows such a record, since a state never moves back, an event stays, and an entry that reads ended never reads as an attach again; and it ends each debt `debt_max_us` after its start at the latest",
           "Where that record holds an event and reads in no way these two cases state, as at `Fresh` with its one attach event beside a recorded pair, a fence, a modification or another origin, or where you cannot show a part of the first case, count one debt against each host this proof covers for as long as the record reads so",

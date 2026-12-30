@@ -839,7 +839,8 @@ For the shard of each role, the named host:
    of that tick ran between your two reads. Until then count one debt against each host this proof covers.
    Where that record reads `Active` or later, or holds a further event, or its one event no longer reads as an
    attach, count one debt against each host this
-   proof covers, for `debt_max_us` at the most. No survey sets a debt by such a record, so a debt that an
+   proof covers, for `debt_max_us` at the most. No survey sets a debt by such a record: a debt that an earlier
+   survey set on the record's host stays there, and a debt that an
    attach record write of the loop started stays on that write's host, which the record need not name.
    The loop starts no debt of the volume behind a read that shows such a record, since a state
    never moves back, an event stays, and an entry that reads ended never reads as an attach again; and it ends
