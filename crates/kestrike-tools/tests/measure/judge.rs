@@ -1422,8 +1422,8 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     process, /proc/self/status, and refuses the run by the rules stated for it below; refuses a \
     --device, --fio, --job, --output \
     or --receipt whose resolution \
-    passes through a mount of type proc in that list, where a name such as /dev/stdout names one \
-    file in fio-run and another in fio and a name through /proc/PID/cwd or /proc/self/fd can \
+    passes through a mount of type proc in that list, where a --fio such as /proc/self/exe names \
+    one file in fio-run and another in fio and a name through /proc/PID/cwd or /proc/self/fd can \
     name one file at one step of fio-run and another at a later step, and one whose resolution \
     meets an existing directory or \
     file on a device that no row of that list names; opens --device once with no create, a block \
@@ -1443,7 +1443,7 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     empty and the .part name, each by an exclusive create at mode 0644, which the kernel reduces \
     by the process's umask or, in a directory with a default ACL, sets from 0644 and that ACL in \
     the umask's place; reads the identity of --device by its name again directly ahead of fio's \
-    start and refuses the run there, ahead of any write, where the name names another file than \
+    start and refuses the run there, ahead of any write of fio's, where the name names another file than \
     the one it holds; starts /usr/bin/env --block-signal=USR1 with --fio, an absolute path \
     that holds no '=', and behind it exactly the arguments of the command above, in which \
     DEVICE, FILE and JOBFILE each read /proc/self/fd/0/N, N the number of the descriptor that \
@@ -1468,9 +1468,11 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     absence a run rests on is that of the exclusive creates and of the link, in the held \
     directories. A device's name or a directory's path that names another file or directory at \
     one of the reads above ends the run with both identities, no receipt and the .part name \
-    removed. The three directories are read last ahead of the receipt's write and link: a \
+    removed. One that is unread there, and a device's name that names neither a block device nor a \
+    regular file, ends it with that error in the identities' place. The removal is the one \
+    stated below. The three directories are read last ahead of the receipt's write and link: a \
     directory replaced behind that read leaves the receipt in the directory that fio-run holds, \
-    and none in the one at the path. A message names each name as the caller gave it. \
+    and fio-run puts none in the one at the path. A message names each name as the caller gave it. \
     --job and --output stand with ./ ahead of them or as absolute paths, \
     and --device, --fio, --job and --output are UTF-8. env starts --fio through execvp, which \
     hands a file that the kernel refuses with ENOEXEC to /bin/sh, so ahead of its creates \
@@ -1485,7 +1487,7 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     with ENOEXEC for a cause outside them, such as a script whose #! line names an interpreter \
     that is itself a text file with no #! line, or a text file that opens with the ELF magic, \
     which some shells run. The mount list is read twice, ahead of \
-    the creates: a procfs mounted behind those reads is not seen, nor a name that names another \
+    the creates: a procfs mounted behind those reads is not seen, nor a --fio that names another \
     file in fio through a file system of another type. On kernels before 5.8 a mount removed \
     during one read can hide the next row, and two equal reads narrow that and do not close it, \
     so fio-run refuses those kernels. fio-run refuses a name where a component of its \
@@ -1495,7 +1497,7 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     refuses a name through them. \
     fio-run trusts the mount list of the mount namespace it runs in, and a process with the \
     right to mount there can put another list over the name; the release name above, the status \
-    name read below and \
+    name read below, fio-run's descriptor directory and \
     the descriptor texts stand under the same trust. A relative name is walked from the \
     working directory: fio-run refuses it where that directory stands on a mount of type proc in \
     the list, and where the path the directory reports names another directory than the one \
@@ -1545,18 +1547,20 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     holds, whatever their names name behind fio-run's opens, and the operator's rule covers what \
     fio-run takes by name. For the whole run it covers --fio, which fio-run reads once and \
     starts later by name through /usr/bin/env: every directory that its resolution passes \
-    through, and the file it resolves to. Up to fio-run's opens it covers --device, --job, \
-    --output and --receipt: every directory that their resolution passes through, and --device \
-    itself, which names the disposable device at that open. In those spans each directory, one \
-    reached through a symbolic link included, and the file that --fio resolves to are writable by \
+    through, and the file it resolves to. Up to fio-run's opens it covers --workload, --shape, \
+    --devices, --device, --job, --output and --receipt: every directory that their resolution \
+    passes through, the workload, shape and devices files, which fio-run reads once by name \
+    ahead of those opens, and --device itself or each name of the devices file, which names a \
+    disposable device at its open. In those spans each directory, one reached through a \
+    symbolic link included, those three files and the file that --fio resolves to are writable by \
     no account other than the operator's and root's: another account that can rename or replace \
     a directory ahead of an open can make fio-run hold and write another device or another \
-    directory, and one that can write the file that --fio resolves to \
+    directory, one that can write the devices file decides which devices those are, and one that \
+    can write the file that --fio resolves to \
     decides which program fio-run starts. The directory in which each of --job, --output and \
     --receipt stands stays so until fio-run exits: fio-run holds that directory and not the \
-    entries in it, and its look at an entry and its unlink of that entry are two steps. fio-run \
-    reads the workload file, and the shape and \
-    devices files, once by name ahead of its opens. A process running as the \
+    entries in it, and its look at an entry and its unlink of that entry are two steps. \
+    A process running as the \
     operator can write, replace or remove the job file, the output, the .part name and the \
     receipt at any time, and neither their mode nor a comparison of fio-run stops it: until \
     fio-run exits, the operator's other processes leave these files, their contents and their \
@@ -2564,7 +2568,7 @@ fn each_shape_usage_names_the_run_that_starts_the_job_and_no_start_by_hand() {
         device's whole span and the write rate writes over it. Each name is a disposable device \
         with nothing else using it";
     let held = "reads each name's identity again directly ahead of fio's start and refuses the \
-        run there, ahead of any write and with both identities, where a name names another file \
+        run there, ahead of any write of fio's and with both identities, where a name names another file \
         than the one it holds; and starts fio --size=BYTES --output-format=json --output='FILE' \
         'JOBFILE' with that directory as fio's standard input, and FILE and JOBFILE the names of \
         fio-run's descriptors of --output and --job. With --device as with --shape, \
@@ -7027,10 +7031,16 @@ fn a_job_an_output_or_an_fio_path_through_proc_is_refused_with_no_file_made() {
     let plain = ["plain.fio", "plain.json", "plain.receipt"].map(|name| scratch_path(&dir, name));
     let through = |name: &str| format!("/proc/self/cwd/{name}");
     let rooted = format!("/proc/self/root{fio}");
-    for (program, job, output) in [
-        (&fio, &through("p.fio"), &plain[1]),
-        (&fio, &plain[0], &through("p.json")),
-        (&rooted, &plain[0], &plain[1]),
+    let [at_a_later_step, in_fio] = ["at a later step of fio-run", "in fio"].map(|place| {
+        format!(
+            " resolves through /proc or another procfs mount, where a name can name another file \
+             {place}\n"
+        )
+    });
+    for (program, job, output, reason) in [
+        (&fio, &through("p.fio"), &plain[1], &at_a_later_step),
+        (&fio, &plain[0], &through("p.json"), &at_a_later_step),
+        (&rooted, &plain[0], &plain[1], &in_fio),
     ] {
         let args = RunArgs {
             workload: &workload,
@@ -7048,8 +7058,7 @@ fn a_job_an_output_or_an_fio_path_through_proc_is_refused_with_no_file_made() {
         let named = format!("{program} {job} {output}");
         assert_eq!(run.status.code(), Some(1), "{named}: {}", stderr(&run));
         assert!(run.stdout.is_empty(), "{named}");
-        let reason = "resolves through /proc or another procfs mount";
-        assert!(stderr(&run).contains(reason), "{named}: {}", stderr(&run));
+        assert!(stderr(&run).ends_with(reason), "{named}: {}", stderr(&run));
         for made in [
             "p.fio",
             "p.json",
