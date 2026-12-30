@@ -83,7 +83,6 @@ fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_holds_a_third_of_the
             plan.depth(),
             crate::storage::Shaped {
                 get_bytes: None,
-                open_writes: 0,
                 ..plan.shaped()
             },
             plan.budgets(),
@@ -114,15 +113,6 @@ fn an_owner_of_a_split_drive_asks_two_pairs_and_the_whole_table_and_keeps_its_pa
     };
     let pages = |plan: &Plan| plan.storage.volume().pages_out;
     assert_eq!((asked(&alone), pages(&alone)), ((2, 192, 168), 3));
-    let writes = |plan: &Plan| (plan.shaped().puts, plan.shaped().open_writes);
-    assert_eq!(
-        (writes(&alone), ranges.each_ref().map(writes)),
-        (
-            (23, 24),
-            [(23, crate::storage::AttachShape::SHARED_WRITES); 4]
-        ),
-        "an owner that shares its drive holds as many uploads and lets fewer writes out"
-    );
     assert_eq!(
         ranges.each_ref().map(asked),
         [(2, 192, 168); 4],

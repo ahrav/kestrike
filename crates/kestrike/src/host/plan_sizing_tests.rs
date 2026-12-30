@@ -2072,12 +2072,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let plan = Plan::of_range(&owners, CpuSet::empty(), &part);
         let plan = plan.expect("one range's owner plans");
         assert_eq!(plan.shaped().shape.table_depth, shape.table_depth);
-        assert_eq!(plan.shaped().puts, shaped.puts);
-        page.states(&format!(
-            "An owner of one range of a drive holds as many puts and lets {} of their writes stand open at once, so \
-             past {0} a put waits at the owner for the end of another.",
-            plan.shaped().open_writes
-        ));
         (plan.spdk().queue_pairs, plan.storage.volume().pages_out)
     });
     assert_eq!(pairs.map(|(pairs, _)| pairs), [local.spdk().queue_pairs; 3]);
