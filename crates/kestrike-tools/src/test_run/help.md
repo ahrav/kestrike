@@ -40,8 +40,8 @@ output of every child the run starts: the tree's Git probes, `cargo metadata
 `CARGO -V`, the build `cargo test -p NAME --lib|--test INTEGRATION|--bin BIN
 [--release] --locked --no-run --message-format=json`, the two listings of the
 test executable and each attempt. A `--release` run sets
-`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` for every child, the loom lane's
-count. The run resolves the package root from `cargo metadata`, the test
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and `CARGO_PROFILE_RELEASE_LTO=false`
+for every child, the loom lane's values. The run resolves the package root from `cargo metadata`, the test
 executable from the build's one compiler artifact of the target (for `--bin`,
 the test artifact named BIN whose kind is `bin`), and the ID
 from exactly one `--list --exact` line, a matching `--list --ignored --exact`

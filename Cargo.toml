@@ -29,10 +29,14 @@ opt-level = 3
 
 [profile.dev.package.kestrike-tools]
 opt-level = 2
+debug = "line-tables-only"
 
-# A release build compiles each crate as one codegen unit, and `cargo bench` and `cargo test --release` inherit
-# the key. Under cargo's default of 16 units an edit anywhere in a crate moves the cut between its units, and
-# what the compiler inlines moves with the cut, so functions the edit leaves alone get other machine code. With
-# one unit the build that a measurement reads is the build that ships.
+# A release build compiles each crate as one codegen unit and optimizes all crates of a program or a shared
+# library together at link time, for one reason: what the compiler inlines. Under cargo's default of 16 units an
+# edit anywhere in a crate moves the cut between its units, so functions the edit leaves alone get other machine
+# code. Without `lto` a function is inlined into another crate only where it is generic, marked `#[inline]` or
+# small. `cargo bench` and `cargo test --release` inherit both keys, so the build that a measurement reads is the
+# build that ships.
 [profile.release]
 codegen-units = 1
+lto = "fat"
