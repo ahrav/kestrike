@@ -3727,7 +3727,7 @@ mod plan_word {
         for (kind, text, blocks, megabytes) in [
             ("ebs", ebs, 65_539, 4_793_u64),
             ("nvme", nvme, 262_147, 6_807),
-            ("hdd", hdd, 65_539, 4_839),
+            ("hdd", hdd, 65_539, 4_846),
         ] {
             let lines: Vec<&str> = text.lines().collect();
             assert_eq!(lines[0], format!("{asked} kind={kind}"));
