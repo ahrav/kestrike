@@ -42,10 +42,40 @@ holds. A dump that a host holds of this process
 stays on that host and is sent to nobody.
 
 `--peer` and `--endpoint` name one owner process: its address, its base port
-and its endpoint identifier. A shard that moves to its standby, behind a
+and its endpoint identifier. A unit names its shard's owner alone, as the
+unit above does, or the owner and its standby, with a second `--peer` and a
+second `--endpoint`: the first `--endpoint` is the first `--peer`'s, whatever
+words stand between them. Either of the two may be the standby: the
+unit's one slot lists both in the order of the `--peer` words, a request is
+offered to the first one first, and the shard's route, which moves to the
+owner of the higher tenure, says which of them takes it. `--shard`,
+`--principal`, `--key-file` and `--slots` are given once and hold for both
+owners. A third `--endpoint` is refused with the usage, at 2. A count of
+`--endpoint` words other than the `--peer` words', and a third `--peer`, end
+the start at 1 with an `end` record whose `failed` reads `unstarted`.
+
+A shard that moves to its standby, behind a
 takeover, a planned handoff or a drain of its owner's host, answers at the
 standby's address from then on, and the unit keeps the words it was started
-with. Where the former owner is gone or has closed its endpoint, the unit's
+with. A unit that names the standby follows the move with no restart: its
+client opens a session with the standby by itself, and from the standby's
+first READY as the shard's owner the slot's next request goes there. A get
+in flight at the former owner when the route moves ends `Failed` and a put
+`Unknown`, neither is sent to the standby, and an object the standby does
+not hold reads `Missing`. Such a unit needs of the standby's host what it
+needs of the owner's: a next hop for the standby's address in the mappings,
+which the bind writes from its own `--peer` words, so the bind ahead of the
+start names both addresses; the client's own address on a `client.<n>` line
+of the standby's configuration at the standby's start, under the principal,
+the key and the base port the owner's line has; and the standby's own
+endpoint identifier as the unit's second `--endpoint`. A `--peer` with no
+next hop in the mappings fails the start at its stations stage, and a client
+under an identifier that is not its owner's opens no session there, which no
+outcome tells from an owner that does not answer. A step of a runbook that
+reads a unit's `--peer` is taken for each `--peer` the unit names.
+
+A unit that names one owner stays with it. Where the former owner is gone or
+has closed its endpoint, the unit's
 requests for the shard fail until the shard returns to the owner at `--peer`,
 or the unit is started again with the successor's `--peer` and `--endpoint`
 over mappings that record a next hop for that address. A second unit of the
@@ -109,8 +139,13 @@ ten times 2,097,152 are 20,971,520. A case of the crate reads the
 
 The response buffers are the client's source slots: a put copies each
 fragment into one and holds it until the owner receipts it. The unit lends
-eight for its one endpoint, 131,072 bytes. A client of several endpoints
-divides the pool, so it lends eight for each. Under four slots an endpoint
+eight for its one owner, 131,072 bytes. A unit of an owner and its standby
+divides the pool equally between its two clients, one for each owner, so it
+lends eight for each with
+`--pool read-response:16x16384` in the place of the unit's eight, which the ten
+pages and the unit's `--engine-bytes` still hold. A pool of one buffer for
+two owners is refused ahead of every stage, as the other words the
+configuration's checks refuse are. Under four slots an endpoint
 the client sends no fragment ahead of READY; from four on, `k` puts of one
 fragment go ahead at once with `k + 1` slots. With one slot the puts in
 flight leave one behind another:
@@ -131,7 +166,12 @@ whole object ahead of the client's first receipt. Its gets may hold 32
 receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes
 of the ten pages. They come from the receive buffers that `--reserve`
 leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a
-start with more is refused at its driver's stage as `Driver(Boxes)`. A build
+start with more is refused at its driver's stage as `Driver(Boxes)`. A unit
+of an owner and its standby holds as many at each of the two: 32 receive
+buffers for each of the
+`--slots` at each owner, so these pools take 6 slots at the most for a unit of
+two owners, 384 of the 424 buffers, and a seventh is refused the same way.
+A build
 ahead of this window took 16 buffers for each slot and 26 slots from the same
 pools: a unit of 14 slots or more needs a larger pool ahead of the new build.
 Beside the 600 of `--reserve` a pool takes 32 buffers more for each slot, up

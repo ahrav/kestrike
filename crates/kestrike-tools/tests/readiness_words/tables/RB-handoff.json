@@ -1335,7 +1335,7 @@
    "in": ["A client process serves one shard, through one slot: the shard's owner and the standbys the slot lists.",
           "A client follows that move with no restart where its slot lists the successor",
           "Where the shard moves to a host the slot does not list, no request reaches the successor",
-          "A second client process for the shard, started toward the successor while the first serves, is what a configuration that does not list the successor takes, the program `kestrike-client`'s among them, whose slot lists its one peer",
+          "A second client process for the shard, started toward the successor while the first serves, is what a configuration that does not list the successor takes, that of a unit over the program `kestrike-client` among them where its `--peer` words do not name the successor, since the program's slot lists the owners those words name, one or two, and no other",
           "Its interface is bound ahead of the first client start of the host's present boot, since a bind behind a client's start is barred",
           "The standby's configuration names the second process's own address on a `client.<n>` line at the standby's start, and one principal takes one such line",
           "since the record then names a next standby: the former owner, which the first process names, or a third host, which neither does",

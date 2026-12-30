@@ -451,7 +451,10 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// crate's `native`, and the line of it that follows the Rust line, with
 /// ` :: ` between the four. The pairing is the table's own: a case reads
 /// text and evaluates no expression of either language. The rows hold each
-/// constant's declaration and, for a member of the record, its use.
+/// constant's declaration and, for a member of the record, its use. The
+/// row of the slot's list pairs lines that agree for one owner: the Rust
+/// program lists a client for each owner its words name, from 0, and the C
+/// programs keep their one owner, whose one client is index 0.
 const STATED: &str = "\
 net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: #define WINDOW 32
 net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: client->window = WINDOW;
@@ -486,7 +489,7 @@ native/hosted.rs :: bootstrap_retry_us: BOOTSTRAP_RETRY_US, :: c_words.h :: clie
 native/hosted.rs :: bootstrap_attempts: BOOTSTRAP_ATTEMPTS, :: c_words.h :: client->bootstrap_attempts = BOOTSTRAP_ATTEMPTS;
 native/hosted.rs :: batch: batch.min(self.reserve).min(INVALIDATED_INBOX), :: c_words.h :: client->batch = INVALIDATED_INBOX;
 native/hosted.rs :: key_epoch: credential.epoch, :: c_words.h :: config->key_epoch = EPOCH;
-native/hosted.rs :: endpoints: vec![0], :: c_words.h :: start->endpoint = 0;
+native/hosted.rs :: endpoints: (0..).take(self.endpoints.len()).collect(), :: c_words.h :: start->endpoint = 0;
 native/hosted.rs :: key_function: KeyFunction::KeyNumber, :: c_words.h :: config->key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 native/hosted.rs :: entries: words::ENTRIES.max(self.slots), :: c_words.h :: config->entries = read[SLOTS] > ENTRIES ? (uint32_t)read[SLOTS] : ENTRIES;
 native/hosted.rs :: metadata_cap: words::METADATA, :: c_words.h :: config->metadata_cap = METADATA;
