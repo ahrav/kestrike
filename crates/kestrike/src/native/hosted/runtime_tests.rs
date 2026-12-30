@@ -848,7 +848,7 @@ pub(crate) enum Custody {
 }
 
 /// A runtime from `config` over the simulated link beside an owner: the polling thread builds the link, the owner and the driver's side, runs the runtime's body over the lent end, and turns the owner between two turns unless `gate` says it is silent. The link has no stage to release, so the thread reports a release of the port's proven stop alone, or of no stage under [`Custody::Unproven`].
-fn link_start(
+pub(crate) fn link_start(
     config: Config,
     plant: Option<Plant>,
     gate: &Arc<Gate>,

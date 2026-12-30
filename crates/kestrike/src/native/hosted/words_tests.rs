@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use super::super::Runtime;
 use super::super::runtime_tests::{
-    Custody, Gate, Order, link_config, link_up_over, ordered, stop_returned,
+    Custody, Gate, Order, link_config, link_start, link_up_over, ordered, stop_returned,
 };
 use super::*;
 use crate::bind::fixture::Live;
@@ -537,7 +537,7 @@ fn the_put_word_submits_again_behind_each_ending_but_published_stopped_and_conta
     }
 }
 
-/// The owner of a put is read on both sides of the put's attempt. The link's first owner publishes a second put, and behind its reply, ahead of the word's second read of the rows, that owner is relaunched and a get of the case draws the READY of its successor: the row then holds the session of an owner that published nothing of the put. The status states the put's endpoint and no session, so the start saw no change and no arm takes the run for a restart: the check reads `check:session` under `restart`.
+/// The session is read ahead of the submit of the request that published and behind its completion. The link's first owner publishes a second put, and behind its reply, ahead of the word's second read of the rows, that owner is relaunched and a get of the case draws the READY of its successor: the row then holds the session of an owner that published nothing of the put. The status states the put's endpoint and no session, so the start saw no change and no arm takes the run for a restart: the check reads `check:session` under `restart`.
 ///
 /// The case rejects a word that states a put's owner from the row behind the reply alone: its status names the successor for a put the first owner published, and its check under `restart` passes the session and the tenure.
 #[cfg_attr(
@@ -592,6 +592,53 @@ fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_
         check(Some(&told), SEED, CYCLE, (4, 100), Arm::Restart),
         Some("check:session")
     );
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// The session is read ahead of the submit of the request that published and behind its completion, and that request can be a later submit than its attempt's first. The runtime starts beside an owner that takes no turn, so no session opens, and the case lends itself every entry of the table: the word's first submit is refused `Busy`, with no session standing. The owner then takes its turns, the client's session becomes active, and the case returns its entries: a later submit of the same attempt is sent under that session and published. The status states the session the put was published under, endpoint 0 with the boot nonce and the tenure of its row.
+///
+/// The case rejects a word that reads the rows once, ahead of the first submit alone: that reading holds no session, the reading behind the completion holds one, and the status then states `100.10:0:-:-` for a put whose owner the client can name. Behind a takeover an attempt begins so in the gap in which no endpoint of the slot admits a request.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_whose_attempt_began_with_no_session_states_the_session_it_published_under() {
+    let gate: Arc<Gate> = Arc::default();
+    let mut config = link_config();
+    (config.metadata_cap, config.body_cap) = (METADATA, BODY_CAP);
+    let entries = config.entries;
+    // The owner takes no turn, so the client's opening draws no answer.
+    gate.silent.store(true, Ordering::SeqCst);
+    let runtime = link_start(config, None, &gate, Custody::Lent).expect("the link starts");
+    let handle = runtime.handle();
+    let lent: Vec<_> = (0..entries).map(|_| handle.lend()).collect();
+    assert!(lent.iter().all(Result::is_ok), "every entry is lent");
+    let refused = handle.counters().busy;
+    let (put, told) = thread::scope(|scope| {
+        let word = scope.spawn(|| {
+            let mut service = Service::default();
+            let line = "put --seed 7 --cycle 3 --place 0 --limit-ms 30000";
+            let put = step(&mut service, &handle, line);
+            (put, step(&mut service, &handle, "status"))
+        });
+        let began = Instant::now();
+        // The word's first submit was refused with no session standing.
+        while handle.counters().busy == refused {
+            assert!(began.elapsed() < PROMPT, "the word's submit is refused");
+            thread::yield_now();
+        }
+        assert_eq!(handle.peer().and_then(|row| row.session.active), None);
+        gate.silent.store(false, Ordering::SeqCst);
+        while handle.peer().and_then(|row| row.session.active).is_none() {
+            assert!(began.elapsed() < PROMPT, "the session becomes active");
+            thread::yield_now();
+        }
+        drop(lent);
+        word.join().expect("the word returns")
+    });
+    assert!(put.starts_with("ok put=100.10:Published "), "{put}");
+    assert_eq!(pairs(&told)["session"], stated(&handle, "100.10"), "{told}");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 

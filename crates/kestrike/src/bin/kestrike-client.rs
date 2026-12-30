@@ -455,8 +455,10 @@
 //!   are the word's own; it can also refuse it, as while the earlier
 //!   attempt stands open at it.
 //!   For a put it published the service reads the put's deciding
-//!   endpoint and that endpoint's session, for `status`. It reads the
-//!   session ahead of the attempt and behind its reply and states it only
+//!   endpoint and that endpoint's session, for `status`: the session is
+//!   read ahead of the submit of the request that published and behind its
+//!   completion, so an attempt that was offered again reads it ahead of
+//!   its last submit. The service states the session only
 //!   where both reads hold the same one: a session that came between the
 //!   two is one that need not have published the put.
 //! - `get` reads the fill set and each object a `put` of this start
@@ -490,8 +492,9 @@
 //!   published, the later one last, each as
 //!   `<object>:<endpoint>:<nonce>:<generation>.<epoch>`: the put's
 //!   deciding endpoint, and the owner boot nonce, 32 hexadecimal digits,
-//!   and the tenure of that endpoint's session as its row read on both
-//!   sides of the put's attempt, with `-` for a value that was not read,
+//!   and the tenure of that endpoint's session, where the session is read
+//!   ahead of the submit of the request that published and behind its
+//!   completion, with `-` for a value that was not read,
 //!   as a session is where the two reads differ; and `first_hit_us`, the
 //!   microseconds from the service's taking of a `put` word that met an
 //!   owner change to the end of the first `Complete` get of the `get` step
