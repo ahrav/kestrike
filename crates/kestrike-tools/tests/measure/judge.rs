@@ -8135,26 +8135,21 @@ fn noting_sync(dir: &Path) -> std::io::Result<()> {
     (Publication::SYSTEM.directory_sync)(dir)
 }
 
-fn held_sync(dir: &Path) -> std::io::Result<()> {
-    assert!(dir.ends_with("held"), "{dir:?} is synced");
-    (Publication::SYSTEM.directory_sync)(dir)
-}
-
-#[test]
-fn a_receipt_is_published_in_the_directory_acted_on_and_the_shown_one_gains_no_entry() {
+/// `installed_apart` publishes `WROTE` through `installed` under names that act in the directory
+/// `held` of `dir` and show the directory `shown`, which is empty. With `linked`, the staged file
+/// stands at the receipt's name in `held` ahead of the publication.
+fn installed_apart(dir: &Path, linked: bool, calls: Publication) -> Result<Option<String>, String> {
     use kestrike_tools::tools::measure_judge::{Named, fresh, installed};
-    let scratch = Bench::new();
-    let dir = scratch.path().to_path_buf();
-    for made in ["held", "shown"] {
-        fs::create_dir(dir.join(made)).expect("the directory is made");
+    let [held, shown] = ["held", "shown"].map(|name| dir.join(name));
+    for made in [&held, &shown] {
+        fs::create_dir_all(made).expect("the directory is made");
     }
-    let [path_at, path_shown] = ["held", "shown"].map(|name| dir.join(name).join("r.receipt"));
-    let [part_at, part_shown] = ["held", "shown"].map(|name| dir.join(name).join("r.receipt.part"));
-    let staged = fresh(&part_at, false).expect("the stage is made");
-    let calls = Publication {
-        directory_sync: held_sync,
-        ..Publication::SYSTEM
-    };
+    let [path_at, path_shown] = [&held, &shown].map(|made| made.join("r.receipt"));
+    let [part_at, part_shown] = [&held, &shown].map(|made| made.join("r.receipt.part"));
+    let staged = fresh(&part_at, true).expect("the stage is made");
+    if linked {
+        fs::hard_link(&part_at, &path_at).expect("the stage is linked");
+    }
     let path = Named {
         at: &path_at,
         shown: &path_shown,
@@ -8163,10 +8158,90 @@ fn a_receipt_is_published_in_the_directory_acted_on_and_the_shown_one_gains_no_e
         at: &part_at,
         shown: &part_shown,
     };
-    assert_eq!(installed(path, part, staged, WROTE, calls), Ok(None));
-    assert_eq!(entries(&dir, "held"), ["r.receipt"]);
-    assert_eq!(read(&path_at), WROTE);
+    installed(path, part, staged, WROTE, calls)
+}
+
+#[test]
+fn a_receipt_is_published_in_the_directory_acted_on_and_the_shown_one_gains_no_entry() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let calls = Publication {
+        directory_sync: noting_sync,
+        ..Publication::SYSTEM
+    };
+    assert_eq!(installed_apart(&dir, false, calls), Ok(None));
+    assert_eq!(entries(&dir, "held"), ["r.receipt", "sync.saw"]);
+    assert_eq!(read(&dir.join("held/r.receipt")), WROTE);
+    assert_eq!(
+        text_at(dir.join("held/sync.saw")),
+        "stands\n",
+        "one sync, behind the link"
+    );
     assert_eq!(entries(&dir, "shown"), Vec::<String>::new());
+}
+
+/// Each row refuses the publication at one step. The receipt is looked up, removed and its removal
+/// synced in the directory acted on, and each message gives the shown name.
+#[test]
+fn a_receipt_is_withdrawn_in_the_directory_acted_on_and_the_shown_one_gains_no_entry() {
+    let scratch = Bench::new();
+    let noting = Publication {
+        directory_sync: noting_sync,
+        ..calls(errored_link)
+    };
+    let rows = [
+        (
+            "the link reports an error",
+            false,
+            noting,
+            "; the receipt is removed",
+            vec!["sync.saw"],
+            "absent\n",
+        ),
+        (
+            "the directory is not synced",
+            false,
+            Publication {
+                directory_sync: refused_once_sync,
+                ..Publication::SYSTEM
+            },
+            "; the receipt is removed",
+            vec!["sync.saw"],
+            "stands\nabsent\n",
+        ),
+        (
+            "the unlink reports an error behind the removal",
+            false,
+            Publication {
+                unlink: lost_unlink,
+                ..noting
+            },
+            "the unlink reports an error, and the name is absent behind it",
+            vec!["sync.saw", "unlink.calls"],
+            "absent\n",
+        ),
+        (
+            "the staged file is not synced",
+            true,
+            Publication {
+                staged_sync: refused_staged_sync,
+                ..noting
+            },
+            "holds the staged file, which is written and not synced",
+            vec!["r.receipt"],
+            "",
+        ),
+    ];
+    for (at, (row, linked, calls, said, left, saw)) in rows.into_iter().enumerate() {
+        let dir = scratch.path().join(at.to_string());
+        let refusal = installed_apart(&dir, linked, calls).expect_err(row);
+        assert!(refusal.contains(said), "{row}: {refusal}");
+        assert!(!refusal.contains("/held"), "{row}: {refusal}");
+        assert_eq!(entries(&dir, "held"), left, "{row}: {refusal}");
+        let synced = fs::read_to_string(dir.join("held/sync.saw")).unwrap_or_default();
+        assert_eq!(synced, saw, "{row}");
+        assert_eq!(entries(&dir, "shown"), Vec::<String>::new(), "{row}");
+    }
 }
 
 fn removing_sync(dir: &Path) -> std::io::Result<()> {
