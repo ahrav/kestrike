@@ -100,9 +100,13 @@
 //! process that holds a card's queues: the card can go on writing into memory that was the process's and
 //! can send such memory to the other host. So `fill` runs on a host that carries no other measured owner,
 //! no other job and no process whose memory matters, and no counted run is taken on that host behind such
-//! an end ahead of a boot. A process whose port's stop has not returned inside the case's patience is
+//! an end ahead of a reboot of the host by a platform reset; a kexec is none. A process whose port's
+//! stop has not returned inside the case's patience is
 //! ended by no signal either: the plan of its run names a stop of the run there, the host is held, and
-//! its restoration is a boot.
+//! its restoration is that reboot, by the request of the hold-device runbook's step M1 for a program
+//! that holds no named files, as a hosted client (`docs/runbooks/failover/RB-hold-device.md`). Neither
+//! sentence is of a host whose IOMMU contains the function: there the end of the process takes the
+//! function's reach away, and no reboot is asked.
 //!
 //! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], one hour, so an object ends its
 //! life an hour of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
