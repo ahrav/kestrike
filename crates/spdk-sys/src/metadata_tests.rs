@@ -637,7 +637,7 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
 fn an_ena_archive_is_marked_only_where_a_record_defines_the_mark_asked_for() {
     const STATISTICS: &str = "ena_xstats_return_failed_command";
     const PROBE: &str = "ena_probe_reset_before_free";
-    const START: &str = "ena_start_keeps_held_queues";
+    const START: &str = "ena_start_and_stop_keep_held_queues";
     let member = |name: &str, records: &str| {
         std::format!("/opt/spdk/lib/librte_net_ena.a[{name}]:\n{records}")
     };
