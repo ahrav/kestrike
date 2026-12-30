@@ -560,7 +560,12 @@ fn the_layout_ahead_of_the_plan_is_the_volume_record_s_and_none_where_no_record_
 /// The create's ceiling of 3,670,015 entries is held over the pages' entries in sum. The 688,125 keys whose
 /// allowance is 3,670,000 entries do not fit the fewest pages the limit gives, 431 of 8,516, which take
 /// 3,670,396; the first count whose sum fits is 438 pages of 8,379, 3,670,002 entries and 402,211 bytes a
-/// page, by hand, and the create's own ceiling stands between the two sums. The allowance of 688,128 keys
+/// page, by hand, and the create's own ceiling stands between the two sums. The most keys a seed sizes are
+/// 688,127: their 2,752,508 entries have an allowance of 3,670,011, four under the ceiling, so a count of
+/// pages fits only where its equal share, rounded up, passes the allowance by four entries or fewer in
+/// sum. From 431 pages on, the fewest whose share a page holds, the first such count is 678, of 5,413
+/// entries: 3,670,014 in sum and 19 + 48 x 5,413 = 259,843 bytes a page, by hand. A sizing that tried no
+/// count above the few hundred the smaller rows need gives these keys none. The allowance of 688,128 keys
 /// is 3,670,016, one above the ceiling, and they and 1,000,000 keys fit no pages. The limit is the least
 /// over the pages' numbers: where page 0 takes 8,000 entries and each later page 4,000, the 12,000 entries
 /// of allowance of 2,250 keys take three pages of 4,000, and a sizing by page 0's limit alone gives two of
@@ -573,6 +578,7 @@ fn a_seed_s_coverage_is_the_fewest_pages_of_one_cap_that_hold_its_intervals_insi
     assert_eq!(pages(10_000, ITEM_LIMIT), Some((7, page_len(7620) as u32)));
     assert_eq!(pages(0, ITEM_LIMIT), Some((1, 81_811)));
     assert_eq!(pages(688_125, ITEM_LIMIT), Some((438, 402_211)));
+    assert_eq!(pages(688_127, ITEM_LIMIT), Some((678, 259_843)));
     assert_eq!(pages(688_128, ITEM_LIMIT), None);
     assert_eq!(pages(1_000_000, ITEM_LIMIT), None);
     let (count, cap) = paged(2134, 4, |_| ITEM_LIMIT).expect("pages for 2,134 keys");

@@ -911,7 +911,10 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
 /// and one at the class's short deadline of an asked write, 250,000 us, which the lab host's 4,000 us
 /// stand under. The Region's refusal names the table and the Region, and the request's names the table,
 /// the request and the floor of 250,000 us it stands at or under, so a file with a sound Region and a
-/// short request reads its own cause. The loader holds a
+/// short request reads its own cause. One file goes through the loader and the open both: the fixture's
+/// own file loads and is refused by the open at its request of 4,000 us, and the same file with a store
+/// call of 400 ms and a request of 300 ms, under a view period that admits such a call, loads and gives
+/// the open its settings, so the loader's rule and the open's floor leave a file that is served. The loader holds a
 /// file to the Region's form and to a request above zero; the open judges the values it is given again, and
 /// builds no client over a refused one.
 ///
@@ -946,6 +949,42 @@ fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does
         crate::table::settings(&asking(250_001)),
         Ok((least, "kestrike-lab"))
     );
+    // One file through both: the fixture's file loads and the open refuses its request of 4,000 us, and
+    // the same file with a view and a listing period of 2.5 s, a store call of 400 ms and a request of
+    // 300 ms loads and gives the open its client's settings.
+    let (files, state, fixture) = lab_host("table-served", None);
+    let text = std::fs::read_to_string(&fixture).expect("the fixture's file");
+    let lines = [
+        ("view_us=50000\n", "view_us=2500000\n"),
+        ("listing_us=1000000\n", "listing_us=2500000\n"),
+        ("store_deadline_us=5000\n", "store_deadline_us=400000\n"),
+        (
+            "store_request_deadline_us=4000\n",
+            "store_request_deadline_us=300000\n",
+        ),
+    ];
+    let served = lines.iter().fold(text, |text, (from, to)| {
+        assert_eq!(text.matches(from).count(), 1, "{from:?}");
+        text.replace(from, to)
+    });
+    let path = files.join("served.conf");
+    let mut file = std::fs::OpenOptions::new();
+    let file = file.write(true).create_new(true).mode(0o600).open(&path);
+    (file.expect("the served file"))
+        .write_all(served.as_bytes())
+        .expect("the served file's text");
+    let settings = |path: &Path| {
+        let loaded = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
+        crate::table::settings(&loaded).map(|(aws, table)| (aws, table.to_owned()))
+    };
+    let floor = "the table kestrike-lab: the store client takes no request of 4000 us, which stands at or \
+                 under its floor of 250000 us";
+    assert_eq!(settings(&fixture), Err(floor.to_owned()));
+    let client = class(std::time::Duration::from_millis(300));
+    assert_eq!(settings(&path), Ok((client, "kestrike-lab".to_owned())));
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
     let module = include_str!("table.rs");
     for built in [
         "let ((aws, table), region) = (settings(config)?, &config.region);",
