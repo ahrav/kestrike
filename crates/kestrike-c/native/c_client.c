@@ -14,13 +14,12 @@
  * opens no session with an owner under another identifier than that
  * owner's. The record holds the peers in the words' order, a client for each
  * under its identifier, and the slot's endpoints as those clients' indexes.
- * The two programs differ in one refusal: a line that names another count of
- * identifiers than of peers ends this program at status 2 with the usage
- * line and no start attempted, where the hosted program's configuration
- * refuses it at status 1 with a record. Each client's record asks fetch
- * boxes of its own, WINDOW for each slot, and the library holds the receive
- * pool to the clients' sum at its driver stage, so the words of two peers
- * size that pool for both.
+ * A line that names another count of identifiers than of peers ends this
+ * program at status 2 with the usage line and no start attempted, where the
+ * hosted program's configuration refuses it at status 1 with a record. Each
+ * client's record asks fetch boxes of its own, WINDOW for each slot, and the
+ * library holds the receive pool to the clients' sum at its driver stage, so
+ * the words of two peers size that pool for both.
  *
  * `serve` builds the record from its words, looks that no service of the
  * hosted program holds the state directory's lock, takes its own, on the
@@ -84,20 +83,24 @@
  * it rests REST_US and submits the same key, version and bytes as a new
  * write, by this program's decision and never by the library's, while that
  * leaves time ahead of the step's deadline, until one attempt ends
- * published. The header has a caller reconcile a put that ended unknown
- * before it puts again; this program puts again with no reconciliation, as
- * the exercise's one writer of its keys, which sends the same bytes each
- * time: where an earlier attempt had published unread, the owner publishes
- * the later one as a second write of the same object, or refuses it while
- * the earlier one stands open. That is right for the exercise and no pattern
- * for a service. Its reply states the count of its attempts as `attempts`
- * and, where no attempt ended published, the owner's status of the latest
- * attempt that ended failed as `refused`, also where a later attempt ended
- * otherwise at the step's limit. For a put it published
- * the service reads the completion's deciding endpoint and that endpoint's
- * row, ahead of the submit of the request that published and behind its
- * completion, and states the session only where both reads hold the same
- * one.
+ * published. It puts again behind a failed put of each status alike, those
+ * that no new put clears among them, and with no reconciliation of an
+ * attempt that ended unknown, which the header has a caller make first: this
+ * program is the exercise's one writer of its keys and sends the same bytes
+ * each time, so where an earlier attempt had published unread, the owner
+ * publishes the later one as a second write of the same object, or refuses
+ * it while the earlier one stands open. That is right for the exercise and
+ * no pattern for a service. Its reply states the count of its attempts as
+ * `attempts` and, where no attempt ended published, as `refused` the owner's
+ * status of the latest attempt that ended failed with one, also where a later
+ * attempt ended otherwise at the step's limit. The put's fact names the last
+ * attempt's ending and `refused` one earlier attempt's status, so a failed
+ * reply of more than one attempt does not say that the object is
+ * unpublished: an attempt that ended unknown may have published. For a put
+ * it published the service reads the completion's deciding endpoint and that
+ * endpoint's row, ahead of the submit of the request that published and
+ * behind its completion, and states the session only where both reads hold
+ * the same one.
  *
  * The answer of `status` holds the facts of the steps the start answered and,
  * beside them, by the facts' keys in their byte order, what the hosted
@@ -111,13 +114,12 @@
  * where it was published at another endpoint than the put before it,
  * whatever was read of the two sessions, or under another owner boot nonce
  * or another tenure, each session read. Once the start saw such a change,
- * its `get` passes a miss of an
- * object put ahead of the change, the fill set among them, and of no object
- * that a `put` published from the change on. Behind those facts stands the
- * fact `peers`: the
- * rows kestrike_counters_peers gives, as the header gives them, a row for
- * each peer in the words' order once a turn of the polling thread has
- * finished, and none until then.
+ * its `get` passes a miss of an object put ahead of the change, the fill set
+ * among them, and of no object that a `put` published from the change on.
+ * Behind those facts stands the fact `peers`: the rows
+ * kestrike_counters_peers gives, as the header gives them, a row for each
+ * peer in the words' order once a turn of the polling thread has finished,
+ * and none until then.
  *
  * Words the program refuses end it at status 2 with the usage line, ahead of
  * any effect. A `serve` that cannot start ends at 1 with its reason on the
@@ -1147,7 +1149,7 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		noted(object, &ended, 0, &text, &us);
 		answered(reply, passed, PUTS, &text, &us);
 		add(reply, " attempts=%" PRIu32, attempts);
-		/* The owner's status of the latest attempt that ended failed, which the put fact does not hold. */
+		/* The owner's status of the latest attempt that ended failed with one, which the put fact does not hold. */
 		if (!passed && refused >= 0)
 			add(reply, " refused=%d", refused);
 	} else if (step == GET_ALL) {

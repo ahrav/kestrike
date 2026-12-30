@@ -22,8 +22,9 @@
 //! put published and takes an owner change between two lines, and the
 //! exercise's case has the hosted program's `check requests` read the
 //! service, in a child of this executable. The scripted owner is no
-//! runtime: a step of a request passes against a started
-//! runtime alone, and so run the service's threads, on the lab's host pair.
+//! runtime: the request driver, a session's opening and the threaded step
+//! over more than one thread are shown against a started runtime alone,
+//! on the lab's host pair.
 //! Over the stand-in with no scripted owner the one `miss` of the peers'
 //! fact's case fails and leaves its fact.
 //!
@@ -114,7 +115,7 @@ const CHECKER: &str = "program::the_exercise_s_steps_put_again_behind_a_restart_
 /// The words of the hosted program's `check requests` behind its state
 /// directory, for the exercise's case: the case's seed and cycle and the
 /// shape of its threaded step.
-const CHECK: &str = "--seed 7 --cycle 2 --threads 4 --gets 8";
+const CHECK: &str = "--seed 7 --cycle 2 --threads 1 --gets 4";
 
 /// Runs the hosted program's `check requests` with the words of
 /// [`CHECKING`] and ends the process with its status, where the variable
@@ -1038,15 +1039,17 @@ mod program {
     /// through both its loads. The number 109 stands ahead of every native
     /// step, so no line here reaches the start's driver stage, which holds
     /// the receive pool to both clients' fetch boxes.
-    /// A third peer, a peer named twice by one address and one port, and a
-    /// second peer whose port is above a port's range end either program at
-    /// status 2, as a line with no peer does, with a usage line that states
-    /// the second peer as a word that may stand, nothing on standard output
-    /// and the state directory as it stood.
+    /// A third peer, with a third identifier and without one, a peer named
+    /// twice by one address and one port, and a second peer whose port is
+    /// above a port's range, with a second identifier and without one, end
+    /// either program at status 2, as a line with no peer does, with a
+    /// usage line that states the second peer as a word that may stand,
+    /// nothing on standard output and the state directory as it stood.
     ///
     /// The case rejects a table that takes one `--peer` alone, one that
-    /// takes a third, one that takes a peer twice, one that drops a second
-    /// peer it cannot read, one that tells two peers apart by their
+    /// takes a third, with the identifiers' bound raised beside it or not,
+    /// one that takes a peer twice, one that drops a second peer it cannot
+    /// read, one that tells two peers apart by their
     /// addresses alone or refuses two ports of one address, and a record
     /// that holds one client for two peers.
     #[test]
@@ -1095,6 +1098,11 @@ mod program {
             ),
             with(&paired, "--peer 10.0.2.7:9000 --endpoint 2"),
             with(&paired, "--peer 10.0.2.8:65536 --endpoint 2"),
+            with(&paired, "--peer 10.0.2.8:65536"),
+            with(
+                &paired,
+                "--peer 10.0.2.8:9000 --endpoint 2 --peer 10.0.2.9:9000 --endpoint 3",
+            ),
         ];
         let words = "--state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> ";
         scene.seeded();
@@ -1118,20 +1126,26 @@ mod program {
     /// identifiers than of peers, two peers under one identifier or one peer
     /// under two, a third identifier, and a first identifier that is no
     /// number, or one above an identifier's 32 bits, ahead of a second that
-    /// is one, each end either program at
-    /// status 2 with a usage line that states the second identifier as a
-    /// word that may stand, nothing on standard output and the state
+    /// is one, each end either program at status 2 with a usage line that
+    /// states the second identifier as a word that may stand, nothing on
+    /// standard output and the state
     /// directory as it stood: no line here attempts a start, so none leaves
-    /// the lock's entry that a start makes. The hosted program's reader
+    /// the lock's entry that a start makes. So does a line of 66
+    /// identifiers: the reader keeps two and refuses the third where it
+    /// stands, and a reader that kept each one it read would write 64 of
+    /// them past its two places, which on this target's stack ends the
+    /// process by a signal; that last line shows the bound only by such an
+    /// end and depends on the stack's layout. The hosted program's reader
     /// takes a line of another count, and its configuration refuses it.
     ///
     /// The case rejects a table that takes one `--endpoint` alone or a
     /// third, one that reads the last identifier of a line and no other,
-    /// one that hands a line of another count to the library's load, which
-    /// answers with the number of the peers, 106, and a record that gives
-    /// both clients the line's one identifier, as the program built it
-    /// before each peer had its own: such a line of two peers reaches the
-    /// start, which leaves the lock's entry.
+    /// one that keeps a third identifier and each one behind it before it
+    /// counts them, one that hands a line of another count to the library's
+    /// load, which answers with the number of the peers, 106, and a record
+    /// that gives both clients the line's one identifier, as the program
+    /// built it before each peer had its own: such a line of two peers
+    /// reaches the start, which leaves the lock's entry.
     #[test]
     fn an_endpoint_stands_for_each_peer_and_another_count_or_a_third_is_refused_with_the_usage() {
         let scene = Scene::made();
@@ -1152,6 +1166,13 @@ mod program {
             with(
                 &valued(&paired, "--endpoint", "4294967296"),
                 "--peer 10.0.2.8:9000 --endpoint 2",
+            ),
+            with(
+                &paired,
+                &format!(
+                    "--peer 10.0.2.8:9000 --endpoint 2{}",
+                    " --endpoint 3".repeat(64)
+                ),
             ),
         ];
         let words = "--state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> ";
@@ -1389,14 +1410,15 @@ mod program {
 
     /// The exercise's request steps, in its order, over the stand-in's
     /// scripted owner: a fill, a put, a get, a miss and the threaded gets,
-    /// then an owner restart and a takeover by the second peer, each with a
-    /// put and a get behind it, and a `status` behind each of the three
-    /// parts. The service is a `serve` of two peers. Every reply is written
-    /// here by hand: the objects' digests are `sha256sum`'s over the cache
-    /// crate's generator, the nonces and the rows are the ones the stand-in's
-    /// head states, and each time follows from the owner's clock, which
-    /// moves 1,000 microseconds at each request that is submitted and by
-    /// the time the service asks to wait.
+    /// of one thread here, since the scripted owner holds one request at a
+    /// time, then an owner restart and a takeover by the second peer, each
+    /// with a put and a get behind it, and a `status` behind each of the
+    /// three parts. The service is a `serve` of two peers. Every reply is
+    /// written here by hand: the objects' digests are `sha256sum`'s over
+    /// the cache crate's generator, the nonces and the rows are the ones
+    /// the stand-in's head states, and each time follows from the owner's
+    /// clock, which moves 1,000 microseconds at each request that is
+    /// submitted and by the time the service asks to wait.
     ///
     /// Behind each change the put's first attempt meets the owner that is
     /// gone and ends unknown, and the step rests 5 ms, puts again and
@@ -1406,32 +1428,30 @@ mod program {
     /// under the next boot at 1.9 over 1.8, behind the takeover endpoint 1
     /// at 2.1 over 1.9. The restarted owner kept its objects, so the get
     /// behind it reads each object whole and `first_hit_us` is 8,000: the
-    /// put's two attempts, its rest and the first get. A second get leaves
-    /// that figure as it stands. The owner that took over holds nothing but
-    /// the put behind the change, so the get passes six misses and reads
-    /// that put whole, the seventh get, and `first_hit_us` is 14,000. The
-    /// facts stand by their keys in byte order and `peers` behind them.
+    /// put's two attempts, its rest and the first get. The owner that took
+    /// over holds nothing but the put behind the change, so the get passes
+    /// six misses and reads that put whole, the seventh get, and
+    /// `first_hit_us` is 14,000. The facts stand by their keys in byte
+    /// order and `peers` behind them.
     ///
     /// Behind each `status` the hosted program's own `check requests` reads
     /// the service, a process apart as in the exercise, and its `RESULT`
     /// line is held whole. It is true as a control ahead of the changes,
     /// with `open` warm; under the arm `restart` behind the restart, warm
     /// with a first hit of 8 ms; and under `takeover` behind the takeover,
-    /// cold with a first hit of 14 ms. Each other arm behind a change reads
-    /// `check:session`: the control and `takeover` behind the restart, and
-    /// `restart` behind the takeover. So the status this service writes is
-    /// one that the check takes under the arm of the change it went
-    /// through, and under no other.
+    /// cold with a first hit of 14 ms. Behind the restart the check as a
+    /// control reads `check:session`: it refuses this service's status
+    /// under another arm than the change's, as the hosted program's own
+    /// cases hold for each arm.
     ///
     /// The case rejects a put that submits once, one that counts no
     /// attempt, a rest of another length than 5 ms or none, a `session`
     /// that holds one put or the earlier one last, a nonce printed without
     /// its leading zeros, a tenure printed epoch first, a get that fails a
     /// cold owner's miss of an earlier put, a time to the first hit counted
-    /// from the put's end or from the get's start or counted anew by a
-    /// second get, a status that leaves `first_hit_us` out or puts a fact
-    /// out of its order, and a form of a pair that the hosted check does
-    /// not read.
+    /// from the put's end or from the get's start, a status that leaves
+    /// `first_hit_us` out or puts a fact out of its order, and a form of a
+    /// pair that the hosted check does not read.
     #[test]
     fn the_exercise_s_steps_put_again_behind_a_restart_and_a_takeover_and_status_states_both() {
         // In a child of `CHECKING` the body is the hosted check, which ends the process.
@@ -1443,13 +1463,13 @@ mod program {
         let us = |count: usize| vec!["1000"; count].join(",");
         let fill = filled(&scene.own);
         let stored = "1.7:Published,2.7:Published,3.7:Published,4.7:Published";
-        let twice = |read: &str| format!("{read}:2");
-        let tally = fill.split(',').map(twice).collect::<Vec<_>>().join(",");
+        let once = |read: &str| format!("{read}:1");
+        let tally = fill.split(',').map(once).collect::<Vec<_>>().join(",");
         let first = format!("{fill},{}", read(0));
         let warm = format!("{first},{}", read(1));
         let missed = "1.7:Missing:-,2.7:Missing:-,3.7:Missing:-,4.7:Missing:-";
         let cold = format!("{missed},100.9:Missing:-,101.9:Missing:-,{}", read(2));
-        let kept = format!("concurrent=4/8;{tally} fill={stored}");
+        let kept = format!("concurrent=1/4;{tally} fill={stored}");
         let (was, restarted, took) = (nonce(0, 1), nonce(0, 2), nonce(1, 1));
         let result = |reason: Option<&str>, open: &str, hit: Option<u32>| {
             let ok = reason.is_none();
@@ -1459,19 +1479,18 @@ mod program {
                 "RESULT {{\"ok\": {ok}, \"open\": \"{open}\", \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {hit}, \"refill_s\": null}}"
             )
         };
-        let other = Some("check:session");
         let said = |line: &str, reply: String| (line.to_owned(), reply);
         let published = |place: u8, attempts: u8| {
             let reply = format!("ok put=10{place}.9:Published us=1000 attempts={attempts}");
             (put(place), reply)
         };
-        let threaded = "concurrent-gets --seed 7 --threads 4 --gets 8 --limit-ms 1000";
+        let threaded = "concurrent-gets --seed 7 --threads 1 --gets 4 --limit-ms 1000";
         let script = [
             said(&line("fill"), format!("ok fill={stored} us={}", us(4))),
             published(0, 1),
             said(&line("get"), format!("ok get={first} us={}", us(5))),
             said(&line("miss"), "ok miss=255.7:Missing us=1000".to_owned()),
-            said(threaded, format!("ok concurrent=4/8;{tally} us=")),
+            said(threaded, format!("ok concurrent=1/4;{tally} us=")),
             said(
                 "status",
                 format!(
@@ -1484,7 +1503,6 @@ mod program {
             said("!restart", String::new()),
             published(1, 2),
             said(&line("get"), format!("ok get={warm} us={}", us(6))),
-            said(&line("get"), format!("ok get={warm} us={}", us(6))),
             said(
                 "status",
                 format!(
@@ -1494,8 +1512,7 @@ mod program {
                 ),
             ),
             said("?--arm restart", result(None, "warm", Some(8))),
-            said("?", result(other, "warm", None)),
-            said("?--arm takeover", result(other, "warm", Some(8))),
+            said("?", result(Some("check:session"), "warm", None)),
             said("!takeover", String::new()),
             published(2, 2),
             said(&line("get"), format!("ok get={cold} us={}", us(7))),
@@ -1508,7 +1525,6 @@ mod program {
                 ),
             ),
             said("?--arm takeover", result(None, "cold", Some(14))),
-            said("?--arm restart", result(other, "cold", Some(14))),
         ];
         replied(&scene, &script);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
@@ -1519,9 +1535,11 @@ mod program {
     /// one `serve` of two peers, each reply written by hand as in the
     /// exercise's case.
     ///
-    /// A put whose endpoint's row holds another session behind its
-    /// completion than ahead of its submit states its endpoint and no
-    /// session, `101.9:0:-:-`: the stand-in's act `moved` activates a
+    /// Ahead of the first fill the owner holds nothing and the start saw no
+    /// change, so a get fails on the fill set's four misses. A put whose
+    /// endpoint's row holds another session behind its completion than
+    /// ahead of its submit states its endpoint and no session,
+    /// `101.9:0:-:-`: the stand-in's act `moved` activates a
     /// session between the two reads. Neither the put ahead of it nor the
     /// put behind it shows a change against it, since one of the two owners
     /// was not read whole: the get behind each leaves no `first_hit_us`. So
@@ -1532,12 +1550,14 @@ mod program {
     /// the misses of what was put ahead of it; a second put ahead of that
     /// get took the first hit's instant away, so the status states none.
     /// The act `reopened` moves the tenure's epoch alone: the put behind it
-    /// shows a change, and `first_hit_us` is 9,000, the put and the eight
-    /// gets up to the first that reads an object, also behind a second get.
-    /// A get behind a further takeover reads no object and takes the
-    /// instant of the put that met it, so a get behind a new fill states no
-    /// `first_hit_us`; that takeover's owner holds nothing, and the get
-    /// fails on the miss of the put that stands behind the change the start
+    /// shows a change, and `first_hit_us` is 11,000: the put, a first get
+    /// that the owner was unavailable to, the 1 ms the service waits ahead
+    /// of offering that get again, and the eight gets up to the first that
+    /// reads an object, also behind a second get. A get behind a further
+    /// takeover reads no object and takes the instant of the put that met
+    /// it, so a get behind a new fill states no `first_hit_us`; that
+    /// takeover's owner holds nothing, and the get fails on the miss of the
+    /// put that stands behind the change the start
     /// saw. Last, the first put's object is put again behind a change, and
     /// the stand-in's act `gets` makes its first get miss where its second
     /// reads it: the get fails, since an object put from the change on is
@@ -1545,17 +1565,21 @@ mod program {
     /// it shows a change though its own session was not read alike twice:
     /// behind a takeover under the act `moved` the status states that put
     /// with no session, the get behind it passes every miss of what stood
-    /// ahead of it, and `first_hit_us` is 20,000.
+    /// ahead of it, and `first_hit_us` is 20,000. A put whose submit is
+    /// refused then takes that figure out of the status, as a put that
+    /// publishes does.
     ///
     /// The case rejects a session read behind the completion alone, a
     /// change read against an owner that was not read, on either side, at
     /// one endpoint, a change that asks both sessions read where the
-    /// endpoints differ, a
-    /// change read from the nonce or the endpoint alone, a get that passes
-    /// a miss with no change seen, the miss of a put from the change on, or
-    /// the miss of an object by its first place alone, a `first_hit_us`
-    /// that the next put leaves standing or a later get counts anew, and an
-    /// instant that a get with no object read leaves for the next get.
+    /// endpoints differ, a change read from the nonce or the endpoint
+    /// alone, a get that passes a miss of the fill set or of a put with no
+    /// change seen, the miss of a put from the change on, or the miss of an
+    /// object by its first place alone, a get that is offered again behind
+    /// the 5 ms of a put's rest, a `first_hit_us` that the next put leaves
+    /// standing, whether it publishes or not, or a later get counts anew,
+    /// and an instant that a get with no object read leaves for the next
+    /// get.
     #[test]
     fn a_put_states_no_session_it_did_not_read_twice_and_a_get_passes_no_miss_from_the_change_on() {
         let scene = Scene::made();
@@ -1586,7 +1610,22 @@ mod program {
             let reply = format!("ok put=10{place}.9:Published us=1000 attempts={attempts}");
             (put(place), reply)
         };
+        // The last get of the case, and what its status holds behind that get's fact.
+        let last = format!("{missed},{},100.9:Missing:-,{}", missing(7), read(8));
+        let owners = format!(
+            "session=100.9:1:{took}:4.1,108.9:0:-:- peers={},{}",
+            serving(0, 5, 2, 5, 2),
+            sessionless(3, 4)
+        );
+        let kept = format!(
+            "miss=255.7:Failed {},100.9:Published,108.9:Published",
+            puts(7)
+        );
         let script = [
+            said(
+                get,
+                format!("failed code=check:get get={missed} us={}", us(4)),
+            ),
             said(
                 "fill --seed 7 --limit-ms 1000",
                 format!("ok {stored} us={}", us(4)),
@@ -1637,14 +1676,14 @@ mod program {
                     serving(1, 1, 1, 2, 1)
                 ),
             ),
-            said("!reopened", String::new()),
+            said("!reopened gets:unavailable,read", String::new()),
             published(5, 1),
             said(get, format!("ok get={colder} us={}", us(10))),
             said(get, format!("ok get={colder} us={}", us(10))),
             said(
                 "status",
                 format!(
-                    "ok {stored} first_hit_us=9000 get={colder} miss=255.7:Failed {} session=104.9:1:{took}:2.1,105.9:1:{took}:2.2 peers={},{}",
+                    "ok {stored} first_hit_us=11000 get={colder} miss=255.7:Failed {} session=104.9:1:{took}:2.1,105.9:1:{took}:2.2 peers={},{}",
                     puts(6),
                     sessionless(2, 4),
                     serving(1, 2, 1, 2, 2)
@@ -1698,25 +1737,19 @@ mod program {
             ),
             said("!takeover moved", String::new()),
             published(8, 2),
+            said(get, format!("ok get={last} us={}", us(13))),
             said(
-                get,
-                format!(
-                    "ok get={missed},{},100.9:Missing:-,{} us={}",
-                    missing(7),
-                    read(8),
-                    us(13)
-                ),
+                "status",
+                format!("ok {stored} first_hit_us=20000 get={last} {kept} {owners}"),
+            ),
+            said("!puts:refused", String::new()),
+            said(
+                &put(9),
+                "failed code=check:put put=109.9:RefusedInvalid us=0 attempts=1".to_owned(),
             ),
             said(
                 "status",
-                format!(
-                    "ok {stored} first_hit_us=20000 get={missed},{},100.9:Missing:-,{} miss=255.7:Failed {},100.9:Published,108.9:Published session=100.9:1:{took}:4.1,108.9:0:-:- peers={},{}",
-                    missing(7),
-                    read(8),
-                    puts(7),
-                    serving(0, 5, 2, 5, 2),
-                    sessionless(3, 4)
-                ),
+                format!("ok {stored} get={last} {kept},109.9:RefusedInvalid {owners}"),
             ),
         ];
         replied(&scene, &script);
@@ -1728,14 +1761,14 @@ mod program {
     /// puts behind it. Each reply is written by hand, and each time follows
     /// from the owner's clock.
     ///
-    /// A put that is published ends at its one attempt. A put of 26 ms
+    /// A put that is published ends at its one attempt. A put of 24 ms
     /// whose attempts end failed, failed, failed with no status and then
-    /// unknown rests 5 ms behind each and ends at its limit with
-    /// `attempts=5`: the attempts end 1, 7, 13, 19 and 25 ms into the step,
-    /// and a sixth would begin behind the limit. Its reply holds the last
-    /// attempt's `Unknown` and `refused=26`, the owner's status of the
-    /// latest attempt that ended failed with one, which is the second. A
-    /// put that failed and is then
+    /// unknown rests 5 ms behind each and ends with `attempts=4`: the
+    /// attempts end 1, 7, 13 and 19 ms into the step, and a fifth would
+    /// begin at the limit itself, where the step submits nothing. Its reply
+    /// holds the last attempt's `Unknown` and `refused=26`, the owner's
+    /// status of the latest attempt that ended failed with one, which is
+    /// the second. A put that failed and is then
     /// published passes with `attempts=2` and no `refused`. A put that the
     /// owner was unavailable to is offered again inside its one attempt,
     /// behind 1 ms: it ends published with `attempts=1`, and the status
@@ -1746,8 +1779,9 @@ mod program {
     /// with no session: the put behind it is published and states its
     /// endpoint and no session.
     ///
-    /// The case rejects a put that ends at its first failure or goes on
-    /// past its limit, a rest of another length or none, a count of submits
+    /// The case rejects a put that ends at its first failure or submits a
+    /// further attempt at its limit or past it, a rest of another length or
+    /// none, a count of submits
     /// in the place of attempts, a reply that states the status of the
     /// first failed attempt or of the last attempt alone, that loses the
     /// status behind a failed attempt that states none, or states one
@@ -1774,8 +1808,8 @@ mod program {
             said(put(0, 1000), "ok put=100.9:Published us=1000 attempts=1"),
             act("!puts:failed,failed,unstated,unknown"),
             said(
-                put(1, 26),
-                "failed code=check:put put=101.9:Unknown us=1000 attempts=5 refused=26",
+                put(1, 24),
+                "failed code=check:put put=101.9:Unknown us=1000 attempts=4 refused=26",
             ),
             act("!puts:failed,published"),
             said(put(2, 1000), "ok put=102.9:Published us=1000 attempts=2"),

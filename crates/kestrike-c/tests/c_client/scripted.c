@@ -50,8 +50,9 @@
  * request's first attempt and its end, and by the time asked at each
  * `nanosleep` of the service, which so takes none of the host's time. So a
  * case works each time of a reply from the count of the requests and of the
- * waits. The first peer's client holds the
- * first session: one activation, boot 1 of the owner boot nonce, tenure 1.8.
+ * waits. The owner holds one request at a time: a case runs the service's
+ * threaded step with one thread. The first peer's client holds the first
+ * session: one activation, boot 1 of the owner boot nonce, tenure 1.8.
  * A case writes the words of one act or more into the acts' file between two
  * request lines; the stand-in reads the file where the next step first reads
  * the clock, removes it and takes the acts, and a word that is none ends the
@@ -105,7 +106,6 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <poll.h>
-#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,9 +124,8 @@
 #define OWNER_STEP_US 1000
 /* The owner's status of the first put that the act `puts` ends failed; each later one states one more. */
 #define OWNER_REFUSAL 25
-/* The objects the scripted owner keeps, and the requests it holds, at the most. */
+/* The objects the scripted owner keeps, at the most. */
 #define OWNER_OBJECTS 16
-#define OWNER_FLIGHT 16
 /* The most bytes of one object: the service's metadata and its body cap. */
 #define OWNER_ROOM (48 + (1 << 18))
 
@@ -183,22 +182,22 @@ static void told(const kestrike_config *config)
 }
 
 /*
- * THE SCRIPTED OWNER's state, under one lock: the service's threaded step
- * calls from several threads. `acts` is the acts' file, null with no script;
+ * THE SCRIPTED OWNER's state. It holds one request at a time, from its
+ * submit to its release, and a request that is submitted while another
+ * stands ends the process. `acts` is the acts' file, null with no script;
  * `row` holds the rows of the start's `peers` peers and `serving` the
  * endpoint that serves; `gone` marks an act the next request meets, `moving`
  * the act `moved`, and `puts` and `gets` hold the lists of the acts of those
  * names, of which `putting` and `getting` are the next request's endings;
- * `refusals` counts the puts that ended failed; `lent` holds the bytes of
- * the loan under way; and a request stands in `flight` from its submit to
- * its release.
+ * `refusals` counts the puts that ended failed with a status; `lent` holds
+ * the bytes of the loan under way; and `standing` marks the request that
+ * stands, whose completion is `completion`.
  */
-static pthread_mutex_t owner_busy = PTHREAD_MUTEX_INITIALIZER;
 static struct {
 	const char *acts, *putting, *getting;
 	char puts[64], gets[64];
 	uint32_t peers, serving, lent_len;
-	int gone, moving;
+	int gone, moving, standing;
 	uint16_t refusals;
 	uint64_t now_us;
 	kestrike_peer_row row[2];
@@ -209,10 +208,7 @@ static struct {
 	} object[OWNER_OBJECTS];
 	unsigned objects;
 	uint8_t lent[OWNER_ROOM];
-	struct {
-		int used;
-		kestrike_completion completion;
-	} flight[OWNER_FLIGHT];
+	kestrike_completion completion;
 } owner;
 
 /*
@@ -371,19 +367,17 @@ static uint8_t owner_ending(const char **next)
 /*
  * Submits a request of the scripted owner, which ended as `outcome`: its
  * completion, with the serving endpoint as the one that decided it and the
- * clock's two instants around its step, stands in a free place of the flight,
- * which `result` names as the ticket. Returns the completion, for what the
- * outcome adds.
+ * clock's two instants around its step, is the one that stands, which
+ * `result` names as the ticket. Returns the completion, for what the outcome
+ * adds. A request that is submitted while another stands ends the process.
  */
 static kestrike_completion *owner_submitted(uint8_t outcome, kestrike_submit_result *result)
 {
-	kestrike_completion *completion;
-	uint32_t at = 0;
+	kestrike_completion *completion = &owner.completion;
 
-	while (at < OWNER_FLIGHT - 1 && owner.flight[at].used)
-		at++;
-	owner.flight[at].used = 1;
-	completion = &owner.flight[at].completion;
+	if (owner.standing)
+		abort();
+	owner.standing = 1;
 	memset(completion, 0, sizeof *completion);
 	completion->outcome = outcome;
 	completion->attempted_us = owner.now_us;
@@ -392,7 +386,7 @@ static kestrike_completion *owner_submitted(uint8_t outcome, kestrike_submit_res
 	completion->endpoint = owner.serving;
 	completion->endpoint_present = KESTRIKE_PRESENT;
 	completion->status_present = KESTRIKE_ABSENT;
-	result->ticket.entry = at;
+	result->ticket.entry = 0;
 	result->ticket.generation = 1;
 	result->ticket_present = KESTRIKE_PRESENT;
 	result->cause = 0;
@@ -450,10 +444,8 @@ int32_t kestrike_now_us(kestrike_handle_token handle, uint64_t *now_us)
 	(void)handle;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	pthread_mutex_lock(&owner_busy);
 	owner_acted();
 	*now_us = owner.now_us;
-	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -516,11 +508,9 @@ int32_t kestrike_counters_peers(kestrike_handle_token handle, uint32_t size,
 
 	(void)handle;
 	if (owner.acts != NULL && size == sizeof *rows) {
-		pthread_mutex_lock(&owner_busy);
 		*count = owner.peers;
 		for (at = 0; capacity >= owner.peers && at < owner.peers; at++)
 			rows[at] = owner.row[at];
-		pthread_mutex_unlock(&owner_busy);
 		return KESTRIKE_OK;
 	}
 	for (at = 0; answer != NULL && at < calls && (next = strchr(answer, ',')) != NULL; at++)
@@ -567,7 +557,6 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
 	(void)deadline_us;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	pthread_mutex_lock(&owner_busy);
 	ending = owner.gone ? KESTRIKE_OUTCOME_FAILED : owner_ending(&owner.getting);
 	owner.gone = 0;
 	at = owner_found(key);
@@ -579,7 +568,6 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
 		completion->metadata_len = owner.object[at].metadata;
 		completion->body_len = owner.object[at].body;
 	}
-	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -590,13 +578,11 @@ int32_t kestrike_lend(kestrike_handle_token handle,
 	(void)handle;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	pthread_mutex_lock(&owner_busy);
 	owner.lent_len = 0;
 	result->loan.slot = 0;
 	result->loan.generation = 1;
 	result->loan_present = KESTRIKE_PRESENT;
 	result->cause = 0;
-	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -609,11 +595,9 @@ int32_t kestrike_lent_write(kestrike_handle_token handle,
 	(void)loan;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	pthread_mutex_lock(&owner_busy);
 	*written = len <= OWNER_ROOM ? len : 0;
 	memcpy(owner.lent, bytes, (size_t)*written);
 	owner.lent_len = (uint32_t)*written;
-	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -643,7 +627,6 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 	(void)loan;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	pthread_mutex_lock(&owner_busy);
 	row = &owner.row[owner.serving];
 	boot = (uint8_t)(row->owner_nonce[15] + 1);
 	ending = owner.gone ? KESTRIKE_OUTCOME_UNKNOWN : owner_ending(&owner.putting);
@@ -679,7 +662,6 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 				      row->tenure_epoch + 1);
 		}
 	}
-	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -691,17 +673,15 @@ int32_t kestrike_lent_release(kestrike_handle_token handle,
 	return KESTRIKE_REFUSED;
 }
 
-/* A wait of THE SCRIPTED OWNER: the completion of the request `ticket` names. */
+/* A wait of THE SCRIPTED OWNER: the completion of the request that stands. */
 int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
 		      kestrike_taken *taken)
 {
 	(void)handle;
-	if (owner.acts == NULL || ticket.entry >= OWNER_FLIGHT)
+	if (owner.acts == NULL || ticket.entry != 0)
 		return KESTRIKE_REFUSED;
-	pthread_mutex_lock(&owner_busy);
 	taken->state = KESTRIKE_TAKEN_DONE;
-	taken->completion = owner.flight[ticket.entry].completion;
-	pthread_mutex_unlock(&owner_busy);
+	taken->completion = owner.completion;
 	return KESTRIKE_OK;
 }
 
@@ -714,16 +694,14 @@ int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
 	return KESTRIKE_REFUSED;
 }
 
-/* The release of a request of THE SCRIPTED OWNER: its place in the flight is free again. */
+/* The release of a request of THE SCRIPTED OWNER: no request stands, and the next may be submitted. */
 int32_t kestrike_completion_release(kestrike_handle_token handle,
 				    kestrike_ticket ticket)
 {
 	(void)handle;
-	if (owner.acts == NULL || ticket.entry >= OWNER_FLIGHT)
+	if (owner.acts == NULL || ticket.entry != 0)
 		return KESTRIKE_REFUSED;
-	pthread_mutex_lock(&owner_busy);
-	owner.flight[ticket.entry].used = 0;
-	pthread_mutex_unlock(&owner_busy);
+	owner.standing = 0;
 	return KESTRIKE_OK;
 }
 
@@ -742,9 +720,7 @@ int nanosleep(const struct timespec *wait, struct timespec *left)
 		errno = failed;
 		return failed == 0 ? 0 : -1;
 	}
-	pthread_mutex_lock(&owner_busy);
 	owner.now_us += (uint64_t)wait->tv_sec * 1000000 + (uint64_t)wait->tv_nsec / 1000;
-	pthread_mutex_unlock(&owner_busy);
 	return 0;
 }
 
