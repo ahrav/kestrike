@@ -269,7 +269,7 @@ fn a_detached_peer_stays_bound_for_the_listing() {
                 own(),
                 crate::failover::records::attachment_seq(own().key),
                 Ok(&report),
-                &reads(Some(&record), Some(&volume), Some(&listed), peers),
+                &reads(Some(&record), Some(&volume), None, Some(&listed), peers),
                 &bounds_of(limits()),
             )
         };
@@ -325,7 +325,7 @@ fn the_newest_attachment_entry_of_a_host_decides_its_peer() {
             own(),
             crate::failover::records::attachment_seq(own().key),
             Ok(&report),
-            &reads(Some(&record), Some(&volume), Some(&listed), &bound),
+            &reads(Some(&record), Some(&volume), None, Some(&listed), &bound),
             &bounds_of(limits()),
         );
         if kind == EventKind::Ended {
@@ -395,7 +395,7 @@ fn the_poll_admits_a_bound_peer_and_retires_on_an_unbound_recorded_attach() {
             own(),
             crate::failover::records::attachment_seq(own().key),
             Ok(&report),
-            &reads(Some(&record), Some(&volume), listed, peers),
+            &reads(Some(&record), Some(&volume), None, listed, peers),
             &bounds_of(limits()),
         )
     };

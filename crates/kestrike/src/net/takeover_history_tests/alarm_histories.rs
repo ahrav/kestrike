@@ -105,7 +105,7 @@ impl Driver {
         let active = shard.value().active;
         let volume = reads.read::<VolumeRecord>(Key::Volume(active)).ok();
         let now = serving.time();
-        (serving.owner).observe_shard_view(active, Some(&shard), volume.as_ref(), None, now);
+        (serving.owner).observe_shard_view(active, Some(&shard), None, volume.as_ref(), None, now);
         let entry = serving.owner.report_entry(now, &self.observed());
         let entry = entry.expect("an entry once the view names the volume");
         assert_eq!(

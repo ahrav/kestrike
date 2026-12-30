@@ -186,7 +186,7 @@ fn incarnation_on(
         .expect("the shard record");
     let active = shard.value().active;
     let volume = reads.read::<VolumeRecord>(Key::Volume(active));
-    kept.observe_shard_view(active, Some(&shard), volume.ok().as_ref(), None, 0);
+    kept.observe_shard_view(active, Some(&shard), None, volume.ok().as_ref(), None, 0);
     let owned = kept.report_entry(0, &Observed::UNAVAILABLE);
     drop(release(owner, &control));
     Ended {

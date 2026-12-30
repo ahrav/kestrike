@@ -69,6 +69,7 @@ fn active_request(record: &ShardRecord) -> Retirement {
         volume: Some(&active),
         listed: Some(&listing),
         peers: &[],
+        led: None,
     };
     match fresh(&holder, &reads) {
         Verdict::Retire(request) => request,
@@ -94,6 +95,7 @@ fn spare_request(table: &Shared, record: &ShardRecord) -> Retirement {
         volume: Some(&idle),
         listed: Some(&listing),
         peers: &[],
+        led: None,
     };
     match spare(&standby, &reads) {
         Verdict::Retire(request) => request,

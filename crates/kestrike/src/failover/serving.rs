@@ -406,6 +406,9 @@ pub struct Machine {
     /// A withdrawal cause named a later tenure ([`Cause::names_successor`]), latched as `superseded` is; it implies
     /// `superseded`.
     successor: bool,
+    /// The tenure follows another shard, so its withdrawals request no flip: the leading shard's owner judges the
+    /// volume and alone requests one.
+    follows: bool,
     withhold: Withhold,
 }
 
@@ -427,6 +430,7 @@ impl Machine {
             cause: None,
             superseded: false,
             successor: false,
+            follows: false,
             withhold: Withhold::default(),
         }
     }
@@ -435,6 +439,14 @@ impl Machine {
         let mut machine = Self::new(bounds, session);
         machine.token = Some(machine.token_for(pair));
         machine
+    }
+
+    /// This machine for a tenure that follows another shard, which requests no flip.
+    pub(crate) fn following(self) -> Self {
+        Self {
+            follows: true,
+            ..self
+        }
     }
 
     pub fn bounds(&self) -> Bounds {
@@ -500,7 +512,7 @@ impl Machine {
     /// (`TransferRetainsVolume`) or closes; from then on the machine keeps its withdrawal as it is.
     pub fn flip_open(&self) -> bool {
         self.state != State::Closed
-            && self.flip_request().is_none()
+            && !self.cause.is_some_and(Cause::requests_flip)
             && !self.superseded
             && !self.planned()
     }
@@ -528,10 +540,10 @@ impl Machine {
         self.withhold.read_age(now)
     }
 
-    /// The flip request a withdrawal on a retirement trigger made.
+    /// The flip request a withdrawal on a retirement trigger made, `None` for a tenure that follows another shard.
     pub fn flip_request(&self) -> Option<Target> {
         self.cause
-            .filter(|cause| cause.requests_flip())
+            .filter(|cause| !self.follows && cause.requests_flip())
             .map(|_| self.target)
     }
 
@@ -700,9 +712,12 @@ impl Machine {
             }
             S::Withdrawn if self.flip_open() && cause.requests_flip() => {
                 self.cause = Some(cause);
+                let effect = self
+                    .flip_request()
+                    .map_or(Effect::None, Effect::RequestFlip);
                 Outcome::Moved {
                     to: S::Withdrawn,
-                    effect: Effect::RequestFlip(self.target),
+                    effect,
                 }
             }
             S::Withdrawn => Outcome::Stayed(Reason::Withdrawn),

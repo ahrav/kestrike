@@ -239,6 +239,7 @@ fn observe_bound(
     scene.owner.observe_shard_view(
         VolumeId::new("vol-0a").unwrap(),
         shard_read.as_ref(),
+        None,
         volume_read.as_ref(),
         binding,
         scene.turn * 100,
@@ -273,7 +274,7 @@ fn observe_view(
     owner.ownership_view.observe(
         owner.volume.tenure(),
         VolumeId::new("vol-0a").unwrap(),
-        shard_read.as_ref(),
+        (shard_read.as_ref(), None),
         volume_read.as_ref(),
         binding,
         now_us,
@@ -324,6 +325,7 @@ pub(crate) fn install_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner.observe_shard_view(
         VolumeId::new("vol-0a").unwrap(),
         shard_read.as_ref(),
+        None,
         volume_read.as_ref(),
         Some(binding),
         now_us,
@@ -341,6 +343,7 @@ pub(crate) fn install_retired_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>
     owner.observe_shard_view(
         VolumeId::new("vol-0a").unwrap(),
         shard_read.as_ref(),
+        None,
         volume_read.as_ref(),
         None,
         now_us,
@@ -363,6 +366,7 @@ pub(crate) fn install_flipped_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>
     owner.observe_shard_view(
         VolumeId::new("vol-0a").unwrap(),
         shard_read.as_ref(),
+        None,
         volume_read.as_ref(),
         None,
         now_us,
@@ -380,6 +384,7 @@ pub(crate) fn install_returned_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a
     owner.observe_shard_view(
         VolumeId::new("vol-0a").unwrap(),
         shard_read.as_ref(),
+        None,
         volume_read.as_ref(),
         None,
         now_us,
@@ -400,6 +405,7 @@ pub(crate) fn install_deposed_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>
     owner.observe_shard_view(
         VolumeId::new("vol-0a").unwrap(),
         shard_read.as_ref(),
+        None,
         volume_read.as_ref(),
         None,
         now_us,
@@ -987,7 +993,14 @@ fn shard_view_judges_reads_against_the_session() {
         ..at(9, 9)
     };
     assert_eq!(
-        view.observe(&session, own.active, Some(&shard(foreign)), None, None, 0),
+        view.observe(
+            &session,
+            own.active,
+            (Some(&shard(foreign)), None),
+            None,
+            None,
+            0
+        ),
         None
     );
     let later = at(target.generation.get() + 1, 0);
@@ -995,7 +1008,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            Some(&shard(later)),
+            (Some(&shard(later)), None),
             Some(&active),
             None,
             0
@@ -1009,7 +1022,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            None,
+            (None, None),
             Some(&volume(VolumeState::Retired)),
             None,
             0
@@ -1027,7 +1040,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            Some(&shard(elsewhere)),
+            (Some(&shard(elsewhere)), None),
             Some(&active),
             None,
             0
@@ -1041,7 +1054,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            Some(&shard(own)),
+            (Some(&shard(own)), None),
             Some(&active),
             None,
             0
@@ -1052,7 +1065,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            Some(&shard(at(target.generation.get(), 0))),
+            (Some(&shard(at(target.generation.get(), 0))), None),
             Some(&volume(VolumeState::Retired)),
             None,
             0,
@@ -1061,7 +1074,7 @@ fn shard_view_judges_reads_against_the_session() {
         "a retired own volume outranks a regressed shard read, so the machine records the later tenure"
     );
     assert_eq!(
-        view.observe(&session, own.active, None, None, None, 0),
+        view.observe(&session, own.active, (None, None), None, None, 0),
         flipped,
         "a regressed shard read keeps the paired retirement"
     );
@@ -1071,7 +1084,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            Some(&shard(own)),
+            (Some(&shard(own)), None),
             Some(&active),
             None,
             0
@@ -1087,7 +1100,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            Some(&shard(successor)),
+            (Some(&shard(successor)), None),
             Some(&active),
             None,
             0
@@ -1095,7 +1108,7 @@ fn shard_view_judges_reads_against_the_session() {
         flipped
     );
     assert_eq!(
-        view.observe(&session, own.active, None, None, None, 0),
+        view.observe(&session, own.active, (None, None), None, None, 0),
         flipped,
         "a flip to another volume retires the own volume"
     );
@@ -1105,7 +1118,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            Some(&shard(at(target.generation.get(), 0))),
+            (Some(&shard(at(target.generation.get(), 0))), None),
             Some(&active),
             None,
             0
@@ -1124,7 +1137,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            Some(&shard(elsewhere)),
+            (Some(&shard(elsewhere)), None),
             Some(&active),
             None,
             0
@@ -1141,7 +1154,7 @@ fn shard_view_judges_reads_against_the_session() {
         )
         .unwrap();
     assert_eq!(
-        view.observe(&session, own.active, None, Some(&foreign), None, 0),
+        view.observe(&session, own.active, (None, None), Some(&foreign), None, 0),
         None,
         "another volume's record counts as unread"
     );
@@ -1149,7 +1162,7 @@ fn shard_view_judges_reads_against_the_session() {
         view.observe(
             &session,
             own.active,
-            None,
+            (None, None),
             Some(&volume(VolumeState::Retired)),
             None,
             0
@@ -1729,7 +1742,7 @@ fn the_fencing_boundary_issues_the_own_token_with_the_hellos_reply_queued() {
     let mut client = crate::net::owner_tests::client(0, &client_pool, &releases, client_end);
     client.session(0);
     let bound = crate::failover::records::VolumeId::new("vol-0f").unwrap();
-    owner.observe_shard_view(bound, None, None, None, 0);
+    owner.observe_shard_view(bound, None, None, None, None, 0);
     for turn in 0..80 {
         client.poll(turn * 100);
         net.borrow_mut().advance(turn);
@@ -4214,4 +4227,98 @@ fn an_owner_answers_a_frame_of_another_version_and_its_answer_ends_no_opening() 
             assert_eq!(scene.clients[0].state(), SessionState::Active);
         });
     }
+}
+
+/// The view of a range that follows the volume's leading shard. The volume's record names that shard, so the body
+/// states the tenure live only behind a view that held its record at the tenure the range was followed under. A view
+/// that lacks a record leaves the judgment as it stood, unless the volume's record beside it names a third shard,
+/// which deposes as it deposes one owner of a whole volume.
+#[test]
+fn a_follower_s_body_states_its_tenure_by_the_leading_shard_s_record() {
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    use crate::failover::flip::Followee;
+    use crate::failover::identity::Split;
+    use crate::failover::poll::Led;
+    use crate::failover::records::Follow;
+    scene(&PRINCIPALS, |mut scene| {
+        let token = token(&scene);
+        let leading = Shard::new(token.shard.get() + 1).unwrap();
+        let ranged = |record: ShardRecord, index, under| ShardRecord {
+            spare: None,
+            follow: Some(Follow {
+                leader: leading,
+                range: Split::new(2, index).unwrap(),
+                under,
+            }),
+            ..record
+        };
+        let record = shard_at(token, token.generation.get(), token.epoch.get() / 2);
+        let own = ranged(record, 1, 4);
+        let at = |attempts| {
+            let leader = ShardRecord {
+                shard: leading,
+                attempts,
+                ..record
+            };
+            ranged(leader, 0, 0)
+        };
+        let named = |shard| VolumeRecord {
+            shard: Some(shard),
+            ..volume_record("vol-0a", VolumeState::Active)
+        };
+        let followee = Followee::of(&own).unwrap();
+        let mut view = |own: Option<ShardRecord>, leader: Option<ShardRecord>, volume| {
+            let (shard_read, volume_read) = reads(own, Some(volume));
+            let leader = leader.as_ref();
+            let led = Led { followee, leader };
+            let owner = &mut scene.owner;
+            let cause = owner.ownership_view.observe(
+                owner.volume.tenure(),
+                VolumeId::new("vol-0a").unwrap(),
+                (shard_read.as_ref(), Some(led)),
+                volume_read.as_ref(),
+                Some((record.owner, token.exhid)),
+                0,
+            );
+            (cause, view_bits(&scene))
+        };
+        let live = (None, Validity::ALL);
+        let steps = [
+            (
+                "no leader's record yet",
+                Some(own),
+                None,
+                leading,
+                (None, 0),
+            ),
+            ("the whole view", Some(own), Some(at(4)), leading, live),
+            ("the leader's record unread", Some(own), None, leading, live),
+            ("the own record unread", None, Some(at(4)), leading, live),
+            ("both unread", None, None, leading, live),
+            (
+                "a later leading tenure",
+                Some(own),
+                Some(at(5)),
+                leading,
+                (None, 0),
+            ),
+            (
+                "the whole view again",
+                Some(own),
+                Some(at(4)),
+                leading,
+                live,
+            ),
+            (
+                "a third shard's name",
+                None,
+                None,
+                Shard::new(99).unwrap(),
+                (Some(Cause::Flipped), 0),
+            ),
+        ];
+        for (name, own, leader, shard, seen) in steps {
+            assert_eq!(view(own, leader, named(shard)), seen, "{name}");
+        }
+    });
 }

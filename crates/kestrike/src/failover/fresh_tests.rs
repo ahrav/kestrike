@@ -2881,6 +2881,7 @@ fn a_served_poll_after_a_fresh_activation_withdraws_once_the_own_entry_left_the_
         volume: Some(&record),
         listed: None,
         peers: &[],
+        led: None,
     };
     let sent_at = volume.serving_sample();
     assert_eq!(
@@ -3738,6 +3739,7 @@ fn a_second_act_over_a_served_volume(named: Option<InstanceId>) {
         volume: Some(volume.value()),
         listed: Some(&listed),
         peers: &[],
+        led: None,
     };
     let entries = [registrant(own(), 1, true)];
     let report = crate::failover::poll_tests::report_of(&entries);

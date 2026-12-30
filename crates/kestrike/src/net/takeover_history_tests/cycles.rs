@@ -2062,6 +2062,7 @@ fn reclaim(
         let reads = crate::host::inputs::reads(
             Some(&shard_record),
             Some(read.value()),
+            None,
             Some(&listed),
             &peers,
         );

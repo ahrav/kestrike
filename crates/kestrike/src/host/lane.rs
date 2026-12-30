@@ -74,6 +74,8 @@ pub enum Job {
     View {
         volume: VolumeId,
         shard: Shard,
+        /// The shard that `shard` follows, whose record the same view reads between the two.
+        leader: Option<Shard>,
         sent_at: u64,
         paired: bool,
     },
@@ -172,11 +174,13 @@ pub enum Job {
 /// A job's completion, which [`Lane::poll`] adopts once. A shard-record job's completion returns the set it carried.
 #[derive(Debug)]
 pub enum Done {
-    /// The two reads' results and the job's `sent_at`. The lane issues the shard read whatever the volume read
-    /// returned; both use one client, so a client withdrawn before the View refuses both with no request.
+    /// The reads' results and the job's `sent_at`. The lane issues the shard reads whatever the volume read
+    /// returned; all use one client, so a client withdrawn before the View refuses each with no request.
     View {
         sent_at: u64,
         volume: Result<Read<VolumeRecord>, StoreError>,
+        /// The leading shard's record, `None` for a view that names no leader.
+        leader: Option<Box<Result<Read<ShardRecord>, StoreError>>>,
         shard: Result<Read<ShardRecord>, StoreError>,
     },
     /// The set and [`checkpoint::confirm`]'s result.
@@ -272,19 +276,29 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
         Job::View {
             volume,
             shard,
+            leader,
             sent_at,
             paired,
         } => {
-            let (volume, shard) = match paired {
-                true => client.read_view(volume, shard, sent_at),
-                false => {
+            let (volume, leader, shard) = match leader {
+                Some(leader) => {
+                    let (volume, [leader, shard]) =
+                        client.read_led_view(volume, [leader, shard], sent_at, paired);
+                    (volume, Some(Box::new(leader)), shard)
+                }
+                None if paired => {
+                    let (volume, shard) = client.read_view(volume, shard, sent_at);
+                    (volume, None, shard)
+                }
+                None => {
                     let volume = client.read_volume(volume);
-                    (volume, client.read_sent(Key::Shard(shard), sent_at))
+                    (volume, None, client.read_sent(Key::Shard(shard), sent_at))
                 }
             };
             Done::View {
                 sent_at,
                 volume,
+                leader,
                 shard,
             }
         }

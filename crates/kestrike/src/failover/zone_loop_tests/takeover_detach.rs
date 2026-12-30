@@ -360,6 +360,7 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
         volume: Some(&now),
         listed: Some(&listed),
         peers: &[],
+        led: None,
     };
     let holder = Holder {
         volume,
