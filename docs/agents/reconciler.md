@@ -2327,18 +2327,26 @@ full pages would ask 35 MB and 280 Mbit/s. A serving owner's page job
 stays at
 sixteen. Behind a pass with a read that returned no value the fence waits
 100 ms. Behind a pass whose reads all returned and that held a throttled
-write it waits 1 ms (`FENCE_PACE_US`), so it asks a refused page again one
-read call, one write call and 1 ms later. Where the table refused at
-least half of that pass's pages in one of those two ways, the next pass
+write, or a write that the store refused on its version condition, it
+waits 1 ms (`FENCE_PACE_US`), so it asks such a page again one read call,
+one write call and 1 ms later. Where at least half of that pass's pages
+were held in one of those ways, the next pass
 carries at most as many pages as that one had answered, and one where it
-had answered none; where the table refused fewer, the limit stays as it
+had answered none; where fewer were, the limit stays as it
 was. Behind such a pass the fence starts no further pass once 30 s have
 passed since the last pass that fenced a page, or since its first pass
 where none has fenced one (`FENCE_SPAN_US`), and none once 600 s have
-passed since its first (`FENCE_LIMIT_US`). A pass with no such refusal is
+passed since its first (`FENCE_LIMIT_US`). So beside a writer that commits
+a page inside every pass, a fence of one page ends refused 30 s behind
+its first pass, and a fence of 1,024 pages that still fences a page
+inside each 30 s ends refused 600 s behind its first. A pass that held no
+page is
 followed by the next whatever the time, within the fence's count of store
 calls, which is four passes over every page at two calls for each sixteen
-pages (`fence_calls`). So a fence that the table admits a page inside
+pages (`fence_calls`). A store class with no clock has that count alone:
+there a read that returned no value and a write refused on its version
+condition spend it, four passes for one page of a shard of up to sixteen
+pages, and a throttled write ends the fence. So a fence that the table admits a page inside
 each 30 s keeps what it wrote and ends fenced, 600 s behind its first
 pass at the latest, and a fence that fences no page for 30 s ends
 refused. A start whose table throttles every page write asks one page a
