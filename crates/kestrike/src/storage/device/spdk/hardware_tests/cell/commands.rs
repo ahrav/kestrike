@@ -90,9 +90,10 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 /// A caller's answer to the one question [`checked`] asks through its [`Seam`]: whether the records of the
 /// exercise's state directory prove that the owner of the cycle's first start was held ahead of its open, so
 /// that the cycle sent no act. It is given the exercise, the last start and that start's open record. It
-/// answers `None` where the records prove nothing, and with the proof the checkpoint note that the first
-/// start's gated record states: whether that start's store named a checkpoint as the start began.
-pub(crate) type Unsent<'u> = &'u dyn Fn(&Exercise, u64, &Opening) -> Option<bool>;
+/// answers `None` where the records prove nothing, and with the proof what the first start's gated record states
+/// of that start's store: the checkpoint note, whether the store named a checkpoint as the start began, and
+/// then whether the start's owner seeded the store.
+pub(crate) type Unsent<'u> = &'u dyn Fn(&Exercise, u64, &Opening) -> Option<(bool, bool)>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
@@ -3625,28 +3626,40 @@ fn checked_held_with<'p, C: Call>(
 /// activated epoch, and attempt `n` of a generation activates the epoch `2n + 2`.
 const FIRST_EPOCH: u64 = 2;
 
+/// The generation of the shard record that an owner writes where it seeds a store.
+const SEEDED_GENERATION: u64 = 1;
+
 /// `cut_ruled` is `result` for a cycle whose caller proved that it was cut ahead of its first open, where `note`
-/// is the checkpoint note of the first start's gated record as the proof read it. With no proof, `None`, it is
-/// `result` as it stands. The held start counted its attempt, acknowledged by its store, ahead of its held
-/// write, and it served and published nothing. So a later open of its generation is no first acquisition's
-/// and has a later epoch than the first attempt's: a second open coded `opened fresh`, and one whose session
-/// states that epoch, are opens no such restart gives. Where the note says that the store named no checkpoint
-/// the restart finds none, so a warm open is none either. A result that passed reads `check:3` for each of
-/// them, and one that failed keeps its code. Where the note names a checkpoint, the held start's own attempt
-/// has a later epoch than the first, which no record of the proof states, so its reuse is not told.
+/// is what the proof read once of the first start's gated record: the checkpoint note, whether that start's
+/// store named a checkpoint as the start began, and then whether its owner seeded the store. With no proof,
+/// `None`, it is `result` as it stands. The held start counted its attempt, acknowledged by its store, ahead of
+/// its held write, and it served and published nothing. So a later open of its generation is no first
+/// acquisition's and has a later epoch than the held start's: a second open coded `opened fresh`, and one whose
+/// session states an epoch that is no later than the least the held start had, are opens no such restart
+/// gives. That least is the first attempt's epoch. Where the note names a checkpoint it is the next one: a
+/// tenure of the generation published that checkpoint, since a flip clears it, and that tenure had the first
+/// attempt's epoch or a later one. An owner that seeds a store writes its shard record at generation 1, and a
+/// plain cycle holds no flip, so behind a seeded store a second open of another generation is none either.
+/// Where the note says that the store named no checkpoint the restart finds none, so a warm open is none
+/// either. A result that passed reads `check:3` for each of them, and one that failed keeps its code. No record
+/// of the proof states the held start's own epoch, so a second open under a later epoch than that least is not
+/// told from the restart's true one.
 fn cut_ruled(
     mut result: serde_json::Value,
     opening: &Opening,
-    note: Option<bool>,
+    note: Option<(bool, bool)>,
 ) -> serde_json::Value {
-    let Some(named) = note else {
+    let Some((named, seeded)) = note else {
         return result;
     };
     let fresh = opening.reason_code == OPENED_FRESH;
-    let epoch = |session: u64| session & u64::from(u32::MAX);
-    let first = opening.session.map(epoch) == Some(FIRST_EPOCH);
+    let held = if named { FIRST_EPOCH + 2 } else { FIRST_EPOCH };
+    let epoch = opening.session.map(|session| session & u64::from(u32::MAX));
+    let early = epoch.is_some_and(|epoch| epoch <= held);
+    let generation = opening.session.map(|session| session >> 32);
+    let moved = seeded && generation.is_some_and(|generation| generation != SEEDED_GENERATION);
     let warm = !named && opening.open == Opened::Warm;
-    if (fresh || first || warm) && result["ok"] == true {
+    if (fresh || early || moved || warm) && result["ok"] == true {
         result["ok"] = false.into();
         result["reason_code"] = "check:3".into();
     }
@@ -3808,11 +3821,13 @@ pub(crate) fn check_report(
 /// the ledger is absent or holds its header alone ([`Book::unwritten`]): a standing ledger is read there,
 /// once and under the lock the check then keeps, and an absent one is created as every check creates it.
 /// Behind that read it reads the pattern record once more and refuses, exit 2, a record that a `fill`
-/// published in that directory since its first read. It then judges as in every other cycle, except that
-/// no version was issued: a hit is
-/// resolved against none and rule 1 credits none, so a hit of any key reads `check:1`; and that a second open
-/// coded `opened fresh` or under the first attempt's epoch reads `check:3`, as does a warm one where the first
-/// start's gated record, as the proof read it, names no checkpoint ([`cut_ruled`]). The note is the proof's
+/// published in that directory since its first read. It then judges as in every other cycle, with two
+/// exceptions. No version was issued: a hit is resolved against none and rule 1 credits none, so a hit of any
+/// key reads `check:1`. And a result that would pass reads `check:3` for a second open that no restart of the
+/// held start gives ([`cut_ruled`]): one coded `opened fresh`, one whose session states an epoch no later than
+/// the held start's least or, behind a seeded store, another generation than 1, and a warm one where the first
+/// start's gated record, as the proof read it, names no checkpoint. A result that failed keeps its code, so a
+/// hit beside such an open reads `check:1`. The note is the proof's
 /// own: the record is not read again behind the proof's answer. With no proof, and with
 /// a ledger that holds a row or a torn tail or does not read, the refusal stands as it reads for every such
 /// open and the ledger stays as it stood.

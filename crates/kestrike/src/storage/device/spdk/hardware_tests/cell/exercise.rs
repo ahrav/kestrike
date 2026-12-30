@@ -576,9 +576,12 @@ or cold open with no pattern record, which it reads ahead of the end record; a c
 boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
 own fill, with no pattern record and no ledger; and a check whose caller proves, from the records of the cycle's
 first start, that its owner was held ahead of its open and sent no fill judges the last start with no pattern
-record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of any key,
-check:3 for an open with the code of a first acquisition or under the first attempt's epoch and, where the
-first start's record states that its store named no checkpoint, check:3 for a warm open, while with any
+record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of any key. A
+result that would pass there reads check:3 for a second open that no restart of the held start gives: one with
+the code of a first acquisition; one whose session states an epoch that is no later than the held start's,
+which is the first attempt's or, where the first start's record names a checkpoint, the next one; one of
+another generation than 1 where that record states that its owner seeded the store; and a warm one where that
+record names no checkpoint. With any
 other ledger it exits 2 as with no proof. fill
 and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names
 another workload, seed or key count.
@@ -1401,10 +1404,11 @@ const GATED_MEMBERS: [(u64, usize); 2] = [(1, 12), (2, 13)];
 /// A start record's `queue` object holds exactly these keys, each with a `u64` value.
 const QUEUE_MEMBERS: [&str; 4] = ["pairs_requested", "pairs", "entries", "commands"];
 
-/// The word a gated start's record holds in `played` behind a restart whose driver the rig supplied. The gated
-/// owner writes it, and the cell names it as text, since the start tree holds no gated module.
+/// What a gated start's record holds in `played` where its owner wrote it ahead of the open: the one word of the
+/// owner's attachment listing. A restart whose driver the rig supplied adds a second word. The cell names the
+/// list as text, since the start tree holds no gated module.
 #[cfg(test)]
-const RESTART_ATTACH: &str = "restart-attach";
+const PLAYED_AHEAD: [&str; 1] = ["attachment-listing"];
 
 /// What a whole gated start's record states of its tenure's first Publish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1426,10 +1430,13 @@ struct Gated {
     published: First,
     pattern: (u64, u64),
     /// Whether the record's members agree with a write ahead of the open, as the gated owner makes it: form 2
-    /// with a null `queue`, which a connect alone states, no `restart-attach` in `played`, and no named
-    /// checkpoint beside a nonempty `seeded`, since an owner that seeds a store found none.
+    /// with a null `queue`, which a connect alone states, a `played` of the attachment listing's one word, and
+    /// no named checkpoint beside a nonempty `seeded`, since an owner that seeds a store found none.
     #[cfg(test)]
     ahead: bool,
+    /// Whether `seeded` names a record: the owner found no shard record and wrote the store's own.
+    #[cfg(test)]
+    seeded: bool,
 }
 
 /// `gated` reads the gated start's record `cell-gated.<ordinal>` whole. It returns `None` where no entry stands
@@ -1507,11 +1514,15 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         return Err(format!("{name} names another owner than {own}"));
     }
     #[cfg(test)]
-    let ahead = {
+    let (ahead, seeded) = {
         let listed = |member: &str| value[member].as_array().map_or(&[][..], Vec::as_slice);
-        let restarted = listed("played").iter().any(|word| word == RESTART_ATTACH);
+        let played = listed("played").iter().map(Value::as_str);
         let seeded = !listed("seeded").is_empty();
-        form == Some(2) && value["queue"].is_null() && !restarted && !(named && seeded)
+        let ahead = form == Some(2)
+            && value["queue"].is_null()
+            && played.eq(PLAYED_AHEAD.map(Some))
+            && !(named && seeded);
+        (ahead, seeded)
     };
     Ok(Some(Gated {
         owner: own,
@@ -1520,6 +1531,8 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         pattern,
         #[cfg(test)]
         ahead,
+        #[cfg(test)]
+        seeded,
     }))
 }
 
@@ -1531,16 +1544,18 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// `unpublished` is the checkpoint note of the gated start's record of start `ordinal`, where that record stands
-/// as the record of a start ahead of its open under the exercise's own pattern, and `None` where it does not.
-/// Such a record is whole, holds the exercise's seed and key count, states no first Publish, with a turn or
-/// with none, and its members agree with a write ahead of the open (`Gated::ahead`). A gated owner writes that
-/// record ahead of its open, so a record that does not stand is none, as one that does not read is. The record
-/// is read once and the answer comes from that read alone: a record that is replaced or taken away behind the
-/// read changes neither the answer nor the note. A caller's proof that a cycle was cut ahead of its first open
-/// asks it of that start; the gated check alone does, and its module is built under test.
+/// `unpublished` is what the gated start's record of start `ordinal` states of its store, where that record
+/// stands as the record of a start ahead of its open under the exercise's own pattern, and `None` where it does
+/// not. The answer is the checkpoint note, whether the store named a checkpoint as the start began, and then
+/// whether the owner seeded the store. Such a record is whole, holds the exercise's seed and key count, states no
+/// first Publish, with a turn or with none, and its members agree with a write ahead of the open
+/// (`Gated::ahead`). A gated owner writes that record ahead of its open, so a record that does not stand is
+/// none, as one that does not read is. The record is read once and the answer comes from that read alone: a
+/// record that is replaced or taken away behind the read changes nothing of the answer. A caller's proof that a
+/// cycle was cut ahead of its first open asks it of that start; the gated check alone does, and its module is
+/// built under test.
 #[cfg(test)]
-pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> Option<bool> {
+pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> Option<(bool, bool)> {
     let base = &exercise.base;
     let start = gated(&base.state, ordinal, base);
     if let Some(read) = GATED_READ.take() {
@@ -1550,7 +1565,7 @@ pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> Option<bool> {
     let ahead = start.published == First::None
         && start.ahead
         && start.pattern == (exercise.seed, exercise.keys);
-    ahead.then_some(start.named)
+    ahead.then_some((start.named, start.seeded))
 }
 
 pub(crate) fn clock_marked(dir: &Path) -> Result<bool, String> {
