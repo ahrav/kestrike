@@ -59,12 +59,14 @@
 //!   one an admission read as stale, and never unlinks the mark's name. It looks at the name and, where the
 //!   name links another file, refuses with no rename. Else it renames the entry to a name of its own
 //!   process, with no entry replaced, compares the entry there with its file and, where they are one,
-//!   unlinks the process's name. It renames the entry back, with no entry replaced, and refuses for two
+//!   unlinks the process's name. It renames the entry back, with no entry replaced, and refuses for three
 //!   reasons: the entry at the process's name is another file than its own, as an entry of another writer is
-//!   that reached the mark's name between the look and the rename, or its first look at the process's name
-//!   failed.
+//!   that reached the mark's name between the look and the rename; its first look at the process's name
+//!   failed; or that look found a name that links nothing.
 //!   Where that return fails, as it does where a third entry took the mark's name meanwhile, the entry stays
-//!   at the process's name and the removal refuses with the return's error. An admission's removal also
+//!   at the process's name and the removal refuses with the return's error. Behind a look that found a name
+//!   that links nothing the return fails where nothing came to that name since, and the removal refuses
+//!   with the return's error, with no directory sync. An admission's removal also
 //!   reads its file a second time, at the process's name, and renames the entry back and refuses where that
 //!   read fails or finds the bytes stale no longer. Each look of a removal holds the entry it reads to the
 //!   directory's mount, as an admission's read does: for an entry on another mount,
@@ -410,7 +412,8 @@ fn removed(
         Err(error) => return Err(BootMarkRefusal::Step("rename aside", error)),
     }
     // What keeps the entry the removal took aside: another file than the removal's, a look that failed, or
-    // bytes that an admission's second read finds stale no longer.
+    // bytes that an admission's second read finds stale no longer. A name that links nothing at the look
+    // falls to the same return, which fails where nothing came to that name since.
     let kept = match links(directory, &aside, file) {
         Ok(Some(PlacedLink::Linked)) => stale.and_then(|boot| match held(file) {
             Ok(held) => refused(MarkedBoot::of(&held, boot)),
