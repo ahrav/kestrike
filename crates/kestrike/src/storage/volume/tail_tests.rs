@@ -739,10 +739,15 @@ fn a_member_whose_page_finds_no_unit_until_its_end_gives_back_its_units_and_its_
 fn a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step() {
     let (storage, arena) = (sharing(0), buffers());
     let mut dev = tenure(&storage, &arena, 8);
+    dev.volume.count_clients(super::ClientWrites::new(1, 1));
+    dev.volume.tag_client(0, 0);
+    let counts = |dev: &Device<'_, '_>| (dev.volume.writes_of(0), dev.volume.uploads_writing());
     let mut fill = reserve(&storage, &key(1), 0, BODY).unwrap();
     let gate = storage.live_pool().unwrap().lock().unwrap();
     let taken = fill.receive(&mut dev.volume, &body(1), &mut ample_io());
     assert_eq!((taken, fill.submit_refused()), (Ok(BODY), true));
+    assert!(fill.tag_writes(&mut dev.volume, 0), "the upload's tag");
+    assert_eq!(counts(&dev), (1, 1), "its unit");
     gate.release();
     let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
     assert_eq!(
@@ -753,8 +758,14 @@ fn a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step() {
     poll(&mut dev);
     let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
     assert_eq!(again, Ok(0));
+    assert_eq!(
+        counts(&dev),
+        (2, 1),
+        "its unit and the page, which it joins behind its tag"
+    );
     dev.volume.flush_writes();
     drive(&mut dev.volume, &dev.control);
+    assert_eq!(counts(&dev), (0, 0));
     assert_eq!(publish(&mut dev, fill), Ok(()));
 }
 
