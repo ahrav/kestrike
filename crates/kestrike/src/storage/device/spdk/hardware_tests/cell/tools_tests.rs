@@ -2918,6 +2918,8 @@ fn a_line_outside_the_judges_form_is_refused() {
 }
 
 /// Both tools inherit the calling thread's seccomp filter, under which `socket` and `socketpair` return `EPERM`: each tool reports the calling thread's `Seccomp_filters` count. Each tool sees descriptors 0, 1 and 2 alone. The sealed image's descriptor carries `FD_CLOEXEC` ahead of both starts. After both starts the parent holds the planted descriptor with `FD_CLOEXEC` set.
+///
+/// Each tool is the case's copy of `/bin/sh`, whichever shell the host has, so its census reads the shell's status by lines: no builtin of every such shell takes a file by one read. Where that shell is bash, each line read seeks back behind its line, and the kernel renders the status again at each seek, so a line read after an earlier line changed its length can start inside a line. A census that reads `Seccomp_filters` so prints no `filters` line, and the case fails at its comparison; a `filters` line that it prints holds its name and its count from one rendering.
 #[test]
 fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
     let id = "storage::device::spdk::hardware_tests::cell::tools_tests::a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors";

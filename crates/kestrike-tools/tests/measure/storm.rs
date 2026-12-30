@@ -27,10 +27,14 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// SIGUSR1 is signal 10, and bit N - 1 of a `SigBlk` mask holds signal N.
 const SIGUSR1_MASK: u64 = 1 << 9;
 
-const MASK_PRINTER: &str = "#!/bin/sh
-while read -r key mask; do
-  [ \"$key\" = SigBlk: ] && printf '%s\\n' \"$mask\"
-done < /proc/self/status
+/// The program takes its status by one read, bash's `mapfile`: the kernel renders the status again
+/// at each seek and a shell's line reads seek, so a line read after an earlier line changed its
+/// length can start inside a line.
+const MASK_PRINTER: &str = "#!/bin/bash
+mapfile -t status < /proc/self/status
+for line in \"${status[@]}\"; do
+  case $line in SigBlk:*) printf '%s\\n' \"${line#SigBlk:[[:space:]]}\";; esac
+done
 exit 0
 ";
 
