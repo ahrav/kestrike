@@ -2554,15 +2554,20 @@ behind such a write:
   least room read was 296 blocks.
 
   Past the edge a deployer takes more owners or larger objects. Each owner has a
-  region of its own, and near its edge the log gathers more records in a block, so
-  its blocks fall with its part of the fills. A drive
-  filled with 79 million objects at nine tenths of its rate asks four owners by
-  the table's count, and a drive takes four ranges at the most (`Split::new` in
+  region of its own, and near its edge the log gathers more records in a block,
+  so its blocks fall with its part of the fills. Near the drive's rate one owner
+  of 14.5 million objects is past the edge, and two owners of as many each, which
+  share the rate, are not. At 87,660 fills a second of four sizes for 120 s, nine
+  tenths of the raw drive's rate for them, the one owner had 11,656 fills refused
+  over this region. The two had none refused, on either of two drives, with
+  11,192 blocks free at the least and passes of 13.8 to 14.1 s. A drive filled
+  with 79 million objects at nine tenths of its rate asks four owners by the
+  table's count, and a drive takes four ranges at the most (`Split::new` in
   `crates/kestrike/src/failover/identity.rs`). No drive was read with four owners
   at that rate: at 3.8 us an object and 1,200 blocks a second each would hold 7.2
-  million, some 29 million on the drive. A region of 262,144 blocks was
-  read as well: 14.5 million objects had no fill refused up to the drive's rate,
-  with 15,263 blocks free at the least. No plan can ask for it:
+  million, some 29 million on the drive. A region of 262,144 blocks was read as
+  well: 14.5 million objects had no fill refused up to the drive's rate, with
+  15,263 blocks free at the least. No plan can ask for it:
   `AttachShape::delta_region` in `crates/kestrike/src/storage/device/shape.rs`
   gives the kind its 65,536, and no key changes them. A start would read up to
   1,074 MB of it back, 5.4 s at its share of 200 MB a second. These are times
