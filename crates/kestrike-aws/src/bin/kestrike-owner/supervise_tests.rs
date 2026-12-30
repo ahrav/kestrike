@@ -2222,7 +2222,10 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
 /// successor that parked before it served, the word ends with status 1 at its first look, behind the line
 /// that names the successor and its custody, with no wait. The supervisor starts no child behind a parked
 /// one, so a word that waited there for a child of the note's volume to serve would wait until its
-/// caller's deadline and name no child.
+/// caller's deadline and name no child. The same end stands where that parked child's `start` line names
+/// another volume than the note's: its supervisor starts no child behind it either, and the line names
+/// the child under its own volume, where a word that read the newest child of the note's volume alone
+/// would find none and wait until its caller's deadline.
 #[test]
 fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supervised_restart_with_no_kill()
  {
@@ -2344,6 +2347,16 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
         (Some(1), "", kept("supervised-restart", 8).as_str())
     );
     assert_eq!((unserved.ran.len(), unserved.waits), (0, 0));
+    let foreign = format!("{killed}{}", custody(8, 1400))
+        .replace("vol-0a incarnation=8", "vol-0b incarnation=1");
+    std::fs::write(&record, foreign).expect("the record");
+    let other = stood(&files, &record, &BOUND, &restart);
+    let line = kept("supervised-restart", 1).replace("vol-0a", "vol-0b");
+    assert_eq!(
+        (other.status, other.out.as_str(), other.err.as_str()),
+        (Some(1), "", line.as_str())
+    );
+    assert_eq!((other.ran.len(), other.waits), (0, 0));
     removed([files, state]);
 }
 
