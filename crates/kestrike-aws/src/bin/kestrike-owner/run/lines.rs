@@ -208,6 +208,16 @@ pub(crate) struct Last {
     pub(crate) page_waits: u64,
 }
 
+pub(crate) fn kept_places((places, slots): (usize, usize), every: u64) -> String {
+    let least = match places < slots {
+        true => format!(", and an engine_bytes of {every} holds them for each"),
+        false => String::new(),
+    };
+    format!(
+        "the engine budget holds the last bytes of a record for {places} of the storage's {slots} slots{least}"
+    )
+}
+
 impl Counted {
     /// Takes the count of views that stands and keeps the greatest age.
     pub(crate) fn take(&mut self, views: u64, view_age_us: Option<u64>) {

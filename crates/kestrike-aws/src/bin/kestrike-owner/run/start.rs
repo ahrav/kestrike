@@ -116,7 +116,7 @@ use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 use super::clock::clocks;
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
-use super::lines::{Lines, kept_panic, quiet_panics, written};
+use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
 
@@ -720,12 +720,9 @@ impl Start<'_> {
         for line in &seated.said {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         }
-        if let Some((places, slots)) = plan.kept_tails() {
-            let _ = writeln!(
-                self.err,
-                "kestrike-owner: run: the engine budget holds the last bytes of a record for {places} of the \
-                 storage's {slots} slots"
-            );
+        if let Some(places) = plan.kept_tails() {
+            let line = kept_places(places, plan.every_place());
+            let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         }
         if let Some(line) = plan.region_line() {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");

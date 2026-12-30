@@ -693,6 +693,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ENGINE_BYTES,
         2 * ENGINE_BYTES,
     ) + 1;
+    assert_eq!(
+        absent.every_place(),
+        every,
+        "the figure that a start prints"
+    );
     page.states(&format!(
         "At 978,469 keys of 241,011 bytes on 64 GiB the absent `engine_bytes` gives {} of {} slots a place of \
          {place} bytes, and an `engine_bytes` of {} gives each slot one.",

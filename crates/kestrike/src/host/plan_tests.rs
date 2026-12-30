@@ -13805,6 +13805,15 @@ fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_a
     let some = keyed((without + 2 * 4_096 + 1_000 * 17 * 8) as u64).expect("room for 1,000 places");
     assert_eq!(some.kept_tails(), Some((1_000, slots)));
     assert_eq!(some.configured.volume.kept_tails, 1_000);
+    let every = (without + 2 * 4_096 + slots * 17 * 8) as u64;
+    assert_eq!([&edge, &some, &ample].map(Plan::every_place), [every; 3]);
+    let placed = |engine| {
+        keyed(engine)
+            .expect("a plan at each slot's place")
+            .kept_tails()
+    };
+    assert_eq!(placed(every), Some((slots, slots)));
+    assert_eq!(placed(every - 1), Some((slots - 1, slots)));
     assert!(total(&some.storage) <= some.storage.engine_budget().limit());
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
     let places = kinds.map(|kind| AttachShape::facts(kind).kept_bytes.place_bytes());

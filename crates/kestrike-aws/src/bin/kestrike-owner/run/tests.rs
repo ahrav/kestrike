@@ -73,7 +73,7 @@ use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
-    Counted, Last, Lines, Under, kept_panic, offered, panicked, quiet_panics, tell,
+    Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
 };
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
@@ -3385,6 +3385,22 @@ fn the_shape_line_states_the_bounds_the_checking_threads_and_each_rate_or_that_i
     let stated = "body_check_threads=1 volume_iops=256000 volume_bytes_per_sec=4194304000";
     let rated = line(1, Some(256_000), Some(4_194_304_000));
     assert_eq!(rated, format!("{shape} {stated}\n"));
+}
+
+#[test]
+fn the_line_of_the_kept_places_names_the_engine_bytes_that_give_each_slot_one_where_a_slot_has_none()
+ {
+    let held = "the engine budget holds the last bytes of a record for";
+    assert_eq!(
+        kept_places((595_099, 985_549), 321_536_600),
+        format!(
+            "{held} 595099 of the storage's 985549 slots, and an engine_bytes of 321536600 holds them for each"
+        )
+    );
+    assert_eq!(
+        kept_places((985_549, 985_549), 321_536_600),
+        format!("{held} 985549 of the storage's 985549 slots")
+    );
 }
 
 /// A tenure's one line gives the views of its last sample, the greatest view age of all of them, and the counts of
