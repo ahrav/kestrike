@@ -2297,7 +2297,8 @@ fails ends `Rerun::Records` and comes up no sooner than its supervisor's
 next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
 owners' rate costs starts, the planned restarts among them. On a shard of
 single reach it costs reads first: a view whose read of the shard record
-the table throttles closes the owner's serving window for one view period
+the table throttles closes the owner's serving window until the view 1 ms
+behind it, and a second such view in a row for one view period
 ([On a local NVMe device](../sizing.md#on-a-local-nvme-device)).
 
 An owner writes a throttled coverage page again, and it sizes its page jobs
