@@ -920,13 +920,16 @@ keeps a final held status until it takes a later status of the volume, with
 one exception: a `Starting` status of a later child that carries the label
 `held` and no entry leaves it for up to the restart grace of 60 s from that
 status. An agent that is given a sync keeps it only while the records of its
-last sync support it. The supervisor also tells its agent of each child's
+last sync support it. The supervisor's agent drops it, with each other status
+it holds of the volume, where the supervisor's record file reads shorter than
+its own appends left it, as a `reset` leaves it
+([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)). The supervisor also tells its agent of each child's
 first status that it refuses for its link version, and that status starts the
 same grace; neither a later `Starting` status nor a later refused one starts
 it again. So behind a child whose statuses are all refused the entry of a
 child before it stands in a report for 60 s at most, counted from the first of
-them, and for as long as no later child publishes or writes a status it stands
-in each. The volume has no entry where no held status stands for it, its last
+them, and for as long as no later child publishes or writes a status and the
+supervisor reads no cut of its record file, it stands in each. The volume has no entry where no held status stands for it, its last
 status is stale or carries no entry, as a child's first `Starting` status
 does, and the agent keeps no status of the volume for one more report. It
 keeps two for that: the last status of a tenure, where a later status replaced

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 115 |
+| Revision | 117 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -64,7 +64,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   only where an accepted report of the host seals without the entry
   between the latch's end and the next final refusal the agent takes. Where no report seals in that gap, which a report period
   longer than the gap allows, every report carries the entry and the page fires once, so a missing repeat page
-  does not show recovery. A sync that supports the latch no longer and an agent restart end the entry too, so a
+  does not show recovery. A sync that supports the latch no longer and an agent restart end the entry too, and so does, on a lab host, a `reset` or another cut that leaves the supervisor's record file shorter than its supervisor's own appends left it ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)), so a
   report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: where the record names a standby on another host, the bit reads false
   from the next incarnation's `Starting` status, or once the ended process is silent past the restart grace.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
@@ -271,7 +271,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   supervisor's rerun alone. The held entry leaves the reports when the next incarnation ends with no held
   status or publishes an entry of its own, at the restart grace behind that incarnation's `Starting` status,
   or behind the notice that a lab build's supervisor gives of that incarnation's refused status,
-  while it still runs, on a sync that supports the latch no longer and on an agent restart (step D1's
+  while it still runs, on a sync that supports the latch no longer, on an agent restart and, on a lab host, on a cut of the supervisor's record file (step D1's
   Precondition), so an absent entry is no
   evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report
   until the entry reads `serving`, or the timeout passes. A rerun that refuses at `driver`, `geometry-mismatch` or `ready` before
@@ -967,11 +967,6 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   (`short_of_live` in `host/serve.rs`). [RB-blocker's step M1](RB-blocker.md#step-m1-recognise-the-refusal) reads the
   root version first and sends to retirement no entry its rule holds: such an entry keeps its request standing
   and the volume retained.
-  `entries.metadata` reads `foreign-format` beside an `entries.serving` state other than `withdrawn` or `closed`
-  on a shard whose record states single reach, with `entries.flip` false: the bring-up ended as a fault and
-  raised no request, and the zone loop reads none on single reach. It is no impairment hold: route it by
-  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), retain the volume, and stop this path
-  before step V4.
   `entries.metadata` reads `other-device` or `blank-device` with
   `entries.ended` `refused`: a single-reach open found a root pair its record's label does not admit, and the
   owner parks with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)
@@ -1033,9 +1028,9 @@ or, over mappings that record no network function, the line
 the start initializes its storage ahead of the owner lock and of the proof, so the supervisor's next start is
 the first that takes all its memory behind the certificate. A second start, as one by hand, can take its
 storage under the mark while the first start proves. So each start also reads the mark once ahead of its
-storage, and one that read this boot's id there and finds no mark of this boot under the lock ends with
+storage, and one that read this boot's id there and reads no mark of this boot under the lock ends with
 status 10 and a line that opens
-`kestrike-owner: run: cell-unstopped held this boot's id before this start took its memory and is gone under the owner lock`.
+`kestrike-owner: run: cell-unstopped held this boot's id before this start took its memory, and no mark of this boot was read under the owner lock`.
 A start whose proof is refused ends with status 10 and one
 line on standard error. The line
 opens `kestrike-owner: run: cell-unstopped holds this boot's id`, names what refused behind the words
@@ -1245,14 +1240,16 @@ release held behind one, and a start or an incarnation that unwound print a line
   | The first line above with `lifts the mark: the owners' records below this state directory did not list: <directory>: <error>` | The same reboot. Where the line holds `remove that entry`, a link or a file stands at the name of an owner's directory: remove it behind the reboot and ahead of the start. Escalate with the line where it names another error. |
   | `cell-unstopped holds no boot's id; reboot the host before the next start and remove the file` | A reboot of the owner's host, and behind it the removal of the entry `cell-unstopped` from the state directory. |
   | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on`, or the same line with `the proofs of a quiet controller and of each recorded network function` | Nothing. The proofs passed and the start removed the mark, and the supervisor's next start meets none. Record the run. |
-  | `cell-unstopped held this boot's id before this start took its memory and is gone under the owner lock: ...; the next start goes on` | Nothing. A lift removed the mark behind this start's first read of it: another start's proof, or the proven stop of the owner that laid it. This start took its storage under the mark and ended, and the next start meets none. Record the run. |
-  | `cell-unstopped did not read before this start took its memory (<error>), and no mark of this boot stands under the owner lock: ...; the next start reads the mark again` | No reboot by this line alone: the start's first read of the mark failed, and the start ended. Where `<error>` reads `the file cell-unstopped stands on another mount (mount ID <m>) than its directory (mount ID <n>)`, a file is mounted over the mark's name, and each start ends with this line while it is: take the mount away, and the next start reads the mark again. Leave the entry under the mount as it stands: it can be a mark of this boot, and nobody removes it by hand. With any other `<error>`, escalate with the line where the next start prints it again. |
+  | `cell-unstopped held this boot's id before this start took its memory, and no mark of this boot was read under the owner lock: ...; the next start reads the mark again` | No reboot by this line alone. The start read this boot's id ahead of its storage and read no mark of this boot under the owner lock, and it ended. A lift between the two reads leaves that: another start's proof, or the proven stop of the owner that laid the mark. So does an entry of other bytes, and one that did not open or read under the lock. Record the run, and take the next start's line by its form. |
+  | `cell-unstopped did not read before this start took its memory (<error>), and no mark of this boot was read under the owner lock: ...; the next start reads the mark again` | No reboot by this line alone: the start's first read of the mark failed, its read under the owner lock gave no mark of this boot, and the start ended. The line does not say that no mark stands: the read under the lock gives none for an absent entry, for an entry of other bytes and for one that did not open or read, as under a file mounted over the name. Where `<error>` reads `the file cell-unstopped stands on another mount (mount ID <m>) than its directory (mount ID <n>)`, a file is mounted over the mark's name, and each start ends with this line while it is: take the mount away, and the next start reads the mark again. Leave the entry under the mount as it stands: it can be a mark of this boot, and nobody removes it by hand. With any other `<error>`, escalate with the line where the next start prints it again. |
   | One of the lines above with `cell-unstopped.<pid>.aside` in the place of `cell-unstopped` | What that line asks. The entry is a mark that a removal set aside (`bind/boot_mark.rs`). No proof lifts a mark at that name, so one that holds this boot's id asks for the reboot. |
   | `cell-unstopped stands and the host's boot id cannot be read; reboot the host before the next start`, or the same line with `is malformed` | A reboot of the owner's host. |
   | `cell-unstopped: <step>: <error>` | No reboot by this line alone: a read or a removal of the mark failed. Escalate with the line. |
 
   Read the unit's journal once more ahead of the request. Where a later run's line ends
   `the next start goes on`, ask for no reboot.
+  Where a later run's line ends `the next start reads the mark again`, ask for none on the strength of the
+  earlier line; the start behind it reads the mark again, and its line decides, taken by its form.
 
   Ask `{escalation_owner}` for the reboot by that word, with the host, the volume and the line: a reboot of the
   instance, which keeps the host's local disks and its attachments, by a platform reset and no kexec. A kexec

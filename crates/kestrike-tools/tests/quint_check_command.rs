@@ -46,8 +46,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
@@ -60,6 +58,7 @@ use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::top;
 use crate::quint_check::head_read;
 use crate::restart::{bounded, executable, shell_word};
+use crate::row_support::on_threads;
 use crate::scratch_support::scratch_root;
 
 const DOCUMENT: &str = include_str!("quint_check_command_recorded.json");
@@ -796,28 +795,13 @@ fn held(
     let skipped: Vec<String> = skipped.into_iter().map(|row| row.name.clone()).collect();
     let launch = launch(&current);
     let before = listing(&launch.tree);
-    let next = AtomicUsize::new(0);
-    let replay = || {
-        let mut found = Vec::new();
-        loop {
-            let number = next.fetch_add(1, Ordering::Relaxed);
-            let Some(row) = current.get(number) else {
-                break found;
-            };
-            found.push((number, differences(row, &start(&launch, row, number))));
-        }
-    };
-    let mut found: Vec<(usize, Vec<String>)> = thread::scope(|scope| {
-        let workers: Vec<_> = (0..WORKERS.min(current.len()))
-            .map(|_| scope.spawn(replay))
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("a worker replays its rows"))
-            .collect()
-    });
-    found.sort();
-    let mut found: Vec<String> = found.into_iter().flat_map(|(_, lines)| lines).collect();
+    let numbered: Vec<_> = current.iter().copied().enumerate().collect();
+    let mut found: Vec<String> = on_threads(WORKERS, &numbered, |&(number, row)| {
+        differences(row, &start(&launch, row, number))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     if listing(&launch.tree) != before {
         found.push("a start changed the tree".into());
     }
