@@ -179,6 +179,10 @@ impl<C: Call> Call for Ending<'_, C> {
             false => reply,
         }
     }
+
+    fn ending(&self) -> Option<Box<dyn Fn() -> Result<bool, String> + Send>> {
+        self.call.ending()
+    }
 }
 
 /// `filled_until` runs the cell's fill under the state of the word `name`, [`commands::filled_on`], over the
@@ -448,6 +452,17 @@ enum Looks {
     Reads,
     Fails(&'static str),
     Panics,
+    /// Panics with a payload whose drop panics.
+    Bursts,
+}
+
+/// The payload of a look's panic whose drop panics in its turn.
+struct Bursting;
+
+impl Drop for Bursting {
+    fn drop(&mut self) {
+        panic!("the payload of a case's look panics at its drop");
+    }
 }
 
 impl<P: FnOnce()> Call for Planting<'_, P> {
@@ -475,6 +490,7 @@ impl<P: FnOnce()> Call for Planting<'_, P> {
                 Looks::Reads => Ok(gone.load(Ordering::Acquire)),
                 Looks::Fails(why) => Err(why.to_owned()),
                 Looks::Panics => panic!("the look of a case panics"),
+                Looks::Bursts => std::panic::panic_any(Bursting),
             }
         }))
     }
@@ -589,19 +605,23 @@ fn a_fill_prints_no_line_for_a_hold_first_read_at_the_end_of_its_outstanding_cal
             read.store(true, Ordering::Release);
             Some(reading)
         };
-        let filled = planted((at, false), (Some(&now), None), |(dir, base), seen| {
-            let trip = trip_of((dir, base), (1, at.0));
-            state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
-            let begun = Reading::now();
-            let released = || match exit {
-                0 => seen.load(Ordering::Acquire),
-                _ => seen.load(Ordering::Acquire) || ended.load(Ordering::Acquire),
-            };
-            while !released() && begun.elapsed() < SPAN {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            decided.store(released(), Ordering::Release);
-        });
+        let filled = planted(
+            (at, false),
+            (Some(&now), Some(Ended::default())),
+            |(dir, base), seen| {
+                let trip = trip_of((dir, base), (1, at.0));
+                state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+                let begun = Reading::now();
+                let released = || match exit {
+                    0 => seen.load(Ordering::Acquire),
+                    _ => seen.load(Ordering::Acquire) || ended.load(Ordering::Acquire),
+                };
+                while !released() && begun.elapsed() < SPAN {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                decided.store(released(), Ordering::Release);
+            },
+        );
         assert_eq!(filled, (exit, line.to_owned()), "read at {reading}");
         assert!(
             read.load(Ordering::Acquire),
@@ -1155,7 +1175,39 @@ fn a_fill_prints_no_line_behind_a_look_at_its_owner_s_end_that_failed_and_exits_
     );
 }
 
-/// If the watcher's look panics, the fill observes the panic at `watcher.join()` and exits with status 1.
+/// A connection that hands out no look gives the fill no knowledge of its owner's end. Behind a confirmed record
+/// the fill prints no `INSTANT` line over such a connection, tells that the connection gives no look on its error
+/// stream and exits 1, though the connection acknowledged every act and the fill's own output took the `FILLED`
+/// line. A fill that read the missing look as an owner that stands would print the line and exit 0. The child
+/// writes the cell's lines to its own descriptors, so its standard error holds what the fill told.
+#[test]
+fn a_fill_over_a_connection_that_gives_no_look_prints_no_line_and_exits_1_with_the_look_s_words() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::crash_tests::power::a_fill_over_a_connection_that_gives_no_look_prints_no_line_and_exits_1_with_the_look_s_words",
+        Duration::from_secs(120),
+        || {
+            let at = FILLS[0];
+            let fill = || {
+                planted((at, true), (None, None), |(dir, base), _| {
+                    let trip = trip_of((dir, base), (1, at.0));
+                    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+                })
+            };
+            let (filled, told) = heard(fill);
+            let (exit, out) = filled.unwrap_or_else(|| panic!("{told}"));
+            assert_eq!(exit, 1, "{out}: {told}");
+            assert!(!out.contains("INSTANT"), "{out}");
+            assert_filled(&out, ACTS as u64);
+            let line = "cell: the fill's look at its owner's end: the connection gives no look";
+            let lines = told.lines().filter(|told| *told == line);
+            assert_eq!(lines.count(), 1, "{told}");
+        },
+    );
+}
+
+/// If the watcher's look panics, the fill observes the panic at `watcher.join()` and exits with status 1. The
+/// fill forgets the panic's payload there: a payload whose drop panics would otherwise end the fill's own thread
+/// in that panic, behind the watcher's.
 #[test]
 fn a_fill_whose_watcher_panics_in_its_look_exits_1_behind_its_join_with_the_watcher_s_words_and_no_instant_line()
  {
@@ -1164,9 +1216,9 @@ fn a_fill_whose_watcher_panics_in_its_look_exits_1_behind_its_join_with_the_watc
         Duration::from_secs(120),
         || {
             let at = FILLS[0];
-            for acks in [false, true] {
+            for (bursts, acks) in [(false, false), (false, true), (true, false), (true, true)] {
                 let ended = Ended {
-                    look: Looks::Panics,
+                    look: [Looks::Panics, Looks::Bursts][usize::from(bursts)],
                     ..Ended::default()
                 };
                 let looked = Arc::clone(&ended.looked);
@@ -1183,21 +1235,31 @@ fn a_fill_whose_watcher_panics_in_its_look_exits_1_behind_its_join_with_the_watc
                 let (filled, told) = heard(fill);
                 let (exit, out) = filled.unwrap_or_else(|| {
                     panic!(
-                        "acknowledged {acks}: the fill ended in a panic of its own thread: {told}"
+                        "a payload that panics at its drop {bursts}, acknowledged {acks}: the fill ended in a panic of its own thread: {told}"
                     )
                 });
                 assert!(
                     looked.load(Ordering::Acquire),
-                    "acknowledged {acks}: the watcher looked at the connection's end"
+                    "a payload that panics at its drop {bursts}, acknowledged {acks}: the watcher looked at the connection's end"
                 );
-                assert_eq!(exit, 1, "acknowledged {acks}: {out}: {told}");
+                assert_eq!(
+                    exit, 1,
+                    "a payload that panics at its drop {bursts}, acknowledged {acks}: {out}: {told}"
+                );
                 match acks {
-                    false => assert_eq!(out, "", "acknowledged {acks}: nothing written"),
+                    false => assert_eq!(
+                        out, "",
+                        "a payload that panics at its drop {bursts}, acknowledged {acks}: nothing written"
+                    ),
                     true => assert_filled(&out, ACTS as u64),
                 }
                 let line = "cell: the fill's watcher ended in a panic";
                 let lines = told.lines().filter(|told| *told == line);
-                assert_eq!(lines.count(), 1, "acknowledged {acks}: {told}");
+                assert_eq!(
+                    lines.count(),
+                    1,
+                    "a payload that panics at its drop {bursts}, acknowledged {acks}: {told}"
+                );
             }
         },
     );
@@ -1244,7 +1306,8 @@ fn a_fill_whose_output_panics_inside_its_watcher_s_line_exits_1_behind_its_join_
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 };
-                planted_to((at, true), (None, None), (&mut out, &entered), plant)
+                let look = (None, Some(Ended::default()));
+                planted_to((at, true), look, (&mut out, &entered), plant)
             };
             let (exit, told) = heard(fill);
             let exit = exit
@@ -1288,7 +1351,8 @@ fn turned(
 fn a_fill_that_sends_its_whole_pattern_beside_a_confirmed_hold_prints_filled_and_instant_and_exits_0()
  {
     let at = FILLS[0];
-    let (exit, out) = planted((at, true), (None, None), |(dir, base), _| {
+    let look = (None, Some(Ended::default()));
+    let (exit, out) = planted((at, true), look, |(dir, base), _| {
         let trip = trip_of((dir, base), (1, at.0));
         state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
     });
@@ -1324,7 +1388,8 @@ fn a_fill_prints_no_line_for_a_trip_record_beside_its_pending_mark_and_its_line_
         let gone = turned(&cycle, state, &word);
         assert_eq!(gone, (Ok(true), line.clone(), false), "{mark}: gone");
         let outstanding = AtomicBool::new(false);
-        let (exit, out) = planted((at, false), (None, None), |(dir, base), seen| {
+        let look = (None, Some(Ended::default()));
+        let (exit, out) = planted((at, false), look, |(dir, base), seen| {
             std::fs::write(dir.join(mark), b"").unwrap();
             let trip = trip_of((dir, base), (1, state));
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();

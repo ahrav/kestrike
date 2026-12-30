@@ -227,7 +227,9 @@ pub(crate) type Timing<'t> = (
 pub(super) type Shared<'t> = &'t (dyn Fn() -> Option<u64> + Sync);
 
 /// The watcher's look at whether the fill's owner has ended, as the fill's connection gives it
-/// ([`Call::ending`]): `Ok(false)` where the connection gives none, and the look's words where it failed.
+/// ([`Call::ending`]), and the look's words where it failed. It is `Ok(false)` where the fill installed no look:
+/// ahead of its connection, behind its end and under [`Lines::Both`]. Under [`Lines::Instant`] a connection that
+/// hands out no look gets one that fails.
 pub(super) type Look<'t> = &'t (dyn Fn() -> Result<bool, String> + Sync);
 
 /// The look that a fill's connection handed out ([`Call::ending`]), as the fill keeps it for its watcher.
@@ -1106,7 +1108,8 @@ fn plain(state: Option<State>, exercise: &Exercise, admitted: &Opening) -> Resul
 /// waits for the confirmed trip record of that start and state ([`super::point::synced`]), looks once whether
 /// its connection to the owner has ended ([`Call::ending`]) and prints `INSTANT` with the state's word. An owner
 /// that had ended at that look gives no line, and the fill exits 1 behind its call. A look that failed gives no
-/// line either: the fill tells the look's words and exits 1. Where the last start armed
+/// line either: the fill tells the look's words and exits 1. A connection that hands out no look is read as a look
+/// that failed, with the words `the connection gives no look`. Where the last start armed
 /// another state or none, it sends nothing and hands a connection back: the caller's fill is
 /// the plain one, and that connection asks once more as the plain fill makes it ([`plain`]).
 /// `held_fill` reads the words of `var` once, so both looks judge the same state.
@@ -1305,7 +1308,10 @@ fn relaying<C: Call>(
             return Err(another());
         }
         if lines == Lines::Instant {
-            *gone.lock().unwrap() = call.ending();
+            // A connection that hands out no look gives no knowledge of its owner's end, so the look that stands
+            // in its place fails: no line comes with no look.
+            let none = || Box::new(|| Err("the connection gives no look".to_owned())) as OwnLook;
+            *gone.lock().unwrap() = Some(call.ending().unwrap_or_else(none));
         }
         *noted.call.borrow_mut() = Some(call);
         *noted.under.borrow_mut() = Some((pattern.clone(), opening.session));
@@ -1382,9 +1388,14 @@ fn relaying<C: Call>(
         // The watcher needs the look's copy of the connection only while the word is open, and `ended` closed it.
         drop(gone.lock().unwrap_or_else(PoisonError::into_inner).take());
         drop(held);
-        let relayed = watcher.map_or(Ok(false), |watcher| {
-            let joined = watcher.join();
-            joined.unwrap_or_else(|_| Err("the fill's watcher ended in a panic".to_owned()))
+        // The payload of a watcher's panic is forgotten: its drop is the watcher's own code, and a drop that
+        // panicked or blocked here would defeat the exit that the join gives.
+        let relayed = watcher.map_or(Ok(false), |watcher| match watcher.join() {
+            Ok(relayed) => relayed,
+            panicked => {
+                kept_threads::forget_payload(panicked);
+                Err("the fill's watcher ended in a panic".to_owned())
+            }
         });
         (standing, behind, relayed)
     });
