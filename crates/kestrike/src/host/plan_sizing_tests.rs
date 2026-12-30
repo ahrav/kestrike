@@ -2401,6 +2401,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(slots as u64),
         grouped(units)
     ));
+    page.states(&format!(
+        "in one write time an owner publishes at most its {} puts, and a client at most its {}. In one run on a \
+         simulated drive two clients kept {} puts of 4,096 bytes each in flight for 2 s of slow writes. They \
+         published 1,078 a second at 20 ms a write, 440 at 50 ms and 110 at 200 ms",
+        caps.put.puts, caps.put.peer_puts, caps.put.peer_puts
+    ));
     let waited_ms = caps.put.run_wait_us / 1_000;
     page.states(&format!(
         "its PUTs stand together, each up to {waited_ms} ms, and then end failed with none of their bytes sent."
