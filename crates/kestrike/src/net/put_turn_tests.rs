@@ -18,7 +18,7 @@ use super::put::{
     GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
 };
 use super::put_ahead_tests::set_of;
-use super::put_ebs_checks_tests::{JOINING, check_on};
+use super::put_ebs_checks_tests::{JOINING, check_on, checked};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
     scene_roomy_capped, scene_roomy_on, scene_roomy_over, scene_with,
@@ -2921,17 +2921,6 @@ fn poll_with(
     )
 }
 
-/// Waits until the checking threads have answered every fragment handed to them.
-fn checked(scene: &Scene<'_, '_>) {
-    for _ in 0..200_000 {
-        if scene.owner.checks_answered() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_micros(50));
-    }
-    panic!("the checking threads left a fragment unanswered for ten seconds");
-}
-
 /// Longer than the rest of the maintenance stage, so a call is due in each turn.
 const DUE_US: u64 = 2_000;
 
@@ -3034,8 +3023,8 @@ fn a_fragment_in_every_turn_leaves_the_verdicts_and_the_maintenance_call_four_tu
                 "{threads} threads: the turns that take verdicts"
             );
             for _ in 0..200 {
+                checked(&scene);
                 scene.turns(1);
-                std::thread::sleep(std::time::Duration::from_micros(200));
             }
             assert_eq!(scene.owner.put_report().published, 1);
             scene.reopen(OTHER);
