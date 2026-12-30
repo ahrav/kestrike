@@ -24,7 +24,7 @@
 //! stays there at the second.
 //!
 //! Two tests hold ONE-CUT of the shaper's comment, "a rise that a step reads less than two control periods behind a
-//! cut lowers nothing", on a bare `Shaper` whose count rises at every step behind its first cut, and on one whose
+//! cut keeps the rate", on a bare `Shaper` whose count rises at every step behind its first cut, and on one whose
 //! count rises, holds and rises again. Each rate they expect is seven eighths of the rate before it, or that rate
 //! and one [`Shaper::STEP`], worked by hand from the 875 MB/s of the first cut.
 //!
