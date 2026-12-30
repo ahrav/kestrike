@@ -186,7 +186,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "285"},
+   "equals": "286"},
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "8"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
@@ -1911,7 +1911,7 @@
    "in": ["until a successor serves; the final status of a bring-up held on a `collided` or `metadata-failed` load takes no status row, so the agent counts that end as held for host health only if it keeps a successor row carrying the inherited `held` label and the row's phase is not `Serving`."]},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "hand": "marks",
-   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 808], ["Step 5", 979], ["Step 8", 1232], ["Step 11", 1542], ["Step 11", 1881], ["Step 13", 2549]]}},
+   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 808], ["Step 5", 989], ["Step 8", 1246], ["Step 11", 1566], ["Step 11", 1905], ["Step 13", 2573]]}},
   {"case": "a_committed_activation_counts_the_wait_of_a_new_single_reach_generation_in_the_silent_stretch",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
@@ -2750,5 +2750,13 @@
   {"case": "a_gate_of_service_stays_closed_without_the_record_of_an_owner_s_end_at_its_full_table",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "9", "field": "Deviation"}],
-   "in": ["For a kind or a volume that one host reaches, that record is missing or has one of the faults that step 5's Deviation names: the gate stays closed."]}
+   "in": ["For a kind or a volume that one host reaches, that record is missing or has one of the faults that step 5's Deviation names: the gate stays closed."]},
+  {"case": "a_gate_of_service_stays_closed_without_the_record_of_an_owner_s_end_at_its_full_table",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "5", "field": "Deviation"}],
+   "in": ["It stays closed for an owner on `ebs` with a standby and both rates stated where neither the record of its sudden end beside held journal writes nor the acceptance of the count stands."]},
+  {"case": "a_gate_of_service_stays_closed_without_the_record_of_an_owner_s_end_at_its_full_table",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "9", "field": "Deviation"}],
+   "in": ["For `nvme`, the record of one of the two missing runs does not stand and no entry leaves that run open by name: the gate stays closed."]}
 ]}
