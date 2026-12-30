@@ -2025,6 +2025,68 @@ fn the_compare_leaves_out_a_countdown_s_count_and_a_link_s_flags_and_nothing_els
     }
 }
 
+/// The compare keeps a device's name, whatever it spells. `ip` prints
+/// `linkdown` and `dead` as flags of a route, and a device can carry
+/// either word as its name. A rule's line, which its priority leads, holds
+/// no flag and is compared as printed: two rules that select by the
+/// devices `dead` and `linkdown` compare apart. On a route's line the word
+/// behind `dev` is the device's name: two routes on those two devices
+/// compare apart, in a route's own device and in a next hop's. The same
+/// two words behind the name are the flags, and are still left out, the
+/// flag `dead` behind the device `dead` among them. A device named `dev`
+/// opens no further name, so a flag behind it is left out, and one named
+/// `expires` opens no count, so the word behind it counts as printed. A
+/// compare that leaves
+/// the two words out wherever they stand finds each of the three pairs
+/// alike.
+#[test]
+fn the_compare_keeps_a_device_s_name_that_spells_a_flag_of_a_link_s_state() {
+    let rule = |device: &str| {
+        format!("0:\tfrom all lookup local\n32765:\tfrom all iif {device} lookup 7\n")
+    };
+    let route = |device: &str| format!("10.9.0.0/16 via 10.0.1.1 dev {device} metric 5 \n");
+    let hops = |device: &str| {
+        format!(
+            "10.9.0.0/16 metric 5 \\\tnexthop via 10.0.1.1 dev {device} weight 1 \
+             \\\tnexthop via 10.0.2.1 dev ens5 weight 1 \n"
+        )
+    };
+    // A rule's line, a route's and a multipath route's, each on `device`.
+    let lines = |device: &str| [rule(device), route(device), hops(device)];
+    let named = ["a rule's device", "a route's device", "a next hop's device"];
+    for (what, (dead, linkdown)) in
+        (named.into_iter()).zip(lines("dead").iter().zip(&lines("linkdown")))
+    {
+        assert_ne!(
+            compared(dead, ROUTES_SHOWN),
+            compared(linkdown, ROUTES_SHOWN),
+            "{what}: the devices `dead` and `linkdown`"
+        );
+    }
+    let flagged = [
+        "10.9.0.0/16 via 10.0.1.1 dev dead metric 5 dead linkdown \n",
+        "10.9.0.0/16 via 10.0.1.1 dev dead metric 5 linkdown \n",
+        "10.9.0.0/16 via 10.0.1.1 dev dead dead metric 5 \n",
+    ];
+    for line in flagged {
+        assert_eq!(
+            compared(line, ROUTES_SHOWN),
+            compared(&route("dead"), ROUTES_SHOWN),
+            "{line:?}: a flag behind the name of the device `dead`"
+        );
+    }
+    assert_eq!(
+        compared("10.9.0.0/16 dev dev dead \n", ROUTES_SHOWN),
+        compared("10.9.0.0/16 dev dev \n", ROUTES_SHOWN),
+        "a flag behind the name of the device `dev`"
+    );
+    assert_ne!(
+        compared("10.9.0.0/16 dev expires 30sec \n", ROUTES_SHOWN),
+        compared("10.9.0.0/16 dev expires 40sec \n", ROUTES_SHOWN),
+        "a word behind the name of the device `expires`"
+    );
+}
+
 /// A line that any run printed is held against every pair that agrees
 /// behind it, the second run's lines among them. The capture's IPv4
 /// program prints the route of another device whose preferred source is
@@ -3607,5 +3669,35 @@ fn a_run_the_census_moved_across_binds_the_answer_by_its_links_and_its_rules() {
                 "{name}: (how the settled listing run ended, its runs)"
             );
         }
+    });
+}
+
+/// A line of an earlier run holds its device's name. The first run of a
+/// read prints a route on the device `dead`, and every later run prints
+/// the same route on the device `linkdown` in its place, as where the
+/// route was replaced between two runs. Each pair of later runs agrees,
+/// and none holds the first run's line: the read fails behind six runs. A
+/// compare that left both words out of each line would hold the first
+/// run's line by the later runs' and settle on the third run. In the
+/// control the first run prints the route on `ens5` with both flags
+/// behind it, as while that device had no carrier, and every later run
+/// without them: the read settles in two runs.
+#[test]
+fn a_route_on_a_device_named_dead_that_the_first_run_alone_lists_fails_the_run_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_route_on_a_device_named_dead_that_the_first_run_alone_lists_fails_the_run_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let route = |device: &str| format!("10.9.0.0/16 via 10.0.1.1 dev {device} \n");
+        assert_eq!(
+            settled_through(&[&route("dead"), &route("linkdown")]),
+            (Ended::Unsettled, 6),
+            "a device named `dead`: (how the settled listing run ended, its runs)"
+        );
+        let down = "10.9.0.0/16 via 10.0.1.1 dev ens5 dead linkdown \n";
+        assert_eq!(
+            settled_through(&[down, &route("ens5")]),
+            (Ended::Listed, 2),
+            "the two flags: (how the settled listing run ended, its runs)"
+        );
     });
 }
