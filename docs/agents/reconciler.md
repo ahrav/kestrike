@@ -923,7 +923,12 @@ takes a further event ahead of each of them, is charged at no tick. A
 debt that one of them has set stays until its evidence, a read of the
 shard's records with no pending receipt that names the volume, or its
 bound ends it, whatever the record
-reads later. While the read is owed in that time, the plan
+reads later. Inside the loop's first `debt_max_us`, a tick's read of the
+shard's records ends no debt of a volume for which that tick's pass
+counts those records as unread, as where its reread of a listed shard's
+receipt names the volume as created or fails: that debt stands on the
+tick unless its evidence ends it, and its bound ends it as it ends every
+debt. While the read is owed in that time, the plan
 gives no new attachment slot. A replacement with no attach event waits,
 and so does a standby start, at every attachment gauge: one that needs a
 new attachment slot, and one whose attach the volume record already holds.
@@ -935,7 +940,8 @@ held no tenure (`reconcile::unused`), and names a shard whose records are
 unread, the loop starts that volume's debt: the host of that attach event
 owes one attachment slot until the debt's evidence or its bound ends it,
 or until a later read of the shard's records shows no pending receipt that
-names the volume. A tick that takes longer
+names the volume. The read of a tick whose pass counts those records as
+unread for the volume again ends no debt of it. A tick that takes longer
 than `tick_us` is named on standard
 error with its duration, unless the run ends in that tick ahead of the
 line, at a withdrawn store client, a failed publish or a failed clock
