@@ -1,6 +1,3 @@
-//! The shared tail page: one payload unit that holds the last bytes of up to [`TAIL_ROWS`] records, a row each.
-//! A member's extent holds its record's full units, and its row holds the 1 to [`KEPT_MAX`] bytes behind them.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -118,7 +115,6 @@ const HOLDS: u64 = 0x7F;
 /// Each unit's byte stores the `OMITTED` flag in its high bit.
 const OMITTED: u64 = 0x80;
 const EACH_OMITTED: u64 = OMITTED * (u64::MAX / 0xFF);
-/// Word 0 holds the number of marked units. Unit data starts at word 2.
 const HEAD: usize = 2;
 const CONFIRMED: u64 = 1 << 63;
 const UNITS: u64 = size_of::<u64>() as u64;
