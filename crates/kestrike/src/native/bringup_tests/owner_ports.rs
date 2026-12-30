@@ -963,8 +963,6 @@ fn a_port_dropped_behind_its_stop_leaves_its_proof_once_and_a_lost_one_leaves_no
     }
 }
 
-/// Owner 0's stop shows no reset. Owner 1 stops behind that, on the program's supervisor or on one that
-/// returns, and each owner that ended within the bound is listed with the proof of its port.
 fn ended_beside_a_lost_port(slot: u8, asked: bool) -> Vec<(usize, bool)> {
     let env: &'static Environment = Box::leak(Box::new(Environment::detached()));
     let records: &'static [Mappings] = Box::leak(Box::new([record(slot, 0), record(slot, 1)]));

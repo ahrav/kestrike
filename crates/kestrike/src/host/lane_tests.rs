@@ -1748,8 +1748,6 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
 #[path = "lane_throttle_tests.rs"]
 mod throttle_tests;
 
-/// A job that panics on the lane's thread completes `Panicked` there, and the panic counts against the owner
-/// whose thread started the lane.
 #[test]
 fn a_contained_panic_of_an_owner_s_lane_counts_against_that_owner_and_against_no_neighbour() {
     let id = "host::lane::tests::a_contained_panic_of_an_owner_s_lane_counts_against_that_owner_and_against_no_neighbour";
