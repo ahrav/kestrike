@@ -643,29 +643,37 @@ mod pmull {
             $multiply!($sums)
         };
     }
-    // Each step seeds `{lo}` with the incoming `{hi}` for the first 512 bytes and starts `{hi}` at zero for the second 512 bytes. The next step folds in the previous `{lo}` by XORing the low 64 bits of its carry-less product with `v15` into the 8 bytes at offset 128. The two chains then advance independently.
+    // The CRC chains read a window of their own, the 1,024 bytes around `{half}`: the step itself, or, where [`ahead`] finds the step off the four-byte grid, the bytes from the next 16-byte boundary, at most 15 bytes behind `{data}`. Each step seeds `{lo}` with the incoming `{hi}` for the window's first 512 bytes and starts `{hi}` at zero for its second 512 bytes. The next step folds in the previous `{lo}` by XORing the low 64 bits of its carry-less product with `v15` into the 8 bytes at offset 128. The two chains then advance independently. In the last pass over a window that is not its step, `{hi}` stops 16 bytes short of the window's end.
     macro_rules! crc_pair {
         (setup) => {
             "fmov d15, {k}\n"
         };
+        // Branches to `3:` in the last pass over windows that begin behind their steps. `{pair}` is free behind the step's last pair.
+        (short) => {
+            concat!(
+                "sub {pair}, {half}, {data}\n",
+                "cmp {pair}, #512\n",
+                "ccmp {count}, #1, #0, ne\n",
+                "b.eq 3f\n",
+            )
+        };
         (first) => {
             concat!(
-                "add {half}, {data}, #512\n",
                 "str {lo:w}, [{slot}]\n",
                 "ldr s14, [{slot}]\n",
                 "pmull v14.1q, v14.1d, v15.1d\n",
-                "ldp {a}, {b}, [{data}]\n",
+                "ldp {a}, {b}, [{half}, #-512]\n",
                 "crc32cx {lo:w}, {hi:w}, {a}\n",
                 "crc32cx {lo:w}, {lo:w}, {b}\n",
-                crc_pair!(half, "{data}", "{lo:w}", "0", "+16"),
+                crc_pair!(half, "{half}", "{lo:w}", "0", "+16-512"),
             )
         };
         (front, low, "128") => {
             concat!(
-                "ldr d24, [{data}, #128]\n",
+                "ldp d24, d25, [{half}, #-384]\n",
                 "eor v14.8b, v14.8b, v24.8b\n",
                 "fmov {a}, d14\n",
-                "ldr {b}, [{data}, #136]\n",
+                "fmov {b}, d25\n",
                 "crc32cx {lo:w}, {lo:w}, {a}\n",
                 "crc32cx {lo:w}, {lo:w}, {b}\n",
             )
@@ -678,7 +686,7 @@ mod pmull {
             )
         };
         (front, low, $off:literal) => {
-            crc_pair!(half, "{data}", "{lo:w}", $off, "")
+            crc_pair!(half, "{half}", "{lo:w}", $off, "-512")
         };
         (front, high, $off:literal) => {
             crc_pair!(half, "{half}", "{hi:w}", $off, "")
@@ -704,23 +712,32 @@ mod pmull {
             )
         };
         ($multiply:ident, $sums:literal, low, $off:literal) => {
-            $multiply!($sums, crc_pair!(half, "{data}", "{lo:w}", $off, "+16"))
+            $multiply!($sums, crc_pair!(half, "{half}", "{lo:w}", $off, "+16-512"))
+        };
+        ($multiply:ident, $sums:literal, high, "480") => {
+            $multiply!(
+                $sums,
+                concat!(
+                    crc_pair!(short),
+                    crc_pair!(half, "{half}", "{hi:w}", "480", "+16"),
+                    "3:\n",
+                )
+            )
         };
         ($multiply:ident, $sums:literal, high, $off:literal) => {
             $multiply!($sums, crc_pair!(half, "{half}", "{hi:w}", $off, "+16"))
         };
         ($multiply:ident, $sums:literal) => {
-            $multiply!($sums, "")
+            $multiply!($sums, "add {half}, {half}, #1024\n")
         };
     }
-    // `crc_copy_one` folds each 16-byte input pair into `{crc}` in stream order and stores it at the same offset from `{to}` as its load from `{half}`. The slot at `high` position `n` covers step bytes `2n + 32` through `2n + 63`, and the slot at `low` position `n` covers step bytes `2n` through `2n + 31`.
+    // `crc_copy_one` folds each 16-byte input pair into `{crc}` in stream order and stores it at the same offset from `{to}` as its load from `{half}`, the middle of the window that [`crc_pair`] describes. The slot at `high` position `n` covers window bytes `2n + 32` through `2n + 63`, and the slot at `low` position `n` covers window bytes `2n` through `2n + 31`. The last pass over a window that is not its step leaves the window's last 16 bytes unread and unwritten.
     macro_rules! crc_copy_one {
         (setup) => {
             ""
         };
         (first) => {
             concat!(
-                "add {half}, {data}, #512\n",
                 crc_copy_one!(pair, "-512"),
                 crc_copy_one!(pair, "-496"),
             )
@@ -746,11 +763,24 @@ mod pmull {
         ($multiply:ident, $sums:literal, low, $off:literal) => {
             $multiply!($sums, crc_copy_one!(pair, "2*", $off, "-496"))
         };
+        ($multiply:ident, $sums:literal, high, "480") => {
+            $multiply!(
+                $sums,
+                concat!(
+                    crc_pair!(short),
+                    crc_copy_one!(pair, "2*", "480", "-464"),
+                    "3:\n",
+                )
+            )
+        };
         ($multiply:ident, $sums:literal, high, $off:literal) => {
             $multiply!($sums, crc_copy_one!(pair, "2*", $off, "-464"))
         };
         ($multiply:ident, $sums:literal) => {
-            $multiply!($sums, "add {to}, {to}, #1024\n")
+            $multiply!(
+                $sums,
+                "add {to}, {to}, #1024\nadd {half}, {half}, #1024\n"
+            )
         };
     }
     // `steps_eor3`, `steps_eor3_crc` and `steps_eor3_crc_copy` share the loop. After each pair's loads, `$crc!` receives the slot's position within the step.
@@ -937,11 +967,11 @@ mod pmull {
         u128::from(low) | u128::from(high) << 64
     }
 
-    /// `steps_eor3_crc` leaves the [`steps_eor3`] accumulator in `sum` and returns the CRC register after `count` whole steps. Each pair's slot folds 32 bytes through four CRC instructions. Separate CRC chains process the two 512-byte halves.
+    /// `steps_eor3_crc` leaves the [`steps_eor3`] accumulator in `sum` and returns the CRC register after `count` whole steps when `lead` is zero. Otherwise the caller has folded the steps' first `lead` bytes into `crc`, and the register returned covers the steps less their last `16 - lead` bytes: the CRC chains read 1,024-byte windows from `steps + lead`, the boundary [`ahead`] names, and the last pass stops 16 bytes short. Each pair's slot folds 32 bytes through four CRC instructions. Separate CRC chains process a window's two 512-byte halves.
     ///
     /// # Safety
     ///
-    /// `count` is at least 1; `steps` points to `count` steps of 1,024 readable bytes; the CPU has `neon`, `aes`, `sha3` and `crc`.
+    /// `count` is at least 1; `steps` points to `count` steps of 1,024 readable bytes; `lead` is at most 15; the CPU has `neon`, `aes`, `sha3` and `crc`.
     #[inline(never)]
     #[target_feature(enable = "neon,aes,sha3,crc")]
     unsafe fn steps_eor3_crc(
@@ -950,12 +980,13 @@ mod pmull {
         crc: u32,
         steps: *const u8,
         count: usize,
+        lead: usize,
     ) -> u32 {
         let before = u128::from_le_bytes(*sum);
         let (low, high): (u64, u64);
         let (first, second): (u32, u32);
         let mut slot = 0u32;
-        // SAFETY: The caller supplies `count` readable 1,024-byte steps at `steps`. The digest uses the `steps_eor3` load bounds, with `last` inside the final step. Each 16-byte CRC load starts at an offset from 0 through 496 within its 512-byte half, and the two 8-byte loads read 16 bytes at offset 128. The store writes four bytes to `slot`. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
+        // SAFETY: The caller supplies `count` readable 1,024-byte steps at `steps`. The digest uses the `steps_eor3` load bounds, with `last` inside the final step. The CRC loads read the windows from `steps + lead`: each 16-byte load starts at an offset from 0 through 496 within a window's 512-byte half, and the two 8-byte loads read 16 bytes at offset 128. With `lead` zero the windows are the steps. Otherwise the last pass skips its load at offset 496 of the second half, so every CRC load ends `16 - lead` bytes ahead of the steps' end or earlier. The store writes four bytes to `slot`. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
         unsafe {
             steps_asm!(
                 crc_pair,
@@ -968,7 +999,7 @@ mod pmull {
                 keys_hi = in(reg) entries.as_ptr().wrapping_add(PAIRS / 2),
                 count = inout(reg) count => _,
                 p1 = in(reg) P1,
-                half = out(reg) _,
+                half = inout(reg) steps.wrapping_add(lead + STEP_LEN / 2) => _,
                 lo = inout(reg) 0u32 => first,
                 hi = inout(reg) crc => second,
                 slot = in(reg) &raw mut slot,
@@ -980,14 +1011,15 @@ mod pmull {
             );
         }
         *sum = (u128::from(low) | u128::from(high) << 64).to_le_bytes();
-        RunningCrc::past_words(first, HALF_WORDS) ^ second
+        // A last pass that stopped short leaves `second` two words ahead of its half's end.
+        RunningCrc::past_words(first, HALF_WORDS - 2 * usize::from(lead != 0)) ^ second
     }
 
-    /// The result matches [`steps_eor3_crc`]. The loop writes the `count` steps at `steps` to `to`.
+    /// The result matches [`steps_eor3_crc`]. The loop writes to `to` the bytes its CRC covers, each at its place in the `count` steps: those from `lead` on, less the last `16 - lead` when `lead` is not zero.
     ///
     /// # Safety
     ///
-    /// `count` is at least 1; `steps` points to `count` steps of 1,024 readable bytes and `to` to `count` steps of 1,024 writable bytes disjoint from them; the CPU has `neon`, `aes`, `sha3` and `crc`.
+    /// `count` is at least 1; `steps` points to `count` steps of 1,024 readable bytes and `to` to `count` steps of 1,024 writable bytes disjoint from them; `lead` is at most 15; the CPU has `neon`, `aes`, `sha3` and `crc`.
     #[inline(never)]
     #[target_feature(enable = "neon,aes,sha3,crc")]
     unsafe fn steps_eor3_crc_copy(
@@ -997,11 +1029,12 @@ mod pmull {
         steps: *const u8,
         to: *mut u8,
         count: usize,
+        lead: usize,
     ) -> u32 {
         let before = u128::from_le_bytes(*sum);
         let (low, high): (u64, u64);
         let folded: u32;
-        // SAFETY: The caller supplies disjoint source and destination ranges of `count` 1,024-byte steps. The digest loads match those of `steps_eor3_crc`. Each pass loads 16-byte pairs at offsets -512, -496, …, 496 from `half = data + 512` and stores each pair at the same offset from `to`, which starts 512 bytes into the destination and advances by 1,024 after each pass. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
+        // SAFETY: The caller supplies disjoint source and destination ranges of `count` 1,024-byte steps. The digest loads match those of `steps_eor3_crc`. Each pass loads 16-byte pairs at offsets -512, -496, …, 496 from `half`, 512 bytes into the window that begins `lead` bytes into its step, and stores each pair at the same offset from `to`, which starts `lead + 512` bytes into the destination; both advance by 1,024 after each pass. With `lead` not zero the last pass skips the pair at offset 496, so every load and store ends `16 - lead` bytes ahead of its range's end or earlier. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
         unsafe {
             steps_asm!(
                 crc_copy_one,
@@ -1014,8 +1047,8 @@ mod pmull {
                 keys_hi = in(reg) entries.as_ptr().wrapping_add(PAIRS / 2),
                 count = inout(reg) count => _,
                 p1 = in(reg) P1,
-                half = out(reg) _,
-                to = inout(reg) to.wrapping_add(STEP_LEN / 2) => _,
+                half = inout(reg) steps.wrapping_add(lead + STEP_LEN / 2) => _,
+                to = inout(reg) to.wrapping_add(STEP_LEN / 2 + lead) => _,
                 crc = inout(reg) crc => folded,
                 a = out(reg) _,
                 b = out(reg) _,
@@ -1183,7 +1216,7 @@ mod pmull {
         register
     }
 
-    /// CRC covers each byte on arrival; folding waits for a complete block. [`fold_and_crc`] folds the completed pending block, if any, and the first `count % STEP` whole blocks. [`steps_eor3_crc`] handles the rest in 64-block steps.
+    /// CRC covers each byte on arrival; folding waits for a complete block. [`fold_and_crc`] folds the completed pending block, if any, and the first `count % STEP` whole blocks. [`steps_eor3_crc`] handles the rest in 64-block steps; where [`ahead`] moves its CRC windows, the CRC instructions here cover the steps' bytes ahead of the first window and the 16 bytes less those at the steps' end, which the loop leaves out.
     #[target_feature(enable = "neon,aes,sha3,crc")]
     fn absorb_and_fold(powers: &Powers, absorbed: &mut Absorbed, register: &mut u32, bytes: &[u8]) {
         #[cfg(test)]
@@ -1212,7 +1245,11 @@ mod pmull {
             crc = fold_and_crc(&powers.entries, &mut absorbed.sum, crc, first, head);
         }
         if count >= STEP {
-            // SAFETY: `count >= STEP` guarantees a positive step count. `steps_eor3_crc` requires `steps` to cover `count / STEP` whole steps.
+            let lead = ahead(steps);
+            if lead != 0 {
+                crc = RunningCrc::through_instructions(crc, &steps[..lead]);
+            }
+            // SAFETY: `count >= STEP` guarantees a positive step count. `steps_eor3_crc` requires `steps` to cover `count / STEP` whole steps, and `ahead` returns at most 15.
             crc = unsafe {
                 steps_eor3_crc(
                     &powers.entries,
@@ -1220,15 +1257,30 @@ mod pmull {
                     crc,
                     steps.as_ptr(),
                     count / STEP,
+                    lead,
                 )
             };
+            if lead != 0 {
+                crc = RunningCrc::through_instructions(crc, &steps[steps.len() + lead - BLOCK..]);
+            }
         }
         absorbed.pending = short(tail).to_le_bytes();
         absorbed.held = tail.len();
         *register = RunningCrc::through_instructions(crc, tail);
     }
 
-    /// When `absorbed.held == 0` and `to.len() == bytes.len()`, `absorb_fold_copy` leaves `absorbed` and `register` in the same state as [`absorb_and_fold`] and copies `bytes` to `to`.
+    /// The bytes of `steps` ahead of the boundary at which the CRC windows of [`steps_eor3_crc`] and [`steps_eor3_crc_copy`] begin: none where `steps` starts at a multiple of four, and otherwise the 1 to 15 bytes up to the next 16-byte boundary. On a Neoverse V2 core a load at an address that is no multiple of four takes two load slots where an aligned one takes one, and a loop whose CRC pairs load at such addresses waits on its loads where it otherwise waits on its CRC instructions.
+    #[inline]
+    fn ahead(steps: &[u8]) -> usize {
+        let address = steps.as_ptr().addr();
+        if address.is_multiple_of(4) {
+            0
+        } else {
+            address.wrapping_neg() % BLOCK
+        }
+    }
+
+    /// When `absorbed.held == 0` and `to.len() == bytes.len()`, `absorb_fold_copy` leaves `absorbed` and `register` in the same state as [`absorb_and_fold`] and copies `bytes` to `to`. The steps' bytes that [`steps_eor3_crc_copy`] leaves out are copied and folded here.
     #[target_feature(enable = "neon,aes,sha3,crc")]
     fn absorb_fold_copy(
         powers: &Powers,
@@ -1253,7 +1305,12 @@ mod pmull {
         if count >= STEP {
             #[cfg(test)]
             crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalCopy);
-            // SAFETY: `steps` holds `count / 64` readable 1,024-byte steps. `to_steps` is an exclusive slice of the same length, so it is writable and disjoint from `steps`. The caller proved the CPU features the loop enables.
+            let lead = ahead(steps);
+            if lead != 0 {
+                to_steps[..lead].copy_from_slice(&steps[..lead]);
+                crc = RunningCrc::through_instructions(crc, &steps[..lead]);
+            }
+            // SAFETY: `steps` holds `count / 64` readable 1,024-byte steps. `to_steps` is an exclusive slice of the same length, so it is writable and disjoint from `steps`. `ahead` returns at most 15. The caller proved the CPU features the loop enables.
             crc = unsafe {
                 steps_eor3_crc_copy(
                     &powers.entries,
@@ -1262,8 +1319,14 @@ mod pmull {
                     steps.as_ptr(),
                     to_steps.as_mut_ptr(),
                     count / STEP,
+                    lead,
                 )
             };
+            if lead != 0 {
+                let cut = steps.len() + lead - BLOCK;
+                to_steps[cut..].copy_from_slice(&steps[cut..]);
+                crc = RunningCrc::through_instructions(crc, &steps[cut..]);
+            }
         }
         if !tail.is_empty() {
             to_tail.copy_from_slice(tail);
