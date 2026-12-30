@@ -1914,6 +1914,18 @@ impl HeaderTagInput<'_> {
         block
     }
 
+    /// Whether `first` is the first block of [`blocks`](Self::blocks), compared with the header where it lies.
+    #[inline(always)]
+    pub(super) fn starts_as(&self, first: &[u8; 64]) -> bool {
+        let word = |at: usize| u128::from_ne_bytes(array(first, at));
+        let header = |at: usize| u128::from_ne_bytes(array(self.header, VERSION_AT + at));
+        let domain = u128::from_ne_bytes(self.domain());
+        (word(0) == domain)
+            & (word(16) == header(0))
+            & (word(32) == header(16))
+            & (word(48) == header(32))
+    }
+
     /// The first MAC input block holds the domain block followed by header bytes `[8, 56)`. The second concatenates header bytes `[56, 72)`, `[88, 96)`, `[104, 112)`, `[164, 168)` and `[176, 192)`.
     #[inline(always)]
     pub fn blocks(&self) -> ([u8; 64], [u8; HEADER_TAG_INPUT_LEN - 64]) {
