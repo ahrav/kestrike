@@ -114,9 +114,8 @@ pub(super) fn disabled(attributes: &str) -> bool {
 }
 
 /// Whether the first tokens of `source`, a scope's text, are `#` and `!`, with blanks and
-/// comments ahead of them and between them: the head of an inner attribute, or of an
-/// interpreter line. A text that fails this holds no inner attribute at its head, so its
-/// masked code need not be read for one.
+/// comments ahead of them and between them: the head of an inner attribute. A text that fails this
+/// holds no inner attribute at its head, so its masked code need not be read for one.
 pub(super) fn opens_inner(source: &str) -> bool {
     let marked = behind_trivia(source).strip_prefix('#');
     marked.is_some_and(|rest| behind_trivia(rest).starts_with('!'))
@@ -179,19 +178,15 @@ fn block_comment_end(source: &str) -> Option<usize> {
 }
 
 /// The span of the inner attributes at the head of `code`, a scope text's masked code: each
-/// `#![...]` up to its matching `]`, after any leading shebang. Blanks may stand between the
-/// tokens of each and between two of them.
+/// `#![...]` up to its matching `]`. Blanks may stand ahead of the first, between the
+/// tokens of each and between two of them. The interpreter line of a file is blank in its text.
 fn inner_attributes(code: &str) -> Range<usize> {
-    let opens = |rest: &str| rest.trim_start_matches(blanks).starts_with('[');
-    let head = match code.strip_prefix("#!") {
-        Some(rest) if !opens(rest) => rest.split_once('\n').map_or("", |(_, below)| below),
-        _ => code,
-    };
-    let mut rest = head;
+    let mut rest = code;
     loop {
         let inner = rest.trim_start_matches(blanks).strip_prefix('#');
         let inner = inner.and_then(|at| at.trim_start_matches(blanks).strip_prefix('!'));
-        let Some(inner) = inner.filter(|at| opens(at)) else {
+        let listed = |at: &&str| at.trim_start_matches(blanks).starts_with('[');
+        let Some(inner) = inner.filter(listed) else {
             break;
         };
         let mut depth = 0_usize;
@@ -208,7 +203,7 @@ fn inner_attributes(code: &str) -> Range<usize> {
         };
         rest = &inner[close + 1..];
     }
-    code.len() - head.len()..code.len() - rest.len()
+    0..code.len() - rest.len()
 }
 
 /// A masked byte and its source byte have the same offset. A literal space in a name
