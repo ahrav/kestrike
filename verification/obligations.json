@@ -9973,6 +9973,7 @@
         "failover::rollout::tests::rules::a_rebuild_refuses_a_logged_row_and_a_record_s_row_whose_baseline_no_accepted_report_gives",
         "failover::rollout::tests::rules::a_retry_waits_while_the_record_moved_off_the_action_s_tenure",
         "failover::rollout::tests::rules::an_abandoned_transfer_whose_exit_still_runs_charges_the_handoff_cap",
+        "failover::rollout::tests::rules::an_abandoned_transfer_whose_count_is_spent_takes_a_place_of_the_handoff_cap_while_its_exit_runs",
         "failover::rollout::tests::rules::an_owner_that_withholds_or_refuses_reads_is_not_serving_for_admission",
         "failover::rollout::tests::rules::two_transfers_onto_one_standby_host_are_not_unreleased_together",
         "failover::rollout::tests::rules::a_handoff_after_a_resume_in_one_batch_waits_out_a_standing_action_halt",

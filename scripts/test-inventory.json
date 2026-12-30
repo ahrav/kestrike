@@ -2072,6 +2072,7 @@
             "failover::rollout::tests::rules::an_abandoned_canary_admits_no_other_shard_of_its_release_and_another_release_has_its_own",
             "failover::rollout::tests::rules::an_abandoned_restart_of_a_shard_a_finished_host_gained_holds_the_host_s_slot",
             "failover::rollout::tests::rules::an_abandoned_transfer_explains_no_later_owner_change",
+            "failover::rollout::tests::rules::an_abandoned_transfer_whose_count_is_spent_takes_a_place_of_the_handoff_cap_while_its_exit_runs",
             "failover::rollout::tests::rules::an_abandoned_transfer_whose_exit_still_runs_charges_the_handoff_cap",
             "failover::rollout::tests::rules::an_action_abandoned_in_its_admitting_batch_is_not_admitted",
             "failover::rollout::tests::rules::an_action_halts_only_past_its_progress_bound",
