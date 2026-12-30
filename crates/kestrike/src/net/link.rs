@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::native::port_offset;
 use crate::sim::choice::{ChoiceError, Chooser, Domain, Site};
 use crate::storage::{NicHold, RxPosted};
 
@@ -20,6 +21,7 @@ use super::audit::{Audit, Class, Reason, Source, Verdict};
 use super::datagram::{
     DatagramError, Datagrams, FRAME_OVERHEAD, Outgoing, Payload, PeerId, Received,
 };
+use super::frame::{INDEX_AT, KIND_AT, Kind};
 use super::packet::{PacketLease, PacketPool};
 use super::rules::{Bound, Chain, Corruption, Decision, Dropped, MANIFEST, Message};
 
@@ -378,6 +380,21 @@ pub(crate) struct Net<'a> {
     deliveries_overflow: bool,
     /// The next send fails with no origin the harness can name.
     unattributed: bool,
+    /// The flows of end 0's counted sends, where a case parts them.
+    flows: Option<Flows>,
+    /// The turns that the flow of the datagram under send adds to its delay.
+    lag: u64,
+}
+
+/// The eight source ports of a sender. A datagram takes the port that the native transport gives it.
+#[derive(Debug, Clone)]
+pub(crate) struct Flows {
+    /// The turns each port adds to its datagrams' delay.
+    pub(crate) lag: [u64; 8],
+    /// The port that loses each of its datagrams.
+    pub(crate) dead: Option<u16>,
+    /// Each datagram's first frame kind, its index field and its port, in send order.
+    pub(crate) left: Vec<(Option<Kind>, u32, u16)>,
 }
 
 impl<'a> Net<'a> {
@@ -386,6 +403,15 @@ impl<'a> Net<'a> {
     /// incarnation's draws from here.
     pub(crate) fn launch(&mut self) {
         self.incarnation = Some(self.draws.borrow_mut().launch(self.actor));
+    }
+
+    pub(crate) fn part_flows(&mut self, lag: [u64; 8], dead: Option<u16>) {
+        let left = Vec::new();
+        self.flows = Some(Flows { lag, dead, left });
+    }
+
+    pub(crate) fn flows(&self) -> Option<&Flows> {
+        self.flows.as_ref()
     }
 
     /// Advances the network clock to `turn`; datagrams due by then become receivable, and device references due by then become returnable on their sender's next `reclaim`.
@@ -876,7 +902,7 @@ impl<'a> Net<'a> {
                 .unwrap_or(0),
             None => 0,
         };
-        let due = self.now.saturating_add(delay);
+        let due = self.now.saturating_add(delay + self.lag);
         let truncate = match decision.truncate {
             Some(truncate) => truncate,
             None => self.chance(Draw::Truncate, to, faults.truncate),
@@ -1125,6 +1151,8 @@ pub(crate) fn network_later<'a>(
         deliveries: Vec::new(),
         deliveries_overflow: false,
         unattributed: false,
+        flows: None,
+        lag: 0,
     }));
     (
         LinkEnd {
@@ -1275,6 +1303,23 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
         crate::instrument::unmeasured(|| self.transmit(batch))
     }
 
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        if self.side != 0 || self.net.borrow().flows.is_none() {
+            return self.send(batch);
+        }
+        for (at, datagram) in batch.iter().enumerate() {
+            let resend = resends.get(at).copied().unwrap_or(0);
+            if self.send_in_flow(datagram, resend)? == 0 {
+                return Ok(at);
+            }
+        }
+        Ok(batch.len())
+    }
+
     fn rx_ring(&self) -> u32 {
         self.ring as u32
     }
@@ -1354,6 +1399,30 @@ impl<'a> LinkEnd<'a> {
         }
     }
 
+    fn send_in_flow(
+        &mut self,
+        datagram: &Outgoing<'_, 'a>,
+        resend: u8,
+    ) -> Result<usize, DatagramError> {
+        let port = port_offset(datagram.header, resend, 8);
+        let kind = Kind::from_wire(datagram.header[KIND_AT]);
+        let index = datagram.header[INDEX_AT..INDEX_AT + 4].try_into();
+        let mut net = self.net.borrow_mut();
+        let flows = net.flows.as_mut().expect("parted flows");
+        flows
+            .left
+            .push((kind, index.map_or(0, u32::from_be_bytes), port));
+        let (lag, dead) = (flows.lag[usize::from(port)], flows.dead == Some(port));
+        if dead {
+            return Ok(1);
+        }
+        net.lag = lag;
+        drop(net);
+        let sent = self.send(std::slice::from_ref(datagram));
+        self.net.borrow_mut().lag = 0;
+        sent
+    }
+
     fn transmit(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         if self.closed {
             return Err(DatagramError::Closed);
@@ -1417,4 +1486,43 @@ pub(crate) fn rx_drawn_stands<'a, D: Datagrams<'a>>(
     assert_eq!(transport.rx_drawn(), drawn, "a reclaim");
     let _ = transport.send(&[]);
     assert_eq!(transport.rx_drawn(), drawn, "a send of no datagram");
+}
+
+/// A transport that takes every datagram and records its peer and its count of earlier sends.
+#[derive(Debug, Default)]
+pub(crate) struct Counts(pub(crate) Vec<(PeerId, u8)>);
+
+impl<'a> Datagrams<'a> for Counts {
+    fn receive<'p>(
+        &mut self,
+        _: &'p PacketPool<'a>,
+        _: &mut [Option<PacketLease<'p>>],
+        _: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        Ok(0)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
+    fn reclaim(&mut self) {}
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.send_counted(batch, &vec![0; batch.len()])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        let peers = batch.iter().map(|datagram| datagram.peer);
+        self.0.extend(peers.zip(resends.iter().copied()));
+        Ok(batch.len())
+    }
 }
