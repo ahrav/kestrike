@@ -3788,11 +3788,11 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
 
 /// An active upload records the request ID, whether PREPARE succeeded, and the count of fragments supplied, cut as
 /// the owner's READY names the first.
-type Upload = Option<(RequestId, bool, u32)>;
+pub(crate) type Upload = Option<(RequestId, bool, u32)>;
 
 /// When `put_outcome(id)` returns an outcome, `put` retires `id` and clears `upload` before returning the outcome.
 /// The boolean is true exactly when `prepare` succeeds in that call.
-fn put<'m>(
+pub(crate) fn put<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     upload: &mut Upload,
     named: ([u8; 32], u64),

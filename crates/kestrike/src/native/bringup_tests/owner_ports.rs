@@ -8,11 +8,11 @@ use super::*;
 use crate::host::plan::Hosted;
 use crate::host::several::{Lends, Ported, Ports, Serial, ported};
 use crate::native::bringup::{OwnerPorts, PortOf, PortRefused, Raised, Shared, Why};
-use crate::native::mock::MockPort;
+use crate::native::mock::{Far, MockPort};
 use crate::native::registration::DeviceStopped;
 use crate::net::{Outgoing, PacketLease, Payload, PeerId, Received};
-use crate::storage::BootClock;
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::{BootClock, PacketLayout};
 
 const OWN_UP: [Stage; 8] = [
     Stage::PortAttach,
@@ -34,10 +34,12 @@ const OWN_DOWN: [ReleaseStage; 5] = [
 
 pub(crate) fn record(slot: u8, owner: u8) -> Mappings {
     let mut record = mappings(false);
-    let eni = &mut record.eni.as_mut().unwrap().eni;
+    let binding = record.eni.as_mut().unwrap();
+    let eni = &mut binding.eni;
     eni.bdf = format!("0000:{slot:02x}:0{owner}.0");
     eni.mac = [0x0a, 0x11, 0x22, 0x33, slot, owner];
     eni.ipv4 = Ipv4Addr::new(10, 0, 1, 5 + owner);
+    binding.net.addresses = vec![format!("{}/24", eni.ipv4)];
     record
 }
 
@@ -59,7 +61,10 @@ pub(crate) struct Rigged<'e> {
     acts: Arc<Mutex<Vec<Act>>>,
     pause: Arc<dyn Fn(Act) + Send + Sync>,
     contained: Arc<Recorder>,
+    calls: Option<Calls<'e>>,
 }
+
+pub(crate) type Calls<'e> = &'e (dyn Fn(usize, &StartupReport, PacketLayout) -> Far + Sync);
 
 impl<'e> Rigged<'e> {
     fn new(env: &'e Registrations, records: &'e [Mappings]) -> Self {
@@ -77,6 +82,7 @@ impl<'e> Rigged<'e> {
             acts: Arc::default(),
             pause: Arc::new(|_| {}),
             contained,
+            calls: None,
         }
     }
 
@@ -92,6 +98,7 @@ impl<'e> Rigged<'e> {
 }
 
 pub(crate) struct Up<'e, 't> {
+    owner: usize,
     raised: Raised<'e, 't, Scripted>,
     wire: Rc<RefCell<MockPort>>,
 }
@@ -135,7 +142,11 @@ impl<'e> Ports<TestPlatform> for Rigged<'e> {
             mappings: &self.records[owner],
         };
         let raised = Raised::raise(stages, owner, of, &self.shared, arena, registration, budget)?;
-        Ok(Up { raised, wire })
+        Ok(Up {
+            owner,
+            raised,
+            wire,
+        })
     }
 
     fn down<'t>(&self, _: usize, up: Up<'e, 't>, registration: &mut ArenaRegistration<'t>) -> bool {
@@ -155,7 +166,18 @@ impl<'e> Lends<'e, TestPlatform> for Rigged<'e> {
             &'b mut X,
         ) -> (Option<Returned<'b, 'e>>, R),
     ) -> Result<R, PortRefused> {
-        up.raised.lend(places, budget, beside, body)
+        let Up {
+            owner,
+            raised,
+            wire,
+        } = up;
+        raised.lend(places, budget, beside, |dataplane, beside| {
+            if let Some(calls) = self.calls {
+                let far = calls(*owner, &dataplane.startup, dataplane.view.layout());
+                wire.borrow_mut().far = Some(far);
+            }
+            body(dataplane, beside)
+        })
     }
 }
 
@@ -176,9 +198,11 @@ pub(crate) fn cards<'e>(
     env: &'e Registrations,
     records: &'e [Mappings],
     config: DataplaneConfig<'e>,
+    calls: Option<Calls<'e>>,
 ) -> Rigged<'e> {
     Rigged {
         config,
+        calls,
         ..Rigged::new(env, records)
     }
 }

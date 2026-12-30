@@ -887,7 +887,7 @@ impl Stages<TestPlatform> for Scripted {
             .driver_stop(move |_| {
                 if !unproven {
                     if let Some(wire) = &wire {
-                        wire.borrow_mut().complete();
+                        wire.borrow_mut().stopped();
                     }
                     card.driver_stopped();
                     return 0;
@@ -936,6 +936,9 @@ impl Stages<TestPlatform> for Scripted {
         let mock =
             unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketReceive, Role::Receive) };
         mock.arm();
+        if let Some(wire) = &*self.script.wire.borrow() {
+            wire.borrow_mut().receive = Some(mock.state);
+        }
         self.receive = Some(mock);
         PacketPool::new(arena, PoolKind::PacketReceive, reserve)
     }
