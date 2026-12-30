@@ -1146,8 +1146,16 @@ escalation owner with the printed lines. A reply that holds its consumed
 capacity under the table's name and no item prints
 `no item:` and the key the read asked for: the strongly consistent read shows
 that no item stands under that key as
-written. A step that states a rule for that absence follows it, and every
-other step takes the reply as it takes a record that cannot be read. On an
+written, in the table that the request reached. The printed lines are the same
+where the three values lead to an empty table of the same name, in another
+account for example. So prove the place before a step acts on an absence: read
+`Table.TableId` with the `describe-table` command of
+[RB-control-plane](RB-control-plane.md) step 3 under the same three values, and
+compare it with the `TableId` in the running reconciler's line
+`store table ... opened`. Equal, a step that states a rule for that absence
+follows it. A decoded record proves no place: a restored copy of the table
+keeps its bytes, `namespace:` among them. Without the proof, and in every
+other step, take the reply as a record that cannot be read. On an
 HTTP 200 whose body is cut short, is empty or is a page of a party on the
 path, the AWS CLI ends with status 0 and prints `None` for each field of the
 query: the commands print `item unreadable` for that output, and it shows

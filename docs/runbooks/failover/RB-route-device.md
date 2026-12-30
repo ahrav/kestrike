@@ -151,7 +151,11 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
   missing or reads `insufficient-data`, and a listing with none goes by row 9, each to the escalation. A
   shard row whose read prints `no item` has no record where the decoded census `standbys#<zone>` holds no
   `slot:` line for its shard, or where the census's own read prints `no item`, which the reconciler reads as an
-  empty census: it names no volume active, and rows 9, 10 and 12 read it as a record that decodes. Where six reads of this
+  empty census: it names no volume active, and rows 9, 10 and 12 read it as a record that decodes. That holds for a
+  shard row whose `state` reads `Initial` alone. Beside `Unobserved` the record is unread. Beside any other `state` the
+  loop read the record on that tick, so the read of this step went to another account, Region or table: take no row of
+  this table, set `{store_read_profile}`, `{region}` and `{store_table}` right, and make every read of this step again.
+  Where six reads of this
   step in all have passed since the page opened without row 12 or an escalation, take the page to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies, with what each
   read showed; the count does not start again when the reading changes. Where that section's step A1 does not

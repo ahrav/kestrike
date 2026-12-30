@@ -829,7 +829,9 @@ instance and an instance whose row has left the listing with no mark written giv
 - **Retry or reconcile:** read `volume#<volume id>` ahead of any second edit: a record that names a shard shows that the
   loop took the disk.
 - **Rollback or roll-forward:** where this run added a wrong entry, a later edit of the same run takes that entry out
-  while `volume#<volume id>` still prints `no item:`. Every other entry stays until its volume record reads retired, as
+  while `volume#<volume id>` still prints `no item:`, with the place of that read proved
+  ([reading a store record](README.md#reading-a-store-record)): every table but the zone's own prints the same for a disk
+  that the loop took. Every other entry stays until its volume record reads retired, as
   the edit rules state.
 - **Evidence:** both persons, the size with its source, the disk's reading and serial, both directory versions and the
   row behind the edit.
