@@ -213,7 +213,8 @@ pub(super) struct Sizes {
     pub volume_bytes: u64,
     pub keys_max: u64,
     pub object_bytes: u64,
-    pub engine_bytes: u64,
+    /// `None` for an owner whose configuration states no `engine_bytes`.
+    pub engine_bytes: Option<u64>,
     /// The operations and the bytes of a second that the owner's configuration states of the volume.
     pub rates: Option<(u64, u64)>,
 }
@@ -305,7 +306,7 @@ impl Plan {
         (owners, index): (u8, u8),
     ) -> Result<Self, String> {
         use crate::failover::bounds::Bounds;
-        use crate::host::config::RESERVATION_COMMANDS;
+        use crate::host::config::{ENGINE_BYTES, RESERVATION_COMMANDS};
         use crate::storage::ReservationLimits;
         let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000)
             .map_err(|refusal| format!("reservation limits: {refusal:?}"))?;
@@ -346,8 +347,8 @@ impl Plan {
             volume_bytes: sizes.volume_bytes,
             keys_max: sizes.keys_max,
             object_bytes: sizes.object_bytes,
-            engine_bytes: sizes.engine_bytes,
-            engine_absent: false,
+            engine_bytes: sizes.engine_bytes.unwrap_or(ENGINE_BYTES),
+            engine_absent: sizes.engine_bytes.is_none(),
             volume_iops: sizes.rates.map(|(operations, _)| operations),
             volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             owners,
@@ -2046,7 +2047,7 @@ where
         commands: driven.take(),
         arena_bytes: backing,
         hugepages: serde_json::json!({"page_bytes": page, "pages": backing.div_ceil(page)}),
-        engine_bytes: plan.config.engine_bytes,
+        engine_bytes: product.engine_budget(),
         keys_max: plan.config.keys_max,
         slots: product.layout().entries,
         depth: product.depth(),
