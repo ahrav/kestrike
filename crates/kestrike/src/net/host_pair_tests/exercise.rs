@@ -46,19 +46,25 @@
 //!   the number of the pass, wrapping at 64 bits.
 //! - `check` reads the keys from 0 at the stated generation, in one pass, and follows neither of the two
 //!   words that `fill` alone takes: it refuses a `KESTRIKE_EXERCISE_FIRST_KEY` other than 0 and a
-//!   `KESTRIKE_EXERCISE_PASSES` other than 1, each by its name, ahead of its bring-up. A load that a
-//!   signal or an unpublished PUT ends stops inside a pass, so the generation its keys stand at follows
-//!   from its closing line and not from its words; and a load from a first key above the filled keys
-//!   runs beside them, where a check that followed the first key would read the load's keys in their
-//!   place. A fill of several passes that ran to the end of its count is checked at its last pass's
-//!   generation, given to `check` as its own; keys from another first key are read by no `check`.
+//!   `KESTRIKE_EXERCISE_PASSES` other than 1, each by its name, ahead of its bring-up. It compares no
+//!   two ranges of keys: a fill from another first key can write keys that a check from 0 reads, and
+//!   whoever orders the two keeps their keys apart. A load that a
+//!   signal or an unpublished PUT ends stops inside a pass, so the generation its keys stand at does
+//!   not follow from its words; its closing line names the last PUT that ended published, or the
+//!   generation that was tried and the outcome's word for one that did not. A fill of several passes
+//!   that ran to the end of its count is checked at its last pass's
+//!   generation, given to `check` as its own.
 //! - `KESTRIKE_OPEN_LINE` is the carried copy of the serving owner's open file, `open` of its state
 //!   directory: the newest open line and its line feed, a regular file of 4,097 bytes at the most.
 //!
 //! `fill` ends in one of three ways, each behind the close of its session and the stop of its port, with
 //! one closing line that says in words whether the port's DMA stop was proven; an end without that proof
-//! fails the case. At the first PUT that does not end `Published` it fails, with that PUT's key,
-//! generation and outcome in the line. At the end of its passes it waits the owner's capture ceiling
+//! fails the case. Under the lane's supervisor, which panics where a stop is lost, such a stop ends in
+//! that panic with no closing line, so the line's words for a stop that is not proven are reached only
+//! where the stop returns its error. At the first PUT that does not end `Published` it fails, with that
+//! PUT's key, the generation that was tried and the outcome's word in the line: a PUT that ended
+//! `Unknown`, or with no outcome inside the patience, may or may not have published, so the line names
+//! no generation that the key stands at. At the end of its passes it waits the owner's capture ceiling
 //! ([`CAPTURE_CEILING_NS`]) behind the last PUT and passes; the wait lets a capture pass fall due and
 //! proves no checkpoint. And at `SIGTERM` it stops itself: the case installs one handler, which sets a
 //! flag and does nothing else. The load reads the flag right ahead of each PUT, behind the object's
@@ -980,8 +986,8 @@ fn check() {
 /// The load `check` reads, from the words `word` gives: the keys from 0 at the stated generation, in one
 /// pass. `check` follows neither of the two words that only `fill` takes, and a value of either that
 /// would move a fill's load is refused by the word's name, ahead of the other words: a check that passed
-/// such a word over would read keys that the fill it is asked about never wrote, and a miss of such a
-/// key is no fault behind a warm or a cold open.
+/// such a word over would read from key 0 at the stated generation whatever a fill of those words
+/// wrote, and a miss is no fault behind a warm or a cold open.
 ///
 /// # Errors
 ///
@@ -1578,8 +1584,8 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
 /// neither of the two words of `fill` and refuses each by its name where it would move a fill's load:
 /// given both, it names the first key; given the passes alone, it names them; and given each at the
 /// value it has where unset, its load is the keys from 0 in one pass. A check that passed the two words
-/// over would answer the first two as it answers the third, and read keys that no fill of those words
-/// wrote. `check` reads each of the two words once: where the first key reads 0 at its check and 7 at
+/// over would answer the first two as it answers the third, and read from key 0 in one pass whatever a
+/// fill of those words wrote. `check` reads each of the two words once: where the first key reads 0 at its check and 7 at
 /// a later reading, the load is the keys from 0, where a check that built its load from a second
 /// reading would read from key 7.
 #[test]
