@@ -20,6 +20,11 @@
 //! pass tree 0's shorter runs. A sweep over every request length of a larger list, whose tree 0 spans
 //! several leaves, compares each request with the list's shortest fitting run. The last test is a list
 //! with one fitting run, where the lowest tree is the only tree.
+//!
+//! The cases on groups build the same lists on a volume of one part that places in groups
+//! (`place_in_groups`) and name each record's start from the rule: a record of at most 8 units takes the
+//! units behind the grouped record before it, or opens a group of 32 units at the low end of the best fit
+//! of 8 units, and opens none in a run that holds the caller's kept run and would lose it.
 
 use super::super::budget::WorkBudget;
 use super::index::{index_nodes, key_run};
@@ -79,8 +84,18 @@ struct Taken {
     free: Vec<(u64, u64)>,
 }
 
-/// Builds the allocator whose free runs are `runs_of(lens)`, asks the index for the best fit of `n` units, and reserves `n` units.
-fn take(lens: &[u32], n: u32) -> Taken {
+/// Reserves `units` units under the allocator's own bound for them.
+fn reserve(
+    allocator: &mut ExtentAllocator<'_>,
+    units: u32,
+) -> Result<super::ExtentLocator, ExtentRefusal> {
+    let limit = allocator.bound_for(u64::from(units));
+    let mut budget = WorkBudget::new(limit);
+    allocator.reserve(units, 0, limit, &mut budget)
+}
+
+/// Builds the allocator whose free runs are `runs_of(lens)` and hands it to `then` with those runs.
+fn over<R>(lens: &[u32], then: impl FnOnce(&mut ExtentAllocator<'_>, &[(u64, u64)]) -> R) -> R {
     let runs = runs_of(lens);
     let units = runs.last().map_or(0, |run| run.0 + run.1 + 1);
     let capacity = index_capacity(SLOTS);
@@ -102,11 +117,6 @@ fn take(lens: &[u32], n: u32) -> Taken {
     )
     .expect("premise: the tables are valid");
 
-    let reserve = |allocator: &mut ExtentAllocator<'_>, units: u32| {
-        let limit = allocator.bound_for(u64::from(units));
-        let mut budget = WorkBudget::new(limit);
-        allocator.reserve(units, 0, limit, &mut budget)
-    };
     // While one free run remains, every reservation starts where the last one ended, so the pieces tile the volume in address order; the runs are returned once every unit is held.
     let mut held = Vec::new();
     for &(start, len) in &runs {
@@ -141,32 +151,192 @@ fn take(lens: &[u32], n: u32) -> Taken {
     );
     assert_eq!(allocator.drops(), 0, "premise: the index dropped no run");
     allocator.check(METADATA_UNITS);
+    then(&mut allocator, &runs)
+}
 
-    allocator.work = 0;
-    let found = allocator
-        .index_best_fit(u64::from(n))
-        .map(|found| key_run(found.key));
-    let visits = allocator.work;
-    let reserved = match reserve(&mut allocator, n) {
-        Ok(extent) => {
-            assert_eq!(
-                extent.len_units(),
-                n,
-                "premise: the extent holds the request"
-            );
-            Some(extent.start_unit())
+/// Builds the allocator whose free runs are `runs_of(lens)`, asks the index for the best fit of `n` units, and reserves `n` units.
+fn take(lens: &[u32], n: u32) -> Taken {
+    over(lens, |allocator, _| {
+        allocator.work = 0;
+        let found = allocator
+            .index_best_fit(u64::from(n))
+            .map(|found| key_run(found.key));
+        let visits = allocator.work;
+        let reserved = match reserve(allocator, n) {
+            Ok(extent) => {
+                assert_eq!(
+                    extent.len_units(),
+                    n,
+                    "premise: the extent holds the request"
+                );
+                Some(extent.start_unit())
+            }
+            Err(ExtentRefusal::NoFit { .. }) => None,
+            Err(refusal) => {
+                panic!("premise: a reservation places or finds no fit, got {refusal:?}")
+            }
+        };
+        let free = allocator.free_set();
+        allocator.check(METADATA_UNITS);
+        Taken {
+            found,
+            visits,
+            reserved,
+            free,
         }
-        Err(ExtentRefusal::NoFit { .. }) => None,
-        Err(refusal) => panic!("premise: a reservation places or finds no fit, got {refusal:?}"),
-    };
-    let free = allocator.free_set();
-    allocator.check(METADATA_UNITS);
-    Taken {
-        found,
-        visits,
-        reserved,
-        free,
-    }
+    })
+}
+
+/// The starts of records of `records` units each, claimed in that order over the list `lens`, on a volume that
+/// groups them where `groups`, under a kept run of `keep` units, and the free set they leave.
+fn rows(lens: &[u32], (groups, keep): (bool, u64), records: &[u32]) -> (Vec<u64>, Vec<(u64, u64)>) {
+    over(lens, |allocator, _| {
+        if groups {
+            allocator.place_in_groups();
+        }
+        allocator.keep_run(keep);
+        let starts = records
+            .iter()
+            .map(|&units| {
+                let record = reserve(allocator, units).expect("premise: the units are free");
+                record.start_unit()
+            })
+            .collect();
+        allocator.check(METADATA_UNITS);
+        (starts, allocator.free_set())
+    })
+}
+
+/// Three holes of one unit, a run of 40 units from unit 6 and a fourth hole at unit 47.
+const HOLES: [u32; 5] = [1, 1, 1, 40, 1];
+
+/// Rejects a grouping volume that keeps the best fit of one unit: four records in a row then take the four holes,
+/// units 0, 2, 4 and 47, no two of which adjoin, as the volume without groups does here.
+#[test]
+fn one_unit_records_in_a_row_lie_side_by_side_in_the_best_fit_of_a_group_s_run() {
+    let apart = rows(&HOLES, (false, 0), &[1; 4]);
+    assert_eq!(
+        apart,
+        (vec![0, 2, 4, 47], vec![(6, 40)]),
+        "premise: the best fit of one unit takes each hole"
+    );
+    let grouped = rows(&HOLES, (true, 0), &[1; 4]);
+    assert_eq!(
+        grouped,
+        (
+            vec![6, 7, 8, 9],
+            vec![(0, 1), (2, 1), (4, 1), (10, 36), (47, 1)]
+        ),
+        "the first record opens its group at the low end of the one run of 8 units or more, and the holes stay"
+    );
+}
+
+/// A run of 100 units from unit 0 and one of 9 from unit 101: the best fit of a group's 8 units is the shorter. Its
+/// group ends where the run does, the next opens in the longer run and ends behind 32 units, and the record behind
+/// it opens a third where the second left off.
+#[test]
+fn a_group_ends_with_its_run_or_at_32_units_and_the_next_record_opens_one_in_the_best_fit() {
+    let (starts, free) = rows(&[100, 9], (true, 0), &[1; 9 + 32 + 1]);
+    let expected: Vec<u64> = (101..110).chain(0..32).chain([32]).collect();
+    assert_eq!(starts, expected);
+    assert_eq!(free, [(33, 67)]);
+}
+
+/// Two holes of 3 units, a run of 40 units from unit 8 and a third hole of 3 units at unit 49: three records of 3
+/// units and one of 2 lie side by side in the run, where the best fit of 3 units takes the holes at units 0, 4 and
+/// 49. A record of 9 units, above a group's opening run, takes its best fit and joins no group.
+#[test]
+fn records_of_up_to_a_group_s_opening_run_join_a_group_by_their_units() {
+    let lens = [3, 3, 40, 3];
+    assert_eq!(
+        rows(&lens, (false, 0), &[3, 3, 3]),
+        (vec![0, 4, 49], vec![(8, 40)]),
+        "premise: the best fit of 3 units takes each hole"
+    );
+    assert_eq!(
+        rows(&lens, (true, 0), &[3, 3, 3, 2]),
+        (vec![8, 11, 14, 17], vec![(0, 3), (4, 3), (19, 29), (49, 3)])
+    );
+    assert_eq!(
+        rows(&lens, (true, 0), &[3, 9, 1]).0,
+        [8, 11, 20],
+        "the record of 9 units takes the low end of the run's rest, so the group's next unit is taken and the \
+         last record opens a group behind it"
+    );
+    // Six records of 5 units fill 30 of a group's 32 units, and the seventh opens the next group.
+    assert_eq!(
+        rows(&[100], (true, 0), &[5; 7]).0,
+        [0, 5, 10, 15, 20, 25, 30]
+    );
+}
+
+/// A hole, a run of `run` units from unit 2 and a second hole behind it, under a kept run of 63 units.
+fn beside_a_kept_run(run: u32) -> Vec<u64> {
+    rows(&[1, run, 1], (true, 63), &[1; 3]).0
+}
+
+/// Rejects a volume that opens a group in the run its caller keeps: three records then take units 2, 3 and 4 of
+/// the run of 64, which holds 61 units behind them, fewer than the 63 of the largest record.
+#[test]
+fn a_group_opens_in_no_run_that_holds_the_kept_run_and_would_hold_less_with_the_group_out() {
+    assert_eq!(
+        beside_a_kept_run(64),
+        [0, 66 + 1, 2],
+        "the two holes go first, and the third record takes the run's low unit with no group"
+    );
+    assert_eq!(
+        beside_a_kept_run(63 + 31),
+        [0, 96 + 1, 2],
+        "a run one unit short of the kept run and a group"
+    );
+    assert_eq!(
+        beside_a_kept_run(63 + 32),
+        [2, 3, 4],
+        "a run that holds the kept run behind a whole group"
+    );
+    assert_eq!(
+        beside_a_kept_run(62),
+        [2, 3, 4],
+        "a run that holds no kept run"
+    );
+    assert_eq!(
+        rows(&[1, 64, 1], (true, 0), &[1; 3]).0,
+        [2, 3, 4],
+        "no kept run"
+    );
+}
+
+/// Rejects a restore that forgets the groups: the two records would take the holes at units 0 and 2.
+#[test]
+fn a_restored_volume_keeps_its_groups() {
+    let starts = over(&HOLES, |allocator, runs| {
+        allocator.place_in_groups();
+        // The held units are the one unit behind each run of the list.
+        let held: Vec<(u64, u64)> = runs
+            .iter()
+            .map(|run| (run.0 + run.1, run.0 + run.1 + 1))
+            .collect();
+        let tables = (
+            &mut *allocator.root,
+            &mut *allocator.space,
+            &mut *allocator.nodes,
+        );
+        assert!(
+            ExtentAllocator::restore_runs(tables, held.iter().copied(), (held.len(), 0)),
+            "premise: the held units restore"
+        );
+        assert_eq!(
+            allocator.free_set(),
+            runs,
+            "premise: the restore kept the list"
+        );
+        [(); 2].map(|()| {
+            reserve(allocator, 1)
+                .expect("premise: a unit is free")
+                .start_unit()
+        })
+    });
+    assert_eq!(starts, [6, 7]);
 }
 
 /// Requests `n` units of the list `lens` and checks that the lookup and the reservation both take the run at `expected` of the list, `None` for no fit, and leave every other run free.

@@ -445,6 +445,7 @@ fn claim(
     // finds no fit still leaves the give-back its step.
     let limit = live.image.extent_bound;
     let mut extents = tables.extents();
+    extents.keep_run(live.telemetry().kept_run());
     let reserved = if budget.preflight(limit + 1).is_ok() {
         extents.reserve(units, payload, limit, budget)
     } else {

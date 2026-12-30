@@ -1,4 +1,5 @@
-//! On a full table, the `ebs` owner must publish 2-second objects at least 90% as fast as day-long objects.
+//! On a full table, the `ebs` owner must publish 2-second objects at least 90% as fast as day-long objects, and
+//! as fast where every other key asks 2 seconds and the rest a day.
 
 use std::sync::atomic::Ordering;
 
@@ -12,6 +13,7 @@ use crate::host::recover::Role;
 use crate::net::UploadOutcome;
 use crate::net::owner_tests::OWNER;
 use crate::storage::IO_UNIT;
+use crate::storage::device::Operation;
 
 const KEYS: u64 = 131_072;
 
@@ -36,15 +38,21 @@ const FULL_FROM: u64 = 6;
 #[derive(Debug)]
 struct Filled {
     published_on_the_full_table: u64,
+    /// The write commands the device accepted from [`FULL_FROM`] on: the fills' and the journal's.
+    writes_on_the_full_table: usize,
     unpublished: u64,
     evicted: u64,
     expired: u64,
     expired_standing: usize,
 }
 
+/// A day, in milliseconds.
+const DAY: u32 = 86_400_000;
+
 /// Two clients drive a fresh `ebs` owner for [`SECONDS`] seconds. Each client keeps [`PUTS`] uploads of
-/// [`BODY`] bytes in flight on fresh keys, and each upload asks a lifetime of `ttl_ms` milliseconds.
-fn filled(ttl_ms: u32) -> Filled {
+/// [`BODY`] bytes in flight on fresh keys, and the upload of the `n`th fresh key asks a lifetime of
+/// `ttl_ms[n % 2]` milliseconds.
+fn filled(ttl_ms: [u32; 2]) -> Filled {
     let sized = |volume_bytes| Config {
         keys_max: KEYS,
         volume_bytes,
@@ -65,8 +73,10 @@ fn filled(ttl_ms: u32) -> Filled {
     let object = vec![0x5A_u8; BODY];
     let mut uploads: Vec<Vec<(Upload, u32)>> = vec![vec![(None, 0); PUTS]; 2];
     let (mut fresh, mut began) = (0_u32, None::<u64>);
+    let mut full_at = None::<usize>;
     let mut counted = Filled {
         published_on_the_full_table: 0,
+        writes_on_the_full_table: 0,
         unpublished: 0,
         evicted: 0,
         expired: 0,
@@ -78,6 +88,10 @@ fn filled(ttl_ms: u32) -> Filled {
         }
         round.pace.set(PACE);
         let second = (round.now - *began.get_or_insert(round.now)) / 1_000_000;
+        let writes = round.control.accepted(Operation::Write);
+        if second >= FULL_FROM {
+            counted.writes_on_the_full_table = writes - *full_at.get_or_insert(writes);
+        }
         if second >= SECONDS {
             let totals = round.storage.maintain_totals();
             (counted.evicted, counted.expired) = (totals.evicted, totals.expired);
@@ -92,6 +106,7 @@ fn filled(ttl_ms: u32) -> Filled {
                     fresh += 1;
                 }
                 let key = (turning_key(*index), 0);
+                let ttl_ms = ttl_ms[*index as usize % 2];
                 match put_for(client, upload, key, (&object, ttl_ms), round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => {
@@ -115,7 +130,7 @@ fn filled(ttl_ms: u32) -> Filled {
 #[test]
 fn an_ebs_owner_fills_a_full_table_of_two_second_objects_within_a_tenth_of_its_rate_at_a_day() {
     let _memory = super::holding_mib(1_250);
-    let [day, short] = super::on_threads([86_400_000, 2_000], filled);
+    let [day, short] = super::on_threads([[DAY; 2], [2_000; 2]], filled);
     assert_eq!(
         (day.unpublished, short.unpublished),
         (0, 0),
@@ -136,5 +151,37 @@ fn an_ebs_owner_fills_a_full_table_of_two_second_objects_within_a_tenth_of_its_r
     assert!(
         10 * short.published_on_the_full_table >= 9 * day.published_on_the_full_table,
         "{short:?} for the day's {day:?}"
+    );
+}
+
+/// Rejects an owner whose one-unit records each take the smallest free run: once the table has turned, the ended
+/// residents stand one by one between living ones, so each fill takes a hole apart from the fill before it and
+/// its write leaves in a command of its own. Such an owner sends one write command a publication where an owner
+/// of one lifetime sends about ten publications in a command, and the device's queue holds its fills to little
+/// more than half of that owner's rate.
+#[test]
+fn an_ebs_owner_fills_a_full_table_of_alternating_lifetimes_at_its_rate_at_a_day_in_as_few_commands()
+ {
+    let _memory = super::holding_mib(1_250);
+    let [day, mixed] = super::on_threads([[DAY; 2], [DAY, 2_000]], filled);
+    assert_eq!(
+        (day.unpublished, mixed.unpublished),
+        (0, 0),
+        "{day:?} {mixed:?}"
+    );
+    assert!(
+        mixed.expired > 0 && mixed.expired_standing > 0,
+        "premise: residents of two seconds end between residents of a day: {mixed:?}"
+    );
+    assert!(
+        10 * mixed.published_on_the_full_table >= 9 * day.published_on_the_full_table,
+        "{mixed:?} for the day's {day:?}"
+    );
+    // Thirty-two fills in flight leave in a few joined commands a device round: a fill that took a command of its
+    // own would count one write for each publication.
+    assert!(
+        4 * mixed.writes_on_the_full_table as u64 <= mixed.published_on_the_full_table
+            && 2 * mixed.writes_on_the_full_table <= 3 * day.writes_on_the_full_table,
+        "{mixed:?} for the day's {day:?}"
     );
 }

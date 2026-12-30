@@ -1186,6 +1186,15 @@ impl TableImage {
         u64::from(volume.write_join > 0 && !volume.best_fit)
     }
 
+    /// Whether the volume places its records of a few units in groups (`ExtentAllocator::place_in_groups`): a
+    /// best-fit volume that joins adjoining payload writes and asks for one part. Under the best fit alone,
+    /// records claimed in a row take the smallest holes that hold them, which lie apart wherever residents of
+    /// other lifetimes stand between them, and each write then leaves in a command of its own.
+    pub(crate) fn groups(config: &ValidatedConfig) -> bool {
+        let volume = config.volume();
+        volume.write_join > 0 && volume.best_fit && volume.payload_parts == 1
+    }
+
     /// Writes every table of `control` to its initial state: every slot free
     /// and in the free-slot set, cursors at zero, and the extent allocator
     /// with one free run covering the volume, address-ordered when
@@ -1249,6 +1258,9 @@ impl TableImage {
             let parts = config.payload_parts();
             if parts > 1 {
                 extents.place_in_parts(parts);
+            }
+            if Self::groups(config) {
+                extents.place_in_groups();
             }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);

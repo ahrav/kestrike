@@ -25,8 +25,23 @@ pub(super) struct Group(u64);
 impl Group {
     const LEFT_BITS: u32 = 6;
 
-    pub(super) fn open(start: u64, part_end: u64) -> Self {
-        Self::of(start + 1, GROUP_UNITS.min(part_end - start) - 1)
+    /// Set on a best-fit volume of one part whose records of at most [`GROUP_RUN`] units take their units in groups. A unit lies below `2^40`, so a group's next unit never reaches the bit, and [`open`](Self::open) and [`taken`](Self::taken) keep it.
+    const ONE_PART: u64 = 1 << 63;
+
+    /// No open group, on a volume of one part that places in groups.
+    pub(super) fn one_part() -> Self {
+        Self(Self::ONE_PART)
+    }
+
+    /// Whether the volume is one of one part that places in groups.
+    pub(super) fn groups(self) -> bool {
+        self.0 & Self::ONE_PART != 0
+    }
+
+    /// The group that a record of `n` units at `start` opens, `n` at most [`GROUP_RUN`]: [`GROUP_UNITS`] units from `start`, or those up to `part_end`, less the record's.
+    pub(super) fn open(self, start: u64, n: u64, part_end: u64) -> Self {
+        let opened = Self::of(start + n, GROUP_UNITS.min(part_end - start) - n);
+        Self(opened.0 | self.0 & Self::ONE_PART)
     }
 
     fn of(next: u64, left: u64) -> Self {
@@ -34,13 +49,15 @@ impl Group {
         Self(next << Self::LEFT_BITS | left)
     }
 
-    pub(super) fn next(self) -> Option<u64> {
+    /// The group's next unit, while the group holds `n` units more.
+    pub(super) fn next(self, n: u64) -> Option<u64> {
         let left = self.0 & ((1 << Self::LEFT_BITS) - 1);
-        (left > 0).then_some(self.0 >> Self::LEFT_BITS)
+        (left >= n).then_some((self.0 & !Self::ONE_PART) >> Self::LEFT_BITS)
     }
 
-    pub(super) fn taken(self) -> Self {
-        Self(self.0 + (1 << Self::LEFT_BITS) - 1)
+    /// The group behind a record of `n` units at its next unit, which [`next`](Self::next) gave for `n`.
+    pub(super) fn taken(self, n: u64) -> Self {
+        Self(self.0 + (n << Self::LEFT_BITS) - n)
     }
 }
 

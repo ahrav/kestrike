@@ -14,7 +14,7 @@
 use std::cmp::Reverse;
 
 use super::allocator::ExtentAllocator;
-use super::parts::{GROUP_RUN, PARTS};
+use super::parts::{GROUP_RUN, GROUP_UNITS, PARTS};
 use super::plan::START_BITS;
 pub(super) use super::plan::{SATURATED, key_run, run_key};
 
@@ -496,6 +496,19 @@ impl ExtentAllocator<'_> {
             return GROUP_RUN as u64;
         }
         exact_at_or_below(mask, GROUP_RUN).unwrap_or(1) as u64
+    }
+
+    /// The units a record of `n` units that opens a group on a volume of one part asks for, the greater of `n` and [`group_run`](Self::group_run), or `None` where the run the best fit of those units takes holds `keep` units and would hold fewer with a group's [`GROUP_UNITS`] out. The tree mask gives that run's length: the lowest exact length at or above the units asked, else a run of [`TREES`] units or more.
+    pub(super) fn opening_run(&self, n: u64) -> Option<u64> {
+        let asked = self.group_run().max(n);
+        if self.keep == 0 {
+            return Some(asked);
+        }
+        let len = match exact_at_or_above(&self.root.index.mask, asked as usize) {
+            Some(tree) => tree as u64,
+            None => TREES as u64,
+        };
+        (len < self.keep || len - GROUP_UNITS.min(len) >= self.keep).then_some(asked)
     }
 
     /// The part whose runs of at least [`SATURATED`] units take the next record: among the parts with the fewest records out, the first at or after the part that the volume's free units name, one part on for each full-extent charge of units placed. The choice reads the root alone.

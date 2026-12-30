@@ -694,8 +694,11 @@ fn an_object_read_four_fills_behind_its_publication_is_there() {
     assert_eq!(misses, 0, "of {} reads", hits + misses);
 }
 
+/// A joining volume of best fit places its records of a few units in groups, so the record behind an eviction
+/// lies behind the record before it, as on a volume in address order, and the victim's hole stays for a record
+/// that no group takes.
 #[test]
-fn a_joining_volume_of_best_fit_passes_a_read_member_and_fills_the_hole_its_victim_left() {
+fn a_joining_volume_of_best_fit_passes_a_read_member_and_places_the_next_record_behind_the_last() {
     for best_fit in [false, true] {
         let storage = joining(best_fit, false);
         let places = {
@@ -719,10 +722,10 @@ fn a_joining_volume_of_best_fit_passes_a_read_member_and_fills_the_hole_its_vict
         );
         drop(lookup(&mut reader, &key(1), RETRIES).expect("premise: a hit of the oldest"));
         let victim = fills.evict();
-        let hole = fills.reserve(0, 0);
-        let expected = if best_fit { (2, (2, 2)) } else { (1, (6, 2)) };
+        let next = fills.reserve(0, 0);
+        let expected = if best_fit { (2, (6, 2)) } else { (1, (6, 2)) };
         assert_eq!(
-            (victim, hole),
+            (victim, next),
             expected,
             "best fit {best_fit}: the victim beside a read oldest member, and the place of the next two units"
         );

@@ -431,7 +431,10 @@
 //!   summaries when the index holds none; a return sets its extent's bits,
 //!   so free neighbours coalesce, and indexes the joined run. A volume of
 //!   several parts indexes each free run's units inside one part and places
-//!   by the rule for several parts in the `extent` module's head. Every
+//!   by the rule for several parts in the `extent` module's head. A
+//!   best-fit volume of one part that joins adjoining writes places its
+//!   records of at most 8 units in groups, by the rule for groups at one part
+//!   there. Every
 //!   reservation and return counts the words and nodes it visits, updates
 //!   included, within the bound derived for its extent and at most
 //!   `alloc_search_words`, which validation checks against the bound for the

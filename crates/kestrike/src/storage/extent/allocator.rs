@@ -309,6 +309,8 @@ pub(crate) struct ExtentAllocator<'t> {
     /// Whether the lookup of a volume of several parts orders its leaf's runs by the records out and the units, as [`place`](Self::place) sets it for one reservation: under a limit of at least the bound of the span asked for, which funds the take of any run of the leaf. Otherwise the leaf's own order stands.
     pub(super) by_count: bool,
     grouped: bool,
+    /// The units of the run the caller keeps free for its largest record, which [`keep_run`](Self::keep_run) sets and a view starts at zero: on a volume of one part, no group opens in a run that holds as many units and would hold fewer with the group's units out.
+    pub(super) keep: u64,
 }
 
 impl<'t> ExtentAllocator<'t> {
@@ -536,15 +538,32 @@ impl<'t> ExtentAllocator<'t> {
     ) -> bool {
         let shape = Self::shape_of(root);
         let (places, parts) = (root.places(), u64::from(root.parts));
+        let groups = root.group.groups();
         match Self::restored_runs(shape, parts, (root, space, nodes), held, totals) {
             Ok(mut allocator) => {
                 if places != 0 {
                     allocator.place_in_order(places);
                 }
+                if groups {
+                    allocator.place_in_groups();
+                }
                 true
             }
             Err(_) => false,
         }
+    }
+
+    /// `place_in_groups` has a best-fit volume of one part place its records of one extent of at most [`GROUP_RUN`](parts::GROUP_RUN) units in groups, as a volume of several parts places its one-unit records: a record takes the units behind the grouped record before it while the group holds as many more, they are free and the unit below them is taken, [`GROUP_UNITS`](parts::GROUP_UNITS) units a group, and otherwise opens a group at the low end of the best fit of [`group_run`](Self::group_run) units or of its own, whichever are more. Records claimed in a row then lie side by side, so a volume that joins adjoining writes sends them in one command where the best fit of each record's units sends each to a hole of its own. A group opens in no run that holds the caller's kept run ([`keep_run`](Self::keep_run)) and would hold fewer units with the group out: such a record takes the best fit of its units, as on a volume without groups. The tables' init calls it on a fresh allocator, and a restore keeps it. The root holds the choice in a bit of its group word, so no table grows.
+    ///
+    /// # Panics
+    ///
+    /// On an address-ordered volume or one of several parts, before any change.
+    pub(crate) fn place_in_groups(&mut self) {
+        assert!(
+            self.root.places == 0 && self.root.parts == 1,
+            "a best-fit volume of one part takes its groups"
+        );
+        self.root.group = Group::one_part();
     }
 
     /// `place_in_order` enables address-ordered placement. The cursor starts at the lowest start address among the longest free runs, or at unit 0 when every unit is taken. Reservations select the lowest fitting run at or after the cursor, wrapping to the lowest fitting run in the volume if needed.
@@ -706,7 +725,13 @@ impl<'t> ExtentAllocator<'t> {
             path: [Step::default(); MAX_HEIGHT],
             by_count: false,
             grouped: false,
+            keep: 0,
         }
+    }
+
+    /// Sets the units of the run this view's caller keeps free for its largest record. See [`place_in_groups`](Self::place_in_groups).
+    pub(crate) fn keep_run(&mut self, units: u64) {
+        self.keep = units;
     }
 
     /// [`bound`] for an extent of `units` units on this volume and index.
@@ -796,7 +821,12 @@ impl<'t> ExtentAllocator<'t> {
         // where the limit funds every run of the leaf.
         let asked = n * u64::from(count) + tail.map_or(0, |(m, _)| u64::from(m));
         self.by_count = self.root.parts > 1 && limit >= self.bound_for(asked);
-        self.grouped = self.by_count && asked == 1;
+        // On a volume of one part that places in groups, a record of one extent of at most a group's opening run
+        // joins a group. Its take costs the visits of a taken run's removal and its remainder's offer, as a group's
+        // take on a volume of several parts does, so it stands under the same funding.
+        let small = count == 1 && tail.is_none() && n <= parts::GROUP_RUN as u64;
+        self.grouped = (asked == 1 && self.by_count)
+            || (small && self.root.group.groups() && limit >= self.bound_for(asked));
         // The tail's fit, read before the search because a long fit's
         // descent records the path the removal reads.
         let tail_key = tail
@@ -884,8 +914,8 @@ impl<'t> ExtentAllocator<'t> {
         }
         if self.grouped {
             self.root.group = match fit {
-                Fit::Grouped { .. } => self.root.group.taken(),
-                _ => Group::open(start, self.part_of(start).1),
+                Fit::Grouped { .. } => self.root.group.taken(n),
+                _ => self.root.group.open(start, n, self.part_of(start).1),
             };
         }
         self.count_late(n);
@@ -947,6 +977,7 @@ impl<'t> ExtentAllocator<'t> {
     }
 
     /// The placement of `n` units, leaving the tables unchanged: the smallest indexed key at least `(n, 0)`, else first fit, which then finds the maximal run around its start.
+    /// A grouped reservation of a volume of one part takes its group's next units, or asks the index for the run a group opens in ([`place_in_groups`](Self::place_in_groups)).
     /// An index miss with a root that shows a fitting run means every fitting run was dropped, so the first fit lies in an unindexed run.
     /// An address-ordered volume places by [`next_fit`](Self::next_fit), and a volume of several parts by [`part_fit`](Self::part_fit).
     #[inline(always)]
@@ -960,7 +991,21 @@ impl<'t> ExtentAllocator<'t> {
         if self.root.parts > 1 {
             return self.part_fit(n);
         }
-        if let Some(found) = self.index_best_fit(n) {
+        if self.grouped
+            && let Some(fit) = self.group_fit(n)
+        {
+            return Some(fit);
+        }
+        // A record that opens a group asks for the run a group opens in, which holds `n` units. Where that run is
+        // the caller's kept run, the record takes its best fit and opens no group.
+        let opened = if self.grouped {
+            self.opening_run(n)
+        } else {
+            None
+        };
+        self.grouped = opened.is_some();
+        let asked = opened.unwrap_or(n);
+        if let Some(found) = self.index_best_fit(asked) {
             let (start, mut len) = key_run(found.key);
             if len == SATURATED {
                 len = self.free_after(start);
@@ -992,7 +1037,7 @@ impl<'t> ExtentAllocator<'t> {
     #[inline(never)]
     fn part_fit(&mut self, n: u64) -> Option<Fit> {
         if self.grouped
-            && let Some(fit) = self.group_fit()
+            && let Some(fit) = self.group_fit(n)
         {
             return Some(fit);
         }
@@ -1044,15 +1089,15 @@ impl<'t> ExtentAllocator<'t> {
         None
     }
 
-    /// `group_fit` returns `None` when the group is spent, its next unit is taken or the unit below that one is free.
-    fn group_fit(&mut self) -> Option<Fit> {
-        let start = self.root.group.next()?;
+    /// `group_fit` returns `None` when the group holds fewer than `n` units more, the free run at its next unit holds fewer than `n` units inside its part or the unit below that one is free.
+    fn group_fit(&mut self, n: u64) -> Option<Fit> {
+        let start = self.root.group.next(n)?;
         if !self.taken(start - 1, 1) {
             return None;
         }
         let top = start + self.free_after(start);
         let high = top.min(self.part_of(start).1);
-        (top > start).then_some(Fit::Grouped { start, high, top })
+        (high - start >= n).then_some(Fit::Grouped { start, high, top })
     }
 
     #[inline(always)]
