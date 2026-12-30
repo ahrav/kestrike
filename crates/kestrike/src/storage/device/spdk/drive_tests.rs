@@ -1928,6 +1928,60 @@ fn a_callback_of_another_pair_inside_a_stop_s_poll_certifies_nothing_and_closes_
 }
 
 #[test]
+fn a_pick_reads_as_not_drained_while_either_pair_s_poll_has_spent_its_budget() {
+    for (writes, reads) in [(5, 2), (2, 5)] {
+        for stalled in [1, 2] {
+            let mut drive = evenly(lender(&format!("spent-{writes}-{stalled}")));
+            let mut owner = owner(&mut drive, 0);
+            let from = calls().len();
+            stall();
+            for token in 0..writes {
+                assert_eq!(owner.submit(true, token, 2 * token), Ok(()));
+            }
+            for token in writes..writes + reads {
+                assert_eq!(owner.submit(false, token, 64 + token), Ok(()));
+            }
+            for _ in 0..stalled {
+                assert!(owner.pick(8).is_empty());
+            }
+            let sent = pairs_of(Call::Submit, from);
+            let on = |pair| sent.iter().filter(|&&sent| sent == pair).count() as u64;
+            assert_eq!(
+                [on(0), on(1)],
+                [writes, reads],
+                "premise: the writes are out on the first pair and the reads on the second"
+            );
+            let order = [stalled % 2, 1 - stalled % 2];
+            let takes = order.map(|pair| [writes, reads][pair].min(4));
+            let from = calls().len();
+            let polls = SCRIPT.with_borrow_mut(|script| {
+                script.finished = takes.map(|takes| takes as usize).into();
+                script.poll_returns.len()
+            });
+            let first = owner.pick(8);
+            let read = owner.disk.drained();
+            let took = SCRIPT.with_borrow(|script| script.poll_returns[polls..].to_vec());
+            let case = format!(
+                "{writes} writes, {reads} reads, pair {} polled first",
+                order[0]
+            );
+            assert_eq!(
+                (pairs_of(Call::Poll, from), took, first.len()),
+                (order.to_vec(), takes.map(|takes| takes as i32).to_vec(), 6),
+                "{case}: premise: one poll takes its budget of four, and the other takes two of the room left"
+            );
+            assert!(!read, "{case}: a completion is still posted");
+            let last = owner.pick(8);
+            assert_eq!(
+                (last.len(), owner.disk.drained()),
+                (1, true),
+                "{case}: the next pick takes the completion that was left"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_callback_of_a_sibling_s_command_inside_a_stop_s_poll_certifies_nothing_for_the_sibling() {
     for dropped in [false, true] {
         let mut drive = lender(&format!("crossed-sibling-{dropped}"));
