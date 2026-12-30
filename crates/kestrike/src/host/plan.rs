@@ -1572,7 +1572,7 @@ impl Plan {
             block_roots: 0,
             kept_tails: 0,
             kept_bytes: AttachShape::facts(kind).kept_bytes,
-            shared_tails: false,
+            shared_tails: AttachShape::shares_tails(kind),
             reserve_units: RESERVE_UNITS,
             record: RecordConfig { chunk_len: CHUNK },
             nodes: node_zero(),

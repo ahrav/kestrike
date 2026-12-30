@@ -240,6 +240,12 @@ pub(crate) fn storage_changed(
     storage_sized(65, change)
 }
 
+/// `storage` as over a volume whose named checkpoint is of the form that states places.
+pub(crate) fn formed(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    storage.pool().tail_units().formed();
+    storage
+}
+
 pub(crate) fn storage_sized(
     payload_units: usize,
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),

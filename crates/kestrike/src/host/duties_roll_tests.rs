@@ -3227,18 +3227,16 @@ fn a_roll_started_behind_a_pause_counts_its_cap_from_its_start() {
 fn a_roll_with_no_capture_stops_mutations_only_behind_the_page_of_an_answered_fill() {
     use crate::net::DrainStage;
     use crate::storage::owner_fixture::try_reserve_at;
-    use crate::storage::warm_sim::{object_key, storage_changed};
+    use crate::storage::warm_sim::{formed, object_key, storage_changed};
     let _kind = crate::storage::volume_fixture::OfKind::hold(|facts| {
         facts.kind = crate::bind::DeviceKind::Nvme;
     });
     let make = || {
-        let storage = storage_changed(|config| {
+        formed(storage_changed(|config| {
             config.body_cap = 2 * crate::storage::IO_UNIT;
             config.volume.shared_tails = true;
             config.volume.kept_tails = 64;
-        });
-        storage.pool().tail_units().formed();
-        storage
+        }))
     };
     let holds = crate::host::recover_tests::own_holds();
     let volume = warm_volume_certified(0);

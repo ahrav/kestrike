@@ -888,6 +888,14 @@ impl AttachShape {
         }
     }
 
+    /// Whether an owner of a local drive writes tail pages that several objects share. The plan sizes the storage by
+    /// it and the deploy gate's format table declares it, so no owner writes a form that its build does not declare.
+    pub(crate) const SHARES_TAILS: bool = false;
+
+    pub(crate) const fn shares_tails(kind: DeviceKind) -> bool {
+        Self::SHARES_TAILS && matches!(kind, DeviceKind::Nvme)
+    }
+
     pub(crate) const fn pages_out_of(kind: DeviceKind, owners: u8) -> u32 {
         const AT_THE_DRIVE: u32 = 4;
         let Some(most) = Self::facts(kind).pages_out else {

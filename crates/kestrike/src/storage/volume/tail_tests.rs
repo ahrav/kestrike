@@ -25,8 +25,8 @@ use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_fro
 use super::super::{FillPublishError, FillReserveError, ReceiveError, Storage, WritableFill};
 use super::removed_slot_tests::{free, invalidate, settle};
 use super::warm_sim::{
-    SUFFIX_LIMITS, TenureA, config_changed, index_over, layout, storage_changed, storage_over,
-    storage_with_fills, tenure, tenure_a_with, warm_device,
+    SUFFIX_LIMITS, TenureA, config_changed, formed, index_over, layout, storage_changed,
+    storage_over, storage_with_fills, tenure, tenure_a_with, warm_device,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Ancestry, Layout, ShardRecord, Suffix};
@@ -43,12 +43,6 @@ const HEADER: usize = 84 + 4;
 const TAIL: usize = HEADER + BODY - UNIT;
 const CHUNK: u64 = 8192;
 const EVERY_HOLD: u8 = TAIL_ROWS + 1;
-
-/// `storage` as over a volume whose named checkpoint is of the form that states places.
-fn formed(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
-    storage.pool().tail_units().formed();
-    storage
-}
 
 fn sharing(join: u32) -> Storage<TestPlatform> {
     formed(storage_changed(|config| {
