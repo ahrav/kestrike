@@ -437,10 +437,10 @@ static int32_t lent_put(kestrike_handle_token handle, const uint8_t *key, const 
 
 /*
  * Waits `wait_us`, which is below a second, ahead of a request that is
- * submitted again, AGAIN_US for
- * one that did not start and REST_US for a put's new write, and returns
- * whether that leaves time ahead of `deadline_us`: a wait that ran late gives
- * no leave to submit at or behind the deadline.
+ * submitted again, AGAIN_US for one that did not start and REST_US for a
+ * put's new write, and returns whether that leaves time ahead of
+ * `deadline_us`: a wait that ran late gives no leave to submit at or behind
+ * the deadline.
  */
 static int again(kestrike_handle_token handle, uint64_t deadline_us, uint64_t wait_us)
 {

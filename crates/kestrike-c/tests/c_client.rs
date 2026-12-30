@@ -1728,13 +1728,14 @@ mod program {
     /// puts behind it. Each reply is written by hand, and each time follows
     /// from the owner's clock.
     ///
-    /// A put that is published ends at its one attempt. A put of 20 ms
-    /// whose attempts end failed, failed and then unknown rests 5 ms behind
-    /// each and ends at its limit with `attempts=4`: the attempts end 1, 7,
-    /// 13 and 19 ms into the step, and a fifth would begin behind the
-    /// limit. Its reply holds the last attempt's `Unknown` and
-    /// `refused=26`, the owner's status of the latest attempt that ended
-    /// failed, which is the second. A put that failed and is then
+    /// A put that is published ends at its one attempt. A put of 26 ms
+    /// whose attempts end failed, failed, failed with no status and then
+    /// unknown rests 5 ms behind each and ends at its limit with
+    /// `attempts=5`: the attempts end 1, 7, 13, 19 and 25 ms into the step,
+    /// and a sixth would begin behind the limit. Its reply holds the last
+    /// attempt's `Unknown` and `refused=26`, the owner's status of the
+    /// latest attempt that ended failed with one, which is the second. A
+    /// put that failed and is then
     /// published passes with `attempts=2` and no `refused`. A put that the
     /// owner was unavailable to is offered again inside its one attempt,
     /// behind 1 ms: it ends published with `attempts=1`, and the status
@@ -1748,7 +1749,8 @@ mod program {
     /// The case rejects a put that ends at its first failure or goes on
     /// past its limit, a rest of another length or none, a count of submits
     /// in the place of attempts, a reply that states the status of the
-    /// first failed attempt or of the last attempt alone, or states one
+    /// first failed attempt or of the last attempt alone, that loses the
+    /// status behind a failed attempt that states none, or states one
     /// behind a put that was published, a put again behind a submit that
     /// was refused or an attempt that ended stopped or contained, rows read
     /// once an attempt and not ahead of each submit, and a session stated
@@ -1770,10 +1772,10 @@ mod program {
         );
         let script = [
             said(put(0, 1000), "ok put=100.9:Published us=1000 attempts=1"),
-            act("!puts:failed,failed,unknown"),
+            act("!puts:failed,failed,unstated,unknown"),
             said(
-                put(1, 20),
-                "failed code=check:put put=101.9:Unknown us=1000 attempts=4 refused=26",
+                put(1, 26),
+                "failed code=check:put put=101.9:Unknown us=1000 attempts=5 refused=26",
             ),
             act("!puts:failed,published"),
             said(put(2, 1000), "ok put=102.9:Published us=1000 attempts=2"),

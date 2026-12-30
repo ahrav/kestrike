@@ -73,7 +73,8 @@
  *   submit of the next put that publishes and its completion's read.
  * - `puts:<endings>`: the endings of the puts from here on, a comma apart,
  *   one for each put that is submitted and the last one for every put behind
- *   the list: `failed`, `unknown`, `unavailable`, `stopped`, `contained`,
+ *   the list: `failed`, `unstated`, for a put that ends failed and states no
+ *   status, `unknown`, `unavailable`, `stopped`, `contained`,
  *   `refused`, for a submit that gives no ticket, or `published`, which is
  *   the owner's own answer.
  * - `gets:<endings>`: the endings of the gets from here on, in the same
@@ -320,25 +321,30 @@ static void owner_acted(void)
 	unlink(owner.acts);
 }
 
-/* An ending of the acts `puts` and `gets` that is no outcome: a put whose submit is refused. */
+/*
+ * Two endings of the act `puts` that are no outcome: a put whose submit is
+ * refused, and a put that ends failed with no status of the owner.
+ */
 #define OWNER_SUBMIT_REFUSED 255
+#define OWNER_FAILED_UNSTATED 254
 
 /*
  * The ending an act's list gives the request under way, where `next` is the
  * list's next word: that word, and the last one again behind the list's end.
- * It is an outcome of the header, OWNER_SUBMIT_REFUSED, or 0 for the owner's
- * own answer, which is also the ending where no such act was taken. A word
- * that names no ending ends the process.
+ * It is an outcome of the header, one of the two endings above, or 0 for the
+ * owner's own answer, which is also the ending where no such act was taken.
+ * A word that names no ending ends the process.
  */
 static uint8_t owner_ending(const char **next)
 {
 	static const struct {
 		const char *name;
 		uint8_t ending;
-	} ENDING[9] = {
+	} ENDING[10] = {
 		{ "published", 0 },
 		{ "read", 0 },
 		{ "failed", KESTRIKE_OUTCOME_FAILED },
+		{ "unstated", OWNER_FAILED_UNSTATED },
 		{ "unknown", KESTRIKE_OUTCOME_UNKNOWN },
 		{ "unavailable", KESTRIKE_OUTCOME_OWNER_UNAVAILABLE },
 		{ "stopped", KESTRIKE_OUTCOME_STOPPED },
@@ -356,7 +362,7 @@ static uint8_t owner_ending(const char **next)
 	length = end == NULL ? strlen(word) : (size_t)(end - word);
 	if (end != NULL)
 		*next = end + 1;
-	for (at = 0; at < 9; at++)
+	for (at = 0; at < 10; at++)
 		if (strlen(ENDING[at].name) == length && strncmp(word, ENDING[at].name, length) == 0)
 			return ENDING[at].ending;
 	abort();
@@ -615,13 +621,14 @@ int32_t kestrike_lent_write(kestrike_handle_token handle,
  * A put of THE SCRIPTED OWNER: unknown where it meets an owner that is gone,
  * else ended as the act `puts` says. A submit that is refused gives no
  * ticket and the cause of an invalid put. A put that ends failed states the
- * owner's status, OWNER_REFUSAL and one more for each put that failed before
- * it. Behind a put that ends unavailable a session is activated at the
- * serving endpoint, as where an owner's session comes up while a put waits.
- * The owner's own answer is published: it keeps the loan's bytes under the
- * put's key, in the place of any it kept there, and under the act `moved` a
- * session is activated at the serving endpoint behind the publication. An
- * object beyond OWNER_OBJECTS ends the process.
+ * owner's status, OWNER_REFUSAL and one more for each put that stated one
+ * before it, and none under the ending `unstated`. Behind a put that ends
+ * unavailable a session is activated at the serving endpoint, as where an
+ * owner's session comes up while a put waits. The owner's own answer is
+ * published: it keeps the loan's bytes under the put's key, in the place of
+ * any it kept there, and under the act `moved` a session is activated at the
+ * serving endpoint behind the publication. An object beyond OWNER_OBJECTS
+ * ends the process.
  */
 int32_t kestrike_lent_put(kestrike_handle_token handle,
 			  kestrike_loan_token loan, const kestrike_put *put,
@@ -645,6 +652,8 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 	if (ending == OWNER_SUBMIT_REFUSED) {
 		result->ticket_present = KESTRIKE_ABSENT;
 		result->cause = KESTRIKE_CAUSE_INVALID;
+	} else if (ending == OWNER_FAILED_UNSTATED) {
+		(void)owner_submitted(KESTRIKE_OUTCOME_FAILED, result);
 	} else if (ending != 0) {
 		completion = owner_submitted(ending, result);
 		if (ending == KESTRIKE_OUTCOME_FAILED) {
