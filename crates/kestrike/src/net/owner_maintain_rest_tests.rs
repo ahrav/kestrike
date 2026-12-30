@@ -23,6 +23,9 @@
 //! the visit that detaches it. Of two GETs behind a fill that publishes, under an owner whose pass makes one
 //! visit, the second leaves a turn behind the publication: its visit starts its read or, under a byte limit that
 //! a second read of the record passes, leaves it waiting for its bytes, and either visit ends the rest.
+//!
+//! One test holds the owner's answer under a storage's early window: the GET whose lookup the window draws ends
+//! as a GET of an expired object does, and the object serves a later GET.
 
 use std::cell::Cell;
 
@@ -183,6 +186,84 @@ fn a_get_of_an_object_that_expired_inside_the_rest_is_refused_without_a_maintena
         looked_up,
         Err(LookupError::Expired),
         "the object is still held and refused as Expired"
+    );
+}
+
+/// A storage with an early window ends one lookup of an unexpired object `Expired` by its draw, and the owner
+/// answers the GET behind such a lookup as it answers the GET of an expired object: the client reads
+/// `Missing`, and the owner's serve report counts one ERROR of `Expired` and none of `Missing`. The object
+/// stays: the GET at a later sample of the same window that the draw passes ends `Complete`. The storage's own
+/// lookup tells which samples draw, and the clock keeps each sample for the GET behind it, which draws alike.
+#[test]
+fn a_get_that_the_early_window_draws_ends_missing_and_a_later_get_reads_the_object() {
+    /// The storage's early window in ticks: a lookup in the millisecond ahead of the deadline draws one in two.
+    const WINDOW: u64 = 1_000_000;
+    let object = payload(900, 31);
+    let deadline = 3 * NANOS;
+    let mut storage = storage(8);
+    storage.set_early_window(WINDOW);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("a release board");
+    let (client_end, owner_end, net) = network(64, 8400, 30, [Faults::default(); 2]);
+    set_clock(&storage, &[Some(NANOS)]);
+    let mut device = Device::new(&storage, &buffers);
+    publish_until(&storage, &mut device, &key(1), 0, &object, deadline);
+    let (mut owner, control) = started(&storage, &receive, device, owner_end);
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let mut outcomes = Vec::new();
+    for step in (1..=64u64).rev() {
+        set_clock(&storage, &[Some(deadline - step * (WINDOW / 64))]);
+        let drawn = {
+            let mut reader = storage.register().expect("a registration");
+            reader
+                .lookup(&key(1), 2, &mut WorkBudget::new(1024))
+                .map(drop)
+        };
+        // The first sample the window draws, and then the first behind it that the window passes.
+        let wanted = match (outcomes.len(), drawn) {
+            (0, Err(LookupError::Expired)) | (1, Ok(())) => true,
+            (_, Ok(()) | Err(LookupError::Expired)) => false,
+            (_, Err(other)) => panic!("a lookup ahead of the deadline ends {other:?}"),
+        };
+        if !wanted {
+            continue;
+        }
+        let get = client
+            .get(key(1), 0, 1 << 20, turn * TURN_US, 30_000_000)
+            .expect("the GET is admitted");
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            200,
+            |clients| clients[0].outcome(get).is_some(),
+        );
+        outcomes.push(client.outcome(get));
+        if outcomes.len() == 2 {
+            break;
+        }
+    }
+    let serve = owner.serve_report();
+    drop(client);
+    drop(owner);
+    assert_eq!(
+        outcomes,
+        [Some(Outcome::Missing), Some(Outcome::Complete)],
+        "the GET the window draws is refused, and the GET behind it reads the object"
+    );
+    assert_eq!(
+        (
+            serve.errors_of(Status::Expired),
+            serve.errors_of(Status::Missing)
+        ),
+        (1, 0),
+        "the owner refuses the drawn GET as Expired, from its lookup"
     );
 }
 
