@@ -2486,6 +2486,10 @@ when the step's test selection or the nightly pin changes.
   case-seconds at eight workers one case at a time beside builds on that host
   under the same versions, `window-safety-lent` 108 seconds for 4,428,726
   distinct states,
+  the seven window cases of an object of no byte, which took 275 case-seconds
+  at eight workers, four cases at a time beside builds, on that host under
+  the same versions, `window-safety-empty` 240 seconds for 8,772,982 distinct
+  states,
   the thirteen put cases of an upload revoked ahead of its READY and of a
   publication that waits, which took 58 case-seconds at eight workers one case
   at a time on that host under the same versions,
