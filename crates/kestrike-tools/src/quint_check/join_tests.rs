@@ -78,13 +78,12 @@ const ADDED: [(&str, &str, Replaced, &str); 2] = [
 
 #[test]
 fn each_added_mutant_holds_the_recorded_search_of_its_projection_under_its_own_replacement() {
-    let models =
-        ["coverage.qnt", "preserve.qnt"].map(|name| (name, read(&source(), name).unwrap()));
+    let models = ["coverage.qnt", "preserve.qnt"].map(|name| (name, first_module(name)));
     let twin = "join-coverage-preserve-mutant-fallback-before-page-fence";
+    let cases = listed("join-coverage-preserve-mutant-");
     for (name, property, replaced, digest) in ADDED {
-        let [case] = &listed(name)[..] else {
-            panic!("one case is named {name}")
-        };
+        let case = cases.iter().find(|case| case.fields().name == name);
+        let case = case.expect(name);
         holds_twin(case, twin, 19, property, replaced, &models, digest);
     }
 }
@@ -240,25 +239,32 @@ fn holds_twin(
 
     let texts = DISPATCH.inputs(case, &source()).unwrap();
     let ((file, body), copies) = texts.split_last().unwrap();
-    let copies: Vec<_> = copies
-        .iter()
-        .map(|(name, body)| (name.as_str(), body.clone()))
-        .collect();
-    assert_eq!(copies, models, "{name}");
+    let copies = copies.iter().map(|(name, body)| (name.as_str(), body));
+    assert!(
+        copies.eq(models.iter().map(|(name, body)| (*name, body))),
+        "{name}"
+    );
     assert_eq!(file, "case.qnt");
     assert_eq!(hex(body.as_bytes()), digest, "{name}");
 }
 
-/// The declared cases whose names open with `prefix`, in their order.
+/// The join family's cases whose names open with `prefix`, in their order.
 fn listed(prefix: &str) -> Vec<Case> {
-    let mut cases = DISPATCH.cases(&source()).unwrap();
+    let mut cases = (FAMILY.module.cases)(None).unwrap();
     cases.retain(|case| case.fields().name.starts_with(prefix));
     cases
 }
 
-/// The text of `name` with its one `old` as `new`.
+/// The first module of the model `name`, through its closing line: the copy that a join takes of a source.
+fn first_module(name: &str) -> String {
+    let mut model = read(&source(), name).unwrap();
+    model.truncate(model.find("\n}\n").unwrap() + "\n}\n".len());
+    model
+}
+
+/// The first module of `name` with its one `old` as `new`.
 fn reduced(name: &str, old: &str, new: &str) -> String {
-    let model = read(&source(), name).unwrap();
+    let model = first_module(name);
     assert_eq!(model.matches(old).count(), 1);
     model.replace(old, new)
 }
@@ -275,7 +281,7 @@ fn the_replacement_cases_hold_the_recorded_searches_of_coverage_preserve_over_th
                 "  pure val REQUESTS = 13\n",
             ),
         ),
-        ("preserve.qnt", read(&source(), "preserve.qnt").unwrap()),
+        ("preserve.qnt", first_module("preserve.qnt")),
     ];
     let cases = listed(prefix);
     assert_eq!(cases.len(), REPLACEMENT.len());
@@ -353,15 +359,13 @@ const PUBLICATION: [(&str, &str, &str, Replaced, &str); 7] = [
 #[test]
 fn the_publication_cases_hold_the_recorded_searches_of_capture_suffix_over_their_own_module() {
     let prefix = "join-pass-publication-";
-    let suffix = read(&source(), "suffix.qnt").unwrap();
-    let first = suffix.find("\n}\n").unwrap() + "\n}\n".len();
     let models = [
         (
             "capture.qnt",
             reduced("capture.qnt", "pure val CAP = 2", "pure val CAP = 1"),
         ),
-        ("suffix.qnt", suffix[..first].to_owned()),
-        ("prefix.qnt", read(&source(), "prefix.qnt").unwrap()),
+        ("suffix.qnt", first_module("suffix.qnt")),
+        ("prefix.qnt", first_module("prefix.qnt")),
     ];
     let cases = listed(prefix);
     assert_eq!(cases.len(), PUBLICATION.len());
@@ -554,7 +558,7 @@ fn a_module_name_is_literal_text_and_a_module_whose_braces_a_mutation_removes_re
 
 #[test]
 fn every_declared_projection_runs_its_scheduler_after_its_prefix() {
-    let cases = DISPATCH.cases(&source()).unwrap();
+    let cases = (FAMILY.module.cases)(None).unwrap();
     for row in PROJECTIONS {
         let bound: usize = row.bound.parse().unwrap();
         let step = if row.prefix.is_empty() {
@@ -623,7 +627,7 @@ fn every_reduction_and_mutation_target_occurs_once_in_its_file() {
     for row in PROJECTIONS {
         let module = module_text(&joins, row.module).unwrap();
         for &(file, old, _) in row.reductions {
-            let text = read(&source(), file).unwrap();
+            let text = first_module(file);
             assert_eq!(text.matches(old).count(), 1, "{} {old}", row.name);
         }
         for &(mutant, _, _, mutations) in row.mutants {
