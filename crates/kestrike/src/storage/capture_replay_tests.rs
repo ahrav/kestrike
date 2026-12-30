@@ -86,6 +86,7 @@ use sha2::{Digest, Sha256};
 use super::extent::ExtentLocator;
 use super::held::Held;
 use super::keyops_replay_tests::{altered, n, plain, text};
+use super::lenses::SlotFact;
 use super::owner_fixture::Commit;
 use super::publication_tests::payload;
 use super::publish_tests::{TRIES, budget, index_config, key, storage};
@@ -93,7 +94,7 @@ use super::recovery::CutIntact;
 use super::recovery::capture_tests::try_observed_completed;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
-use super::volume_fixture::{Device, record_bytes};
+use super::volume_fixture::Device;
 use super::writable_tests::reserve;
 use super::{
     AllocationId, CaptureEntry, CaptureError, Completed, EngineBudget, GuardedLoad, IO_UNIT,
@@ -691,10 +692,14 @@ impl<'s, 'a> Replay<'s, 'a> {
         {
             return Err("free units".into());
         }
-        let owned = raw.reserved + raw.resident + raw.retired + raw.waste;
+        let owned = [raw.reserved, raw.resident, raw.retired, raw.waste];
+        let owned = owned.into_iter().try_fold(0, usize::checked_add);
+        let owned = owned.ok_or("ledger")?;
         // A count whose bytes no `usize` holds is no count of the ledger.
-        let ledger = [n(st, "ledgerFree"), n(st, "ledgerOwned")]
-            .map(|units| usize::try_from(units).ok()?.checked_mul(IO_UNIT));
+        let ledger = ["ledgerFree", "ledgerOwned"].map(|field| {
+            let units = usize::try_from(st[field].as_u64()?).ok()?;
+            units.checked_mul(IO_UNIT)
+        });
         if [Some(raw.free), Some(owned)] != ledger {
             return Err("ledger".into());
         }
@@ -786,11 +791,36 @@ fn streamed<'s, 'a>(
     Ok((Owner::Fill(Box::new(fill)), entry))
 }
 
-/// The bytes of the record that [`streamed`] wrote for `entry`.
-pub(super) fn recorded(storage: &Storage<TestPlatform>, entry: &CaptureEntry) -> Vec<u8> {
-    let id = AllocationId::of_record_tag(entry.allocation);
-    let (metadata, body) = (&entry.key[..4], [entry.key[0]; BODY]);
-    record_bytes(storage, entry.key, id, entry.session, metadata, &body)
+/// Whether `media`, from the first byte of the extent that `entry` names on, holds the record that [`streamed`] wrote for
+/// it: its header, read by the record's own reader as a reader of session `reader`, names the entry's key, allocation,
+/// session and version, and its metadata and its body are the bytes that were streamed.
+pub(super) fn recorded(
+    storage: &Storage<TestPlatform>,
+    entry: &CaptureEntry,
+    reader: u64,
+    media: &[u8],
+) -> bool {
+    let extent = ExtentLocator::from_bits(entry.extents[0]);
+    let fact = SlotFact {
+        incarnation: AllocationId::of_record_tag(entry.allocation).incarnation(),
+        resident: true,
+        fingerprint: 0,
+        session: entry.session,
+        version: entry.version,
+        device_unit: extent.start_unit(),
+        len_units: extent.len_units(),
+    };
+    let extent = media.get(..extent.len_units() as usize * IO_UNIT);
+    let read = extent.and_then(|extent| {
+        let allocation = entry.allocation;
+        storage.record_payload(extent, allocation, &fact, reader)
+    });
+    let metadata = &entry.key[..4];
+    read.is_some_and(|(key, len, payload)| {
+        let (held, body) = payload.split_at(metadata.len().min(payload.len()));
+        (key, len as usize, held) == (entry.key, metadata.len(), metadata)
+            && *body == [entry.key[0]; BODY]
+    })
 }
 
 /// What stands behind a crash, with no storage.
