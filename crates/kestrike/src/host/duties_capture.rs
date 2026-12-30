@@ -1032,7 +1032,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.slow,
                 capture.paced_lets,
             ) = ran;
-            capture.asked = Some(asked);
             let (kepts, runs, differed) = AHEAD_TURNS.with(std::cell::Cell::get);
             let turns = (
                 kepts + u64::from(kept),
