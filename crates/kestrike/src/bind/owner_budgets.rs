@@ -9,8 +9,10 @@
 //! - WHAT-STANDS-COUNTS: `enter` counts the bytes of an unlocked entry while the start's directory named in
 //!   the file beside the entry contains an entry. `enter` treats the unlocked entry's
 //!   processor as free. `enter` also counts the unlocked entry's bytes when the file beside it does not read or
-//!   contains a malformed held-directory record. An unlocked entry whose own line does not read states no bytes:
-//!   the entry and the file stay, and the start is refused with the error.
+//!   contains a malformed held-directory record. Where such a file or such a
+//!   directory stands and the unlocked entry's own line does not read, or holds no line of an owner, the charge is not
+//!   known: the entry and the file stay, and the start is refused with the error. `enter` removes every other unlocked
+//!   entry with no read of its line.
 //! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
 //!   An entry names one start's directory, or its range's in a process of several owners, and `names_held` returns
@@ -1399,47 +1401,49 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
             };
             let beside = opened(&held)?;
             let checks = opened(&checked)?;
-            let ended = |stated: Option<Stated>, beside: Option<&File>| {
+            // The bytes of an ended owner's entry are read where memory of it may stand, and nowhere else.
+            let ended = |stated: &dyn Fn() -> io::Result<Stated>, beside: Option<&File>| {
+                let dir = beside.map(|beside| {
+                    let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
+                    text.and_then(|text| read_held(&text))
+                });
+                let words = match dir {
+                    None => None,
+                    Some(Some(dir)) if !stands(&dir) => None,
+                    Some(Some(dir)) => Some(format!("its files stand under {}", dir.display())),
+                    Some(None) => Some(format!(
+                        "the file {held} beside its entry reads as no held directory"
+                    )),
+                };
+                let stated = words.map(|words| Ok::<_, io::Error>((stated()?, words)));
+                let stated = stated.transpose()?;
                 if checks.is_some() {
                     table.unlink(OsStr::new(&checked))?;
                 }
-                let stated = stated.zip(beside);
-                let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
-                    named.set(owner == start);
-                    let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
-                    let owner = match text.and_then(|text| read_held(&text)) {
-                        Some(dir) if stands(&dir) => {
-                            format!("{owner} (ended, its files stand under {})", dir.display())
-                        }
-                        Some(_) => return None,
-                        None => format!(
-                            "{owner} (ended, the file {held} beside its entry reads as no held directory)"
-                        ),
-                    };
-                    Some((((owner, bytes), processor), true, Some(Vec::new())))
-                });
-                if stood.is_none() {
+                let Some((((owner, bytes), processor), words)) = stated else {
                     if beside.is_some() {
                         table.unlink(OsStr::new(&held))?;
                     }
                     table.unlink(OsStr::new(&name))?;
-                }
-                Ok(stood)
+                    return Ok(None);
+                };
+                named.set(owner == start);
+                let owner = format!("{owner} (ended, {words})");
+                Ok(Some((((owner, bytes), processor), true, Some(Vec::new()))))
             };
             match entry.try_lock() {
                 Ok(()) => {
-                    let read_line = || Host::fitting(&entry, ENTRY_BYTES);
-                    #[cfg(test)]
-                    let read_line = || match UNREAD_ENTRY.take() {
-                        Some(errno) => Err(io::Error::from_raw_os_error(errno)),
-                        None => read_line(),
+                    let line = || {
+                        #[cfg(test)]
+                        if let Some(errno) = UNREAD_ENTRY.take() {
+                            return Err(io::Error::from_raw_os_error(errno));
+                        }
+                        let text = Host::fitting(&entry, ENTRY_BYTES)?;
+                        let other = "the ended entry holds another text than one line";
+                        let other = || io::Error::new(io::ErrorKind::InvalidData, other);
+                        text.and_then(|text| read(&text)).ok_or_else(other)
                     };
-                    let text = match read_line() {
-                        // An entry of other bytes than UTF-8 is no line that an owner wrote.
-                        Err(other) if other.kind() == io::ErrorKind::InvalidData => None,
-                        read => read?,
-                    };
-                    ended(text.and_then(|text| read(&text)), beside.as_ref())
+                    ended(&line, beside.as_ref())
                 }
                 Err(TryLockError::WouldBlock) => {
                     let line = Host::fitting(&entry, ENTRY_BYTES)?.and_then(|text| read(&text));
@@ -1452,7 +1456,7 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
                         match beside.try_lock() {
                             // Retrying `entry.try_lock()` detects a release between attempts so `ended` can inspect `beside` before cleanup.
                             Ok(()) => match entry.try_lock() {
-                                Ok(()) => return ended(Some(stated), Some(beside)),
+                                Ok(()) => return ended(&|| Ok(stated.clone()), Some(beside)),
                                 Err(TryLockError::WouldBlock) => table.unlink(OsStr::new(&held))?,
                                 Err(TryLockError::Error(error)) => return Err(error),
                             },

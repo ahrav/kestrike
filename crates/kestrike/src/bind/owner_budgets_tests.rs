@@ -1150,17 +1150,47 @@ fn an_ended_owner_s_entry_whose_line_does_not_read_refuses_the_start_and_keeps_i
     let dir = start.directory().unwrap();
     dir.mapped("arena", 4096, |_| Ok(())).unwrap();
     drop(a);
-    super::owner_budgets::UNREAD_ENTRY.set(Some(libc::EIO));
-    let unread = enter(&fixture.host, &locks, B, 5_000).expect_err("the charge is not known");
     let table = format!("the host's table of owner budgets in {}", locks.display());
-    let failed = io::Error::from_raw_os_error(libc::EIO);
-    assert_eq!(
-        unread.to_string(),
-        format!("{table}, entry budgets.0: {failed}")
-    );
-    assert_eq!(names(&locks), ["budgets.0", "budgets.0.held", TABLE_LOCK]);
+    let refused = |cause: &str| {
+        let unread = enter(&fixture.host, &locks, B, 5_000).expect_err("the charge is not known");
+        let line = unread.to_string();
+        let named = format!("{table}, entry budgets.0: ");
+        assert!(line.starts_with(&named) && line.contains(cause), "{line}");
+        assert_eq!(names(&locks), ["budgets.0", "budgets.0.held", TABLE_LOCK]);
+    };
+    super::owner_budgets::UNREAD_ENTRY.set(Some(libc::EIO));
+    refused("os error 5");
+    let entry = locks.join("budgets.0");
+    let line = fs::read(&entry).unwrap();
+    let other = "the ended entry holds another text than one line";
+    for (text, cause) in [
+        (vec![0xff; 8], "invalid utf-8"),
+        (vec![b'7'; 5_000], other),
+        (b"many \"3\" a\n".to_vec(), other),
+    ] {
+        fs::write(&entry, text).unwrap();
+        refused(cause);
+    }
+    fs::write(&entry, line).unwrap();
     let over = enter(&fixture.host, &locks, B, 5_000).expect_err("the entry counts once it reads");
     assert!(matches!(over, BudgetsRefusal::Over { .. }), "{over}");
+
+    dir.clear_released().unwrap();
+    fs::write(&entry, [0xff; 8]).unwrap();
+    enter(&fixture.host, &locks, B, 5_000).expect("no file stands, so the entry charges nothing");
+}
+
+/// The entry charges nothing whatever it holds, so a bad block of the table bars no other start.
+#[test]
+fn an_ended_owner_s_entry_with_no_file_beside_it_is_removed_with_no_read_of_it() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    drop(enter(&fixture.host, &locks, A, 5_000).expect("the first owner"));
+    super::owner_budgets::UNREAD_ENTRY.set(Some(libc::EIO));
+    let next = enter(&fixture.host, &locks, B, 8_192);
+    let unread = super::owner_budgets::UNREAD_ENTRY.take();
+    let _b = next.expect("nothing of the ended owner stands");
+    assert_eq!(unread, Some(libc::EIO), "the entry was not read");
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
 }
 
 /// Standalone-entry builds recognize `budgets.<n>` when `n` is a canonical decimal `u32`.
