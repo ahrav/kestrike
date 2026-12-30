@@ -4,7 +4,8 @@
 //! Each case runs the tool as a caller does, in a directory of its own, with two stand-in programs ahead
 //! of the real ones on `PATH` and a `TMPDIR` of its own. The stand-in `uname` prints `aarch64`, so the
 //! judge is asked for an aarch64 build on any host. The stand-in Cargo reads a plan with one step for each
-//! call of a run: the build step's two calls, the calls of the three streams and the two calls of each
+//! call of a run: the build step's two calls, the call that lists the target `tools` for its shares, the
+//! calls of the streams and the two calls of each
 //! listing, with what each prints on each stream and how it ends. It prints as Cargo does, the target
 //! headers on standard error and the rest on standard output, puts what a test program writes to standard
 //! error in the `.err` file beside the call's own file where the call holds a runner word, and records each call: its arguments, its target
@@ -14,7 +15,8 @@
 //! with its required controls less those of the modules the inventory declares unbuilt for aarch64, a case
 //! of each required module and the target's registered ignores, so a case that ends 0 holds a run the
 //! judge credits, and a refusal carries the judge's own line. A target stands in the call that runs it:
-//! the three targets of `kestrike-tools` in the calls of the first two streams, and every other in the
+//! the three targets of `kestrike-tools` in the calls of every stream but the last, the target `tools` in
+//! three calls of a share each, and every other in the
 //! last stream's `--tests` call or, a doc-test target, in its `--doc` call.
 //!
 //! [`loaded`] runs `select-tests inventory` for `top` and parses the declared inventory it prints.
@@ -37,6 +39,7 @@ use kestrike_tools::json::{Object, Value, line, parse};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use kestrike_tools::tools::suite_with_selection::refused;
+use sha2::{Digest, Sha256};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
@@ -52,7 +55,8 @@ const LONG: u32 = 600;
 
 /// The stand-in Cargo. It names the step of its call by the call's words: `build`, `list` or `ignored` with
 /// `-tools` or `-others` for a call of the build step or of a listing, by `--no-run`, `--list`, `--ignored`
-/// and `--workspace`; and for a call of a stream `tools` (`--test`), `library`, `library-doc`, `others`
+/// and `--workspace`; `shares` for a listing with `--test`; and for a call of a stream the name of its two
+/// streams' file less `.txt` (`--test`), `library`, `library-doc`, `others`
 /// (`--workspace`) or `others-doc` (`--workspace` with `--doc`). Its plan is a directory `STAND_IN_PLAN`
 /// with one directory for each step: the chunks it prints, in the order of their names, each `NNNN.times`
 /// times; its exit status in `exit`; and, where the step has them, the files below. A chunk `NNNN.out` goes
@@ -105,14 +109,17 @@ for argument in "$@"; do
     target.*.runner=*) runner=1;;
   esac
 done
-if [ "$kind" = run ]; then
-  if [ -n "$workspace" ]; then step=others; elif [ -n "$test" ]; then step=tools; else step=library; fi
-  [ -n "$doc" ] && step=$step-doc
-elif [ -n "$workspace" ]; then step=$kind-others
-else step=$kind-tools
-fi
 first_stream=$(readlink /proc/$$/fd/1)
 second_stream=$(readlink /proc/$$/fd/2)
+if [ "$kind" = run ]; then
+  if [ -n "$workspace" ]; then step=others
+  elif [ -n "$test" ]; then step=${first_stream##*/}; step=${step%.txt}
+  else step=library; fi
+  [ -n "$doc" ] && step=$step-doc
+elif [ -n "$workspace" ]; then step=$kind-others
+elif [ -n "$test" ]; then step=shares
+else step=$kind-tools
+fi
 if [ -e "$plan/$step/spoil" ]; then
   held=${first_stream%/*}/held
   mkdir "$held" && : > "$held/file" && chmod 000 "$held"
@@ -344,12 +351,22 @@ impl Step {
 /// The steps of the build step's two calls, in their order.
 const BUILD: [&str; 2] = ["build-tools", "build-others"];
 /// The streams in the table's order: each stream's name and the steps of its calls in their order. A
-/// stream's first step has the stream's name.
-const STREAMS: [(&str, &[&str]); 3] = [
-    ("tools", &["tools"]),
+/// stream's first step has the stream's name. The first [`SHARES`] streams run one share each of the
+/// target [`SPLIT`].
+const STREAMS: [(&str, &[&str]); 5] = [
+    (FIRST, &[FIRST]),
+    ("tools-1", &["tools-1"]),
+    ("tools-2", &["tools-2"]),
     ("library", &["library", "library-doc"]),
     ("others", &["others", "others-doc"]),
 ];
+/// The first stream.
+const FIRST: &str = "tools-0";
+/// The step of the call that lists the tests of [`SPLIT`] ahead of the streams.
+const AHEAD: &str = "shares";
+/// The target that runs in shares, and the count of its shares.
+const SPLIT: &str = "tools";
+const SHARES: usize = 3;
 /// The steps of the two calls of each listing, in their order.
 const LIST: [&str; 2] = ["list-tools", "list-others"];
 const IGNORED: [&str; 2] = ["ignored-tools", "ignored-others"];
@@ -412,26 +429,25 @@ impl Plan {
     /// What the tool has printed once the first chunk of the first stream stands on its standard output:
     /// the build step's text and that chunk.
     fn lead(&self) -> String {
-        self.text(&BUILD) + &self.of("tools").chunks[0].text
+        self.text(&BUILD) + &self.of(FIRST).chunks[0].text
     }
 
     /// Holds the run in its streams. The first call of each stream traps the stop signals and waits
-    /// [`LONG`] seconds behind its first chunk, and the first stream prints that chunk once the two
-    /// others have printed theirs, by marks under `dir`: the row `library` marks its chunk, the row
-    /// `others` waits for that mark and marks its own, and the first stream waits for that one. A case
-    /// that has read [`Plan::lead`] from the tool therefore has three calls that run, each in the wait
-    /// in which it records a stop signal it gets.
+    /// [`LONG`] seconds behind its first chunk, and the first stream prints that chunk once the others
+    /// have printed theirs, by marks under `dir`: each other row waits for the mark of the row ahead of
+    /// it and marks its own chunk, and the first stream waits for the last row's mark. A case
+    /// that has read [`Plan::lead`] from the tool therefore has a call of each stream that runs, each in
+    /// the wait in which it records a stop signal it gets.
     fn held(&mut self, dir: &Path) {
-        let [library, others] = ["library", "others"].map(|name| dir.join(format!("ready-{name}")));
-        for (stream, _) in STREAMS {
+        let mut ahead = None;
+        for (stream, _) in STREAMS.into_iter().cycle().skip(1).take(STREAMS.len()) {
             let step = self.step(stream);
             step.sleep = Some(LONG);
             step.trap = true;
+            step.after = ahead;
+            ahead = Some(dir.join(format!("ready-{stream}")));
+            step.ready = ahead.clone();
         }
-        self.step("library").ready = Some(library.clone());
-        self.step("others").after = Some(library);
-        self.step("others").ready = Some(others.clone());
-        self.step("tools").after = Some(others);
     }
 
     /// Leaves the build step's two calls nothing to print, so the first text the tool has to write is the
@@ -571,6 +587,11 @@ fn listing(targets: &[Target], ignored_alone: bool) -> Vec<Chunk> {
 
 /// The chunks of the suite's run over `targets`, the names in `failed` failing.
 fn suite(targets: &[Target], failed: &[&str]) -> Vec<Chunk> {
+    ran_of(targets, failed, 0)
+}
+
+/// [`suite`] of a call whose words filtered out `filtered` tests of each target.
+fn ran_of(targets: &[Target], failed: &[&str], filtered: usize) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     for (target, runnable, ignored) in targets {
         let lost = runnable
@@ -592,7 +613,7 @@ fn suite(targets: &[Target], failed: &[&str]) -> Vec<Chunk> {
         chunks.push(err(header(target)));
         chunks.push(out(format!(
             "\nrunning {} tests\n{lines}\ntest result: {}. {} passed; {lost} failed; {} ignored; 0 measured; \
-             0 filtered out; finished in 0.00s\n\n",
+             {filtered} filtered out; finished in 0.00s\n\n",
             runnable.len() + ignored.len(),
             if lost > 0 { "FAILED" } else { "ok" },
             runnable.len() - lost,
@@ -603,10 +624,10 @@ fn suite(targets: &[Target], failed: &[&str]) -> Vec<Chunk> {
 }
 
 /// The step of the call that runs the target `target`: the call of the table's row that names it, or
-/// the last stream's `--tests` or `--doc` call.
+/// the last stream's `--tests` or `--doc` call. For [`SPLIT`], which no one call runs, it is that name.
 fn runs(target: &str) -> &'static str {
     match target {
-        "tools" => "tools",
+        SPLIT => SPLIT,
         "kestrike_tools" => "library",
         "doc:kestrike_tools" => "library-doc",
         doc if doc.starts_with(DOC_PREFIX) => "others-doc",
@@ -623,8 +644,25 @@ fn run_by(targets: &[Target], steps: &[&str]) -> Vec<Target> {
         .collect()
 }
 
+/// The part of [`SPLIT`] among `targets` that the stream at place `share` runs, with the count of the
+/// target's other tests: the tests whose name's SHA-256 ends in a byte that leaves `share` modulo
+/// [`SHARES`].
+fn share_of(targets: &[Target], share: usize) -> (Vec<Target>, usize) {
+    let mut part = run_by(targets, &[SPLIT]);
+    let mut others = 0;
+    for (_, runnable, ignored) in &mut part {
+        let listed = runnable.len() + ignored.len();
+        for names in [&mut *runnable, &mut *ignored] {
+            names.retain(|name| usize::from(Sha256::digest(name.as_bytes())[31]) % SHARES == share);
+        }
+        others += listed - runnable.len() - ignored.len();
+    }
+    (part, others)
+}
+
 /// The stand-in Cargo's plan for a workspace of `targets`: a build step whose two calls print a line
-/// each and end 0, the calls of the streams over the targets each runs, and both listings over the
+/// each and end 0, the listing of [`SPLIT`] ahead of the streams, the calls of the streams over the
+/// targets each runs, and both listings over the
 /// targets of each of the two selections. A stream's call that runs a name of `failed` ends `status`;
 /// where `failed` is empty, the last stream's `--doc` call ends `status`, behind a first call that
 /// ends 0.
@@ -639,14 +677,20 @@ fn plan(targets: &[Target], failed: &[&str], status: i32) -> Plan {
             format!("  Executable unittests src/lib.rs (target/debug/deps/{program}-0123abcd)\n");
         steps.insert(name, step(vec![err(line)]));
     }
-    for (_, calls) in STREAMS {
+    let ahead = listing(&run_by(targets, &[SPLIT]), false);
+    steps.insert(AHEAD, step(ahead));
+    for (at, (_, calls)) in STREAMS.into_iter().enumerate() {
         for call in calls.iter().copied() {
-            let run = run_by(targets, &[call]);
+            let (run, filtered) = if at < SHARES {
+                share_of(targets, at)
+            } else {
+                (run_by(targets, &[call]), 0)
+            };
             let fails = run
                 .iter()
                 .flat_map(|(_, runnable, _)| runnable)
                 .any(|name| failed.contains(&name.as_str()));
-            let mut planned = step(suite(&run, failed));
+            let mut planned = step(ran_of(&run, failed, filtered));
             if fails || (failed.is_empty() && call == "others-doc") {
                 planned.exit = status;
             }
@@ -654,7 +698,7 @@ fn plan(targets: &[Target], failed: &[&str], status: i32) -> Plan {
         }
     }
     let selections = [
-        run_by(targets, &["tools", "library", "library-doc"]),
+        run_by(targets, &[SPLIT, "library", "library-doc"]),
         run_by(targets, &["others", "others-doc"]),
     ];
     for (names, ignored_alone) in [(LIST, false), (IGNORED, true)] {
@@ -963,10 +1007,10 @@ impl Case {
     }
 
     /// The process ids of the first call of each stream, in the table's order, and the file that the
-    /// first stream's two streams are, once the stand-in Cargo has recorded the three calls. A case
+    /// first stream's two streams are, once the stand-in Cargo has recorded those calls. A case
     /// sends such a process signal 0 alone: a stand-in call that waits ends itself once the tool is
     /// gone, and each case ends the tool, its own child.
-    fn stream_calls(&self) -> ([u32; 3], String) {
+    fn stream_calls(&self) -> ([u32; STREAMS.len()], String) {
         until(
             || {
                 let records = self.records();
@@ -978,10 +1022,14 @@ impl Case {
                         _ => None,
                     })
                 };
-                let (tools, file) = call("tools")?;
-                Some(([tools, call("library")?.0, call("others")?.0], file))
+                let (_, file) = call(FIRST)?;
+                let mut pids = [0; STREAMS.len()];
+                for (pid, (stream, _)) in pids.iter_mut().zip(STREAMS) {
+                    *pid = call(stream)?.0;
+                }
+                Some((pids, file))
             },
-            "the three streams did not start",
+            "the streams did not start",
         )
     }
 
@@ -1005,7 +1053,8 @@ impl Case {
     /// caller's working directory, so that a relative target directory is one directory for every call,
     /// that each call's two streams
     /// were one file in the tool's one directory under `TMPDIR`, the file of the call's chain: one for
-    /// the build step, one for each stream and one for each listing; and that nothing stands under
+    /// the build step, one for the listing of [`SPLIT`], one for each stream and one for each listing; and
+    /// that nothing stands under
     /// `TMPDIR` now and nothing in the caller's working directory, where a run leaves no file.
     fn checked(&self) -> Vec<Record> {
         let records = self.records();
@@ -1023,7 +1072,10 @@ impl Case {
                 assert_eq!(streams[0], streams[1], "{step}");
                 let name = match step.as_str() {
                     "build-tools" | "build-others" => "build.txt",
-                    "tools" => "tools.txt",
+                    AHEAD => "shares.txt",
+                    FIRST => "tools-0.txt",
+                    "tools-1" => "tools-1.txt",
+                    "tools-2" => "tools-2.txt",
                     "library" | "library-doc" => "library.txt",
                     "others" | "others-doc" => "others.txt",
                     "list-tools" | "list-others" => "list.txt",
@@ -1314,13 +1366,16 @@ fn steps(records: &[Record]) -> Vec<String> {
 }
 
 /// The steps of a run that a stop or a fault ended in its streams, as [`steps`] gives them with the
-/// records behind the build step's in ascending order: the build step's two calls, the first call of
-/// each stream, and the signal `name` once for each of the three.
+/// records behind the build step's in ascending order: the build step's two calls, the listing of
+/// [`SPLIT`], the first call of each stream, and the signal `name` once for each of the streams.
 fn ended_in_streams(name: &str) -> Vec<String> {
-    let signal = format!("signal {name}");
-    let mut steps: Vec<String> = BUILD.iter().map(|step| (*step).to_owned()).collect();
-    steps.extend(["library", "others", &signal, &signal, &signal, "tools"].map(str::to_owned));
-    steps
+    let mut behind = vec![AHEAD.to_owned()];
+    for (stream, _) in STREAMS {
+        behind.extend([stream.to_owned(), format!("signal {name}")]);
+    }
+    behind.sort_unstable();
+    let built = BUILD.iter().map(|step| (*step).to_owned());
+    built.chain(behind).collect()
 }
 
 /// The [`steps`] of `records` with those behind the build step's two calls in ascending order, since the
@@ -1343,12 +1398,13 @@ fn sorted_steps(records: &[Record]) -> Vec<String> {
     steps
 }
 
-/// The steps of a whole run as [`sorted_steps`] gives them: the build step's two calls, then every call
-/// of the streams and of the listings in ascending order.
+/// The steps of a whole run as [`sorted_steps`] gives them: the build step's two calls, then the listing
+/// of [`SPLIT`] and every call of the streams and of the listings in ascending order.
 fn whole() -> Vec<String> {
     let mut steps: Vec<&str> = STREAMS
         .iter()
         .flat_map(|(_, calls)| calls.iter().copied())
+        .chain([AHEAD])
         .chain(LIST)
         .chain(IGNORED)
         .collect();
@@ -1414,14 +1470,19 @@ impl Named {
 }
 
 /// Holds the stand-in Cargo's calls of one whole run to `expected`, which gives each call as its step
-/// and its words, with `@` for the runner word of the call's stream: the build step's two calls in
-/// their order; then the five calls of the streams, compared as a set, since the streams record side
+/// and its words, with `@` for the runner word of the call's stream and with no word behind `--exact`:
+/// the build step's two calls in
+/// their order; then the listing of [`SPLIT`]; then the calls of the streams, compared as a set, since
+/// the streams record side
 /// by side, with the two calls of a row in their order; then the four calls of the listings in their
-/// order. A runner word is the word behind `--config`, and it declares these words: the tools binary,
+/// order. The words behind `--exact` are the tests of the stream's share of [`SPLIT`] in the committed
+/// inventory's workspace, in the order that the listing gives them.
+/// A runner word is the word behind `--config`, and it declares these words: the tools binary,
 /// the top level, the tool's name, the word of the runner's entry and the stream's standard-error file
 /// in the work directory, with the three paths as `named` gives them. Each call keeps the caller's
 /// target directory.
-fn held_to(ended: &Ended, named: &Named, expected: &[(&str, &str); 11]) {
+fn held_to(ended: &Ended, named: &Named, expected: &[(&str, &str); 14]) {
+    let targets = workspace(committed());
     let want: Vec<(&str, Vec<String>)> = expected
         .iter()
         .map(|(step, words)| (*step, words.split(' ').map(str::to_owned).collect()))
@@ -1433,7 +1494,16 @@ fn held_to(ended: &Ended, named: &Named, expected: &[(&str, &str); 11]) {
             assert_eq!(target, "the-callers-target", "{step}");
             let stream = step.strip_suffix("-doc").unwrap_or(step);
             let mut words = Vec::new();
-            for word in argv {
+            let exact = argv.iter().position(|word| *word == "--exact");
+            let (argv, tests) = argv.split_at(exact.map_or(argv.len(), |at| at + 1));
+            if exact.is_some() {
+                let share = STREAMS.iter().position(|(name, _)| *name == step);
+                let (part, _) = share_of(&targets, share.expect("a stream runs a share"));
+                let (_, runnable, ignored) = &part[0];
+                let named: Vec<&String> = runnable.iter().chain(ignored).collect();
+                assert_eq!(tests, named, "{step}");
+            }
+            for word in argv.iter().copied() {
                 if words.last().is_some_and(|last| last == "--config") {
                     let file = format!("{}/{stream}.err", named.work);
                     assert_eq!(
@@ -1456,7 +1526,7 @@ fn held_to(ended: &Ended, named: &Named, expected: &[(&str, &str); 11]) {
         })
         .collect();
     assert_eq!(got.len(), want.len(), "{got:?}");
-    let build = BUILD.len();
+    let build = BUILD.len() + 1;
     let streams = build + STREAMS.iter().map(|(_, calls)| calls.len()).sum::<usize>();
     assert_eq!(got[..build], want[..build]);
     assert_eq!(got[streams..], want[streams..]);
@@ -1526,8 +1596,20 @@ fn a_suite_that_ran_every_required_test_ends_0_behind_its_text_and_the_judge_s_r
                 "test --workspace --exclude kestrike-tools --no-run --locked",
             ),
             (
-                "tools",
-                "test -p kestrike-tools --test tools --no-fail-fast --config @ --locked -- --test-threads=4",
+                AHEAD,
+                "test -p kestrike-tools --test tools --locked -- --list",
+            ),
+            (
+                FIRST,
+                "test -p kestrike-tools --test tools --no-fail-fast --config @ --locked -- --test-threads=4 --exact",
+            ),
+            (
+                "tools-1",
+                "test -p kestrike-tools --test tools --no-fail-fast --config @ --locked -- --test-threads=4 --exact",
+            ),
+            (
+                "tools-2",
+                "test -p kestrike-tools --test tools --no-fail-fast --config @ --locked -- --test-threads=4 --exact",
             ),
             (
                 "library",
@@ -1629,7 +1711,7 @@ fn the_walk_of_a_run_s_top_level_names_each_entry_and_follows_no_link() {
 /// `doctest = false`. The row's own words name no package but those it excludes, so a package outside
 /// the named rows runs there.
 ///
-/// The runner word stands on the three calls that start test programs through Cargo, and on no `--doc`
+/// The runner word stands on the calls that start test programs through Cargo, and on no `--doc`
 /// call, no call of the build step and no listing's call. It declares the tools binary, the top level,
 /// the tool's name, the word of the runner's entry and the stream's standard-error file. Each of the
 /// three paths holds a quote, a backslash and a control character here: the case starts the binary by
@@ -1638,7 +1720,7 @@ fn the_walk_of_a_run_s_top_level_names_each_entry_and_follows_no_link() {
 /// caller's directory, and the word names the file from the root: Cargo starts a test program, and so
 /// the runner, in the program's package directory. A test program of the first stream writes a line
 /// to standard error under these paths: the file the tool hands the judge, which the first listing
-/// call copies for the case, holds the three streams' text and no byte of that line.
+/// call copies for the case, holds the streams' text and no byte of that line.
 ///
 /// A run in streams leaves no file behind it, and a receipt or a record of its judgment would be one.
 /// The top level here is the copy, which holds the judge's three files: behind the credited run it
@@ -1669,7 +1751,7 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
     let mut planned = passing();
     let written = "a test program's line on standard error under an odd path\n";
     planned
-        .step("tools")
+        .step(FIRST)
         .chunks
         .push(chunk(Writer::Program, written.to_owned()));
     let kept = case.dir.join("judged");
@@ -1723,13 +1805,18 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
     let [package, others] = ["-p kestrike-tools", "--workspace --exclude kestrike-tools"];
     let doc = "--exclude no-python --exclude unit-test-attribute --doc";
     let behind = "-- --test-threads=2";
+    let share =
+        format!("test {package} --test tools --no-fail-fast --config @ {some} {behind} --exact");
     let calls = [
         ("build-tools", format!("test {package} --no-run {some}")),
         ("build-others", format!("test {others} --no-run {all}")),
         (
-            "tools",
-            format!("test {package} --test tools --no-fail-fast --config @ {some} {behind}"),
+            AHEAD,
+            format!("test {package} --test tools {some} -- --list"),
         ),
+        (FIRST, share.clone()),
+        ("tools-1", share.clone()),
+        ("tools-2", share),
         (
             "library",
             format!("test {package} --lib --no-fail-fast --config @ {some} {behind}"),
@@ -1847,6 +1934,115 @@ fn a_run_in_streams_leaves_the_report_and_the_closing_line_of_one_command_over_t
     assert!(ended.err.ends_with(&closing(0, [0; 4])), "{}", ended.err);
 }
 
+/// The listing ahead of the streams holds five tests here. `sha256sum` gives `a`, `abc`, `b`, `c` and `d`
+/// digests that end in the bytes 0xbb, 0xad, 0x9d, 0xc6 and 0xe4, which leave 1, 2, 1, 0 and 0 modulo
+/// three. Each share's call names its tests in the listing's order as its last words, behind the caller's
+/// words and `--exact`, and holds one `--` whether the caller gave one or not.
+#[test]
+fn each_share_s_call_names_the_tests_that_the_listing_ahead_of_the_streams_places_in_it() {
+    let listed = ["a", "abc", "b", "c", "d"].map(str::to_owned).to_vec();
+    for (arguments, behind) in [
+        (&[][..], "--"),
+        (&["--", "--test-threads=2"][..], "-- --test-threads=2"),
+    ] {
+        let case = Case::new();
+        let mut planned = passing();
+        let target = (SPLIT.to_owned(), listed.clone(), Vec::new());
+        planned.step(AHEAD).chunks = listing(&[target], false);
+        let ended = case.judged(&planned, arguments);
+        assert_eq!(ended.code, 0, "{}", ended.err);
+        let calls = ended.calls();
+        for (stream, tests) in [("tools-0", "c d"), ("tools-1", "a b"), ("tools-2", "abc")] {
+            let call = calls.iter().find(|(step, _, _)| *step == stream);
+            let (_, words, _) = call.expect("the share's call ran");
+            let cut = words.iter().position(|word| *word == "--");
+            let words = words[cut.expect("the call holds a cut")..].join(" ");
+            assert_eq!(words, format!("{behind} --exact {tests}"), "{stream}");
+        }
+    }
+}
+
+/// The share at place 1 fails a test and ends 101 ahead of every other stream's first line, by a mark that
+/// it makes at its end. The others run to their end all the same, and the judge refuses the run in the
+/// words of one whole run.
+#[test]
+fn a_share_that_fails_a_test_leaves_the_others_to_their_end_and_ends_the_tool_101() {
+    let case = Case::new();
+    let mut planned = passing();
+    let (part, others) = share_of(&workspace(committed()), 1);
+    let failed = part[0].1[0].as_str();
+    let over = case.dir.join("share-over");
+    for (stream, _) in STREAMS {
+        planned.step(stream).after = Some(over.clone());
+    }
+    let share = planned.step("tools-1");
+    share.after = None;
+    share.chunks = ran_of(&part, &[failed], others);
+    share.exit = 101;
+    share.ends = Some(over);
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 101, "{}", ended.err);
+    let judged = report(&planned, &ended.out);
+    assert_eq!(word(field(&judged, &["reason"])), "tools failed 1 tests");
+    let closed = closing(101, [101, 0, 0, 4]);
+    assert!(ended.err.ends_with(&closed), "{}", ended.err);
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
+/// The last share's text lacks the line of one of its tests, and its summary line counts the test. Every
+/// call ends 0, so the judge alone finds the loss, and it names the test and its share.
+#[test]
+fn a_share_that_drops_one_outcome_is_refused_by_the_test_s_name() {
+    let case = Case::new();
+    let mut planned = passing();
+    let (part, _) = share_of(&workspace(committed()), 2);
+    let lost = &part[0].1[0];
+    let outcome = format!("test {lost} ... ok\n");
+    let printed = planned.step("tools-2").chunks.last_mut();
+    let printed = &mut printed.expect("the share prints its outcomes").text;
+    assert_eq!(printed.matches(&outcome).count(), 1);
+    *printed = printed.replace(&outcome, "");
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    let judged = report(&planned, &ended.out);
+    let reason = format!("tools: no share holds an outcome of {lost}, a test of share 2 of 3");
+    assert_eq!(field(&judged, &["credited"]), &Value::Bool(false));
+    assert_eq!(word(field(&judged, &["reason"])), reason);
+    let closed = closing(4, [0, 0, 0, 4]);
+    assert!(ended.err.ends_with(&closed), "{}", ended.err);
+}
+
+/// The listing ahead of the streams fails in the first run: its text goes to standard error and its
+/// status is the suite's, and the two judged listings and the judge run as behind a failed build step. In
+/// the second run it ends 0 and holds another target alone, which is a fault.
+#[test]
+fn a_listing_ahead_of_the_streams_that_fails_or_lacks_the_target_starts_no_stream() {
+    let case = Case::new();
+    let mut planned = passing();
+    let failing = planned.step(AHEAD);
+    failing.exit = 101;
+    failing.chunks = vec![err("error: test failed to list\n".to_owned())];
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 101, "{}", ended.err);
+    let said = "error: test failed to list\n";
+    assert!(ended.err.starts_with(said), "{}", ended.err);
+    let closed = closing(101, [101, 0, 0, 4]);
+    assert!(ended.err.ends_with(&closed), "{}", ended.err);
+    let ran = [&BUILD[..], &[AHEAD], &LIST, &IGNORED].concat();
+    assert_eq!(steps(&ended.records), ran);
+
+    let case = Case::new();
+    let mut planned = passing();
+    let other = run_by(&workspace(committed()), &["library"]);
+    planned.step(AHEAD).chunks = listing(&other, false);
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 1, "{}", ended.err);
+    let fault = "cannot place the tests of the target tools: the listing ahead of the streams does not \
+                 hold it";
+    assert_eq!(ended.err, format!("suite-with-selection: {fault}\n"));
+    assert_eq!(steps(&ended.records), [&BUILD[..], &[AHEAD]].concat());
+}
+
 /// Where a stream fails a test, the others run to their end, the judge's report stands ahead of the
 /// closing line, and the tool ends with the suite's status, Cargo's 101. The calls here pass their last
 /// chunk in an order that marks force. The last row's `--doc` call, which ends 200 in a first run and 1
@@ -1886,7 +2082,7 @@ fn a_stream_that_fails_a_test_leaves_the_others_to_their_end_and_ends_the_tool_1
         let doc = planned.step("library-doc");
         doc.exit = 137;
         doc.ends = Some(row.clone());
-        planned.step("tools").release = Some(row);
+        planned.step(FIRST).release = Some(row);
         let reason = format!("{} failed 1 tests", run[0].0);
         let said = format!("select-tests: {reason}\n");
         let closed = closing(101, [101, 0, 0, 4]);
@@ -2012,7 +2208,7 @@ fn a_run_with_two_causes_of_a_refusal_is_refused_for_the_one_the_joined_listing_
     let case = Case::new();
     let mut planned = passing();
     let targets = workspace(committed());
-    let mut tools = run_by(&targets, &["tools", "library", "library-doc"]);
+    let mut tools = run_by(&targets, &[SPLIT, "library", "library-doc"]);
     let (_, runnable, _) = tools
         .iter_mut()
         .find(|(target, _, _)| target == doc)
@@ -2051,36 +2247,41 @@ fn a_run_with_two_causes_of_a_refusal_is_refused_for_the_one_the_joined_listing_
 
 /// Standard output holds the build step's text, then each stream's text whole in the table's order, each
 /// with what its test programs wrote to standard error behind it, then the report. Here the first stream
-/// prints nothing until the two others have ended, by a mark that each row's last call makes at its end.
+/// prints nothing until the others have ended, by marks that the last calls of the other rows make one
+/// after the other.
 /// It then prints its first chunk and waits for a file that this case makes once it has read that chunk
-/// from the tool. The tool printed the chunk in a pass over the three streams' files, with the two
+/// from the tool. The tool printed the chunk in a pass over the streams' files, with the
 /// others' whole text standing in theirs: a tool that printed text as it came would have printed theirs
 /// in that pass, ahead of the rest of the first stream's. A test program of the first stream writes a
 /// line to standard error and one of the last stream writes bytes with no line end. Each stands behind
 /// its stream's text under the tool's line, the second ended at a line end. The test programs of the
 /// row `library` write nothing there, and no line of the tool's stands behind that row's text. The file
-/// the tool hands the judge, which the first listing call copies for the case, holds the three streams'
+/// the tool hands the judge, which the first listing call copies for the case, holds the streams'
 /// text in the table's order and nothing else: no line of the build step and no byte that a test
 /// program wrote to standard error.
 #[test]
 fn standard_output_holds_each_stream_s_text_whole_in_the_table_s_order_ahead_of_the_report() {
     let case = Case::new();
     let mut planned = passing();
-    let [library, others, released, kept] =
-        ["library-ended", "others-ended", "released", "judged"].map(|name| case.dir.join(name));
+    let [released, kept] = ["released", "judged"].map(|name| case.dir.join(name));
     let [line, bytes] = [
         "tools: a test program's line on standard error\n",
         "others: a test program's bytes with no line end",
     ];
     planned.step("list-tools").keep = Some(kept.clone());
-    planned.step("library-doc").ends = Some(library.clone());
-    let last = planned.step("others");
-    last.after = Some(library);
-    last.chunks
+    let mut ahead = None;
+    for (stream, calls) in &STREAMS[1..] {
+        let ended = case.dir.join(format!("{stream}-ended"));
+        planned.step(stream).after = ahead;
+        planned.step(calls[calls.len() - 1]).ends = Some(ended.clone());
+        ahead = Some(ended);
+    }
+    planned
+        .step("others")
+        .chunks
         .insert(1, chunk(Writer::Program, bytes.to_owned()));
-    planned.step("others-doc").ends = Some(others.clone());
-    let first = planned.step("tools");
-    first.after = Some(others);
+    let first = planned.step(FIRST);
+    first.after = ahead;
     first.release = Some(released.clone());
     first.chunks.push(chunk(Writer::Program, line.to_owned()));
     let mut started = case.start(&planned, &[]);
@@ -2094,18 +2295,14 @@ fn standard_output_holds_each_stream_s_text_whole_in_the_table_s_order_ahead_of_
     );
     assert_eq!(ends(&mut started, "the release"), 0, "{errors}");
     let out = lead + &rest;
-    let streams = [
-        planned.text(&["tools"]),
-        planned.text(&["library", "library-doc"]),
-        planned.text(&["others", "others-doc"]),
-    ];
+    let later = STREAMS[1..].iter().map(|(_, calls)| planned.text(calls));
+    let later: String = later.collect();
     let texts = [
         planned.text(&BUILD),
-        streams[0].clone(),
-        marker("tools"),
+        planned.text(&[FIRST]),
+        marker(FIRST),
         line.to_owned(),
-        streams[1].clone(),
-        streams[2].clone(),
+        later.clone(),
         marker("others"),
         format!("{bytes}\n"),
     ];
@@ -2118,19 +2315,19 @@ fn standard_output_holds_each_stream_s_text_whole_in_the_table_s_order_ahead_of_
         &Value::Bool(true)
     );
     let judged = fs::read_to_string(kept).expect("the listing call copied the judged text");
-    assert_eq!(judged, streams.concat());
+    assert_eq!(judged, planned.text(&[FIRST]) + &later);
     case.checked();
 }
 
 /// The judge reads the bytes that the tool printed of each stream, and a later stream's text is copied
 /// as it is written once the streams ahead of it have ended. Here the first stream's one call ends at
-/// once and leaves behind a process that holds the stream's file. The row `library` prints its first
+/// once and leaves behind a process that holds the stream's file. The row `tools-1` prints its first
 /// chunk and waits. The case reads from the tool the build step's text, the first stream's text whole
-/// and that chunk while the row `library` still runs: the tool has gone past the first stream's text
+/// and that chunk while the row `tools-1` still runs: the tool has gone past the first stream's text
 /// and copies the second's as it is written. The process left behind then writes one line more into
 /// the first stream's file, the outcome of a test that no listing holds, and the case lets the row
-/// `library` go on once that line is written. Standard output holds no byte of the line; the file the
-/// tool hands the judge, which the first listing call copies for the case, holds the three streams'
+/// `tools-1` go on once that line is written. Standard output holds no byte of the line; the file the
+/// tool hands the judge, which the first listing call copies for the case, holds the streams'
 /// text as standard output holds it; and the judge credits the run. A tool that read the streams'
 /// files again for the judge, behind the streams' end, would hand it the line.
 ///
@@ -2153,12 +2350,12 @@ fn the_judge_reads_what_the_tool_printed_of_a_stream_and_no_byte_written_behind_
         ["write-late", "late-written", "released", "judged"].map(|name| case.dir.join(name));
     let late = "test written::behind_the_stream_s_end ... ok\n";
     planned.step("list-tools").keep = Some(kept.clone());
-    planned.step("tools").late = Some((write.clone(), late.to_owned(), written.clone()));
-    planned.step("library").release = Some(released.clone());
+    planned.step(FIRST).late = Some((write.clone(), late.to_owned(), written.clone()));
+    planned.step("tools-1").release = Some(released.clone());
     let mut started = case.start(&planned, &[]);
     let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
     let lead =
-        planned.text(&BUILD) + &planned.text(&["tools"]) + &planned.of("library").chunks[0].text;
+        planned.text(&BUILD) + &planned.text(&[FIRST]) + &planned.of("tools-1").chunks[0].text;
     let reader = led(reader, &lead);
     File::create(&write).expect("the late write's release is made");
     until(
@@ -2201,7 +2398,7 @@ fn the_judge_reads_what_the_tool_printed_of_a_stream_and_no_byte_written_behind_
     };
     planned.quiet_build();
     planned.step("list-tools").keep = Some(kept.clone());
-    let first = planned.step("tools");
+    let first = planned.step(FIRST);
     first.chunks.insert(0, chunk(Writer::Out, lines(2 * size)));
     first.chunks.push(chunk(Writer::Out, lines(4 * size)));
     first.release = Some(released.clone());
@@ -2310,14 +2507,14 @@ fn a_line_written_to_standard_error_inside_an_outcome_s_line_stays_out_of_the_ju
 /// lines it writes ahead of the marker's line fill the first 65,536 bytes of the section, the piece by
 /// which the tool copies a file, but for the marker's first ten bytes: the marker's line stands across
 /// two pieces of the copy, and a tool that read each piece's lines alone would find no marker in
-/// either. A test program of the second stream writes the line `Terminated` with no line end, behind a
+/// either. A test program of the row `library` writes the line `Terminated` with no line end, behind a
 /// text that ends at a carriage return and no line feed: the judge's reader cuts a line there, and so
 /// does the tool. A test program of the last stream writes a plain line: the tool ends a section's
 /// last line where the section ends, so `Terminated` is a line of its own and not the head of a line
 /// that the next section's first bytes end.
 /// The judge refuses the run for the first marker, the tool ends with the judge's status behind the
 /// closing line that names it, and each stream's status stays 0. The file the tool hands the judge,
-/// which the first listing call copies for the case, holds the three streams' text and behind it the
+/// which the first listing call copies for the case, holds the streams' text and behind it the
 /// two markers, each a line of its own without the space around it, and no other byte that a test
 /// program wrote to standard error. Standard output holds each written text under the tool's line, as
 /// it does with no marker.
@@ -2334,7 +2531,7 @@ fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_jud
     let written = format!("{ahead}\n  {canceled}\t\r\nthe worker was Terminated early\n");
     assert_eq!(written.find(canceled), Some(piece - 10));
     planned
-        .step("tools")
+        .step(FIRST)
         .chunks
         .push(chunk(Writer::Program, written));
     let returned = format!("a text that ends at a carriage return\r{terminated}");
@@ -2381,7 +2578,7 @@ fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_jud
 /// to standard error, the workflow runner's cancel marker between a color sequence and its reset. The
 /// judge refuses the run for the marker, and the tool ends with the judge's status behind the closing
 /// line, with each stream's status 0. The file the tool hands the judge, which the first listing call
-/// copies for the case, holds the three streams' text and behind it the marker as a line of its own
+/// copies for the case, holds the streams' text and behind it the marker as a line of its own
 /// without the two sequences. Standard output holds the line as the program wrote it, under the tool's
 /// line. A tool that judged the line as the program wrote it would find no marker there, since the
 /// line starts with the sequence, and would end 0 with the run credited.
@@ -2424,14 +2621,14 @@ fn a_marker_inside_terminal_formatting_on_standard_error_reaches_the_judge() {
 /// the run would be credited. This run passes otherwise: every call ends 0, both listings are whole
 /// and every listed test is reported. The first stream's call writes `Terminated` with no line end
 /// behind its last summary, as a process that holds a test program's standard output can, and runs
-/// on. The row `library` opens with a line of Cargo's that is no header and no outcome. The case
+/// on. The row `tools-1` opens with a line of Cargo's that is no header and no outcome. The case
 /// reads the first stream's text whole from the tool while that stream still runs and then lets the
 /// stream end, so the tool's copy of the stream's file behind the stream's end finds no byte: the
 /// tool knows the text's last byte from an earlier copy alone. The judge refuses the run for the
 /// marker, the tool ends with the judge's status behind the closing line that names it, and each
 /// stream's status stays 0. Standard output holds one line feed between the first stream's text and
 /// the second's, and so does the file the tool hands the judge, which the first listing call copies
-/// for the case; neither holds another byte beside the streams' texts, and the texts of the two later
+/// for the case; neither holds another byte beside the streams' texts, and the texts of the later
 /// streams, which end at a line feed, follow each other with no byte between them. A tool that wrote
 /// no line feed there would end 0 with the run credited.
 #[test]
@@ -2442,18 +2639,18 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
     let terminated = "Terminated";
     let finished = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n";
     planned.step("list-tools").keep = Some(kept.clone());
-    let first = planned.step("tools");
+    let first = planned.step(FIRST);
     first.chunks.push(out(terminated.to_owned()));
     first.sleep = Some(LONG);
     first.sleep_behind = first.chunks.len() - 1;
     first.leave = Some(over.clone());
     planned
-        .step("library")
+        .step("tools-1")
         .chunks
         .insert(0, err(finished.to_owned()));
     let mut started = case.start(&planned, &[]);
     let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
-    let ahead = planned.text(&["tools"]);
+    let ahead = planned.text(&[FIRST]);
     assert!(ahead.ends_with(&format!("\n{terminated}")), "{ahead}");
     let lead = planned.text(&BUILD) + &ahead;
     let reader = led(reader, &lead);
@@ -2514,7 +2711,7 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
 /// it that ends in a separator, or in a separator and a dot, is another word, as it is one that the
 /// entry refuses. That
 /// recorded path is one the tool under test chose, so the guard holds `expected` to the name
-/// `tools.err` in a directory that stands directly under `tmp`, the `TMPDIR` the case gave the
+/// `tools-0.err` in a directory that stands directly under `tmp`, the `TMPDIR` the case gave the
 /// tool, and that no link names. The guard opens the file for appending, makes none, follows no link and waits for no
 /// reader, and it takes the opened file only where it is a regular file with one name, as the
 /// runner's entry does; it writes through that open. A word that differs, a file in another place
@@ -2548,9 +2745,9 @@ fn guarded(
         return Err(format!("the word names the file {file}"));
     }
     let home = expected.parent().and_then(Path::parent);
-    if expected.file_name() != Some(OsStr::new("tools.err")) || home != Some(tmp) {
+    if expected.file_name() != Some(OsStr::new("tools-0.err")) || home != Some(tmp) {
         return Err(format!(
-            "the file {file} is no tools.err of a directory under the case's TMPDIR"
+            "the file {file} is no tools-0.err of a directory under the case's TMPDIR"
         ));
     }
     let directory = expected.parent().map(fs::symlink_metadata);
@@ -2587,7 +2784,7 @@ fn guarded(
 ///
 /// The guard takes a file as the runner's entry does. A word and a file that agree with each other
 /// are refused where the file stands outside the `TMPDIR` the case gave the tool, or under
-/// another name than `tools.err`, or in a directory under that `TMPDIR` that is a link to one
+/// another name than `tools-0.err`, or in a directory under that `TMPDIR` that is a link to one
 /// outside it, and the file there holds its bytes. The case's own word is
 /// refused where the expected file has a second name, which holds no byte behind the refusal, and
 /// where a FIFO stands at the file's name: the guard returns with no reader on the FIFO, inside
@@ -2597,7 +2794,7 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
     let case = Case::new();
     let home = case.tmp.join("work");
     fs::create_dir(&home).expect("the directory is made");
-    let [expected, sentinel] = ["tools.err", "sentinel"].map(|name| home.join(name));
+    let [expected, sentinel] = ["tools-0.err", "sentinel"].map(|name| home.join(name));
     let bytes = "the bytes of the sentinel\n";
     fs::write(&sentinel, bytes).expect("the sentinel is written");
     fs::write(&expected, "").expect("the case's file is made");
@@ -2685,13 +2882,13 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
     }
     let outside = case.dir.join("outside").join("work");
     fs::create_dir_all(&outside).expect("the directory outside is made");
-    for elsewhere in [outside.join("tools.err"), home.join("other.err")] {
+    for elsewhere in [outside.join("tools-0.err"), home.join("other.err")] {
         fs::write(&elsewhere, bytes).expect("the file elsewhere is written");
         let named = text(&elsewhere);
         assert_eq!(
             guard(&with(4, &named), &elsewhere),
             Err(format!(
-                "the file {named} is no tools.err of a directory under the case's TMPDIR"
+                "the file {named} is no tools-0.err of a directory under the case's TMPDIR"
             ))
         );
         let held = fs::read_to_string(&elsewhere).expect("the file elsewhere is read");
@@ -2700,7 +2897,7 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
     }
     let linked = case.tmp.join("linked");
     std::os::unix::fs::symlink(&outside, &linked).expect("the link to the directory is made");
-    let through = linked.join("tools.err");
+    let through = linked.join("tools-0.err");
     fs::write(&through, bytes).expect("the file under the link is written");
     let named = text(&through);
     assert_eq!(
@@ -2945,7 +3142,7 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
     let case = Case::new();
     let mut planned = passing();
     let [seeded, released] = ["seeded", "released"].map(|name| case.dir.join(name));
-    let first = planned.step("tools");
+    let first = planned.step(FIRST);
     first.after = Some(seeded.clone());
     first.release = Some(released.clone());
     let mut started = case.start(&planned, &[]);
@@ -2953,7 +3150,7 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
     let word = until(
         || {
             case.records().into_iter().find_map(|record| match record {
-                Record::Call { step, argv, .. } if step == "tools" => {
+                Record::Call { step, argv, .. } if step == FIRST => {
                     let at = argv.iter().position(|word| word == "--config")?;
                     argv.get(at + 1).cloned()
                 }
@@ -3128,7 +3325,7 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
         started.stderr.take().expect("standard error is a pipe"),
     );
     assert_eq!(ends(&mut started, "the release"), 0, "{errors}");
-    let stream = planned.text(&["tools"]) + &marker("tools") + &held;
+    let stream = planned.text(&[FIRST]) + &marker(FIRST) + &held;
     assert!((lead + &rest).contains(&stream));
     case.checked();
 }
@@ -3444,7 +3641,7 @@ fn the_judge_is_told_the_suite_s_status() {
 fn a_suite_that_a_signal_ended_ends_the_tool_with_128_and_the_signal() {
     let case = Case::new();
     let mut planned = passing();
-    planned.step("tools").signal = Some(libc::SIGKILL);
+    planned.step(FIRST).signal = Some(libc::SIGKILL);
     let ended = case.judged(&planned, &[]);
     assert_eq!(ended.code, 137, "{}", ended.err);
     assert_eq!(
@@ -3588,8 +3785,20 @@ fn a_test_filter_ahead_of_the_separator_ends_with_the_judge_s_refusal() {
                 "test --workspace --exclude kestrike-tools --no-run a_filter",
             ),
             (
-                "tools",
-                "test -p kestrike-tools --test tools --no-fail-fast --config @ a_filter",
+                AHEAD,
+                "test -p kestrike-tools --test tools a_filter -- --list",
+            ),
+            (
+                FIRST,
+                "test -p kestrike-tools --test tools --no-fail-fast --config @ a_filter -- --exact",
+            ),
+            (
+                "tools-1",
+                "test -p kestrike-tools --test tools --no-fail-fast --config @ a_filter -- --exact",
+            ),
+            (
+                "tools-2",
+                "test -p kestrike-tools --test tools --no-fail-fast --config @ a_filter -- --exact",
             ),
             (
                 "library",
@@ -3641,7 +3850,7 @@ fn the_suite_s_text_is_printed_while_the_suite_runs() {
     let [built, released, listing, listed] =
         ["built", "released", "listing", "listed"].map(|name| case.dir.join(name));
     planned.step("build-tools").release = Some(built.clone());
-    planned.step("tools").release = Some(released.clone());
+    planned.step(FIRST).release = Some(released.clone());
     let list = planned.step("list-tools");
     list.ready = Some(listing.clone());
     list.release = Some(listed.clone());
@@ -3679,9 +3888,9 @@ fn the_suite_s_text_is_printed_while_the_suite_runs() {
 
 /// On SIGTERM, SIGINT or SIGHUP the tool sends the signal once to each Cargo it runs, waits for each,
 /// starts no further call of a stream and no listing, removes its files and ends 128 plus the signal.
-/// The three streams run when the signal comes. The first call of each records each signal it gets and
+/// The streams run when the signal comes. The first call of each records each signal it gets and
 /// ends 0 half a second after one, where it would run ten minutes: each got one, and the processes that
-/// were the three are gone when the tool ends, so the tool waited for each.
+/// were those calls are gone when the tool ends, so the tool waited for each.
 ///
 /// A stop that comes behind the streams, while the first call of the first listing runs, reaches that
 /// call once and ends the tool: the record holds the calls of the streams, that one call of the listing
@@ -3734,7 +3943,7 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
     let mut behind: Vec<&str> = STREAMS
         .iter()
         .flat_map(|(_, calls)| calls.iter().copied())
-        .chain(["list-tools", "signal TERM"])
+        .chain([AHEAD, "list-tools", "signal TERM"])
         .collect();
     behind.sort_unstable();
     let expected: Vec<&str> = BUILD.into_iter().chain(behind).collect();
@@ -3779,7 +3988,7 @@ fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
 }
 
 /// A caller that has stopped reading leaves the tool with a full pipe on standard output, and a stop
-/// signal then still reaches each of the three streams once and ends the tool 128 plus the signal, with
+/// signal then still reaches each of the streams once and ends the tool 128 plus the signal, with
 /// no file left. This case reads nothing and sends a stop signal once the pipe holds all it can and the
 /// tool has more of the first stream's text to write. Each form sends a signal of its own, and the first
 /// call of each stream records the one it got: the tool sends on the signal that came. The build step
@@ -3814,7 +4023,7 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
         planned.quiet_build();
         let mut first = "the suite prints a line that nobody reads\n".repeat(size);
         first.truncate(if flood { 4 * size } else { size });
-        let stream = planned.step("tools");
+        let stream = planned.step(FIRST);
         if flood {
             stream.chunks.insert(0, out(first.clone()));
         } else {
@@ -3867,7 +4076,7 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
 /// A write to a stream that the caller has closed fails, and the tool then ends each call it runs before
 /// it ends itself: it sends each SIGTERM once, waits for each, removes its files and ends 1 behind the
 /// error's line. This case reads the tool's text up to the first stream's first line, closes its end of
-/// standard output and lets that stream print its next chunk, which the tool cannot write. The three
+/// standard output and lets that stream print its next chunk, which the tool cannot write. The
 /// streams' calls would run ten minutes more; the processes that were they are gone when the tool ends.
 ///
 /// The test waits for `readerless` to return true before releasing the chunk because the tool's write can
@@ -3878,8 +4087,8 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     let released = case.dir.join("released");
     let mut planned = passing();
     planned.held(&case.dir);
-    planned.step("tools").release = Some(released.clone());
-    planned.step("tools").sleep_behind = 1;
+    planned.step(FIRST).release = Some(released.clone());
+    planned.step(FIRST).sleep_behind = 1;
     let (output, write) = pipe();
     let kept = write
         .try_clone()
@@ -3909,10 +4118,10 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
 /// no SIGTERM, reaches each call the tool still
 /// waits for. This case is the one above with calls that do not end on SIGTERM: the first call
 /// of each stream records each stop signal it gets and ends once it has recorded SIGINT. The caller
-/// closes standard output, the tool's next write fails, and the tool sends each of the three SIGTERM
+/// closes standard output, the tool's next write fails, and the tool sends each of those calls SIGTERM
 /// and waits. Once each has recorded SIGTERM and none SIGINT, the case sends the tool SIGINT. Each call
 /// records SIGINT behind its SIGTERM and ends, and the tool ends 1 behind the fault's line with its
-/// directory removed. A tool that waited for the three with no look at the stop record would wait on,
+/// directory removed. A tool that waited for the calls with no look at the stop record would wait on,
 /// and the case's wait for its end would reach its limit.
 ///
 /// A SIGTERM that arrives during that wait goes to no call a second time: each has the fault's. In
@@ -3940,8 +4149,8 @@ fn stopped_behind_a_fault(stop: i32, outlast: &'static str, recorded: &str) {
         step.outlast = Some(outlast);
         step.leave = Some(leave.clone());
     }
-    planned.step("tools").release = Some(released.clone());
-    planned.step("tools").sleep_behind = 1;
+    planned.step(FIRST).release = Some(released.clone());
+    planned.step(FIRST).sleep_behind = 1;
     let (output, write) = pipe();
     let kept = write
         .try_clone()
@@ -3969,8 +4178,8 @@ fn stopped_behind_a_fault(stop: i32, outlast: &'static str, recorded: &str) {
         })
     };
     until(
-        || (got(&case.records()) == ["TERM"; 3]).then_some(()),
-        "the three calls did not each record SIGTERM alone",
+        || (got(&case.records()) == ["TERM"; STREAMS.len()]).then_some(()),
+        "the streams' calls did not each record SIGTERM alone",
     );
     assert!(signal(started.id(), stop));
     if stop == libc::SIGTERM {
@@ -3989,7 +4198,7 @@ fn stopped_behind_a_fault(stop: i32, outlast: &'static str, recorded: &str) {
         err,
         "suite-with-selection: cannot write to descriptor 1: Broken pipe (os error 32)\n"
     );
-    assert_eq!(got(&case.checked()), [recorded; 3]);
+    assert_eq!(got(&case.checked()), [recorded; STREAMS.len()]);
 }
 
 /// The second copy of the read end stands in for the one that a child forked by another test thread
@@ -4012,7 +4221,7 @@ fn a_pipe_is_readerless_once_each_copy_of_its_read_end_is_closed() {
 /// A standard output that is opened for reading alone takes no write, and no poll ever reports it ready:
 /// the tool does not wait for it. This case gives the tool the read end of a pipe whose write end the
 /// case keeps open. The build step prints nothing here, so the tool's first write is of the first
-/// stream's first line, while the three streams run. It fails, and the tool ends each call it runs,
+/// stream's first line, while the streams run. It fails, and the tool ends each call it runs,
 /// removes its directory and ends 1 behind the error's line, where a tool that waited for the stream to
 /// take data would run on until a stop signal came.
 #[test]
@@ -4037,7 +4246,7 @@ fn a_standard_output_opened_for_reading_alone_ends_the_tool_1_behind_its_first_w
 /// A stand-in call that waits for a stop signal ends itself once the tool that started it is gone, so no
 /// case ends a process by a number it read from a file: a case sends such a number signal 0 alone. Here
 /// the case kills the tool, its own child, while the first call of each stream would run ten minutes,
-/// and the processes that were the three end within the limit of a wait.
+/// and the processes that were those calls end within the limit of a wait.
 #[test]
 fn a_stand_in_suite_ends_itself_once_the_tool_is_gone() {
     let case = Case::new();
@@ -4054,17 +4263,18 @@ fn a_stand_in_suite_ends_itself_once_the_tool_is_gone() {
         || streams.into_iter().all(gone).then_some(()),
         "a stand-in call did not end behind the tool",
     );
-    assert_eq!(
-        sorted_steps(&case.records()),
-        ["build-tools", "build-others", "library", "others", "tools"]
-    );
+    let mut expected: Vec<&str> = STREAMS.iter().map(|(stream, _)| *stream).collect();
+    expected.push(AHEAD);
+    expected.sort_unstable();
+    let expected: Vec<&str> = BUILD.into_iter().chain(expected).collect();
+    assert_eq!(sorted_steps(&case.records()), expected);
 }
 
 /// The process that a step of the stand-in Cargo leaves behind writes its late text only once its
 /// release stands. A wait for the release that reaches the stand-in's limit ends that process with
 /// no write and no mark, as the stand-in's other waits end at the limit: a case that waits for the
 /// mark then fails at its own limit, and reads no text that an expired wait wrote. This case
-/// starts the stand-in alone, with the words of the first stream's call, a limit of one second
+/// starts the stand-in alone, with the words of the first call of the row `library`, a limit of one second
 /// and a plan whose one step leaves such a process behind, and it makes no release. It reads the
 /// call's two streams to their end, which comes once the process left behind has ended: the call
 /// ended 0 and printed its chunk and no byte of the late text, and neither the mark nor the
@@ -4084,10 +4294,10 @@ fn a_late_writer_of_the_stand_in_whose_wait_expires_writes_nothing_and_makes_no_
         late: Some((release.clone(), late.to_owned(), done.clone())),
         ..Step::default()
     };
-    step.write(&place.join("tools"));
+    step.write(&place.join("library"));
     let mut command = Command::new(case.dir.join("bin").join("cargo"));
     command
-        .args(["test", "-p", "kestrike-tools", "--test", "tools"])
+        .args(["test", "-p", "kestrike-tools", "--lib"])
         .env("STAND_IN_PLAN", &place)
         .env("STAND_IN_CALLS", case.dir.join("calls"))
         .env("STAND_IN_LIMIT", "1");
@@ -4204,7 +4414,7 @@ fn the_tool_holds_a_piece_of_the_suite_s_text_and_not_all_that_is_unread() {
     let burst = block.len() * times;
     let mut planned = passing();
     planned.held(&case.dir);
-    let stream = planned.step("tools");
+    let stream = planned.step(FIRST);
     let first = stream.chunks[0].text.clone();
     stream.chunks.insert(
         1,
@@ -4684,7 +4894,7 @@ fn a_command_that_cannot_be_started_ends_the_tool_1_behind_a_line_that_names_it(
 /// A write past the caller's soft file size limit is a write that fails: the tool ends each call it
 /// runs, removes its directory and ends 1 behind the error's line. Standard output is a file ten bytes
 /// short of the limit and the build step prints nothing, so the tool's copy of the first stream's first
-/// line moves ten bytes and then none, while the three streams run. The tool catches SIGXFSZ, whose
+/// line moves ten bytes and then none, while the streams run. The tool catches SIGXFSZ, whose
 /// default action would end it there with its directory left and the streams running.
 #[test]
 fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed() {
@@ -4719,20 +4929,21 @@ fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed()
 /// A write to the judge's text that fails is a fault: the tool ends 1 behind the error's line and
 /// starts no listing and no judge. The tool runs under a soft file size limit, with standard
 /// output a pipe that the case reads, so no write to it fails; each stream's own file and the
-/// stand-in's record stay under the limit. In the first run the three streams' texts hold 30,000
+/// stand-in's record stay under the limit. In the first run the streams' texts hold 18,000
 /// bytes each: the judge's text, which takes each piece behind the write that prints it, passes
-/// the limit in the last stream's. In the second the three texts hold 64,000 bytes together,
+/// the limit in the fourth stream's. In the second the texts hold 64,000 bytes together,
 /// under the limit, and a test program of the first stream wrote one cancel marker of some 2,000
 /// bytes to standard error: the marker's append behind the streams' texts alone passes the limit.
 /// In the third the first stream's text holds as many bytes as the limit and ends at no line feed,
-/// and the two later streams write nothing: the line feed that the tool writes behind that text
+/// and the later streams write nothing: the line feed that the tool writes behind that text
 /// alone passes the limit.
 /// A tool that drops the error of one of the three writes goes on to the listings.
 #[test]
 fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
     let line = format!("{}\n", "x".repeat(999));
-    let filled = |thousands: [usize; 3]| {
+    let filled = |thousands: [usize; STREAMS.len()]| {
         let mut planned = plan(&[], &[], 0);
+        planned.step(AHEAD).chunks = listing(&[(SPLIT.to_owned(), vec![], vec![])], false);
         for ((stream, _), times) in STREAMS.into_iter().zip(thousands) {
             planned.step(stream).chunks = vec![Chunk {
                 writer: Writer::Out,
@@ -4742,20 +4953,20 @@ fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
         }
         planned
     };
-    let passed = filled([30, 30, 30]);
-    let mut marked = filled([20, 20, 24]);
+    let passed = filled([18; 5]);
+    let mut marked = filled([13, 13, 13, 13, 12]);
     let canceled = format!(
         "##[error]The operation {} was canceled.\n",
         "y".repeat(2000)
     );
     marked
-        .step("tools")
+        .step(FIRST)
         .chunks
         .push(chunk(Writer::Program, canceled));
     let limit = usize::try_from(FILE_LIMIT).expect("the limit is a length");
-    let mut joined = filled([limit / line.len(), 0, 0]);
+    let mut joined = filled([limit / line.len(), 0, 0, 0, 0]);
     joined
-        .step("tools")
+        .step(FIRST)
         .chunks
         .push(chunk(Writer::Out, "z".repeat(limit % line.len())));
     let runs = [
@@ -4795,7 +5006,7 @@ fn a_work_directory_that_cannot_be_removed_ends_the_tool_1_with_its_line() {
     }
     let case = Case::new();
     let mut planned = passing();
-    planned.step("tools").spoil = true;
+    planned.step(FIRST).spoil = true;
     let (code, out, err) = streams(case.start(&planned, &[]));
     let left: Vec<PathBuf> = fs::read_dir(&case.tmp)
         .expect("the tool's TMPDIR is listed")
@@ -5800,17 +6011,20 @@ fn the_entry_s_open_for_appending_starts_its_program_with_four_descriptors_left(
 
 /// The tool makes each work file once, under a name that holds no entry, and an entry at such a name is
 /// a fault: the tool neither follows nor cuts it. Here the build step's first call leaves, beside its
-/// file, a link of a later work file's name to a file of the case's: the standard-error file of the
+/// file, a link of a later work file's name to a file of the case's: the listing ahead of the streams,
+/// the standard-error file of the
 /// first stream, the file of the last stream, and the first listing. The tool ends 1 behind the line
 /// that names the file it could not make, with its directory removed, and the case's file holds its
-/// bytes. Where the name is a stream's, no call of a stream started; where it is the listing's, the
+/// bytes. Where the name is the listing's ahead of the streams, that listing did not start; where it is a
+/// stream's, it ran and no call of a stream started; where it is the last listing's, the
 /// streams ran and no listing's call started.
 #[test]
 fn an_entry_at_a_work_file_s_name_ends_the_tool_1_and_is_neither_followed_nor_cut() {
-    for (name, streams_ran) in [
-        ("tools.err", false),
-        ("others.txt", false),
-        ("list.txt", true),
+    for (name, listed, streams_ran) in [
+        ("shares.txt", false, false),
+        ("tools-0.err", true, false),
+        ("others.txt", true, false),
+        ("list.txt", true, true),
     ] {
         let case = Case::new();
         let mut planned = passing();
@@ -5832,15 +6046,15 @@ fn an_entry_at_a_work_file_s_name_ends_the_tool_1_and_is_neither_followed_nor_cu
             bytes,
             "{name}"
         );
-        let mut expected = BUILD.to_vec();
-        if streams_ran {
-            let mut calls: Vec<&str> = STREAMS
-                .iter()
-                .flat_map(|(_, calls)| calls.iter().copied())
-                .collect();
-            calls.sort_unstable();
-            expected.extend(calls);
+        let mut calls: Vec<&str> = Vec::new();
+        if listed {
+            calls.push(AHEAD);
         }
+        if streams_ran {
+            calls.extend(STREAMS.iter().flat_map(|(_, calls)| calls.iter().copied()));
+        }
+        calls.sort_unstable();
+        let expected = [&BUILD[..], &calls].concat();
         assert_eq!(sorted_steps(&ended.records), expected, "{name}");
     }
 }

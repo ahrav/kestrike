@@ -1,5 +1,5 @@
-//! The Cargo calls of one run: the build step's, each stream's and the listings', each with the caller's
-//! words.
+//! The Cargo calls of one run: the build step's, the call that lists the tests the shares take, each
+//! stream's and the listings', each with the caller's words.
 //!
 //! [`STREAMS`] is the table of the streams, and [`SELECTIONS`] holds the two selections of the build
 //! step and of the listings. Between them the selections select every package of the workspace once, and
@@ -21,8 +21,20 @@ use super::runner::ENTRY;
 /// The program of every call.
 pub(super) const CARGO: &str = "cargo";
 
-/// The package whose test programs the first two streams run and the last stream excludes.
+/// The package whose test programs every stream but the last runs and the last stream excludes.
 const TOOLS: &str = "kestrike-tools";
+
+/// The test target of [`TOOLS`] that the first streams run in shares. It is the longest test program of
+/// the suite.
+pub(super) const SPLIT: &str = "tools";
+
+/// The count of the shares of [`SPLIT`]. The rows of [`STREAMS`] at the places below it run one share
+/// each, the row at place `share` the tests that the selector's
+/// [`share_of`](crate::selector::share_of) places in `share`.
+pub(super) const SHARES: usize = 3;
+
+/// The calls of a row that runs one share, ahead of the share's tests.
+const SHARE: &[&[&str]] = &[&["-p", TOOLS, "--test", SPLIT]];
 
 /// The two selections of the build step and of each listing, in the order of their calls.
 const SELECTIONS: [&[&str]; 2] = [&["-p", TOOLS], &["--workspace", "--exclude", TOOLS]];
@@ -43,8 +55,10 @@ const SELECTIONS: [&[&str]; 2] = [&["-p", TOOLS], &["--workspace", "--exclude", 
 /// other build inputs it had; the two excluded here hold none of the tables `dependencies`,
 /// `dev-dependencies`, `build-dependencies`, `target` and `features`,
 /// which a case of the tool holds.
-pub(super) const STREAMS: [(&str, &[&[&str]]); 3] = [
-    ("tools", &[&["-p", TOOLS, "--test", "tools"]]),
+pub(super) const STREAMS: [(&str, &[&[&str]]); SHARES + 2] = [
+    ("tools-0", SHARE),
+    ("tools-1", SHARE),
+    ("tools-2", SHARE),
     (
         "library",
         &[&["-p", TOOLS, "--lib"], &["-p", TOOLS, "--doc"]],
@@ -156,10 +170,23 @@ impl<'a> Words<'a> {
             .collect()
     }
 
+    /// The call that lists the tests of [`SPLIT`].
+    pub(super) fn split_listing(&self) -> Command {
+        let mut call = self.cargo(SHARE[0], &[]);
+        call.args(["--", "--list"]);
+        call
+    }
+
     /// The calls of a stream whose row holds the words `calls`: each with `--no-fail-fast` and the
     /// caller's words on both sides of the cut. A call that starts test programs through Cargo, which is
-    /// each but a `--doc` call, carries the runner word `runner`.
-    pub(super) fn stream(&self, calls: &[&[&str]], runner: &str) -> Vec<Command> {
+    /// each but a `--doc` call, carries the runner word `runner`. Where `share` is given, each call names
+    /// its tests behind the caller's words, each by its exact ID.
+    pub(super) fn stream(
+        &self,
+        calls: &[&[&str]],
+        runner: &str,
+        share: Option<&[String]>,
+    ) -> Vec<Command> {
         calls
             .iter()
             .map(|words| {
@@ -169,6 +196,12 @@ impl<'a> Words<'a> {
                     self.cargo(words, &["--no-fail-fast", "--config", runner])
                 };
                 call.args(self.behind);
+                if let Some(tests) = share {
+                    if self.behind.is_empty() {
+                        call.arg("--");
+                    }
+                    call.arg("--exact").args(tests);
+                }
                 call
             })
             .collect()

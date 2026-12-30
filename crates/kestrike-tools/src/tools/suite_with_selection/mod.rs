@@ -8,9 +8,9 @@
 //!
 //! A caller runs this tool where it would run `cargo test --workspace --no-fail-fast`, from the checkout's
 //! root, with the environment it would give that command: the tool changes no variable, so the target
-//! directory, the profile and the toolchain are the caller's. Up to three `cargo test` calls then run
+//! directory, the profile and the toolchain are the caller's. Up to five `cargo test` calls then run
 //! side by side, each under the caller's settings: `RUST_TEST_THREADS`, or a `--test-threads` word
-//! behind `--`, holds for each test program, and Cargo runs up to three test programs at once where
+//! behind `--`, holds for each test program, and Cargo runs up to five test programs at once where
 //! one command runs one. The tool runs four steps in order, each Cargo call with the caller's standard
 //! input:
 //!
@@ -23,7 +23,7 @@
 //!
 //!    | Stream | Its `cargo test` calls, one after the other |
 //!    | --- | --- |
-//!    | `tools` | `-p kestrike-tools --test tools` |
+//!    | `tools-0`, `tools-1`, `tools-2` | `-p kestrike-tools --test tools`, each with the tests of one share |
 //!    | `library` | `-p kestrike-tools --lib`, then `-p kestrike-tools --doc` |
 //!    | `others` | `--workspace --exclude kestrike-tools --tests`, then `--workspace --exclude kestrike-tools --exclude no-python --exclude unit-test-attribute --doc` |
 //!
@@ -36,12 +36,22 @@
 //!    package's test target, which holds no case, again. In a `--doc` call rustdoc compiles and runs the
 //!    doc tests. A stream runs to its end whatever another's status. The suite's status is the first
 //!    status above 0 among the streams in the table's order: Cargo's 101 where a test failed.
+//!
+//!    The target `tools` holds the suite's longest test program, so three streams run one share each of
+//!    its tests. One call ahead of the streams, `cargo test -p kestrike-tools --test tools` with the
+//!    caller's words ahead of `--` and `-- --list`, lists the tests, and the selector's `share_of` places
+//!    each. The call of a share holds `--exact` and the share's tests behind the caller's words. Where
+//!    the listing call ends above 0, its text goes to standard error, no stream starts and its status is
+//!    the suite's. Under `--exact` libtest takes a filter or a `--skip` word of the caller's behind `--`
+//!    as a test's whole name, so a word that is no test's name leaves the shares whole, and the judge
+//!    refuses the run for one that is.
 //! 3. The two listings, `-- --list` and `-- --list --ignored`. Each is `cargo test SELECTION` with the
 //!    caller's words ahead of `--` and the listing's words behind it, once for each of the build step's
 //!    two selections, both calls into one file. Where the build step ended 0, a listing reads the builds
 //!    the streams ran and, where Cargo finds them fresh, builds no further test program, but for
 //!    `no-python`'s as above; where the
-//!    build step failed, no stream ran, and the listings run all the same: each listing call has
+//!    build step failed, no stream ran, and the listings run all the same, as they do where the listing
+//!    call ahead of the streams failed: each listing call has
 //!    Cargo build what Cargo finds unbuilt or stale of its selection when that call starts, which the
 //!    tool does not check. The first listing's calls find unbuilt what the build step left so; the
 //!    second listing's calls build what they still find unbuilt, which is nothing where Cargo finds
@@ -50,15 +60,18 @@
 //!    compiles a
 //!    selection's doc tests each time it lists
 //!    them. A listing gets none of the caller's words behind `--`: a filter on the run is then no
-//!    filter on the listing, and the judge refuses the run for the tests it filtered out. A test filter
-//!    ahead of `--` filters the listings as it filters the run, and the judge refuses that run too: each
-//!    target's summary counts the tests a filter left out, and the judge takes no count but 0. A listing
+//!    filter on the listing, and the judge refuses the run for the tests it filtered out of a program
+//!    that runs whole. A test filter ahead of `--` filters the listings as it filters the run, and the
+//!    judge refuses that run too: each target's summary counts the tests a filter left out, and the judge
+//!    takes no other count than 0, or for a share than the listed tests of the other shares. A listing
 //!    that ends above 0 is printed on standard error, the text of both of its calls.
-//! 4. The selector's `run --cfg ordinary --arch ARCH`, judged in this process, once, over the two
-//!    listings, the streams' files joined in the table's order in one file with the carried cancel and
-//!    timeout markers behind them, and the suite's status, ARCH
+//! 4. The selector's `run --cfg ordinary --arch ARCH --shares tools=3`, judged in this process, once,
+//!    over the two listings, the streams' files joined in the table's order in one file with the carried
+//!    cancel and timeout markers behind them, and the suite's status, ARCH
 //!    being what `uname -m` prints, which the tool starts behind the listings with the null device as
-//!    its standard input. Once the judgment returns, the tool writes the judge's report to
+//!    its standard input. The judge computes the shares again from the first listing, holds each share's
+//!    call to its tests and joins the three into one summary of the target. Once the judgment returns,
+//!    the tool writes the judge's report to
 //!    standard output as one line, and the judge's diagnostic lines to standard error; where the
 //!    judge refuses its own words, as for an architecture that `uname -m` names and the judge does
 //!    not know, it writes no report, and the closing line names its status. A listing holds
@@ -221,8 +234,9 @@
 //! judge refused or could not judge. The tool ends with N where it then removes its directory.
 //!
 //! The tool's files stand in a directory that the tool makes under `TMPDIR`, or under `/tmp` where
-//! `TMPDIR` is unset or empty: the build step's `build.txt`; each stream's file and standard-error file,
-//! `tools.txt` and `tools.err` for the first; `arch.txt`, what `uname -m` prints; `run.txt`, the judge's text, which the tool makes ahead of
+//! `TMPDIR` is unset or empty: the build step's `build.txt`; `shares.txt`, the listing ahead of the
+//! streams; each stream's file and standard-error file, `tools-0.txt` and `tools-0.err` for the first;
+//! `arch.txt`, what `uname -m` prints; `run.txt`, the judge's text, which the tool makes ahead of
 //! the build step and to which it appends each piece of a stream's file behind the write that prints
 //! it, so the judge reads the bytes that standard output holds for the streams, and behind them the
 //! cancel and timeout markers of the standard-error sections; and the listings
@@ -341,7 +355,8 @@
 //! reader takes of an input, which the tool does not read as a line with no marker, a line there
 //! being what stands between two line breaks that the reader knows, U+0085, U+2028 and U+2029
 //! in their whole UTF-8 forms among them, and
-//! held to the bound also as it reads once decoded, and a `uname`
+//! held to the bound also as it reads once decoded, a listing ahead of the streams that the selector's
+//! reader or its listing parser refuses or that does not hold the target `tools`, and a `uname`
 //! whose output is no UTF-8
 //! text or holds more than 256 bytes, behind which the tool starts no judge. The tool first sends
 //! SIGTERM to each command that
@@ -389,7 +404,7 @@ mod linux {
     use std::time::{Duration, Instant};
 
     use super::NAME;
-    use super::calls::{self, STREAMS, Words};
+    use super::calls::{self, SHARES, SPLIT, STREAMS, Words};
     use super::runner;
     use crate::ownership::SHARED;
     use crate::process::{INTERRUPT, Interrupted, install_handlers, refuse_ignored_sigchld};
@@ -1263,10 +1278,47 @@ mod linux {
             .unwrap_or(0)
     }
 
-    /// Runs the build step and, where it ends 0, the streams, with their files under the directory `work`,
-    /// and returns the suite's status: the build step's where that is above 0, else the first above 0
-    /// among the streams in the table's order. `runner` gives the runner word of a stream from the
-    /// stream's standard-error file. It appends to `judged` the streams' files in the table's order as
+    /// Runs the calls `calls`, one after the other, with the file `path` as their streams, and returns
+    /// the calls' status with the file, opened for reading. The text of calls that ended above 0 goes to
+    /// standard error.
+    fn listed(path: &Path, calls: Vec<Command>) -> Result<(i32, File), End> {
+        let (calls, mut written) = chain(path, calls)?;
+        let status = ended(&mut [calls], |_| Ok(()))?[0];
+        if status != 0 {
+            pieces(&mut written, |piece| put(ERR, piece))?;
+        }
+        Ok((status, written))
+    }
+
+    /// The tests of each share of [`SPLIT`], in the listing's order, from the text of the call that
+    /// lists that target, the file `written` at `path`. A text that the selector's reader or its
+    /// listing parser refuses and one that holds no such target are faults.
+    fn shares(path: &Path, written: File) -> Result<[Vec<String>; SHARES], End> {
+        let unplaced = |why: String| {
+            End::Fault(format!(
+                "cannot place the tests of the target {SPLIT}: {why}"
+            ))
+        };
+        let source = "the listing ahead of the streams";
+        let targets = crate::selector::read_stream(path, written)
+            .and_then(|text| crate::selector::parse_listing(&text, source))
+            .map_err(|error| unplaced(error.to_string()))?;
+        let (_, tests) = targets
+            .into_iter()
+            .find(|(target, _)| target == SPLIT)
+            .ok_or_else(|| unplaced(format!("{source} does not hold it")))?;
+        let mut shares = [const { Vec::new() }; SHARES];
+        for test in tests {
+            shares[crate::selector::share_of(&test, SHARES)].push(test);
+        }
+        Ok(shares)
+    }
+
+    /// Runs the build step and, where it ends 0, the call that lists the tests the shares take and, where
+    /// that ends 0, the streams, with their files under the directory `work`, and returns the suite's
+    /// status: the build step's or that call's where it is above 0, else the first above 0 among the
+    /// streams in the table's order. `runner` gives the runner word of a stream from the stream's
+    /// standard-error file. It appends to `judged` the streams' files in the table's order as
     /// it prints them and, behind them, each cancel or timeout marker of the standard-error sections
     /// it prints, the text the judge reads, and nothing where no stream ran.
     fn suite(
@@ -1282,8 +1334,14 @@ mod linux {
         if built != 0 {
             return Ok(built);
         }
+        let path = under("shares.txt");
+        let (status, written) = listed(&path, vec![words.split_listing()])?;
+        if status != 0 {
+            return Ok(status);
+        }
+        let shares = shares(&path, written)?;
         let mut streams = Vec::new();
-        for (name, calls) in STREAMS {
+        for (at, (name, calls)) in STREAMS.into_iter().enumerate() {
             // The stream's standard-error file stands before a call of the stream starts: the runner's
             // entry makes none, and the tool prints the file whatever runner the calls ran under.
             let errors = format!("{work}/{name}.err");
@@ -1292,7 +1350,9 @@ mod linux {
                 Some((name, read_of(&made(path)?, path)?))
             };
             let text = under(&format!("{name}.txt"));
-            let (calls, written) = chain(&text, words.stream(calls, &runner(&errors)))?;
+            let share = shares.get(at).map(Vec::as_slice);
+            let calls = words.stream(calls, &runner(&errors), share);
+            let (calls, written) = chain(&text, calls)?;
             streams.push((calls, Text { written, apart }));
         }
         Ok(first(&shown(streams, Some(judged))?))
@@ -1330,12 +1390,7 @@ mod linux {
             )?);
         }
         for (path, last) in [(&listing, None), (&ignored, Some("--ignored"))] {
-            let (calls, mut written) = chain(path, words.listing(last))?;
-            let status = ended(&mut [calls], |_| Ok(()))?[0];
-            statuses.push(status);
-            if status != 0 {
-                pieces(&mut written, |piece| put(ERR, piece))?;
-            }
+            statuses.push(listed(path, words.listing(last))?.0);
         }
         let arch = architecture(work)?;
         {
@@ -1353,6 +1408,8 @@ mod linux {
                 output.clone().into_os_string(),
                 "--exit".into(),
                 statuses[0].to_string().into(),
+                "--shares".into(),
+                format!("{SPLIT}={SHARES}").into(),
             ]
             .into();
             let (mut judged, mut said) = (Vec::new(), Vec::new());

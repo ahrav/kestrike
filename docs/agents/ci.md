@@ -1261,7 +1261,7 @@ Run the full suite and the remaining commands there once.
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
-| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool builds the suite's test programs in one build step, runs the suite as three streams side by side, takes its two listings and then judges once, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the streams' output and the suite's status |
+| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool builds the suite's test programs in one build step, runs the suite as five streams side by side, three of them one share each of the test target `tools`, takes its two listings and then judges once, in its own process, the selector's `run --cfg ordinary --arch ARCH --shares tools=3` over the listings, the streams' output and the suite's status |
 | `rc11` | the pinned herd7, each litmus outcome of [the lane's two sets](#the-litmus-sets-of-the-rc11-lane), each set's receipt, and the credit of the RC11 set's receipt | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
 | `fuzz-smoke` | the doctests of the crates that hold `compile_fail` blocks under the pinned nightly, the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
@@ -1283,15 +1283,28 @@ run in two steps. The build step is `cargo test --no-run` with the caller's
 words ahead of `--`, once for `-p kestrike-tools` and once for
 `--workspace --exclude kestrike-tools`, one after the other; where it fails,
 no stream starts and its status is the suite's. Behind it the suite runs as
-three streams side by side in the one target directory, the rows of this
+five streams side by side in the one target directory, the rows of this
 table, each call a `cargo test` with its row's words, `--no-fail-fast` and the
 caller's words:
 
 | Stream | Its calls, one after the other |
 | --- | --- |
-| `tools` | `-p kestrike-tools --test tools` |
+| `tools-0`, `tools-1`, `tools-2` | `-p kestrike-tools --test tools`, each with the tests of one share |
 | `library` | `-p kestrike-tools --lib`, then `-p kestrike-tools --doc` |
 | `others` | `--workspace --exclude kestrike-tools --tests`, then `--workspace --exclude kestrike-tools --exclude no-python --exclude unit-test-attribute --doc` |
+
+The target `tools` holds the suite's longest test program, so three streams
+run one share each of its tests. One further call ahead of the streams,
+`cargo test -p kestrike-tools --test tools -- --list` with the caller's words
+ahead of `--`, lists the tests. A test's share is the last byte of the SHA-256
+of its name, modulo three, and each share's call names its tests behind the
+caller's words and `--exact`. Where that listing ends above 0, no stream
+starts and its status is the suite's; where it does not hold the target, the
+tool ends 1. The judge computes the shares again from the judged listing and
+refuses by name a test that ran in no share, in two or in another than its
+own, so a credited run is still one in which every listed test ran once.
+Under `--exact` a filter or a `--skip` word behind the caller's `--` narrows
+no share unless it is a test's whole name.
 
 A call that runs test programs finds them built by the build step where
 Cargo finds each unit of them fresh, which the tool does not check, and then
@@ -1301,7 +1314,7 @@ builds the package's empty test target again. In a `--doc` call rustdoc
 compiles and runs the doc tests. A
 call runs whatever the call ahead of it in its row ended with, and a stream
 runs to its end whatever another's status. The tool changes no variable, so
-`RUST_TEST_THREADS` holds for each test program, and Cargo runs up to three
+`RUST_TEST_THREADS` holds for each test program, and Cargo runs up to five
 test programs at once where one command runs one. A package that no row names runs in
 the last stream, so a new member needs no row. `cargo test --doc` runs a
 library's doc tests whatever its `doctest` field says, so the last stream's
