@@ -20,6 +20,21 @@ const PORTABLE: &str = "x86_64-unknown-linux-gnu-x86-64-v2";
 const PORTABLE_ASAN: &str = "x86_64-unknown-linux-gnu-x86-64-v2-asan";
 const ARM: &str = "aarch64-unknown-linux-gnu";
 const GRAVITON3: &str = "aarch64-unknown-linux-gnu-neoverse-v1";
+const GRAVITON4: &str = "aarch64-unknown-linux-gnu-neoverse-v2";
+
+/// The install records the repository ships, in the byte order of their names, each with the
+/// prefix its target line was taken at: the include root of the record's first line without the
+/// final `/include`, read from that line by hand. A checkout may hold further records, which
+/// `regenerate.sh` writes for an install that none of these serves.
+const SHIPPED: [(&str, &str); 7] = [
+    (GRAVITON3, "/usr/local"),
+    (GRAVITON4, "/usr/local"),
+    (GRAVITON4_ASAN, "/opt/spdk-v25.05.1-asan"),
+    (NATIVE, "/usr/local"),
+    (NATIVE_ASAN, "/opt/spdk-v25.05.1-asan"),
+    (PORTABLE, "/opt/spdk-v25.05.1-x86-64-v2"),
+    (PORTABLE_ASAN, "/opt/spdk-v25.05.1-asan"),
+];
 
 fn flags(include: &str, march: &str) -> Vec<String> {
     [include, "-include", "rte_config.h", march, "-mrtm"]
@@ -32,6 +47,20 @@ fn installs() -> Vec<Install> {
     recorded(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated")).unwrap()
 }
 
+/// The checkout's record of each name of [`SHIPPED`], in that order. A checkout that lacks one
+/// fails the calling case by the record's name.
+fn shipped() -> Vec<Install> {
+    let installs = installs();
+    let held = |shipped: &str| installs.iter().find(|install| name(install) == shipped);
+    SHIPPED
+        .iter()
+        .map(|(shipped, _)| match held(shipped) {
+            Some(install) => install.clone(),
+            None => std::panic!("src/generated/installs holds no shipped record {shipped}"),
+        })
+        .collect()
+}
+
 fn name(install: &Install) -> String {
     install
         .record
@@ -41,8 +70,11 @@ fn name(install: &Install) -> String {
         .into_owned()
 }
 
+/// The names of the shipped records that an install of `target`, `sanitizer` and `cflags`
+/// selects. The selection cases below state what the shipped inventory serves, so a record that
+/// a checkout holds beside it changes none of them.
 fn selected(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> Vec<String> {
-    matching(&flags_line(target, sanitizer, cflags), &installs())
+    matching(&flags_line(target, sanitizer, cflags), &shipped())
         .into_iter()
         .map(name)
         .collect()
@@ -121,7 +153,6 @@ fn another_core_target_or_sanitizer_selects_no_record() {
 /// under another name holds other bindings.
 #[test]
 fn a_bindings_only_build_reads_the_named_record_of_a_foreign_target_alone() {
-    const GRAVITON4: &str = "aarch64-unknown-linux-gnu-neoverse-v2";
     let installs = installs();
     let read = |record: &str, target: &str, host: &str| -> Vec<String> {
         installs
@@ -145,7 +176,7 @@ fn a_bindings_only_build_reads_the_named_record_of_a_foreign_target_alone() {
 
 #[test]
 fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
-    let installs = installs();
+    let installs = shipped();
     let sanitized: Vec<(String, &str)> = installs
         .iter()
         .filter_map(|install| Some((name(install), recorded_sanitizer(install)?)))
@@ -258,10 +289,12 @@ fn a_bindings_only_build_emits_the_sanitizer_cfg_of_an_asan_record_alone() {
     }
 }
 
+/// Every record of the checkout, a shipped one and one that `regenerate.sh` wrote beside them
+/// alike, is the one record its own target line selects, so no two records serve one install,
+/// and none holds the include root's placeholder in the place of a path.
 #[test]
 fn no_two_records_name_one_install() {
     let installs = installs();
-    assert_eq!(installs.len(), 7);
     for install in &installs {
         assert_eq!(
             matching(&install.target, &installs),
@@ -275,7 +308,13 @@ fn no_two_records_name_one_install() {
             install.target
         );
     }
-    let asan: Vec<_> = installs
+}
+
+/// The checkout holds each shipped record under its name, and the sanitized ones among them are
+/// the three that state the address sanitizer in their target lines.
+#[test]
+fn the_checkout_holds_each_shipped_record_and_three_of_them_are_sanitized() {
+    let asan: Vec<_> = shipped()
         .iter()
         .filter(|install| install.target.contains(" Sanitizer: address. "))
         .map(name)
@@ -357,8 +396,8 @@ fn the_build_and_the_install_script_normalize_one_target_line_alike() {
 /// a record's root that holds `-I` inside a name keeps every byte behind the token's first two,
 /// and an install at the root, whose prefix is empty and whose include root is `/include`, gives
 /// that empty prefix and the words that name it. Each
-/// checked-in record's include root gives the prefix it was taken at, so an install at that
-/// prefix is digested with two equal prefixes. The words the build script hands the digest script
+/// shipped record's include root gives the prefix [`SHIPPED`] states beside its name, the one it
+/// was taken at, so an install at that prefix is digested with two equal prefixes. The words the build script hands the digest script
 /// ahead of the install's flags open with `--prefixes`, the install's prefix and the record's, in
 /// that order, ahead of the include root, and are the include root alone where the rule gives no
 /// prefixes. They are formed from the prefix's one word as the reader of `pkg-config`'s answers
@@ -428,14 +467,18 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
             "{recorded}"
         );
     }
-    let installs = installs();
-    let taken: Vec<&str> = installs
+    let shipped = shipped();
+    let taken: Vec<(String, &str)> = shipped
         .iter()
-        .map(|record| prefixes("/opt/spdk", install, &record.target).unwrap()[1])
+        .map(|record| {
+            let [_, taken] = prefixes("/opt/spdk", install, &record.target).unwrap();
+            (name(record), taken)
+        })
         .collect();
-    let (local, asan) = ("/usr/local", "/opt/spdk-v25.05.1-asan");
-    let portable = "/opt/spdk-v25.05.1-x86-64-v2";
-    assert_eq!(taken, [local, local, asan, local, asan, portable, asan]);
+    assert_eq!(
+        taken,
+        SHIPPED.map(|(name, prefix)| (name.to_string(), prefix))
+    );
 }
 
 /// What the word `digest-prefixes` of the tool `native-install` prints for an include root, a
