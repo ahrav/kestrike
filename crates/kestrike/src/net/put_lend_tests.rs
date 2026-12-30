@@ -455,12 +455,6 @@ fn a_fragment_of_the_version_before_is_dropped_at_the_version_check_and_stores_n
     });
 }
 
-/// The upload of 45,000 bytes has six fragments under a window of four. The owner holds each claimed place, and
-/// the case settles the first window's four checks in the order 3, 2, 1, 0 and the last two in the order 5, 4,
-/// so each verdict but the last of a window comes back ahead of an earlier fragment's. The ACK behind each
-/// window's checks names the base the window's last fragment gives, 4 and then 6, the upload publishes once,
-/// and a GET returns the object. An owner that counted a fragment's checksum at its verdict's arrival, or that
-/// moved its base at a verdict above it, would end the upload or publish other bytes.
 #[test]
 fn verdicts_of_one_upload_that_come_back_crossed_publish_its_object_once() {
     scene_roomy(OWNER, &PRINCIPALS, |mut scene| {

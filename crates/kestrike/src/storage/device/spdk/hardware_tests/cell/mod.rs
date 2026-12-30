@@ -134,6 +134,8 @@ mod tools_tests;
 pub(super) mod units;
 #[cfg(test)]
 mod units_tests;
+#[cfg(test)]
+mod volumes_tests;
 pub(super) mod workload;
 #[cfg(test)]
 mod workload_tests;

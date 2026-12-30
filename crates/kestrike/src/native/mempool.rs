@@ -215,18 +215,18 @@ pub struct OpsReport {
 
 /// Where a pool's objects lie: `count` objects `1 << shift` bytes apart from the mbuf at `base`.
 #[derive(Debug, Clone, Copy)]
-struct Carving {
+pub(super) struct Carving {
     base: usize,
     shift: u32,
     count: u32,
 }
 
 impl Carving {
-    fn index_of(self, obj: *mut c_void) -> Option<u32> {
+    #[inline(always)]
+    pub(super) fn index_of(self, obj: *mut c_void) -> Option<u32> {
         let offset = obj.addr().checked_sub(self.base)?;
-        let index = offset >> self.shift;
-        (offset & ((1 << self.shift) - 1) == 0 && index < self.count as usize)
-            .then_some(index as u32)
+        let index = offset.rotate_right(self.shift);
+        (index < self.count as usize).then_some(index as u32)
     }
 
     fn object(self, index: u32) -> *mut c_void {
@@ -306,6 +306,10 @@ impl OpsState {
             #[cfg(test)]
             returns: std::cell::RefCell::new(None),
         }
+    }
+
+    pub(super) fn carving(&self) -> Carving {
+        self.carving
     }
 
     #[inline]
@@ -1003,7 +1007,7 @@ impl<'a> PacketMempool<'a> {
     ///
     /// [`MempoolError`] naming the failed check or native call; nothing native remains and `budget` is unchanged.
     pub fn receive(
-        view: &'a PacketPool<'a>,
+        view: &PacketPool<'a>,
         registration: &ArenaRegistration<'a>,
         device: &DeviceLease,
         name: &CStr,

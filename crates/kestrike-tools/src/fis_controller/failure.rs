@@ -148,11 +148,14 @@ impl From<Interrupted> for Failure {
 /// another shape, and a field nested past what a read takes, are [`Failure::Unreadable`]; a lock
 /// another holder kept past the limit is the system error of its refused attempt, worded as the
 /// observer's error names the wait; a failed open of the log is the system error naming the log's
-/// path, and a log that cannot seek is the error naming none; every other failure is the system
+/// path, and a log that cannot seek is the error naming none; an unlock or a close that failed
+/// behind an append's whole line is the failure of the step's own error; every other failure is
+/// the system
 /// error it carries, which names no file.
 pub fn observer_failure(error: ObserverError, observer: &Observer) -> Failure {
     let named = |cause: &io::Error| cause.raw_os_error() != Some(libc::ESPIPE);
     match (error, observer.path()) {
+        (ObserverError::Written(error), _) => observer_failure(*error, observer),
         (ObserverError::Open(cause), Some(path)) if named(&cause) => {
             Failure::System(SystemError::of(&cause, &[path]))
         }

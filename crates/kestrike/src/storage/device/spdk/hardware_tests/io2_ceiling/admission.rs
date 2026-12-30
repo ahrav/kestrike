@@ -13,10 +13,11 @@ use super::super::cell::measure::{Checked, Reads, checked, clock_us, regular, se
 use super::super::cell::tools::{Pinned, Tools, children_awaited, limits_as_errors};
 use super::super::io2::admission::admitted;
 use super::super::io2::measure::{AdmittedDir, reread, stepped};
+use super::alone::held_alone;
 use super::cell_form::serial_named;
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted};
-use super::node::{node_of, node_opened};
+use super::node::{UNNAMED, node_of, node_opened};
 use super::probe::probed;
 use super::reserved::{aliased, colliding_input, reserved_input, serial_reader, unlocked};
 use super::sums::Sums;
@@ -75,35 +76,45 @@ fn limit_admitted(limit_s: u64, spans: (u64, u64)) -> Result<(), String> {
 }
 
 /// The member `key` of a JSON object's `members`, as the cell's reader kept them.
-fn member<'m>(members: &'m [(String, json::Value)], key: &str) -> Option<&'m json::Value> {
+pub(super) fn member<'m>(
+    members: &'m [(String, json::Value)],
+    key: &str,
+) -> Option<&'m json::Value> {
     (members.iter().find(|(name, _)| name == key)).map(|(_, value)| value)
 }
 
 /// What an admitted run holds. The guard and the owner lock are held for as long as this value lives.
 pub(super) struct Admission {
-    inputs: Inputs,
-    kind: String,
+    pub(super) inputs: Inputs,
+    pub(super) kind: String,
     /// The workload's open-loop rate.
-    rate: u64,
-    limit_us: u64,
+    pub(super) rate: u64,
+    pub(super) limit_us: u64,
     /// The microseconds of the raw run's timed sections.
-    timed_us: u64,
-    sums: Sums,
+    pub(super) timed_us: u64,
+    pub(super) sums: Sums,
     /// The sealed copy of the workload file's bytes as read behind the input check. They equal the read ahead of that check and parse to the workload it admitted.
-    workload: Pinned,
-    executable_sha256: String,
+    pub(super) workload: Pinned,
+    pub(super) executable_sha256: String,
     /// `Err` names the step at which the sealed image was refused. The admission passes it on and refuses nothing for it.
-    tools: Result<Tools, String>,
-    fio: PathBuf,
-    fio_sha256: String,
-    serial: String,
-    namespace: String,
-    host: Host,
-    boot: String,
+    pub(super) tools: Result<Tools, String>,
+    pub(super) fio: PathBuf,
+    pub(super) fio_sha256: String,
+    pub(super) serial: String,
+    pub(super) namespace: String,
+    pub(super) host: Host,
+    pub(super) boot: String,
     /// The device number of the volume's kernel node.
-    rdev: u64,
+    pub(super) rdev: u64,
     _guard: AdmittedDir,
     lock: OwnerLock,
+}
+
+impl Admission {
+    /// The owner lock, by reference alone, so that no caller takes it out and ends it ahead of the run.
+    pub(super) fn lock(&self) -> &OwnerLock {
+        &self.lock
+    }
 }
 
 /// The admission of a characterization over the variables `var`. It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD` first. The first checks of the variables' form and the checks of the workload's content stand ahead of the state directory's creation. Behind it fio's path is checked again and its program is read, the inputs and that program are compared with the entries of the guarded directory and of the cell's device directory, and the volume is read under the guard and the owner lock. A refusal behind the creation leaves the directory.
@@ -118,6 +129,10 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     }
     let serial = serial_named(var)?;
     let var = &serial_reader(var, serial.as_deref());
+    // The input check seals a copy of the tools, which a run starts as root, so their path is held ahead of it: behind this read no other account can change what the seal takes.
+    if let Some(tools) = var("KESTRIKE_CELL_TOOLS") {
+        held_alone("TOOLS", Path::new(&tools))?;
+    }
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let Checked {
         inputs,
@@ -132,6 +147,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         return Err(name.to_owned());
     }
     fio_named(var)?;
+    let named = serial.as_deref().ok_or(UNNAMED)?;
     let spans = (plan.steady_s, plan.saturation_s);
     limit_admitted(inputs.limit_s, spans)?;
     let sums = Sums::of_workload(&workload).ok_or(
@@ -153,6 +169,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     }
     let binder = admitted(var, host, &inputs.state, &workload.kind)?;
     settled(&inputs.state, 0)?;
+    held_alone("STATE", &inputs.state)?;
     let mut now = clock_us;
     let (fio, fio_sha256) = fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;
     // The lock's acquisition can change the mode of its file, remove staged records and move the discarded one, so the inputs are compared with those entries ahead of it.
@@ -174,8 +191,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     // The checks above compare paths. A hard link of a reserved entry is found by its numbers alone.
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     // The probed volume is held to the serial that the caller names, ahead of all that a run does to it.
-    let named = serial.as_deref().map(OsStr::new);
-    let device = probed(&inputs.base(), named, &binder, &lock)?;
+    let device = probed(&inputs.base(), OsStr::new(named), &binder, &lock)?;
     let host = binder.host().clone();
     let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;
     Ok(Admission {

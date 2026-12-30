@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/net/put.rs b/crates/kestrike/src/net/put.rs
-index a791d9dd2d..f866fff825 100644
+index 36caf945a7..a140f56c8d 100644
 --- a/crates/kestrike/src/net/put.rs
 +++ b/crates/kestrike/src/net/put.rs
-@@ -4018,7 +4018,6 @@ impl<'m> PutCore<'m> {
+@@ -4851,7 +4851,6 @@ impl<'m> PutCore<'m> {
                      Kept::Nothing => {}
                  }
                  self.report.failed_publish += 1;
@@ -11,10 +11,10 @@ index a791d9dd2d..f866fff825 100644
              }
          }
 diff --git a/crates/kestrike/src/storage/publication.rs b/crates/kestrike/src/storage/publication.rs
-index 1b667e86e3..c46d492cf9 100644
+index f6531fb049..fc0d542b82 100644
 --- a/crates/kestrike/src/storage/publication.rs
 +++ b/crates/kestrike/src/storage/publication.rs
-@@ -336,10 +336,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
+@@ -348,10 +348,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
          if !volume.serves(self.storage()) {
              return Err(self.refuse(FillPublishError::ForeignVolume));
          }
@@ -22,10 +22,10 @@ index 1b667e86e3..c46d492cf9 100644
 -        if volume.is_lost() {
 -            return Err(self.refuse(FillPublishError::Lost));
 -        }
-         if !self.authority_current(volume) {
-             return Err(self.refuse(FillPublishError::Closed));
-         }
-@@ -452,7 +448,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
+         if !self.ready_and_current(volume) {
+             if !self.authority_current(volume) {
+                 return Err(self.refuse(FillPublishError::Closed));
+@@ -463,7 +459,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
              volume
                  .admit_authority(crate::failover::serving::Operation::Fill, authority)
                  .is_ok()

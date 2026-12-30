@@ -118,6 +118,21 @@ fn the_calling_thread_s_directory_is_read_where_the_leader_s_would_pass() {
 }
 
 #[test]
+fn one_foreign_time_namespace_that_every_process_shares_is_refused() {
+    let scratch = Scratch::new("time-namespace");
+    let root = scratch.path("proc");
+    let time = ns_of(&root, "thread-self").join("time");
+    fs::write(&time, "").unwrap();
+    for task in ["1", "self"] {
+        fs::hard_link(&time, ns_of(&root, task).join("time")).unwrap();
+    }
+    let inode = fs::metadata(&time).unwrap().ino();
+    let first = fs::metadata(root.join("1/ns/time")).unwrap().ino();
+    assert_eq!(first, inode, "the first process shares the namespace");
+    assert_eq!(check(&Source::tree(&root)), Err(Refused::Other { inode }));
+}
+
+#[test]
 fn a_root_that_is_no_proc_file_system_is_unverified_whatever_it_lists() {
     let scratch = Scratch::new("time-namespace");
     let root = scratch.path("proc");

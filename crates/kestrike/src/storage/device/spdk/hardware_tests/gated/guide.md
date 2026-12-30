@@ -3119,16 +3119,19 @@ held apart. Every word is written through a shared mapping, so the file keeps wh
 
 - `end_fulls`: at the poll that reads the full load for the `end_fulls`-th time, the owner writes the poll's
   time, its open commands and a second time read as its last step, and sends itself SIGKILL.
-- `tell`: at the poll that reads the full load for the `tell.fulls`-th time, the owner sends the datagram
-  `full <run> <cycle>` to `tell.to` and serves on.
+- `tell`: at the first full poll that ends a stretch of `tell.stretch_us` microseconds of full polls, the owner
+  sends the datagram `full <run> <cycle>` to `tell.to` and serves on. A stretch begins at a full poll and goes on
+  over polls below the full load where a full poll follows the first of them within 80 us (`GAP_NS` of
+  `gated/cut/ring.rs`).
 - The first poll that returns a command ended by a reservation conflict, a preempt abort, an abort request or a
   queue deletion, or that reads the device lost, is the shut-out: the ring states its entry and the status,
   takes no entry behind it, and that poll runs neither `end_fulls` nor `tell`.
 
-**The hold.** With `hold` the driver's wrapper stops ahead of the submit of the takeover's Preempt-and-Abort:
+**The hold.** With `hold` the driver's wrapper stops ahead of the submit of the successor's first Register, so the
+volume lists no registration of the successor while the former owner fills its table:
 it creates `cell-cut-went.<ordinal>` new at mode 0600, sends the datagram
 `held <run> <cycle>` to `hold.tell`, waits at `hold.bind` for the datagram `full <run> <cycle>` for `wait_ms`
-at the most, 900 at the most, writes the went record with the run, the cycle and `by` as `signal` or `limit`,
+at the most, 2,000 at the most, writes the went record with the run, the cycle and `by` as `signal` or `limit`,
 and submits. Every other datagram is dropped, and a went record that cannot be created ends the hold as
 `limit` with the failure on standard error.
 
@@ -3220,8 +3223,8 @@ void. The fill names the newest version that the load's acknowledged invalidatio
 recovered interval that lost its top takes the fill and fails; one that kept its top and lost a version below
 it still refuses the fill, which the judge does not see.
 
-A takeover whose ring states no shut-out is void, and its usual cause is a former owner whose Report read the
-successor's registration during the hold: that owner retires by itself ahead of the preempt, answers no
+A takeover whose ring states no shut-out is void. A former owner whose Report reads the successor's registration
+ahead of the preempt retires by itself, answers no
 client from then on and waits for its stop request, with a full table as with an empty one. The line to read
 is `Exit::Retire` in the former owner's unit journal, which it prints when that stop comes.
 
@@ -3269,24 +3272,67 @@ from the service manager; the record with no `ring`, `start`, `cut_client` with 
 `takeover`, the former owner on one host, the successor and the client on the other: the former's `wipe`,
 `prepare`, the record with `tell`, `start`; `cut_client` with `CONTROL`; behind its steady time, and once the
 load's log holds the acknowledgment of each invalidation it sent, which with `CONTROL` are the keys 3 modulo 8
-each once, two copies of the former's store a second apart, which must be equal; the successor's `wipe`,
-`successor_prepare`, the store's copy, the record with `hold`, `successor_start`; `cut_client` with `VERIFY`
+each once, the cut of the former from its store, stated below; two copies of that store a second apart, which must
+be equal; the successor's `wipe`, `successor_prepare`, the store's copy, the record with `hold`, `successor_start`; `cut_client` with `VERIFY`
 against the successor; `cut_check`; both stops; the clear of the volume's reservation; the former's `stop`
 once more. The successor's hold tells the client, the client's burst fills the former's table, the former
-tells the successor at its 6,000th full poll, and the successor's preempt follows; a kill's owner ends at its
-9,000th. The takeover's number is taken from the burst's first wave and from no run's verdict. In three
-takeovers that told at the 4,000th full poll the burst's 48 PUTs were acknowledged 32.6 to 35.9 ms behind the
-burst's line and the client's last answer stood 35 to 38 ms behind it, so a burst could end ahead of its
-first acknowledgment, and one did. A full poll took 8 to 10 us in those runs, so 6,000 of them are 50 to
-60 ms: behind the first wave's acknowledgments, and ahead of the second wave's, which a PUT's time of 33 ms
-places 66 ms behind the burst's line or later. No PUT may run between the store's copy and the hold: the
+tells the successor at the end of 1,000 us of full polls (`stretch_us`), and the successor's preempt follows; a
+kill's owner ends at its 9,000th full poll.
+
+**The word and the load of a takeover.** The shut-out came 1.7 to 2.5 ms behind the word in five takeovers on a
+volume of 16,000 operations a second: 0.1 to 0.3 ms to the successor's Register, 1.5 ms to the preempt's end, and the
+rest to the first command that the former picked up behind it. While its table was full that volume ended commands
+in groups about a millisecond apart, so the look that the judge reads stands ahead of such a group. A stretch
+of 1,000 us as a rule spans one group and was full again within 80 us of it, so more work waited at the owner than
+that group took. The client keeps 112 PUTs and 240 GETs in flight for that, on 128 keys, of which 112 take refills,
+one PUT a key at a time. With 48 PUTs the writes behind a large group stood below 23 when the next group ended.
+
+No PUT may run between the store's copy and the hold: the
 successor replays the former's journal below the reserved end that its copy of the store records (`lsns` in
 `storage/recovery/delta_replay.rs`), the former asks for a further end once its head stands within 1,024 blocks
 of it, and a fill takes a block at the most, so the fills behind the copy are all inside the copy's end only
-while they number fewer than 1,024. The former's first `stop` ends with 1, since its
+while they number fewer than 1,024. One further bound holds sooner under a wide burst: the copy names one checkpoint
+slot, and the former stages each checkpoint into the lowest slot that its own store may not name, so the second
+checkpoint it stages behind the copy writes over the slot that the copy names. The successor then refuses its load as
+`LoadRefusal::StaleWrite`, which the judge reads as a failure under point 2. On one store the successor's write of
+the shard record ahead of its first device command makes each later naming by the former fail.
+
+The former's first `stop` ends with 1, since its
 read of the device through the kernel meets the successor's reservation, and it leaves the mappings record
 that the next cycle's `wipe` on that host refuses; the second `stop`, behind the clear, reads the device and
 removes it.
+
+**The cut of the former from its store.** The product has one store. A live former that reaches it ends its own
+tenure: the takeover writes the shard record ahead of its first device command (CAS-BEFORE-DEVICE of
+`failover/takeover.rs`), and the former's next write of that record expects the version ahead of it and is
+refused. So the owner whose full table meets a preempt is one that does not reach the store. This exercise carries
+a copy, so the caller gives the former that end: ahead of the two copies, as root on the former's host, it runs
+`chattr +i` on each file of `soak-store` in the former's state directory but `watermark`. The store opens a
+record's file for writing at each read and at each write (`LocalStore::open_in` of `soak/store.rs`), so from then
+on each read answers `Unavailable` and each write `Refusal::Unsent`. The former serves on under its Reports. It
+names no checkpoint and starts no capture pass, so the slot that the copy names keeps the copy's capture. An
+INVALIDATE stays unanswered, so none may be sent behind the cut. State both stores' shard records and the three
+checkpoint slots beside the verdict: a former that named a checkpoint behind the copy was not cut off. The undo is
+`chattr -i` on the same files, behind the former's end and ahead of the next `wipe` on that host.
+
+A former that is cut off takes a bounded number of fills. A refilled key's old object keeps its slot until the
+store records the journal behind it as certified (`storage/release.rs`), and no such write succeeds behind the cut.
+So the fills behind it number at most the pool's free slots: two slots for each of `KESTRIKE_CELL_KEYS`, one for each
+PUT of `rated.puts`, 120 under a workload whose largest class takes 60 units, and one, less the client's resident
+keys. The journal bounds them too, by the reserved end that the copy records. `rated.puts` raises the slots, and two
+bounds of the endpoint's 1,024 steps of work hold it down: a start asks for the PUTs and 44 (`OwnerError::LookupWork`),
+and a PUT's BEGIN pays for each PUT of the record, for each fill record in use and 3 more (`Storage::begin_fill`), and
+is refused as `Contended` where that passes 1,024. With 56 keys, 112 client keys and 48 PUTs in flight a record of 96
+PUTs left 231 fills and no full poll, one of 980 refused most of the burst, and one of 900 left 1,035 fills and
+380 full polls. With 128 client keys, 112 PUTs and 240 GETs in flight a record of 900 left 1,021 fills, under the
+1,024 of the copy's end whatever the word's time, and 2,188, 1,455 and 490 full polls in three bursts.
+
+One takeover of this form has met the full load of 70 reads and 23 writes at its cut, and it passed. Four ahead of it
+were void. Three had 48 PUTs in flight and a word at a count of full polls: one former ran out of slots with 14 of
+them, short of its 6,000th, and two told at the 100th and were shut out with 16 and 22 writes open. Two had the load
+and the word above: the first was shut out with 14 writes open, the second with 23. Each of the five successors opened warm.
+The owner in all five joined small writes up to 65,536 bytes. An `ebs` owner of this tree joins them up to
+262,144, so the same PUTs can stand in fewer commands, and no takeover has met the full load with it.
 
 On a host with no IOMMU an executable of this tree starts an owner only where it is linked against a native
 install that carries the patch `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` of
@@ -3306,7 +3352,9 @@ PUTs than the shape has open writes.
 What a pass leaves unshown. The count at the cut is the host's, the commands handed to the driver and not
 picked up at the polling thread's last look: a pass shows neither that the device held that many in that
 instant, nor that the table stayed full between two looks, nor a rate of completions. The client's frames
-cross kernel UDP sockets, so a pass shows nothing of the ENA transport. The successor opens a copy of the former's store, and the two listings and the detach's reading
+cross kernel UDP sockets, so a pass shows nothing of the ENA transport. The successor opens a copy of the former's
+store, so a pass shows nothing of a former that reaches its store and ends at its next write of the shard record.
+The two listings and the detach's reading
 that `successor_start` takes are stated by the caller while the volume stays attached to the former's host:
 the takeover's one act against the former owner is the preempt. The Report that reads the successor's
 registration runs each 100 ms, which is its period and no bound on a retired owner's wait. The judge holds a
