@@ -851,10 +851,6 @@ impl Start<'_> {
         if let Err(ended) = quiet_boot(host, &lock, shown, ahead, pool) {
             return (End::Marked, ended, false);
         }
-        match lock.admit_over(boot, pool) {
-            Err(refused) => return (End::Marked, refused.to_string(), false),
-            Ok(earlier) => earlier.into_iter().for_each(|line| lines.say(line)),
-        }
         if let Some(stands) = lock.held_note(pool) {
             lines.say(stands);
         }

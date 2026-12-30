@@ -15,9 +15,10 @@
 //!   `O_NOFOLLOW` and requires a directory on the pool's file system owned by the calling thread's user,
 //!   with mode bits for the group and other users clear.
 //! - REMOVED-BEHIND-A-STOP: [`HeldMemory::clear_released`] unlinks entries in the held directory. Its caller
-//!   shows each device stopped that could write them, and [`HeldMemory::proven`] states so on the start's directory
-//!   ahead of the first removal. [`OwnerLock::admit_over`] removes what such a removal left and nothing else: a
-//!   mark of the boot that is absent shows no stop, since a person can remove it.
+//!   shows each device stopped that could write them. For a process of several owners [`HeldMemory::proven`] states so
+//!   on the start's directory ahead of the first removal, and [`OwnerLock::admit_over`] removes what such a removal
+//!   left and nothing else: a mark of the boot that is absent shows no stop, since a person can remove it. The start of
+//!   one owner notes nothing and tries nothing again: what its lift leaves stays until the host boots.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
@@ -434,9 +435,7 @@ impl HeldStart {
 
     pub fn clear_behind(&self, released: bool) -> io::Result<Option<Held>> {
         match (released, self.made.get()) {
-            (true, Some(made)) if !self.shared => {
-                told(made.proven(), made.clear_released()).map(Some)
-            }
+            (true, Some(made)) if !self.shared => made.clear_released().map(Some),
             _ => Ok(None),
         }
     }
@@ -642,13 +641,19 @@ impl OwnerLock {
         })
     }
 
+    /// Gives back the files of this directory's earlier starts under the proofs of a lift. Where `again` holds, each
+    /// start's directory takes the note by which [`OwnerLock::admit_over`] tries again what stays.
     #[cfg(any(test, kestrike_lab))]
     pub(crate) fn clear_earlier(
         &self,
         pool: &Path,
         _proven: &crate::storage::device::QuietProven,
+        again: bool,
     ) -> (Held, io::Result<()>) {
-        self.clear_ended(pool, |start| Ok(start.proven()))
+        self.clear_ended(pool, |start| match again {
+            true => Ok(start.proven()),
+            false => Ok(Ok(())),
+        })
     }
 
     /// Admits the boot as [`OwnerLock::admit_boot`] does and then gives back the files that a lift, or an end with
@@ -665,20 +670,26 @@ impl OwnerLock {
     ) -> Result<Option<String>, BootMarkRefusal> {
         self.admit_boot(boot)?;
         let (gone, cleared) = self.clear_ended(pool, |start| start.shown_proven().map(Ok));
-        let said: Vec<String> = self.given_back(pool, gone, &cleared).collect();
+        let said: Vec<String> = self.given_back(pool, gone, &cleared, true).collect();
         Ok((!said.is_empty()).then(|| said.join("; ")))
     }
 
-    /// The words on `gone`, which went back to the pool, and on what `cleared` left there.
+    /// The words on `gone`, which went back to the pool, and on what `cleared` left there. `again` says that later
+    /// starts try that again.
     pub(crate) fn given_back(
         &self,
         pool: &Path,
         gone: Held,
         cleared: &io::Result<()>,
+        again: bool,
     ) -> impl Iterator<Item = String> {
         let went = (!gone.is_empty())
             .then(|| format!("{gone} of this owner's earlier starts went back to the pool"));
         let stayed = cleared.as_ref().err().map(|error| {
+            if !again {
+                let pool = pool.display();
+                return format!("files of this owner's earlier starts under {pool} stay: {error}");
+            }
             let own = self.directory().metadata().map(|state| named(&state));
             let at = own.map_or(pool.to_owned(), |own| pool.join(own));
             format!(

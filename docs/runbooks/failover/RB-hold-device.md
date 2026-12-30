@@ -1147,19 +1147,21 @@ commands that the ended owner left open name those pages.
 Three things follow for a person.
 
 - **Leave the files.** Remove none, unmount no file system of huge pages, and run no program that clears its directory.
-  Each of these gives the pages to other processes while a device can still write them. Two roads
-  of the owner's remove another start's files: the start that lifts the mark of the boot removes those of the
+  Each of these gives the pages to other processes while a device can still write them. One road
+  of the owner's removes another start's files: the start that lifts the mark of the boot removes those of the
   earlier starts of its own state directory, behind the certificates of each recorded function and ahead of the
   mark's removal, and its line counts them. It keeps the files of a start whose own lock on its directory is
-  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. A later start
-  that finds no mark tries those again ahead of its own memory, and its line says what went back and what stays. It
-  goes by a bit that the lift sets on the start's directory (mode `5700`), so the files behind a mark that a person
+  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. A process of
+  [several owners](#one-owner-of-several-that-share-a-drive) has a second road: its later start that finds no mark
+  tries those again ahead of its own memory, and its line says what went back and what stays. It
+  goes by a bit that its lift sets on the start's directory (mode `5700`), so the files behind a mark that a person
   removed stay, with `no lift and no clean end proved its devices stopped` in the line. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
 - **Files that stay behind a lift can leave the host too short for the next start.** The line of the lift then holds
-  `files of this owner's earlier starts under <directory> stay: <error>` and ends
-  `the next start goes on where the pool holds its pages beside them`. A start that has no room names the same
-  directory. Start once more where the error is a held lock, since the process that holds it can have ended. Where
-  the files stay, reboot the host as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does: that
+  `files of this owner's earlier starts under <directory> stay: <error>`. For several owners it ends
+  `the next start goes on where the pool holds its pages beside them`, and a start that has no room names the same
+  directory: start once more where the error is a held lock, since the process that holds it can have ended. No later
+  start of one owner tries such files again. Where
+  the files stay and the next start is short of pages, reboot the host as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does: that
   ends every such file. Remove none by hand. Keep the configuration's `hugepages` until a start has lifted the mark:
   a lift reads its own pool alone, and what stands under another mount stays until that reboot.
 - **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a

@@ -407,8 +407,9 @@ pub(crate) fn under_mark(
     };
     let proven = Proven::for_record(&mappings, &cards.functions, proof, ports)
         .ok_or_else(|| refused(&UNCOVERED))?;
-    let (gone, cleared) = lock.clear_earlier(pool, &proven);
-    let mut said: String = (lock.given_back(pool, gone, &cleared))
+    let several = matches!(ahead, Ahead::Untaken);
+    let (gone, cleared) = lock.clear_earlier(pool, &proven, several);
+    let mut said: String = (lock.given_back(pool, gone, &cleared, several))
         .map(|words| format!("; {words}"))
         .collect();
     if said.is_empty() {
@@ -418,9 +419,9 @@ pub(crate) fn under_mark(
             pool.display()
         );
     }
-    let room = match cleared {
-        Ok(()) => "",
-        Err(_) => " where the pool holds its pages beside them",
+    let room = match (several, cleared) {
+        (true, Err(_)) => " where the pool holds its pages beside them",
+        _ => "",
     };
     #[cfg(test)]
     crate::bind::removal_step();

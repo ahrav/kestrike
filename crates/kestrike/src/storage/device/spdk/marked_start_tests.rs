@@ -854,8 +854,17 @@ fn a_lift_keeps_the_files_of_a_start_whose_lock_is_held_and_of_one_that_made_non
 }
 
 fn lifted_line(place: &Place) -> String {
+    line_of(place, &Ahead::Read(Ok(false)))
+}
+
+/// The line of a lift by a start of several owners.
+fn several_line(place: &Place) -> String {
+    line_of(place, &Ahead::Untaken)
+}
+
+fn line_of(place: &Place, ahead: &Ahead) -> String {
     let double = Double::over(Scene::killed());
-    let left = read(place, &double, place.shown(), Place::bound());
+    let left = read_behind(place, &double, place.shown(), Place::bound(), ahead);
     assert_eq!(place.standing(), None, "the mark is removed");
     left.marked.expect("the start ends with the lift's line")
 }
@@ -888,7 +897,7 @@ fn a_range_with_no_free_lock_keeps_every_file_of_its_start() {
     let range = living.range(0).unwrap().made().unwrap().path().to_owned();
     let start = range.parent().unwrap();
     living.killed_but(1);
-    let line = lifted_line(&place);
+    let line = several_line(&place);
     let words = "owner.1: no lock shows that its start ended";
     assert!(line.contains(words), "{line}");
     for range in ["owner.0", "owner.1"] {
@@ -1088,7 +1097,7 @@ fn a_lift_whose_proof_takes_no_record_on_the_directory_gives_the_files_back_all_
     place.killed();
     let dead = [place.held(2, 4096), place.held_by_range(2)];
     crate::bind::UNRECORDED.set(true);
-    let line = lifted_line(&place);
+    let line = several_line(&place);
     crate::bind::UNRECORDED.set(false);
     assert!(
         line.ends_with("went back to the pool; the next start goes on"),
@@ -1102,37 +1111,50 @@ fn a_lift_whose_proof_takes_no_record_on_the_directory_gives_the_files_back_all_
 fn a_lift_by_a_start_that_took_no_memory_ahead_of_it_says_so() {
     let place = Place::new("0000:c8:14.0");
     place.killed();
-    let double = Double::over(Scene::killed());
-    let (shown, bound) = (place.shown(), Place::bound());
-    let ended = read_behind(&place, &double, shown, bound, &Ahead::Untaken);
     let line = LIFTED.replace("took its memory ahead of", "took no memory ahead of");
-    assert_eq!(ended.marked, Some(lifted_bare(&line, &place)));
+    assert_eq!(several_line(&place), lifted_bare(&line, &place));
 }
 
+/// A start of several owners notes the proof on the directory of what stays, and its line sends the next one there. A
+/// start of one owner notes nothing: what stays waits for the host's boot.
 #[test]
 fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_all_the_same() {
-    let place = Place::new("0000:c8:1e.0");
-    place.killed();
-    let dead = [(); 4].map(|()| place.held(1, 4096));
-    let starts = dead[0].parent().unwrap();
-    let mut listed = fs::read_dir(starts).unwrap();
-    let stuck = listed.next().unwrap().unwrap().path();
-    fs::create_dir(stuck.join("no-file")).unwrap();
+    for (bdf, several) in [("0000:c8:1e.0", false), ("0000:c8:12.0", true)] {
+        let place = Place::new(bdf);
+        place.killed();
+        let dead = [(); 4].map(|()| place.held(1, 4096));
+        let starts = dead[0].parent().unwrap();
+        let mut listed = fs::read_dir(starts).unwrap();
+        let stuck = listed.next().unwrap().unwrap().path();
+        fs::create_dir(stuck.join("no-file")).unwrap();
+        let mode = || fs::metadata(&stuck).unwrap().mode() & 0o7777;
+        let ahead = mode();
 
-    let double = Double::over(Scene::killed());
-    let left = read(&place, &double, place.shown(), Place::bound());
-    let line = left.marked.expect("the start ends with the lift's line");
-    let gone = format!(
-        "; 3 files of 12288 bytes in length of this owner's earlier starts went back to the pool; files of this \
-         owner's earlier starts under {} stay: ",
-        starts.display()
-    );
-    let act = "; each later start tries again what holds the record of a proof, and a reboot of the host gives every page back; the next \
-               start goes on where the pool holds its pages beside them";
-    assert!(line.contains(&gone) && line.ends_with(act), "{line}");
-    assert_eq!(place.standing(), None, "the mark is removed");
-    let stand: Vec<&PathBuf> = dead.iter().filter(|start| start.exists()).collect();
-    assert_eq!(stand, [&stuck], "the others go");
+        let (line, under, act, noted) = match several {
+            false => (
+                lifted_line(&place),
+                place.pool(),
+                "(os error 21); the next start goes on",
+                ahead,
+            ),
+            true => (
+                several_line(&place),
+                starts.to_owned(),
+                "; each later start tries again what holds the record of a proof, and a reboot of the host gives \
+                 every page back; the next start goes on where the pool holds its pages beside them",
+                ahead | 0o4000,
+            ),
+        };
+        let gone = format!(
+            "; 3 files of 12288 bytes in length of this owner's earlier starts went back to the pool; files of \
+             this owner's earlier starts under {} stay: ",
+            under.display()
+        );
+        assert!(line.contains(&gone) && line.ends_with(act), "{line}");
+        assert_eq!(mode(), noted, "{line}");
+        let stand: Vec<&PathBuf> = dead.iter().filter(|start| start.exists()).collect();
+        assert_eq!(stand, [&stuck], "the others go");
+    }
 }
 
 const ENI: &str = "0000:00:06.0";

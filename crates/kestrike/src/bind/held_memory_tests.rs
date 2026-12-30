@@ -688,10 +688,6 @@ fn the_native_library_s_files_stand_beside_the_ranges_and_go_back_with_them() {
 fn a_directory_that_takes_no_record_of_the_proof_gives_its_files_back_all_the_same() {
     let place = Place::new();
     super::UNRECORDED.set(true);
-    let alone = place.lock.held_start(&place.pool).unwrap();
-    filled(alone.directory().unwrap(), "arena", 4096);
-    let gone = alone.clear_behind(true).unwrap().unwrap();
-    assert_eq!((gone.files, gone.bytes), (1, 4096));
     let gone = ranges(&place, 2).clear_behind(true).unwrap().unwrap();
     assert_eq!((gone.files, gone.bytes), (2, 8192));
     assert_eq!(

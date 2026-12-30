@@ -1373,12 +1373,11 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     removed([files, state]);
 }
 
-/// Behind a mark that a lift took away the files of an ended start can stand yet, as where that start's own lock was
-/// held. The next start that finds no mark gives them back ahead of its arena, by the bit that the lift set on their
-/// directory. One that finds the mark leaves them, and so does one that finds neither, as behind a mark that a person
-/// removed.
+/// The files of an ended start can stand behind a mark that a lift took away, as where that start's own lock was held.
+/// A start of one owner says that they stand and leaves them, whether the bit of a proof stands on their directory or
+/// not: they wait for the host's boot.
 #[test]
-fn a_run_with_no_mark_gives_back_the_files_that_a_lift_left_and_no_file_that_no_lift_proved() {
+fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let _locks = locking();
@@ -1391,40 +1390,34 @@ fn a_run_with_no_mark_gives_back_the_files_that_a_lift_left_and_no_file_that_no_
         numbers.dev(),
         numbers.ino()
     ));
-    let start = own.join("0");
-    for (made, of) in [(&pool, 0o700), (&own, 0o700), (&start, 0o1700)] {
-        std::fs::create_dir(made).expect("a directory of the pool");
-        let private = std::fs::Permissions::from_mode(of);
-        std::fs::set_permissions(made, private).expect("the directory's mode");
-    }
-    std::fs::write(start.join("arena"), [0; 4096]).expect("the ended start's file");
     let pooled = format!("hugepages={}\n", pool.display());
     let config = changed(&config, "pool.conf", "hugepages=/dev/hugepages\n", &pooled);
     let run = || {
         let ran = ran_in(&line(&config, "3", "stopped"), Some(BOOT));
         (ran.status, ran.err)
     };
-    let mark = state.join(MARK);
-    std::fs::write(&mark, BOOT).expect("a mark of the running boot");
-    let (status, lines) = run();
-    assert!(
-        status == 10 && start.join("arena").exists(),
-        "{status}: {lines}"
+    std::fs::create_dir(&pool).expect("the pool");
+    let bare = run();
+    assert_eq!(bare.0, 1, "{}", bare.1);
+    let start = own.join("0");
+    let private = |of| std::fs::Permissions::from_mode(of);
+    for (made, of) in [(&own, 0o700), (&start, 0o1700)] {
+        std::fs::create_dir(made).expect("a directory of the pool");
+        std::fs::set_permissions(made, private(of)).expect("the directory's mode");
+    }
+    std::fs::write(start.join("arena"), [0; 4096]).expect("the ended start's file");
+    let stand = format!(
+        "kestrike-owner: run: 1 file of 4096 bytes in length stands in {} from an earlier start, and stay while \
+         the pool stays mounted and the files are left\n{}",
+        own.display(),
+        bare.1
     );
-    std::fs::remove_file(&mark).expect("the mark, by a person's hand");
-    let (status, lines) = run();
-    let kept = "no lift and no clean end proved its devices stopped";
-    assert!(status == 1 && lines.contains(kept), "{status}: {lines}");
-    assert!(start.join("arena").exists(), "{lines}");
-    let lifted = std::fs::Permissions::from_mode(0o5700);
-    std::fs::set_permissions(&start, lifted).expect("the bit of a lift");
-    let (status, lines) = run();
-    let back =
-        "1 file of 4096 bytes in length of this owner's earlier starts went back to the pool\n";
-    let (said, rest) = lines.split_once(back).expect("the line of what went back");
-    assert_eq!((status, said), (1, "kestrike-owner: run: "));
-    assert!(rest.starts_with(UNSTARTED), "{rest}");
-    assert!(!start.exists(), "the ended start's directory is gone");
+    for mode in [0o1700, 0o5700] {
+        std::fs::set_permissions(&start, private(mode)).expect("the start's mode");
+        let (status, lines) = run();
+        assert_eq!((status, &lines), (bare.0, &stand), "{mode:o}");
+        assert!(start.join("arena").exists(), "{mode:o}: {lines}");
+    }
     removed([files, state]);
 }
 
