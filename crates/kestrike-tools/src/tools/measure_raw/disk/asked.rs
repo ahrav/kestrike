@@ -343,6 +343,15 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
     })
 }
 
+/// A kexec resets no device, and it clears the mark of `boot_mark`: it empties `/run` and starts a kernel
+/// under a new boot ID.
+macro_rules! reboot {
+    () => {
+        "reboot the host ahead of the next bind, by a platform reset and no kexec"
+    };
+}
+pub(super) const REBOOT: &str = reboot!();
+
 macro_rules! roads {
     ($both:literal) => {
         concat!(

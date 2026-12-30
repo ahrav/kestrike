@@ -1,6 +1,5 @@
-#[macro_use]
-mod boot_mark;
 mod asked;
+mod boot_mark;
 mod climb;
 mod command;
 mod drive;

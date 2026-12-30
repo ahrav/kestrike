@@ -9,20 +9,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::super::state::pinned;
+use super::asked::REBOOT;
 use super::drive::Host;
 use crate::hardware_host;
 use crate::tools::measure_judge;
 
 pub(super) const MARK: &str = "cell-unstopped";
 pub(super) const STATES: &str = "kestrike-measure-raw-";
-/// A kexec resets no device, and it clears the mark: it empties `/run` and starts a kernel under a new
-/// boot ID.
-macro_rules! reboot {
-    () => {
-        "reboot the host ahead of the next bind, by a platform reset and no kexec"
-    };
-}
-pub(super) const REBOOT: &str = reboot!();
 
 pub(super) fn lay(state: &Path, boot: &str) -> Result<(), String> {
     let mark = state.join(MARK);

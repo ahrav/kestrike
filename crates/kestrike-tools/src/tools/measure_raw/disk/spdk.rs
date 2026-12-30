@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use super::super::bounded::{unfinished, until, within};
 use super::super::state;
-use super::asked::{MIB, Spdk};
-use super::boot_mark::{self, REBOOT, STATES};
+use super::asked::{MIB, REBOOT, Spdk};
+use super::boot_mark::{self, STATES};
 use super::climb::{ClimbLimits, doubled};
 use super::command::{own_s, stated};
 use super::drive::{Controller, Drive, Host};
