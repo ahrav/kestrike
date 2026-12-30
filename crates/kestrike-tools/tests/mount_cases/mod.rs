@@ -1,10 +1,14 @@
 #![cfg(target_os = "linux")]
-//! Cases on the workspace lane's run of the cases that mount outside the hold, in `lane`, and on
-//! the credit of the `unheld.txt` that run writes, in `credit`. Both read the `MOUNT_CASE`
-//! declaration from the text of `scripts/rust-lane.sh`.
+//! Cases on the workspace lane's run of the cases that mount outside the hold, in `lane`, on the
+//! credit of the `unheld.txt` that run writes, in `credit`, and on the credit of the lab step's
+//! `lab-test.txt`, in `lab`. The first two read the `MOUNT_CASE` declaration from the text of
+//! `scripts/rust-lane.sh`, and `credit` and `lab` its `LAB_CASES` declaration.
 
 mod credit;
+mod lab;
 pub(crate) mod lane;
+
+pub(crate) use lab::END;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -53,6 +57,30 @@ fn listed(script: &str) -> Vec<String> {
 fn cases() -> Vec<String> {
     let cases = listed(&lane_script());
     assert_eq!(cases.len(), 47, "{cases:?}");
+    cases
+}
+
+/// `lab_declaration` is the script's declaration of the owner binary's lab cases, from
+/// `LAB_CASES=(` to the parenthesis that closes it.
+fn lab_declaration(script: &str) -> &str {
+    let start = script
+        .find("\nLAB_CASES=(")
+        .expect("the lane script declares LAB_CASES")
+        + 1;
+    let length = script[start..].find(")\n").expect("the declaration closes") + 1;
+    &script[start..start + length]
+}
+
+/// `lab_cases` is the names the script's `LAB_CASES` lists: the words between the declaration's
+/// parentheses, in their order.
+fn lab_cases() -> Vec<String> {
+    let script = lane_script();
+    let declared = lab_declaration(&script);
+    let cases: Vec<String> = declared["LAB_CASES=(".len()..declared.len() - 1]
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    assert!(cases.len() > 1, "{cases:?}");
     cases
 }
 
