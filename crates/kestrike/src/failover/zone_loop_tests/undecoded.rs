@@ -16,6 +16,7 @@ use super::observe::{Fixture, S, START, condition, error, id, reconciler, volume
 use super::survey::{roomy_fixture, surveyed};
 
 const SHORT: [u8; 8] = [0xff; 8];
+const NAMED: usize = 3;
 
 fn orphan(number: u8) -> VolumeId {
     VolumeId::new(&format!("vol-e{number}")).unwrap()
@@ -44,7 +45,7 @@ fn changes(
     step: u64,
 ) -> Vec<(Key, CodecError)> {
     let survey = surveyed(fixture, START + step * 10 * S);
-    held.changes(survey.observation())
+    held.changes(survey.observation(), NAMED)
 }
 
 /// The count of unnamed volumes reads the orphans on a call with no loss in view, and the lookup reads them beside
@@ -73,7 +74,8 @@ fn a_volume_record_that_does_not_decode_is_listed_by_the_count_and_by_the_lookup
     assert_eq!(looked_up.observation().undecoded, expected, "the lookup");
 }
 
-/// When the directory omits shard 1, `undecoded` lists its receipt error before the error for `orphan(1)`.
+/// When the directory omits shard 1, `undecoded` lists its receipt error before the error for `orphan(1)`, and
+/// `changes` returns the two in key order, the volume before the receipt.
 #[test]
 fn an_omitted_issuer_s_receipt_that_does_not_decode_is_listed_ahead_of_the_volumes() {
     let mut fixture = roomy_fixture(6, 2);
@@ -99,6 +101,44 @@ fn an_omitted_issuer_s_receipt_that_does_not_decode_is_listed_ahead_of_the_volum
         (Key::Volume(orphan(1)), refusal::<VolumeRecord>(&SHORT)),
     ];
     assert_eq!(survey.observation().undecoded, expected);
+    let mut held = UndecodedLookups::default();
+    let in_key_order = [expected[1], expected[0]];
+    assert_eq!(held.changes(survey.observation(), 1), in_key_order);
+    assert_eq!(held.changes(survey.observation(), 1), in_key_order[1..]);
+}
+
+/// For unchanged errors, `changes` returns the remaining records in key order and retains the first `NAMED` of
+/// them.
+#[test]
+fn each_call_returns_the_records_behind_the_three_that_the_call_before_it_named() {
+    let mut fixture = roomy_fixture(6, 2);
+    let mut held = UndecodedLookups::default();
+    for number in [4, 2, 7, 1, 6, 3, 5] {
+        overwrite(&fixture.store, Key::Volume(orphan(number)), SHORT.to_vec());
+        list_impaired(&mut fixture, orphan(number));
+    }
+    let all: Vec<_> = (1..=7)
+        .map(|number| (Key::Volume(orphan(number)), CodecError::Length))
+        .collect();
+    let returned: Vec<_> = (0..4)
+        .map(|step| changes(&mut fixture, &mut held, step))
+        .collect();
+    let expected = [&all[..], &all[3..], &all[6..], &[][..]].map(<[_]>::to_vec);
+    assert_eq!(returned, expected);
+}
+
+#[test]
+fn a_record_behind_the_named_three_that_decodes_by_the_next_call_is_not_returned() {
+    let mut fixture = roomy_fixture(6, 2);
+    let mut held = UndecodedLookups::default();
+    for number in 1..=4 {
+        overwrite(&fixture.store, Key::Volume(orphan(number)), SHORT.to_vec());
+        list_impaired(&mut fixture, orphan(number));
+    }
+    assert_eq!(changes(&mut fixture, &mut held, 0).len(), 4);
+    let decodable = unnamed(orphan(4), layout()).encode();
+    overwrite(&fixture.store, Key::Volume(orphan(4)), decodable);
+    assert_eq!(changes(&mut fixture, &mut held, 1), []);
 }
 
 #[test]
@@ -136,7 +176,7 @@ fn a_record_that_decodes_and_then_fails_again_is_returned_twice() {
     let survey = surveyed(&mut fixture, START + 10 * S);
     let observation = survey.observation();
     assert!(observation.complete.store && observation.complete.volumes);
-    assert_eq!(held.changes(observation), []);
+    assert_eq!(held.changes(observation, NAMED), []);
     overwrite(&fixture.store, key, SHORT.to_vec());
     assert_eq!(changes(&mut fixture, &mut held, 2), failed);
     assert_eq!(changes(&mut fixture, &mut held, 3), []);
@@ -156,7 +196,7 @@ fn a_tick_that_ends_at_the_directory_or_leaves_the_lookup_unanswered_keeps_the_r
     assert_eq!(changes(&mut fixture, &mut held, 0), failed);
     let unread = (fixture.zone).observe(Err(Unreachable), &mut fixture.world, START + 10 * S);
     assert!(unread.zone.is_err() && unread.undecoded.is_empty());
-    assert_eq!(held.changes(&unread), []);
+    assert_eq!(held.changes(&unread, NAMED), []);
     assert_eq!(changes(&mut fixture, &mut held, 2), []);
     // The census read and three reads for each of the two shards pass; the eighth read is the lookup.
     for _ in 0..7 {
@@ -166,6 +206,6 @@ fn a_tick_that_ends_at_the_directory_or_leaves_the_lookup_unanswered_keeps_the_r
     let survey = surveyed(&mut fixture, START + 30 * S);
     let observation = survey.observation();
     assert!(!observation.complete.store && observation.undecoded.is_empty());
-    assert_eq!(held.changes(observation), []);
+    assert_eq!(held.changes(observation, NAMED), []);
     assert_eq!(changes(&mut fixture, &mut held, 4), []);
 }

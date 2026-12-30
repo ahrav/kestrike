@@ -316,7 +316,9 @@ escalated to `{escalation_store}` with the lines that its read printed. The othe
   a loss reads `LossUnconfirmed`. That volume counts nothing beside a loss. The unit's journal names the record:
   behind the status line of the tick that first met it, the run prints
   `tick <n>: looked-up record <key> does not decode (<word>); read it with kestrike-record '<key>'`, once for each
-  record and each word, and one line that names three and counts the others where a tick finds more
+  record and each word. Where a tick reads more than three records that no line has named, its line names three
+  in key order and counts the others, and each later tick names the next three, so one line names each record that
+  stays undecoded
   ([the reconciler guide](../../agents/reconciler.md#undecoded-lookups)). No line says that the record decodes again: the decoder on
   the same key says it. A line that reads `(Version)` can stand for a record of a later format, as the comparison
   below reads one: hold the record's `format:` line to the `reads=` range of `family=VolumeRecord` for a `volume#`
