@@ -31,10 +31,14 @@
 //!   of the first, 0 where unset. A key's number is at most 255, [`KEY_MAX`]: a first key and a count
 //!   that pass it are refused ahead of the first PUT. The count is held to 255 as a key's number is, so
 //!   `check`, which reads from key 0, reads the keys 0 to 254 at the most.
-//! - `KESTRIKE_EXERCISE_BYTES` is an object's length, from 1 to the module's body cap.
+//! - `KESTRIKE_EXERCISE_BYTES` is an object's length, from 9, the length of an object's head
+//!   ([`HEAD_LEN`]), to the module's body cap. `fill` and `check` each refuse a shorter one by the word's
+//!   name, ahead of the bring-up.
 //! - `KESTRIKE_EXERCISE_GENERATION` is the generation of the objects, a whole number of 64 bits: it is
-//!   the version each PUT carries, and an object's bytes are derived from its key's number, its
-//!   generation and its length, so `check` holds no record of a fill. A GET names a key and no version:
+//!   the version each PUT carries, and an object's bytes are its key's number and its generation, as the
+//!   object's head, and bytes derived from the two behind it, so `check` holds no record of a fill. The
+//!   head tells two keys, and two generations of one key, apart at every length the words admit. A GET
+//!   names a key and no version:
 //!   `check` holds the generation of what it reads by the object's bytes alone and sees nothing of the
 //!   version a PUT carried.
 //! - `KESTRIKE_EXERCISE_PASSES` is the count of `fill`'s passes, a whole number of 32 bits from 1, 1
@@ -216,6 +220,9 @@ use crate::storage::CacheVersion;
 
 /// The greatest number of a key: a key is [`key`] of its number, one byte.
 const KEY_MAX: u32 = 255;
+/// The length of an object's head, and so the least length of an object: the key's number in one byte
+/// and the generation in eight.
+const HEAD_LEN: usize = 9;
 /// The activated epoch of the first tenure of a shard generation: twice the attempt counter, which that
 /// tenure's one bump takes from 0 to 1. No input gives the seed's generation, so the first tenure behind a
 /// flip reads as the seed's own does.
@@ -265,7 +272,11 @@ impl Load {
                 "the keys {first} to {last} pass the greatest key number, {KEY_MAX}"
             ));
         }
-        let bytes = number("KESTRIKE_EXERCISE_BYTES", None, (1, BODY_CAP as u64))?;
+        let bytes = number(
+            "KESTRIKE_EXERCISE_BYTES",
+            None,
+            (HEAD_LEN as u64, BODY_CAP as u64),
+        )?;
         let generation = number("KESTRIKE_EXERCISE_GENERATION", None, (0, u64::MAX))?;
         let most = u64::from(u32::MAX);
         let passes = number("KESTRIKE_EXERCISE_PASSES", Some(1), (1, most))?;
@@ -296,11 +307,20 @@ fn stated() -> Load {
     Load::of(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
 }
 
-/// The bytes of the object of key `n` at `generation`, `bytes` long, the same in every process. The seed
-/// keeps every bit of the generation beside the key's number, so for one key two generations never share
-/// their bytes' seed.
+/// The bytes of the object of key `n` at `generation`, `bytes` long, the same in every process: a head of
+/// [`HEAD_LEN`] bytes, the key's number and then the generation with its most significant byte first,
+/// and behind it the module's payload over a seed that keeps every bit of the generation beside the
+/// key's number. The head tells two keys, and two generations of one key, apart at every length from
+/// [`HEAD_LEN`], which the words hold an object's length to. The seeded payload alone does not: at one
+/// byte it is the same for key 0 at the generations 164 and 165, and a check of the later over bytes of
+/// the earlier would read them as exact. A shorter length cuts the head.
 fn object(n: u8, generation: u64, bytes: usize) -> Vec<u8> {
-    payload(bytes, generation.rotate_left(8) ^ u64::from(n))
+    let seed = generation.rotate_left(8) ^ u64::from(n);
+    let mut object = vec![n];
+    object.extend_from_slice(&generation.to_be_bytes());
+    object.extend(payload(bytes.saturating_sub(HEAD_LEN), seed));
+    object.truncate(bytes);
+    object
 }
 
 /// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
@@ -1088,12 +1108,22 @@ fn a_fill_from_a_first_key_above_the_filled_keys_leaves_every_filled_key_as_the_
 /// An object's bytes differ by its key's number and by its generation, so an owner that answered one
 /// key with another's object, or with another pass's, would give no exact read; and a check at a
 /// generation 2^56 above the one the keys stand at reads other bytes, where a seed that dropped the
-/// generation's top bits would read them as exact.
+/// generation's top bits would read them as exact. The seeded payload alone does not tell two generations
+/// apart at every length: its one byte is the same for key 0 at the generations 164 and 165. So an
+/// object carries a head of its key's number and its generation, and at the least length, the head's
+/// own, two generations and two keys still differ: a check at generation 165 over key 0 as a fill at
+/// generation 164 left it reads other bytes, where an object with no generation in its head would read
+/// as exact and the check would pass.
 #[test]
 fn two_passes_end_at_the_second_generation() {
     let of = |n, generation| object(n, generation, 64);
     assert_ne!(of(0, 7), of(1, 7), "an object holds its key's number");
     assert_ne!(of(0, 7), of(0, 8), "an object holds its generation");
+    let seeded = |generation: u64| payload(1, generation.rotate_left(8));
+    assert_eq!(seeded(164), seeded(165), "the payload's one byte alone");
+    let least = |n, generation| object(n, generation, HEAD_LEN);
+    assert_ne!(least(0, 164), least(0, 165), "the head's generation");
+    assert_ne!(least(0, 164), least(1, 164), "the head's key");
     over_the_simulated_owner(1, |client, pump| {
         let line = line_of(SIM_WORDS, SIM_TENURE);
         let twice = Load {
@@ -1168,6 +1198,31 @@ fn two_passes_end_at_the_second_generation() {
             ..load_of(4, 1)
         };
         assert_eq!(read(client, pump, &zero, 4, SIM_WAIT_US), Read::Exact);
+        // Key 0 at the least length and generation 164: a check at that generation passes, and one at
+        // generation 165 reads other bytes.
+        let short = Load {
+            bytes: HEAD_LEN,
+            generation: 164,
+            ..load_of(0, 1)
+        };
+        assert_eq!(
+            loaded(client, pump, &short, (SIM_WAIT_US, 0), || false, |_, _| ()),
+            Ok(Ended::Written)
+        );
+        let at_its_own = found(client, pump, &short, &line);
+        assert_eq!(
+            (at_its_own.ok, at_its_own.reason_code.as_str()),
+            (true, SIM_WORDS)
+        );
+        let later = Load {
+            generation: 165,
+            ..short
+        };
+        let stale = found(client, pump, &later, &line);
+        assert_eq!(
+            (stale.ok, stale.reason_code.as_str()),
+            (false, "check:bytes")
+        );
     });
 }
 
@@ -1322,7 +1377,9 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
 }
 
 /// The words of a load: the defaults of the two words that only `fill` takes, each word's range, and the
-/// one bound of a key's number, which a first key and a count of keys pass together. `check` follows
+/// one bound of a key's number, which a first key and a count of keys pass together. An object's length
+/// is held from 9, the length of its head: a shorter one is refused by the word's name for `fill` and
+/// for `check` alike, since both read the words through one function. `check` follows
 /// neither of the two words of `fill` and refuses each by its name where it would move a fill's load:
 /// given both, it names the first key; given the passes alone, it names them; and given each at the
 /// value it has where unset, its load is the keys from 0 in one pass. A check that passed the two words
@@ -1371,6 +1428,8 @@ fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number()
         ..load
     };
     assert_eq!(with(passes, "4294967295"), Ok(most));
+    let least = Load { bytes: 9, ..load };
+    assert_eq!(with(bytes, "9"), Ok(least));
     let moved = [
         (keys, "3"),
         (bytes, "100"),
@@ -1416,7 +1475,7 @@ fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number()
             "KESTRIKE_EXERCISE_KEYS=256 is no whole number up to 255",
         ),
         (keys, "0", "KESTRIKE_EXERCISE_KEYS=0 is below 1"),
-        (bytes, "0", "KESTRIKE_EXERCISE_BYTES=0 is below 1"),
+        (bytes, "8", "KESTRIKE_EXERCISE_BYTES=8 is below 9"),
         (
             bytes,
             "524289",
