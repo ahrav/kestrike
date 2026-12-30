@@ -10,7 +10,10 @@
 //! worktree list behind, and a run that could not remove its copy ends as a refusal:
 //! [`Scratch::within`] is the one way to a copy, and it removes the copy behind the work, but
 //! for a copy in which a child of the run was not seen to stop: that copy stays, named by the
-//! run's refusal, since a process may still write there. The
+//! run's refusal, since a process may still write there. So does a copy that holds an entry of
+//! another device than its directory's, as each entry of a file system that was mounted there
+//! is: the removal reads the device of every entry ahead of its first step and removes nothing
+//! there, by [`removal`]. The
 //! command installs the signal handlers ahead of its first copy, so SIGINT, SIGTERM and SIGHUP
 //! are recorded and the run ends through the removal.
 //!
@@ -38,6 +41,11 @@
 //! user id or saved set-user-ID is the sender's real or effective user id: a member is out
 //! of reach once both of those ids are another user's, and a program that takes only an
 //! effective user id from its file keeps its caller's real user id and stays in reach.
+//! A file system that is mounted in a copy between the reading of its devices and the removals
+//! is not seen, and a bind mount of the copy's own file system has the copy's device and
+//! passes: the removal takes the files below either. A stacking file system can give a file
+//! another device than the directory that holds it: under one that does, the removal keeps
+//! every copy.
 //!
 //! What a comparison does not show. A mutant's copy is held to the judged commit, but for the
 //! mutant's one line, ahead of the first rerun and behind each rerun: a rerun's child that
@@ -67,6 +75,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::{Error, ErrorKind};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -590,9 +599,9 @@ impl<'a> Scratch<'a> {
     /// from a live writer. The refusal names the directory and how to clear it.
     pub(super) fn kept(&self, child: &str, why: &dyn std::fmt::Display) -> Fault {
         self.keep.set(true);
-        let scratch = self.scratch.display();
+        let (scratch, cleared) = (self.scratch.display(), clearing(&self.scratch));
         refusal(format!(
-            "{child} was not seen to stop: {why}; the scratch copy {scratch} is kept, since a process may still write there: once none is left, clear it with `git worktree remove --force --force {scratch}/tree` and the directory's removal"
+            "{child} was not seen to stop: {why}; the scratch copy {scratch} is kept, since a process may still write there: once none is left, {cleared}"
         ))
     }
 
@@ -625,7 +634,8 @@ impl<'a> Scratch<'a> {
     ///
     /// # Errors
     ///
-    /// The worktree stays listed or the directory stays.
+    /// The worktree stays listed or the directory stays, or [`removal`] refuses the copy for an
+    /// entry of another device, with nothing removed.
     fn close(mut self) -> Result<(), Fault> {
         self.open = false;
         if self.keep.get() {
@@ -640,22 +650,87 @@ impl<'a> Scratch<'a> {
     }
 }
 
+/// How a copy that a run left behind is cleared, as the words of its refusal.
+fn clearing(scratch: &Path) -> String {
+    let scratch = scratch.display();
+    format!(
+        "clear it with `git worktree remove --force --force {scratch}/tree` and the directory's removal"
+    )
+}
+
+/// `crossed` is the first entry at or below `directory` that stands on another device than
+/// `device`, and `None` where none does. The entries of a directory are read ahead of a step
+/// into any of them, no link is followed, and no directory of another device is listed. An
+/// entry that is gone, or that this process may not read or list, is passed over: a removal by
+/// this process lists a directory ahead of what it removes in it, so it reaches nothing below
+/// such an entry either.
+///
+/// # Errors
+///
+/// The status of an entry cannot be read or a directory cannot be listed for another reason.
+pub(super) fn crossed(directory: &Path, device: u64) -> Result<Option<PathBuf>, Fault> {
+    let unreached = |error: &Error| {
+        matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::PermissionDenied
+        )
+    };
+    let mut entries = vec![directory.to_owned()];
+    let mut pending = Vec::new();
+    loop {
+        for entry in entries {
+            let found = match fs::symlink_metadata(&entry) {
+                Err(error) if unreached(&error) => continue,
+                found => found.map_err(|error| Fault::system(&entry, &error))?,
+            };
+            if found.dev() != device {
+                return Ok(Some(entry));
+            }
+            if found.is_dir() {
+                pending.push(entry);
+            }
+        }
+        let Some(next) = pending.pop() else {
+            return Ok(None);
+        };
+        let listed = fs::read_dir(&next).and_then(|listed| {
+            listed
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect()
+        });
+        entries = match listed {
+            Err(error) if unreached(&error) => Vec::new(),
+            listed => listed.map_err(|error| Fault::system(&next, &error))?,
+        };
+    }
+}
+
 /// `removal` removes the scratch directory `scratch`, made on `device`, with the worktree
-/// `tree` in it that the repository at `top` lists. The second `--force` removes a locked
-/// worktree. Git drops a registration
+/// `tree` in it that the repository at `top` lists. Both removals go through every directory
+/// below `scratch` and neither reads a device, so [`crossed`] reads the whole directory ahead of
+/// them: where an entry stands on another device, as each of a file system that was mounted
+/// there does, nothing is removed. The second `--force` removes a locked worktree. Git drops a registration
 /// whose directory is gone, so a removal that failed while the directory stood runs once
 /// more behind it. The listing ends each record with a NUL, so a path with a line feed
 /// reads as one record.
 ///
 /// # Errors
 ///
-/// The worktree stays listed, or the directory stays.
+/// An entry of another device stands in the directory, which the refusal names with how the
+/// copy is cleared; the refusals of [`crossed`]; and behind the removals, the worktree stays
+/// listed or the directory stays.
 pub(super) fn removal(
     top: &Path,
     environ: &Environ,
     scratch: &Path,
-    _device: u64,
+    device: u64,
 ) -> Result<(), Fault> {
+    if let Some(entry) = crossed(scratch, device)? {
+        let (entry, shown, cleared) = (entry.display(), scratch.display(), clearing(scratch));
+        return Err(refusal(format!(
+            "{entry} stands on another file system than the scratch copy {shown}: the copy is kept with nothing removed, since its removal would take that file system's files: once it is unmounted, {cleared}"
+        )));
+    }
     let tree = scratch.join("tree");
     let place = tree.to_string_lossy();
     let remove = ["worktree", "remove", "--force", "--force", &place];

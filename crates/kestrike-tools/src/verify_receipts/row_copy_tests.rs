@@ -9,7 +9,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::row_copy::{closing, git_path, mutated, outside, removal, temporary};
+use super::row_copy::{closing, crossed, git_path, mutated, outside, removal, temporary};
 use super::row_receipt::refusal;
 use crate::environ::Environ;
 use crate::measurement_frame::tracked_tree::{environ, git, output};
@@ -130,6 +130,23 @@ fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
     assert!(reason.contains(&named), "{reason}");
     removal(&top, &environ, &copy, device(&copy)).expect("the copy is removed");
     assert_eq!((copy.exists(), worktrees()), (false, 1));
+}
+
+/// The reading ahead of a removal goes below the copy's directory: a file system mounted there
+/// is found though the directory itself stands on the stated device. `/dev` holds such mounts
+/// on a Linux host, its `pts` among them, and is read and not removed. The entry that the
+/// reading names stands below `/dev` on another device. The case refuses a reading of the
+/// directory's own device alone, which the case above passes.
+#[test]
+fn the_reading_ahead_of_a_removal_finds_a_file_system_mounted_below_the_directory() {
+    let device = |path: &Path| fs::symlink_metadata(path).expect("an entry's status").dev();
+    let directory = Path::new("/dev");
+    let own = device(directory);
+    assert_ne!(device(&directory.join("pts")), own, "/dev/pts is a mount");
+    let found = crossed(directory, own).map_err(|fault| fault.reason().to_string());
+    let found = found.expect("the reading ends").expect("it finds a mount");
+    assert!(found.starts_with(directory), "{}", found.display());
+    assert_ne!(device(&found), own, "{}", found.display());
 }
 
 /// A mutant's old text is replaced where it starts at exactly one place of the file's text. An

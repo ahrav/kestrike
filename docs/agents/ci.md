@@ -5633,10 +5633,14 @@ the name that the inventory lists the test under, which the mutant run
 reads from Cargo's metadata as well: a name that no tested target of the
 package bears, or more than one, is exit 2 ahead of the lane's judgment.
 A run removes its
-scratch copies; a run the
-system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
+scratch copies, but for two kinds, which it leaves whole and names as it
+ends at exit 2: one in which a child of the run was not seen to stop, and
+one that holds an entry of another file system than the copy's own
+directory, as each entry of a mount below it is. A run the
+system kills leaves `verify-receipts-row-*` under `TMPDIR` as well.
 `git worktree remove --force --force <directory>/tree` and the directory's
-removal clear.
+removal clear each of these copies, once no process writes there and no
+other file system is mounted there.
 
 A row of the Loom lane names its module and selects one record of that
 module, or exact tests of the library that holds the module as
