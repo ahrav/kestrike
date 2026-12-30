@@ -224,9 +224,11 @@ the span's opening line and its closing one in the arm's samples; and fills_refu
 among those rows that the cache refused and that ended in an error. The samples hold no get of the load and of
 the refill, so those two spans count fills alone. A run whose samples closed no span states an empty list.
 capture's spans state no count of fills: a capture span sends none.
-In either arm a get that ended mismatched, whose read handed off other bytes than the pattern's, is counted
-with the failed gets of its span; the judge refuses that arm's samples file, and the run prints no line of
-that arm.";
+In either arm a get that ended mismatched is counted with the failed gets of its span: one whose read handed
+off other bytes than the pattern's, and, in an executor whose cell holds a hit to the version that its get
+asks for, one whose read completed with the right bytes at another version, which an executor of a cell with
+no such hold counts as a hit; the judge refuses that arm's samples file, and the run prints no line of that
+arm.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));

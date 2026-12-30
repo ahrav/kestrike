@@ -88,7 +88,7 @@ pub(super) fn membership(
     storage.pool().capture_membership_guard()
 }
 
-/// The outcomes of a get that the module counts with a span's failed gets: an error, and a get that ended `Mismatched`, whose read handed off other bytes than the pattern's or completed under another key, version, split or length. The start commit's cell ends that read as an error and holds no outcome of its own for it, so its form lists the error alone.
+/// The outcomes of a get that the module counts with a span's failed gets: an error, and a get that ended `Mismatched`, whose read handed off other bytes than the pattern's or completed under another key, version, split or length. The start commit's cell ends that read as an error and holds no outcome of its own for it, so its form lists the error alone. Under the hold that `held_to_version` sets, a read of the right bytes at another version than its get asked for ends `Mismatched` as well, and the start commit's cell ends that read as a hit.
 pub(super) fn failed_gets() -> &'static [Outcome] {
     &[Outcome::Error, Outcome::Mismatched]
 }
