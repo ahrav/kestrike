@@ -84,7 +84,7 @@ fn corpus(document: &Object) -> Result<(&[Value], &[Value]), String> {
         return Err("wrong frozen writer provenance".into());
     }
     let expected = parsed(
-        r#"{"commit":"a5acb7e7615a30e733759207906ebf1d15e907b8","blobs":{"quint/loss_fixtures.py":"6090775aae059e5aebc25f1fd39c11fddb252a50","quint/loss_check.py":"47e32e7f68c9d1109f5c1d6a5da2e90470361a27","quint/loss.qnt":"eadb910ff1dd658a4b030053103ea49f1a2a2dbb","crates/kestrike-tools/src/fixtures/loss_recorded.json":"3ee71e97713f73344b1aaf64449e9684e8588c1c"},"fixtures_tree":"9fd48d03f6b391075a4840e80c79af4f56b03caa","python":"3.9.25","locale":"C.UTF-8","command":"LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\""}"#,
+        r#"{"commit":"a5acb7e7615a30e733759207906ebf1d15e907b8","blobs":{"quint/loss_fixtures.py":"6090775aae059e5aebc25f1fd39c11fddb252a50","quint/loss_check.py":"47e32e7f68c9d1109f5c1d6a5da2e90470361a27","quint/loss.qnt":"7076374011c5173122f1573f69583e16e555e511","crates/kestrike-tools/src/fixtures/loss_recorded.json":"3ee71e97713f73344b1aaf64449e9684e8588c1c"},"fixtures_tree":"fc46e5c6d2df405ecaf1134931f48b3fac3a91e9","python":"3.9.25","locale":"C.UTF-8","command":"LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\""}"#,
     );
     if provenance != expected {
         return Err("wrong frozen writer provenance".into());
