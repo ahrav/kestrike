@@ -452,8 +452,10 @@ A drive bound to a user-space driver has no path and is refused as absent.
                  number is below the count of those online and below 1024. The command reads that
                  count from the kernel's list, and fio counts by its own C library
   --limit-s N    seconds of CLOCK_MONOTONIC from the command's start, 1 to 604800, for its waits and
-                 its runs of fio. The making of the record, its first sync and its write stand
-                 outside them, and so does the wait for a killed fio to end: a drive that stops
+                 its runs of fio. The command refuses another time namespace than the host's, whose
+                 clock would give the record other instants than those of the commands beside it.
+                 The making of the record, its first sync and its write stand outside the N
+                 seconds, and so does the wait for a killed fio to end: a drive that stops
                  answering holds that wait for as long as the kernel's own timeouts take
   --fio PATH     fio 3.32 with its libaio engine, an absolute path to fio itself and to no script or
                  launcher: a stop ends the one process that the command started. The command asks it
@@ -513,7 +515,10 @@ more, back to the first that asked for less, and this one's warm-up; a point has
 A rung or a point is taken where each queue ran its 10 s and all ran at least half of them together.
 fio states a run in whole milliseconds, so a reading of 9,999 ms is taken as the 10 s. What all
 queues ran together is counted as twice the shortest queue's run less the time that the command saw
-behind the warm-up, and a run where that is under 5 s is refused.
+behind the warm-up, and a run where that is under 5 s is refused. A rung or a point is refused too where
+a drive's shortest queue ran under nine tenths of its longest, since its rates count over the longest. So a
+rate can read up to a tenth low where its queues ended apart: shortest_queue_ms of the rung, beside the
+ran_ms of its sides, bounds by how much.
 requests and ran_ms hold the requests that completed behind the warm-up and the milliseconds of the
 longest queue, and the rates are their quotient. The rates of the rung itself count its reads and
 writes together over the longest queue of either. processor_percent is one queue's mean share of its
@@ -554,9 +559,9 @@ does not fit ahead of the end of a queue's part, so a part too short to keep suc
                   rate that still falls by 2 percent a run passes.
                   The record holds the rate of each run. A drive that has not settled 5,400 s behind
                   the first start ends the command with exit 1. The overwrites run 1,800 s at the
-                  least for a point or a condition and 2,550 s for a sweep, which overwrites again
-                  for five runs ahead of each of its two loads that write. A --limit-s under that
-                  is refused ahead of the first write, and so is a command that has fewer seconds
+                  least for a condition, and for a point with its own 12 s or its --seconds behind
+                  them, and 2,550 s for a sweep, which overwrites again for five runs ahead of each
+                  of its two loads that write. A --limit-s under that is refused ahead of the first write, and so is a command that has fewer seconds
                   left once it holds its drives' locks.
 Reads come first. Ahead of each load that writes, fresh is made again, and under sustained the
 overwrites run again until five runs settle. The condition is the drive's state ahead of the first
@@ -618,13 +623,15 @@ that no figure counts. --bytes gives sequential writes of --workload the objects
 takes, and --burst-bytes the first of all drives' bytes that no figure counts. Those run ahead as a job
 of their own, and the rest starts at its end. Each queue takes whole MiB of the burst and of the rest and
 runs the whole requests that they hold. Ahead of its condition the command refuses a burst or a rest that
-gives a queue under the least region of the workload's requests, and one whose whole requests differ from
-the bytes asked by over 1 percent. settled in the record sums the counted rates over the drives and is null where a drive
+gives a queue under the least region of the workload's requests, and one whose whole requests differ by
+over 1 percent from the bytes that its objects move on the drive, each rounded up to a request size.
+settled in the record sums the counted rates over the drives and is null where a drive
 counted for under five seconds; length repeats what was asked, and the burst stands inside settled, so a record
 whose settled is null holds no burst. A point whose drives counted for
 unlike times, the shortest under nine tenths of the longest, is refused. A point whose --seconds cannot end
 inside --limit-s is refused ahead of its condition, counted from --start-at-us where it is given, and so is one
-whose --seconds less --burst-s leave under five seconds of count.
+whose --seconds less --burst-s leave under five seconds of count. A point with --start-at-us and no --seconds
+is held to the same end by its own 12 s.
 --start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio's load does not start; a
 condition that the point makes begins at once. fio_start_us in the record is the clock's reading at fio's
 start as a process, ahead of its first request, and null where fio did not start and on the road through

@@ -285,7 +285,7 @@ pub(super) struct Group {
     pub(super) sides: [Side; 3],
     pub(super) processor_percent: f64,
     pub(super) depth_levels: [f64; LEVELS.len()],
-    shortest_ms: u64,
+    pub(super) shortest_ms: u64,
 }
 
 impl Group {

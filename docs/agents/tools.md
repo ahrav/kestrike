@@ -5030,7 +5030,12 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   percentiles of each, and the payload follows from what each moved. Figures by size stand where
   the point is split so; one job that draws the sizes has one entry in `parts`. `region_bytes` is
   the least region of the point's jobs where each size has a job of its own. The rates of a rung
-  rest on one time, the milliseconds of its longest queue.
+  rest on one time, the milliseconds of its longest queue. So a rung or a point is refused where a
+  drive's shortest queue ran under nine tenths of its longest: its rates would read too low. A rate can
+  still read up to a tenth low where its queues ended apart: `shortest_queue_ms` of the rung stands beside
+  the `ran_ms` of its sides. A record from before this rule states no `shortest_queue_ms` and was held to
+  none of it, a point of bytes least of all, so make its sweep or point again where a rung has more than
+  one queue.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
@@ -5042,22 +5047,24 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   part ahead as a job of its own, and the counted job starts at that one's end, so the queues empty once between.
   Ahead of its condition the command refuses a point of bytes whose part ahead or counted part gives a queue
   under the least region that the workload's requests take, and one whose whole requests in either part differ
-  from the bytes asked by over 1 percent.
-- `--start-at-us` holds fio's load of a point until an instant of `CLOCK_MONOTONIC`. A condition that the point
+  by over 1 percent from the bytes that the part's objects move on the drive, each rounded up to a request size.
+- `--start-at-us` holds fio's load of a point until an instant of the host's `CLOCK_MONOTONIC`: the three words
+  refuse to run in another time namespace, whose clock can read other instants. A condition that the point
   makes itself begins at once, ahead of that instant. `condition --again` refreshes a standing
   `fresh` or `preconditioned` by one write of the span, for `fresh` behind a new discard. The rest between the two is
   `conditioned_us` of the condition's record to `fio_start_us` of the point's, fio's start as a process. A point
   whose fio did not start states null there. A point whose `--seconds` cannot end inside `--limit-s` is refused
   ahead of its condition, counted from `--start-at-us` where it is given and else from the admission, and so is one
-  whose `--seconds` less `--burst-s` leave under five seconds of count.
+  whose `--seconds` less `--burst-s` leave under five seconds of count. A point with `--start-at-us` and no
+  `--seconds` is held to the same end by its own 12 s.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
   record of a point reads `as-found`. `measure-host share` reads such a point under the condition of the
   condition record that its series names beside it; no ceiling and no share is read from the point alone.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks. Under `sustained` the starts of the last five runs of overwrites span five minutes or
   more, and `window_s` states how many seconds. Those overwrites run 1,800 s at the least for a
-  point or a condition and 2,550 s for a sweep, which overwrites again for five runs ahead of each
-  of its two loads that write. A `--limit-s` under that is refused ahead of the first write, and
+  condition, and for a point with its own 12 s or its `--seconds` behind them, and 2,550 s for a sweep,
+  which overwrites again for five runs ahead of each of its two loads that write. A `--limit-s` under that is refused ahead of the first write, and
   so is a command that has fewer seconds left once it holds its drives' locks.
 - On the kernel's road the command refuses a drive that another program used while fio ran or
   between two of its runs. The check sees the kernel's counts of completed requests and flushes, and

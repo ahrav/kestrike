@@ -254,7 +254,7 @@ fn record(asked: &Asked, ran: &Ran, boot: &str) -> String {
     format!("{record}\n")
 }
 
-fn host_timed(namespaces: &Path) -> Result<(), String> {
+pub(in crate::tools) fn host_timed(namespaces: &Path) -> Result<(), String> {
     let host = host_clock(namespaces);
     match host.map_err(|error| format!("the time namespace is not read: {error}"))? {
         true => Ok(()),

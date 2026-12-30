@@ -156,6 +156,7 @@ impl Cell {
         cell.write("release", "fio-3.32\n");
         cell.write("proc/self/status", "Name:\tmade\nCpus_allowed_list:\t0-3\n");
         cell.write("proc/self/exe", "the tools");
+        cell.write("proc/self/ns/mnt", "");
         crate::stand_in::executable(&cell.at("fio"), STAND_IN);
         for minor in 0..2 {
             cell.made(minor);
@@ -295,7 +296,15 @@ const POINT: &str = "--load random-read --size 4096 --depth 2 --queues 1";
 #[test]
 fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
     type Edit = fn(&mut Cell);
-    let cases: [(Edit, &str); 33] = [
+    let cases: [(Edit, &str); 35] = [
+        (
+            |cell| cell.write("proc/self/ns/time", ""),
+            "a time namespace of this command is not the host's",
+        ),
+        (
+            |cell| fs::remove_file(cell.at("proc/self/ns/mnt")).expect("the entry"),
+            "the time namespace is not read",
+        ),
         (
             |cell| {
                 cell.fact(0, "device/serial", "OTHER\n");
@@ -1764,28 +1773,44 @@ fn processors_on_one_device_queue_share_its_entries() {
 
 #[test]
 fn a_limit_under_the_least_seconds_of_sustained_s_overwrites_writes_no_drive() {
-    let run = |word: Word, runs_least: usize, limit: u64| {
+    let run = |(word, more): (Word, &str), runs_least: usize, limit: u64| {
         let mut cell = Cell::new("measure-raw-least");
         cell.host.overwrites.runs_least = runs_least;
         let drive = cell.drive(0);
-        let line = format!("{drive} --condition sustained --cpus 0-1 --limit-s {limit}");
-        let made = cell.run(word, &line);
+        let line = format!("{drive} --condition sustained --cpus 0-1 --limit-s {limit}{more}");
+        let ahead = Instant::now() + Duration::from_secs(30);
+        let made = cell.run_from(word, &line, ahead);
         assert_eq!(made.is_err(), cell.starts() == 0, "{made:?}");
         assert_eq!(made.is_err(), !cell.at("asked").exists(), "{made:?}");
         assert_eq!(made.is_err(), !cell.at("record").exists(), "{made:?}");
         made
     };
-    run(Word::Condition, 6, 460).expect("six runs of 75 s, and 10 s for the admission");
+    let (condition, sweep) = ((Word::Condition, ""), (Word::Sweep, ""));
+    run(condition, 6, 450).expect("six runs of 75 s");
     assert_eq!(
-        run(Word::Condition, 6, 449).expect_err("a second short of six runs"),
+        run(condition, 6, 449).expect_err("a second short of six runs"),
         "--limit-s 449 ends the command ahead of the 450 s that the overwrites of sustained run \
          at the least"
     );
     assert_eq!(
-        run(Word::Sweep, 24, 2_549).expect_err("a second short of 24 runs and twice five more"),
+        run(sweep, 24, 2_549).expect_err("a second short of 24 runs and twice five more"),
         "--limit-s 2549 ends the command ahead of the 2550 s that the overwrites of sustained run \
          at the least"
     );
+    let (own, long) = (
+        format!(" {POINT}"),
+        format!(" {POINT} --seconds 40 --burst-s 10"),
+    );
+    for (more, limit) in [(own, 1_812), (long, 1_840)] {
+        run((Word::Point, &more), 24, limit).expect("the overwrites and the point");
+        let short = run((Word::Point, &more), 24, limit - 1);
+        let expected = format!(
+            "--limit-s {} ends the command ahead of the {limit} s that the overwrites of sustained \
+             and the point run at the least",
+            limit - 1
+        );
+        assert_eq!(short, Err(expected));
+    }
 }
 
 #[test]
@@ -2289,25 +2314,25 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
     assert!(refusal.contains("under one request a second"), "{refusal}");
     assert_eq!(cell.starts(), 1);
     let late = Cell::new("measure-raw-paced-late");
-    late.write("behavior", "late=([1]=2000)\n");
+    late.write("behavior", "late=([1]=1000)\n");
     let line = format!(
         "{} {COMMON} --workload {workload} {shape} --rate 20010",
         late.drive(0)
     );
     late.run(Word::Point, &line)
-        .expect("a size whose queues ran 12 s");
+        .expect("a size whose queues ran 11 s");
     let record = late.record();
     let rung = of(&record, "rungs.0");
     assert_eq!(
         *of(rung, "bytes_per_s"),
-        Value::Integer(887_466_666),
-        "40,000 requests of each of 8,192, 16,384 and 241,664 bytes in the 12 s of the second size"
+        Value::Integer(968_145_454),
+        "40,000 requests of each of 8,192, 16,384 and 241,664 bytes in the 11 s of the second size"
     );
-    assert_eq!(*of(rung, "requests_per_s"), Value::Integer(10_000));
+    assert_eq!(*of(rung, "requests_per_s"), Value::Integer(10_909));
     assert_eq!(
         *of(rung, "payload_bytes_per_s"),
-        Value::Integer(882_959_998),
-        "27,306,666 x 8,134 / 8,192 + 54,613,333 x 15,743 / 16,384 + 805,546,666 x 241,011 / 241,664"
+        Value::Integer(963_229_088),
+        "29,789,090 x 8,134 / 8,192 + 59,578,181 x 15,743 / 16,384 + 878,778,181 x 241,011 / 241,664"
     );
 }
 
@@ -2460,20 +2485,20 @@ fn a_burst_or_a_count_under_its_requests_or_off_its_length_reaches_no_drive() {
         (
             one(4 * MIB),
             (1, 16 * MIB, 7 * MIB),
-            "a drive 4194304 bytes of the burst in whole requests on its queues, where 7340032 \
-             are asked",
+            "a drive 4194304 bytes of the burst in whole requests on its queues, where its \
+             objects move 7340032",
         ),
         (
             one(4 * MIB),
             (1, 17 * MIB, 8 * MIB),
-            "a drive 8388608 bytes of the count in whole requests on its queues, where 9437184 \
-             are asked",
+            "a drive 8388608 bytes of the count in whole requests on its queues, where its \
+             objects move 9437184",
         ),
         (
             one(4096),
             (1, 100 * MIB + 4096, 100 * MIB),
-            "a drive 1048576 bytes of the count in whole requests on its queues, where 4096 are \
-             asked",
+            "a drive 1048576 bytes of the count in whole requests on its queues, where its \
+             objects move 4096",
         ),
     ];
     let mut reached = Vec::new();
@@ -2584,6 +2609,31 @@ fn drives_that_counted_for_unlike_times_give_no_joint_rate() {
 }
 
 #[test]
+fn a_drive_whose_shortest_queue_ran_under_nine_tenths_of_its_longest_gives_no_rate() {
+    for (longest, taken) in [(11_110, true), (11_111, false)] {
+        let cell = Cell::new("measure-raw-apart-queues");
+        let late = format!("late=([0]=-1 [1]={})\n", longest - 10_000);
+        cell.write("behavior", &late);
+        let shape = "--load mixed-95-5 --depth 2 --queues 1 --rate 20010";
+        let line = format!(
+            "{} {COMMON} --workload {} {shape}",
+            cell.drive(0),
+            workload()
+        );
+        let ran = cell.run(Word::Point, &line);
+        assert_eq!(ran.is_ok(), taken, "9999 of {longest} ms: {ran:?}");
+        let cause = "one queue counted 9999 ms and another 11111, so no rate is of them together";
+        match ran {
+            Ok(()) => {
+                let shortest = of(&cell.record(), "rungs.0.shortest_queue_ms").clone();
+                assert_eq!(shortest, Value::Integer(9_999));
+            }
+            Err(why) => assert!(why.contains(cause), "{why}"),
+        }
+    }
+}
+
+#[test]
 fn a_start_is_read_at_the_spawn_and_one_behind_the_limit_reaches_no_drive() {
     let cell = Cell::new("measure-raw-start");
     let line = format!(
@@ -2616,6 +2666,12 @@ fn a_start_is_read_at_the_spawn_and_one_behind_the_limit_reaches_no_drive() {
     let refusal = cell.run(Word::Point, &late).expect_err("past the limit");
     assert!(refusal.contains("behind the end of --limit-s"), "{refusal}");
     assert_eq!(cell.starts(), 0);
+    let near = now_us().expect("the clock") + 595_000_000;
+    let near = format!("{line} --condition preconditioned --start-at-us {near}");
+    let refusal = cell.run(Word::Point, &near).expect_err("5 s for 12");
+    let reason = "a point of 12 s cannot end inside --limit-s, which leaves the point ";
+    assert!(refusal.contains(reason), "{refusal}");
+    assert!(cell.starts() == 0 && !cell.at("record").exists());
     let short = line.replace("--limit-s 600", "--limit-s 20");
     let soon = now_us().expect("the clock") + 1_000_000;
     for start in [format!(" --start-at-us {soon}"), String::new()] {

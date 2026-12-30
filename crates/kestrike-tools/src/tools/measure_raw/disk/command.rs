@@ -30,6 +30,7 @@ use crate::measure::input;
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
 use crate::process::{self, INTERRUPT, Interrupted};
+use crate::tools::measure_host::host_timed;
 use crate::tools::measure_judge;
 
 const SECTOR_BYTES: u64 = 512;
@@ -164,13 +165,39 @@ fn runs(jobs: u64) -> Result<(), String> {
     }
 }
 
-fn least_s(host: &Host, word: Word, asked: &Asked) -> Option<u64> {
+/// `timed` returns the seconds of a point's warm-up and of its count, which a point of bytes has not.
+fn timed(point: Point) -> (u64, u64) {
+    match point.length {
+        Some(Length::Seconds { all, burst }) => (burst, all - burst),
+        Some(Length::Bytes { .. }) => (0, 0),
+        None => RUNG_S,
+    }
+}
+
+fn together(what: &str, least: u64, most: u64) -> Result<(), String> {
+    match u128::from(least) * 10 < u128::from(most) * u128::from(TOGETHER) {
+        true => Err(format!(
+            "one {what} counted {least} ms and another {most}, so no rate is of them together"
+        )),
+        false => Ok(()),
+    }
+}
+
+/// `least_s` returns the least seconds of a command under `sustained` and the acts that take them.
+fn least_s(host: &Host, word: Word, asked: &Asked) -> Option<(u64, &'static str)> {
     let again = Load::CLIMBED.iter().filter(|load| **load != Load::Read);
     let runs = match word {
         Word::Sweep => host.overwrites.runs_least + again.count() * WINDOW_RUNS,
         Word::Point | Word::Condition => host.overwrites.runs_least,
     };
     let least = (runs as u64).saturating_mul(OVERWRITE_S);
+    let least = match asked.point.map(timed) {
+        None => (least, "the overwrites of sustained"),
+        Some((warm, counted)) => (
+            least.saturating_add(warm + counted),
+            "the overwrites of sustained and the point",
+        ),
+    };
     (asked.condition == Condition::Sustained).then_some(least)
 }
 
@@ -338,7 +365,7 @@ fn strides(
         if runs.abs_diff(asked) as f64 > asked as f64 * ROUNDED_WITHIN {
             return Err(format!(
                 "{of} a drive {runs} bytes of the {name} in whole requests on its queues, \
-                 where {asked} are asked: they differ by over 1 percent"
+                 where its objects move {asked}: they differ by over 1 percent"
             ));
         }
     }
@@ -384,10 +411,10 @@ impl Command<'_> {
         };
         let least = least_s(self.host, word, self.asked);
         let left = self.left().as_secs();
-        if let Some(least) = least.filter(|least| left < *least) {
+        if let Some((least, acts)) = least.filter(|(least, _)| left < *least) {
             return Err(format!(
-                "{left} s are left of --limit-s {} behind the drives' locks, and the overwrites \
-                 of sustained run {least} s at the least",
+                "{left} s are left of --limit-s {} behind the drives' locks, and {acts} run {least} \
+                 s at the least",
                 self.asked.limit.as_secs()
             ));
         }
@@ -493,10 +520,18 @@ impl Command<'_> {
                     COUNTED_LEAST_MS / 1_000
                 ));
             }
+        }
+        let bounded = |point: &Point| point.length.is_some() || start_us.is_some();
+        if let Some(point) = self.asked.point.filter(bounded) {
+            let (warm, counted) = timed(point);
             let left_us = end_us.saturating_sub(start_us.unwrap_or(0).max(now_us));
-            if all.saturating_mul(1_000_000) > left_us {
+            if (warm + counted).saturating_mul(1_000_000) > left_us {
+                let own = match point.length {
+                    Some(_) => format!("--seconds {}", warm + counted),
+                    None => format!("a point of {} s", warm + counted),
+                };
                 return Err(format!(
-                    "--seconds {all} cannot end inside --limit-s, which leaves the point {} s",
+                    "{own} cannot end inside --limit-s, which leaves the point {} s",
                     left_us / 1_000_000
                 ));
             }
@@ -813,11 +848,7 @@ impl Command<'_> {
         let rungs = self.read(Road::Kernel, (point, load_s), &jobs, &groups)?;
         let ran = || rungs.iter().map(|rung| rung.ran_ms);
         let (least, most) = (ran().min().unwrap_or(0), ran().max().unwrap_or(0));
-        if u128::from(least) * 10 < u128::from(most) * u128::from(TOGETHER) {
-            return Err(format!(
-                "one drive counted {least} ms and another {most}, so no rate is of them together"
-            ));
-        }
+        together("drive", least, most)?;
         Ok(rungs)
     }
 
@@ -1098,16 +1129,11 @@ impl Command<'_> {
             log.conditioned_us = Some((self.host.now_us)()?);
         }
         if let Some(point) = self.asked.point {
-            let timed = match point.length {
-                Some(Length::Seconds { all, burst }) => (burst, all - burst),
-                Some(Length::Bytes { .. }) => (0, 0),
-                None => RUNG_S,
-            };
             self.waited(point.start_at_us.unwrap_or(0))?;
             self.spawned_us.set(None);
             let seats = self.seats.as_ref();
             let road = seats.map_or(Road::Kernel, |_| Road::Spdk);
-            let read = self.rungs_on(road, point, timed);
+            let read = self.rungs_on(road, point, timed(point));
             log.fio_start_us = self.spawned_us.get();
             let read = read.map(|rungs| log.rungs = rungs);
             joined(read, self.handed_back())?;
@@ -1300,13 +1326,18 @@ fn rung(
     let share: f64 = groups.iter().map(|group| group.processor_percent).sum();
     let ran = groups.iter().flat_map(|group| &group.sides);
     let ran = ran.map(|side| side.ran_ms).filter(|ran| *ran > 0);
+    let longest = ran.clone().max().unwrap_or(0);
+    let shortest = groups.iter().map(|group| group.shortest_ms).min();
+    let shortest_ms = shortest.unwrap_or(0);
+    together("queue", shortest_ms, longest)?;
     let share = share / given.as_ref().map_or(1, |_| groups.len()) as f64;
     let text = format!(
         "{{\"road\": {}, \"queue_ids\": {}, \"serial\": {}, \"nsid\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
          \"queues\": {}, \"region_bytes\": {}, \"asked_in_flight\": {}, \"device_in_flight\": {}, \
          \"device_commands\": {}, \
          \"load_ahead_s\": {}, \"pacing\": {}, \
-         {rates}, \"read\": {}, \"write\": {}, \"processor_percent\": {share:.2}, \"parts\": {}}}",
+         {rates}, \"shortest_queue_ms\": {shortest_ms}, \"read\": {}, \"write\": {}, \
+         \"processor_percent\": {share:.2}, \"parts\": {}}}",
         quoted(setting.road.name()),
         stated(given),
         quoted(&drive.facts.serial),
@@ -1342,6 +1373,7 @@ fn admitted<'c>(
     asked: &'c Asked,
     end: Instant,
 ) -> Result<Command<'c>, String> {
+    host_timed(&host.root.join("proc/self/ns"))?;
     let [allowed, online] = placed(host)?;
     if let Some(cpu) = asked.cpus.iter().find(|cpu| !allowed.contains(cpu)) {
         return Err(format!(
@@ -1367,10 +1399,9 @@ fn admitted<'c>(
     });
     let split = split.transpose()?;
     let least = least_s(host, word, asked);
-    if let Some(least) = least.filter(|least| asked.limit.as_secs() < *least) {
+    if let Some((least, acts)) = least.filter(|(least, _)| asked.limit.as_secs() < *least) {
         return Err(format!(
-            "--limit-s {} ends the command ahead of the {least} s that the overwrites of \
-             sustained run at the least",
+            "--limit-s {} ends the command ahead of the {least} s that {acts} run at the least",
             asked.limit.as_secs()
         ));
     }
