@@ -2924,14 +2924,18 @@ fn a_page_that_names_format_1_is_refused_before_any_request() {
 /// offers a page of format 2 over it, alone and in a batch beside a write of page 1 that the rule takes. The
 /// page's successor rule refuses the offer both times, no request names page 0, the page stands as planted, and
 /// page 1's write commits. The key `0, 1, ..., 31` lies on page 0 of 2 under format 1 and on page 1 under format
-/// 2. The two rows under a tenure's fence, an activated session, are the pages a next tenure's fence takes: a
-/// client that took their offers would leave versions of that key, which the stored page blocks, admitted behind
-/// that fence. The three rows under fence 3 hold the rule alone: 3 is no activated session, so a tenure's fence
-/// refuses such a page as malformed whatever its format. The last row is the offer of a writer outside a tenure
-/// that names format 2 of its own, a seal over an empty page. A rule that compared the fence, the saturation and
-/// the entries alone took all six. A replacement that keeps the format it read passes the rule and is refused by
-/// the encoder, as `Version`, with no request either. The fence's own write converts a page that the table of the
-/// formats takes, which `storage::cache::coverage::format_tests` holds.
+/// 2. The two rows under a tenure's fence, an activated session, offer the stored page's twin in format 2. A client
+/// that took the saturated twin would leave a page that the next tenure's fence takes beside its valid sibling,
+/// and behind that fence the versions of that key, which the stored page blocks and format 2 places on page 1,
+/// would be admitted. The twin with the entry would hold that key on a page it does not lie on under format 2,
+/// which the next start refuses as `Withdraw::Malformed`. The three rows under fence 3 hold the rule alone: 3 is
+/// no activated session, and each of their stored pages is a format-1 page of a two-page shard that is not empty,
+/// which a tenure's fence refuses as `Withdraw::Placement`, by the table of the formats, ahead of its test of the
+/// fence. The last row is the offer of a writer outside a tenure that names format 2 of its own, a seal over an
+/// empty page. A rule that compared the fence, the saturation and the entries alone took all six. A replacement
+/// that keeps the format it read passes the rule and is refused by the encoder, as `Version`, with no request
+/// either. The fence's own write converts a page that the table of the formats takes, which
+/// `storage::cache::coverage::format_tests` holds.
 #[test]
 fn a_replacement_that_names_another_format_than_its_basis_is_refused_before_any_request() {
     // One entry in the page's layout: the key, then the interval's two bounds as little-endian words.
