@@ -1293,6 +1293,7 @@ impl Model for Records {
                 reach: _,
                 label: _,
                 binding: _,
+                follow: _,
             } = record;
             canon.push(generation.get());
             canon.push(volume(*active));

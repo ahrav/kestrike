@@ -2849,6 +2849,7 @@ pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
         reach: Reach::Shared,
         label: None,
         binding: None,
+        follow: None,
     }
 }
 

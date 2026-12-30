@@ -402,7 +402,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 5), (2, 5)));
     let shard = current.versions(Family::ShardRecord);
-    assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 7)));
+    assert_eq!((shard.reads, shard.writes), ((2, 9), (2, 7)));
     assert_eq!(
         (
             records::WIDE_SHARD_VERSION,
@@ -587,7 +587,7 @@ fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_re
     assert_eq!(
         current.versions(Family::ShardRecord),
         Versions {
-            reads: (2, 7),
+            reads: (2, 9),
             writes: (2, 7)
         },
         "this build declares each wide version it writes"
@@ -1857,6 +1857,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
+            Family::ShardRecord => (range.0, records::WIDE_FOLLOW_VERSION.into()),
             Family::RecordHeader => (range.0, 4),
             Family::CheckpointUnit => (0, 4),
             Family::Watermark => wide(crate::storage::store::WATERMARK_READS),

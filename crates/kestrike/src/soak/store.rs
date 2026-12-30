@@ -1860,6 +1860,7 @@ fn open_over<S: Store, L: WatermarkLog>(
                 reach,
                 label: None,
                 binding: None,
+                follow: None,
             })
             .map_err(failed)?
     } else {

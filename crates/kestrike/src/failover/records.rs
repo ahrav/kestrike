@@ -3,8 +3,8 @@
 //!
 //! Every value is big-endian at a fixed offset behind a 4-byte magic and a 2-byte format version. A decoder accepts
 //! exactly the encodings its encoder produces: the length, the magic, the version, every flag byte and every typed
-//! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2 to 7 and the
-//! volume decoder formats 2 to 5. Each later format's decoder accepts every earlier format a retained record may
+//! field are checked, and the bytes of an absent part are zero. The volume decoder accepts
+//! formats 2 to 5. Each later format's decoder accepts every earlier format a retained record may
 //! hold. Deploy all readers of a new format before its first writer so every retained record stays readable. A
 //! version-1 reader rejects format-2 and format-3 records at its length check. Shard format 3 is format 2 followed
 //! by the standby host, and the encoder writes it only for a record that names a standby, so a format-2 reader reads
@@ -131,7 +131,7 @@ use crate::failover::attachments::{INSTANCE_FIELD, InstanceId};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{
-    Exhid, Incarnation, Key, MAX_VOLUME_LEN, is_volume, is_volume_field,
+    Exhid, Incarnation, Key, MAX_VOLUME_LEN, Split, is_volume, is_volume_field,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::checkpoint::SuffixBounds;
@@ -459,6 +459,20 @@ pub struct ShardRecord {
     pub reach: Reach,
     pub label: Option<Label>,
     pub binding: Option<TenureBinding>,
+    pub follow: Option<Follow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Follow {
+    pub leader: Shard,
+    pub range: Split,
+    pub under: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Under {
+    pub generation: ShardGeneration,
+    pub attempts: u32,
 }
 
 /// `Reach` identifies which hosts can access the shard's device: several for `Shared`, and one for `Instance` and
@@ -911,6 +925,8 @@ pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
 pub(crate) const WIDE_STANDBY_VERSION: u16 = 6;
 /// The version of a [`SINGLE_REACH_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_SINGLE_REACH_VERSION: u16 = 7;
+pub(crate) const FOLLOW_VERSION: u16 = 8;
+pub(crate) const WIDE_FOLLOW_VERSION: u16 = 9;
 /// The highest cut and suffix end that shard formats 2, 3 and 4 hold, `2^32 - 1`.
 pub(crate) const NARROW_END: u64 = 0xFFFF_FFFF;
 pub(crate) const VOLUME_VERSION: u16 = 2;
@@ -938,7 +954,10 @@ const BINDING: usize = INSTANCE_FIELD + EXECUTION;
 /// A format-4 shard record's encoded length, 313 bytes: format 3, the reach byte, the label and the binding.
 pub const SINGLE_REACH_LEN: usize = SHARD_MAX + 1 + 1 + LABEL_ID + BINDING;
 
+pub const FOLLOW_LEN: usize = SHARD_MAX + 4 + 1 + 1 + 4;
+
 const _: () = assert!(SHARD_LEN == 259 && SHARD_MAX == 267 && SINGLE_REACH_LEN == 313);
+const _: () = assert!(FOLLOW_LEN == 277 && FOLLOW_LEN <= SINGLE_REACH_LEN);
 const VOLUME_FIXED: usize = HEAD + VOLUME + 4 + 20 + 15;
 const PAIR: usize = 36;
 const EVENT: usize = 13;
@@ -1012,6 +1031,17 @@ impl<'a> Reader<'a> {
     }
 
     #[inline(always)]
+    fn follow(&mut self) -> Result<Follow, CodecError> {
+        let leader = Shard::new(self.u32()?).ok_or(CodecError::Field)?;
+        let range = Split::new(self.u8()?, self.u8()?).ok_or(CodecError::Field)?;
+        let under = self.u32()?;
+        Ok(Follow {
+            leader,
+            range,
+            under,
+        })
+    }
+
     fn volume(&mut self) -> Result<(VolumeId, &'a [u8; VOLUME]), CodecError> {
         let field = self.field::<VOLUME>()?;
         let volume = VolumeId::from_field(field).ok_or(CodecError::Field)?;
@@ -1287,6 +1317,12 @@ fn put_binding(out: &mut impl Sink, binding: Option<TenureBinding>) {
     out.put(binding.map_or([0; EXECUTION], |binding| binding.execution.bytes()));
 }
 
+fn put_follow(out: &mut impl Sink, follow: Follow) {
+    out.put(follow.leader.get().to_be_bytes());
+    out.put([follow.range.count(), follow.range.index()]);
+    out.put(follow.under.to_be_bytes());
+}
+
 fn put_ancestry(out: &mut impl Sink, ancestry: &Ancestry) {
     out.put([ancestry.len]);
     for suffix in &ancestry.suffixes {
@@ -1332,13 +1368,14 @@ const ENCODINGS: [Option<BlockWrite>; 3] =
 const LABEL_STATES: [Option<LabelState>; 3] =
     [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
-/// `narrow` identifies layout 2, 3, or 4. `stored_version` returns `narrow`, or the layout's wide version when
+/// `stored_version` returns `narrow`, or the layout's wide version when
 /// `wide` is set.
 const fn stored_version(narrow: u16, wide: bool) -> u16 {
     match (wide, narrow) {
         (false, _) => narrow,
         (true, SHARD_VERSION) => WIDE_SHARD_VERSION,
         (true, STANDBY_VERSION) => WIDE_STANDBY_VERSION,
+        (true, FOLLOW_VERSION) => WIDE_FOLLOW_VERSION,
         (true, _) => WIDE_SINGLE_REACH_VERSION,
     }
 }
@@ -1417,12 +1454,42 @@ impl ShardRecord {
         self.reach != Reach::Shared
     }
 
+    pub fn follows(&self) -> Option<Follow> {
+        self.follow.filter(|follow| follow.range.index() > 0)
+    }
+
+    pub fn under(&self) -> Option<Under> {
+        self.follows().map(|follow| Under {
+            generation: self.generation,
+            attempts: follow.under,
+        })
+    }
+
+    fn follow_agrees(&self) -> bool {
+        let Some(follow) = self.follow else {
+            return true;
+        };
+        let own = follow.leader == self.shard;
+        match follow.range.index() {
+            0 => own && follow.under == 0,
+            _ => {
+                !own && self.spare.is_none()
+                    && self.standby.is_none()
+                    && follow.under <= ATTEMPTS_MAX
+                    && (follow.under == 0) == (self.attempts == 0)
+            }
+        }
+    }
+
     #[inline]
     fn format(&self) -> (u16, usize) {
-        let (narrow, len) = match (self.reach, self.standby) {
-            (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
-            (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
-            (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
+        let (narrow, len) = match (self.follow, self.reach, self.standby) {
+            (Some(_), ..) => (FOLLOW_VERSION, FOLLOW_LEN),
+            (None, Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
+            (None, Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
+            (None, Reach::Instance | Reach::Attached, _) => {
+                (SINGLE_REACH_VERSION, SINGLE_REACH_LEN)
+            }
         };
         let version = stored_version(narrow, wide(self.cut, &self.ancestry));
         (version, len)
@@ -1446,6 +1513,10 @@ impl ShardRecord {
 
     pub(crate) fn storable(&self) -> bool {
         self.version() <= written().1
+    }
+
+    pub(crate) fn steered(&self) -> bool {
+        self.storable() && self.follows().is_none()
     }
 
     pub(crate) fn version(&self) -> u16 {
@@ -1515,6 +1586,10 @@ impl Record for ShardRecord {
         w.put(self.namespace.bytes());
         put_ancestry(&mut w, &self.ancestry);
         w.put(self.standby.map_or(0, Host::get).to_be_bytes());
+        if let Some(follow) = self.follow {
+            put_follow(&mut w, follow);
+            return out[..len].to_vec();
+        }
         w.put([index(&REACHES, &self.reach)]);
         put_label(&mut w, self.label);
         put_binding(&mut w, self.binding);
@@ -1529,6 +1604,7 @@ impl Record for ShardRecord {
         let version = match bytes.len() {
             SHARD_LEN => SHARD_VERSION,
             SHARD_MAX => STANDBY_VERSION,
+            FOLLOW_LEN => FOLLOW_VERSION,
             SINGLE_REACH_LEN => SINGLE_REACH_VERSION,
             _ => return Err(CodecError::Length),
         };
@@ -1556,9 +1632,15 @@ impl Record for ShardRecord {
         let page_cap = NonZeroU32::new(r.u32()?).ok_or(CodecError::Field)?;
         let namespace = Namespace::new(r.take()?).ok_or(CodecError::Field)?;
         let ancestry = r.ancestry(raw_generation, attempts, (cut, end_max))?;
+        let mut follow = None;
         let (standby, reach, label, binding) = match version {
             SHARD_VERSION => (None, Reach::Shared, None, None),
             STANDBY_VERSION => (Some(r.host()?), Reach::Shared, None, None),
+            FOLLOW_VERSION => {
+                let standby = Host::new(r.u64()?);
+                follow = Some(r.follow()?);
+                (standby, Reach::Shared, None, None)
+            }
             _ => {
                 if r.u64()? != 0 {
                     return Err(CodecError::Field);
@@ -1575,7 +1657,7 @@ impl Record for ShardRecord {
         if stored != stored_version(version, wide(cut, &ancestry)) {
             return Err(CodecError::Version);
         }
-        Ok(Self {
+        let record = Self {
             shard,
             generation,
             active,
@@ -1592,7 +1674,12 @@ impl Record for ShardRecord {
             reach,
             label,
             binding,
-        })
+            follow,
+        };
+        match record.follow_agrees() {
+            true => Ok(record),
+            false => Err(CodecError::Field),
+        }
     }
 
     fn succeeds(&self, prior: &Self) -> Result<(), SuccessorRule> {
@@ -1603,7 +1690,8 @@ impl Record for ShardRecord {
             || self.standby != prior.standby
             || self.reach != prior.reach
             || self.label != prior.label
-            || self.binding != prior.binding;
+            || self.binding != prior.binding
+            || self.follow != prior.follow;
         let named = |r: &Self| r.checkpoint.map(|ck| (ck.session, ck.capture));
         let changed = self.checkpoint != prior.checkpoint || self.cut != prior.cut;
         // `None` orders below every checkpoint, so a successor that clears the checkpoint refuses.
@@ -2695,6 +2783,7 @@ mod tests {
             reach: Reach::Shared,
             label: None,
             binding: None,
+            follow: None,
         }
     }
 
@@ -7638,6 +7727,10 @@ mod tests {
 #[cfg(test)]
 #[path = "records_reach_tests.rs"]
 mod reach_tests;
+
+#[cfg(test)]
+#[path = "records_follow_tests.rs"]
+mod follow_tests;
 
 #[cfg(test)]
 #[path = "records_width_tests.rs"]

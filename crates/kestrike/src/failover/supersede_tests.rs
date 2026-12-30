@@ -342,6 +342,7 @@ fn expected(read: &ShardRecord, next: Disk) -> ShardRecord {
         reach: read.reach,
         label: None,
         binding: None,
+        follow: None,
     }
 }
 

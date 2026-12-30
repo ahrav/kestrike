@@ -315,6 +315,7 @@ impl World {
             reach: crate::failover::records::Reach::Shared,
             label: None,
             binding: None,
+            follow: None,
         };
         world.reconciler.create_shard(record).unwrap();
         world

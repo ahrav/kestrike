@@ -1293,6 +1293,7 @@ fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Re
         reach,
         label: None,
         binding: None,
+        follow: None,
     };
     let named = (reach != Reach::Shared).then_some(holder.instance);
     let created = Reconciler::new(client).create_first(record, plan.product.layout(), ERA, named);

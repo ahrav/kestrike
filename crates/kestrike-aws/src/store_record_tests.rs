@@ -788,6 +788,7 @@ fn record(shard: Shard, namespace: Namespace) -> ShardRecord {
         reach: Reach::Shared,
         label: None,
         binding: None,
+        follow: None,
     }
 }
 

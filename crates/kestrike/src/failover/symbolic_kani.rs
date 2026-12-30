@@ -102,6 +102,7 @@ pub(super) mod values {
             reach: reach(),
             label: kani::any::<bool>().then(label),
             binding: kani::any::<bool>().then(binding),
+            follow: None,
         }
     }
 

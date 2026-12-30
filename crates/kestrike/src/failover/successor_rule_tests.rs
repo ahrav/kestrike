@@ -81,6 +81,7 @@ fn shard() -> ShardRecord {
         reach: crate::failover::records::Reach::Shared,
         label: None,
         binding: None,
+        follow: None,
     }
 }
 

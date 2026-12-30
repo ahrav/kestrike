@@ -82,6 +82,7 @@ fn expected(read: &ShardRecord, (volume, host): (VolumeId, Host)) -> ShardRecord
         reach: Reach::Shared,
         label: None,
         binding: None,
+        follow: None,
     }
 }
 

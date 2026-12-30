@@ -21,8 +21,8 @@ use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::Key as ReservationKey;
 use kestrike::failover::loss::{Cause, FenceMark, JudgedTenure, Phase, Receipt, Request};
 use kestrike::failover::records::{
-    AttachmentEvent, CodecError, CoveragePage, CreationSource, EventKind, Label, LabelState,
-    Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord,
+    AttachmentEvent, CodecError, CoveragePage, CreationSource, EventKind, Follow, Label,
+    LabelState, Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord,
     StatedLimits, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::retire::Target;
@@ -275,6 +275,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         reach,
         label,
         binding,
+        follow,
     } = *record;
     line(out, "shard", shard.get());
     line(out, "generation", generation.get());
@@ -341,6 +342,17 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         },
     );
     line(out, "binding", binding);
+    if let Some(Follow {
+        leader,
+        range,
+        under,
+    }) = follow
+    {
+        let (index, count) = (range.index(), range.count());
+        let leader = leader.get();
+        let shown = format!("leader {leader} range {index} of {count} under {under}");
+        line(out, "follow", shown);
+    }
 }
 
 fn pair_line(recorded: &RecordedPair) -> String {

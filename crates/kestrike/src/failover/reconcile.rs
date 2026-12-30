@@ -1255,6 +1255,7 @@ pub enum ReconcileError {
     RowUnlisted,
     RowMismatch,
     VolumeRecorded(VolumeId),
+    Follower,
 }
 
 impl From<StoreError> for ReconcileError {
@@ -4530,6 +4531,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let record = self.client.read::<ShardRecord>(Key::Shard(shard));
         let record = record.as_ref().map_err(|&error| error)?;
         noted.shard = Some(Touched::read(record.version()));
+        if record.value().follows().is_some() {
+            return Err(ReconcileError::Follower);
+        }
         if !record.value().storable() {
             return Err(ReconcileError::Conflict);
         }
@@ -5044,7 +5048,7 @@ fn standby_tenure(tenure: &ShardRecord, volume: VolumeId, host: Host) -> bool {
         && tenure.active == volume
         && tenure.owner != host
         && tenure.attempts > 0
-        && tenure.storable()
+        && tenure.steered()
 }
 
 pub(crate) fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
@@ -5056,6 +5060,9 @@ pub(crate) fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), Rec
 }
 
 fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
+    if record.follows().is_some() {
+        return Err(ReconcileError::Follower);
+    }
     match record.reach {
         Reach::Shared if record.storable() => Ok(()),
         Reach::Shared => Err(ReconcileError::Conflict),
@@ -5703,6 +5710,9 @@ fn standing<S: Store, L: WatermarkLog>(
     if tenure.reach != Reach::Shared {
         return Ok(Standing::SingleReach);
     }
+    if tenure.follows().is_some() {
+        return Ok(Standing::Follower);
+    }
     let serves = standby_tenure(tenure, held.volume, host) && serving(client, held, tenure)?;
     Ok(if serves {
         Standing::Serving
@@ -5719,13 +5729,14 @@ enum Standing {
     Unserved,
     /// The shard record's reach is `Instance` or `Attached`.
     SingleReach,
+    Follower,
 }
 
 impl Standing {
     fn standby(self) -> Result<(), StandbyRefusal> {
         match self {
             Self::Serving => Ok(()),
-            Self::Unserved => Err(StandbyRefusal::Tenure),
+            Self::Unserved | Self::Follower => Err(StandbyRefusal::Tenure),
             Self::SingleReach => Err(StandbyRefusal::SingleReach),
         }
     }
@@ -5734,6 +5745,7 @@ impl Standing {
         match self {
             Self::Serving => Ok(()),
             Self::Unserved => Err(ReconcileError::Conflict),
+            Self::Follower => Err(ReconcileError::Follower),
             Self::SingleReach => Err(ReconcileError::SingleReach),
         }
     }

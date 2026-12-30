@@ -3487,7 +3487,7 @@ impl<'a> Zone<'a> {
             let Ok(Some(records)) = &shard.records else {
                 continue;
             };
-            if !records.record.storable() {
+            if !records.record.steered() {
                 continue;
             }
             if records.record.reach != Reach::Shared {
@@ -4077,7 +4077,7 @@ impl<'a> Zone<'a> {
                 || (!self.lost(host) && !standbys::own_entry_closed(active, host))
         };
         records.record.reach == Reach::Shared
-            && records.record.storable()
+            && records.record.steered()
             && self.census.releases(&records.record, stays)
     }
 
@@ -4913,7 +4913,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 unit: Unit::Absent,
                 limit: None,
             }),
-            Ok(Some(records)) if !records.record.storable() => {
+            Ok(Some(records)) if !records.record.steered() => {
                 let mut plan = zone.unwritten(records);
                 plan.name_foreign(records);
                 shards.push(plan);

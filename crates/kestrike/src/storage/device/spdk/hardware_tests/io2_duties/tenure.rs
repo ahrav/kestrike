@@ -394,6 +394,7 @@ fn seed<S: Store, L: WatermarkLog>(
         reach: Reach::Shared,
         label: None,
         binding: None,
+        follow: None,
     };
     let volume = VolumeRecord {
         volume: holder.volume,

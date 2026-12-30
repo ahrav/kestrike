@@ -160,6 +160,7 @@ fn owning() -> ShardRecord {
         reach: Reach::Shared,
         label: None,
         binding: None,
+        follow: None,
     }
 }
 

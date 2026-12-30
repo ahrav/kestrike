@@ -1077,6 +1077,7 @@ pub(super) fn records(
         reach: Reach::Shared,
         label: None,
         binding: None,
+        follow: None,
     };
     let volume = VolumeRecord {
         volume: holder.volume,

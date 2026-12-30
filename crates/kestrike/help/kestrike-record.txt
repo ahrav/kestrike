@@ -184,7 +184,12 @@ Compound values can share a line. Collections print a count and item lines:
   execution in hexadecimal, or none). Formats 2 and 3 carry no reach, label
   or binding and read as reach shared with none of either. Formats 5, 6
   and 7 are the layouts of formats 2, 3 and 4, in that order, for a record
-  whose cut or a suffix end lies past 4294967295.
+  whose cut or a suffix end lies past 4294967295. A record of format 8 is
+  of one range of a volume that several shards split, and format 9 is its
+  layout for such a cut or end. Behind the binding it prints one line more,
+  follow: the leader's shard, the range's index and count, and under, the
+  leader's attempts at the record's last follow, 0 in the leader's own
+  record and ahead of the first follow.
 - a volume record: `volume`, `state`, `source`, `lineage`, `modification`,
   `layout`, `next`, `forced`, `fence`, `shard`, `pairs` with one `pair`
   line for each recorded pair (its host, EXHID, key and the number of the

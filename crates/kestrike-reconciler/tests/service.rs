@@ -483,6 +483,7 @@ fn shard_record() -> ShardRecord {
         reach: Reach::Shared,
         label: None,
         binding: None,
+        follow: None,
     }
 }
 

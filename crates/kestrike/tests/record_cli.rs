@@ -29,10 +29,12 @@ mod written;
 mod child_writer;
 
 use file_size_limit::capped;
+use kestrike::failover::identity::Split;
 use kestrike::failover::records::{
-    Ancestry, CoveragePage, Execution, LABEL_ID, Label, LabelState, Reach, Record, SHARD_MAX,
-    ShardRecord, Suffix, TenureBinding, VolumeRecord,
+    Ancestry, CoveragePage, Execution, Follow, LABEL_ID, Label, LabelState, Reach, Record,
+    SHARD_MAX, ShardRecord, Suffix, TenureBinding, VolumeRecord,
 };
+use kestrike::net::ownership::Shard;
 use kestrike::storage::store::ITEM_LIMIT;
 use written::{
     Written, census_value, instance, judged_receipt, page, receipt, shard_record, standby_record,
@@ -230,6 +232,34 @@ fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_6_and_the_who
         );
         assert_refused("shard#7", &decode(&["shard#7"], &refused), &expected);
     }
+}
+
+#[test]
+fn a_record_of_a_split_volume_prints_its_range_and_leader_on_a_last_line() {
+    let whole = standby_record();
+    let printed = text(&decode(&["shard#7"], &whole.encode()).stdout);
+    for (leader, index, under) in [(7, 0, 0), (3, 1, 6)] {
+        let record = ShardRecord {
+            spare: whole.spare.filter(|_| index == 0),
+            standby: whole.standby.filter(|_| index == 0),
+            follow: Some(Follow {
+                leader: Shard::new(leader).unwrap(),
+                range: Split::new(2, index).unwrap(),
+                under,
+            }),
+            ..whole
+        };
+        let value = record.encode();
+        assert_eq!((value.len(), value[5]), (277, 8));
+        let mut expected = printed.replace("format: 3", "format: 8");
+        if index > 0 {
+            expected = expected.replace("spare: vol-0b host 12", "spare: none");
+            expected = expected.replace("standby: 13", "standby: none");
+        }
+        let last = format!("follow: leader {leader} range {index} of 2 under {under}\n");
+        assert_prints("shard#7", &value, &(expected + &last));
+    }
+    assert!(!printed.contains("follow"), "{printed}");
 }
 
 #[test]

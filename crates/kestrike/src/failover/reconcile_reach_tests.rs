@@ -387,6 +387,33 @@ fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write()
 }
 
 #[test]
+fn each_guarded_entry_refuses_a_follower_s_shard_by_name_before_any_write() {
+    let follow = |under| crate::failover::records::Follow {
+        leader: Shard::new(sid().get() + 1).unwrap(),
+        range: crate::failover::identity::Split::new(2, 1).unwrap(),
+        under,
+    };
+    for (attempts, under) in [(0, 0), (2, 5)] {
+        for name in ENTRIES {
+            let (store, inputs) = fixture(Reach::Shared, attempts);
+            rewrite(&store, |record| ShardRecord {
+                follow: Some(follow(under)),
+                ..record
+            });
+            let seen = run(&store, &inputs, name, false);
+            let refusal = match name {
+                "enroll_standby" => Answer::Standby(Err(StandbyRefusal::Tenure)),
+                _ => Answer::Step(Err(ReconcileError::Follower)),
+            };
+            assert_eq!(seen.answer, refusal, "{name} at E = {attempts}");
+            assert_eq!(seen.commits.0, seen.commits.1, "{name}");
+            let writes = |request: &&Request| matches!(request, Request::Write(..));
+            assert_eq!(seen.requests.iter().filter(writes).count(), 0, "{name}");
+        }
+    }
+}
+
+#[test]
 fn the_records_part_of_the_standby_precondition_is_false_where_the_enrollment_refuses_single_reach()
 {
     for reach in SINGLE {

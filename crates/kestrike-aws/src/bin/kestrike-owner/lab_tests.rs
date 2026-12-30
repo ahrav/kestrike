@@ -1807,6 +1807,7 @@ fn shard_record(
         reach: Reach::Shared,
         label: None,
         binding: None,
+        follow: None,
     }
 }
 

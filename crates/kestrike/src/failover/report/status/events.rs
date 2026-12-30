@@ -41,6 +41,7 @@ impl From<ReconcileError> for StepError {
             ReconcileError::Store(_) => Self::Store,
             ReconcileError::Conflict
             | ReconcileError::SingleReach
+            | ReconcileError::Follower
             | ReconcileError::RowUnlisted
             | ReconcileError::RowMismatch
             | ReconcileError::VolumeRecorded(_) => Self::Conflict,
