@@ -242,23 +242,39 @@ fn a_stop_with_reads_out_keeps_the_buffer_of_each_until_its_own_end() {
 
 #[test]
 fn a_helper_that_fails_with_reads_landed_ends_the_load_and_the_next_start_loads_the_same_record() {
-    use super::super::super::helpers::PANIC;
-    use crate::storage::recovery::checkpoint::CHUNKS_REFUSED;
+    use super::super::super::helpers;
+    use crate::storage::recovery::checkpoint as slot;
     let (store, named, suffix, _) = wide_tenure();
     let tenure = (&store, named, suffix);
     let before = store.borrow().clone();
     let (whole, _) = loaded(tenure, AHEAD);
     assert_eq!(whole.outcome, MetadataOutcome::Open, "premise");
     for (failure, plant) in [
-        ("a helper's panic", &PANIC),
-        ("a refused allocation", &CHUNKS_REFUSED),
+        ("a helper's panic", &helpers::PANIC),
+        ("a window job's panic", &slot::WINDOW_PANIC),
+        ("a destination job's panic", &slot::PANIC),
+        ("a replay job's panic", &slot::REPLAY_PANIC),
+        ("a window's refused chunks", &slot::CHUNKS_REFUSED),
+        ("a destination's refused room", &slot::ROOM_REFUSED),
     ] {
-        plant.with(|plant| plant.set(true));
-        let (failed, most) = loaded(tenure, AHEAD);
-        plant.with(|plant| plant.set(false));
-        assert_eq!(most, 12, "premise: {failure} with twelve reads out");
-        assert_eq!(failed.outcome, MetadataOutcome::MetadataFailed, "{failure}");
-        assert!(store.borrow()[..] == before[..], "{failure}: the media");
-        assert_eq!(loaded(tenure, AHEAD).0, whole, "the start behind {failure}");
+        for reversed in [false, true] {
+            let how = Reads { reversed, ..AHEAD };
+            plant.set(true);
+            let (failed, most, free, outstanding) =
+                opened(tenure, how, |storage, volume, control, free| {
+                    let (failed, most) = ended(storage, volume, control, how);
+                    (failed, most, free(), control.outstanding())
+                });
+            plant.set(false);
+            assert_eq!(most, 12, "premise: {failure} with twelve reads out");
+            assert_eq!(
+                (failed.outcome, failed.warm.installed),
+                (MetadataOutcome::MetadataFailed, 0),
+                "{failure}, {how:?}"
+            );
+            assert_eq!((free, outstanding), (12, 0), "{failure}, {how:?}");
+            assert!(store.borrow()[..] == before[..], "{failure}: the media");
+            assert_eq!(loaded(tenure, how).0, whole, "the start behind {failure}");
+        }
     }
 }
