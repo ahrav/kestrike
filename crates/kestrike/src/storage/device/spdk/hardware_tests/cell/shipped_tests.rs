@@ -1474,4 +1474,23 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
         "// owner.poll(now)\nconst NOTE: &str = \"owner.poll(now)\"; seats.owner.is_some();";
     assert_eq!(reaches(quiet), std::collections::BTreeSet::new());
 }
+
+/// The value rules count a restart and a refill from the instant the start begins, and the arena's registration is a step of the start. A registration needs a device's host, so the case reads the order of the steps in the source.
+#[test]
+fn the_start_s_instant_is_read_once_the_arena_stands_and_ahead_of_its_registration() {
+    let source = crate::oracle::guard_tests::tokens(include_str!("shipped.rs")).concat();
+    let (_, start) = source.split_once("fndriven(").expect("the counted life");
+    let steps = [
+        "=plan.arena(",
+        "control.commanded();",
+        "ArenaRegistration::register(",
+        "life(Parts{",
+    ];
+    let places = steps.map(|step| {
+        let places: Vec<_> = start.match_indices(step).map(|(at, _)| at).collect();
+        assert_eq!(places.len(), 1, "{step}");
+        places[0]
+    });
+    assert!(places.is_sorted(), "{places:?}");
+}
 }

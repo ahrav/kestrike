@@ -275,7 +275,7 @@ fn sampled(
 
 const HITS: &str =
     "steady, life 1: from the get's instant on the tape to the peer's reading of its last datagram";
-const START: &str = "from the instant of the owner's start, read once its memory stands and ahead of its first act on the volume or its records";
+const START: &str = "from the instant of the owner's start, read once its memory stands, behind the read of the host-local record, and ahead of that memory's registration and of the owner's first act on the volume";
 const INSTANTS: [(&str, &str, &str); 10] = [
     ("hit-latency-p50", HITS, ""),
     ("hit-latency-p90", HITS, ""),
@@ -304,7 +304,7 @@ const INSTANTS: [(&str, &str, &str); 10] = [
 const DIFFERS: [&str; 4] = [
     "a hit ends at the last datagram that the peer takes and a fill at the owner's answer, so each latency holds the owner's network turn; the owner's report states the busy time of its thread over a phase, in phases[i].thread, and no share of one latency",
     "the peer holds at most rates.concurrency requests at once in every phase, and fewer where the owner's plan has fewer places, as phases[i].in_flight_most states; the rows against the hardware limit fill every place of the owner",
-    "command_us is the owner's start once its memory stands, and begin_us is read ahead of that memory",
+    "command_us is the owner's start once its memory stands and ahead of that memory's registration, and begin_us is read ahead of that memory",
     "one peer thread carries both sessions and sends the first frame of each request ahead of the next request, send i on session i % 2 or on the other where that one has no place, since the judge holds the begins of a phase to the tape's order; the old cell starts each request by a call from the one thread that also turns its storage, with no session and no datagram; the rows against the hardware limit run one thread a session where the host has the processors",
 ];
 

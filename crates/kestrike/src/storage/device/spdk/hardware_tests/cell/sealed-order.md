@@ -70,8 +70,9 @@ The last record states these differences in `differs`.
 
 - `steady` counts from each request's instant on the tape. In `steady` and in `restart` a fill answers each miss, under the
   miss's own instant.
-- `restart` and `refill` count from `command_us`. The cell reads it once the owner's memory stands, ahead of the owner's first
-  act on the volume and on its records. `begin_us` is read ahead of that memory.
+- `restart` and `refill` count from `command_us`. The cell reads it once the owner's memory stands, ahead of the registration of
+  that memory and of the owner's first act on the volume. The host-local record is read ahead of it. `begin_us` is read ahead
+  of that memory.
 - `restart` sends its first get at the peer's READY, also while the owner's journal is still closed.
 - `refill` starts cold because the cell clears the checkpoint's name from the shard record, by the product's own writer. The
   metadata units stay as they are: a blank root area makes an owner on `nvme` or `hdd` refuse its start.

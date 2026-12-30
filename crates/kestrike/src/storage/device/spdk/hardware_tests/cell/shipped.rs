@@ -2356,6 +2356,7 @@ fn driven(
     let policy = DmaPolicy {
         allow_no_iommu: no_iommu_allowed(),
     };
+    control.commanded();
     let registered = ArenaRegistration::register(custody.env, &arena, policy);
     let registration = match registered {
         Ok(registration) => registration,
@@ -2384,7 +2385,6 @@ fn driven(
             unstopped: false,
             withheld: Default::default(),
         });
-        control.commanded();
         let attached = match plan.reach() {
             Reach::Shared => (lock.mappings())
                 .map_err(|error| format!("the mappings: {error:?}"))
