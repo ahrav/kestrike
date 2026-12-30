@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "quiet-network-function-proof-refuses-at-each-step-and-the-mark-lifts-behind-each-recorded-function",
-    "reason": "A start killed between the two writes of the reset leaves the device in it, and the kernel's reset at the next open does not end it: on one host each later start of that boot was refused, four of four, and a boot of the host ended that. The reset of an earlier start gives no certificate, so the sequence's own reset stays whole behind it. The cases kill the sequence at each place between its two writes over scripted registers; no device ran the first write."
+    "reason": "A start killed between the two writes of the reset leaves the device in it, and the kernel's reset at the next open does not end it: on one host each later start of that boot was refused, four of four, and a boot of the host ended that. The reset of an earlier start gives no certificate, so the sequence's own reset stays whole behind it. The cases kill the sequence at each place between its two writes over scripted registers. One device ran the first write, on one Graviton host with no IOMMU at the build 9070aec9aa38 on 2026-12-30: 11 of 11 standing resets ended at the start's first look, about 1.06 ms behind the write, and the start behind each served, six of them made by hand, one that an earlier build had just refused and four left by a kill of the lifting start between its two writes, on one card with no load. A card that does not leave its reset is read by the cases alone."
   }
 }
