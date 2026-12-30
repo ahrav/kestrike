@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{Scope, ScopedJoinHandle};
 
 use super::loads::{self, Answer, Begins, End, Planned};
-use super::memory::{Far, PEERS, Port, Posted};
+use super::memory::{Far, PEERS, Port, Posted, Watcher};
 use super::ops::{Class, Op};
 use crate::net::{
     Caps, Client, ClientConfig, ClientMemory, ClientRequest, DatagramError, Datagrams,
@@ -39,6 +39,14 @@ impl Wire {
     pub(super) fn requests(&self) -> u32 {
         let common = self.config.common_gets / PEERS as u32;
         self.config.peer_requests + common - SPARE_GETS.min(common / 4)
+    }
+
+    /// The wire as the peers of one of several owners on `seats` ask it. One thread that serves both clients gives their receipts by turns, so when it asks anew more ended gets than [`SPARE_GETS`] can still hold their places. Each of its clients then asks its own places alone, and the common ones stay for what still waits for a receipt.
+    pub(super) fn asked_from(mut self, seats: &super::shipped::Seats) -> Self {
+        if seats.watch.clients(seats.form, &seats.peers) > 1 {
+            self.config.common_gets = 0;
+        }
+        self
     }
 
     /// One session's request slots, then its shares of gets, large PUTs and small PUTs.
@@ -359,6 +367,13 @@ impl Watch {
             Self::At(cpu) => Some(cpu),
         }
     }
+
+    /// How many of an owner's clients one thread serves: each has its own where `cpus` name enough beside the watcher's.
+    pub(super) fn clients(self, form: Form, cpus: &[usize]) -> usize {
+        let watcher = self.seat(form, cpus);
+        let left = cpus.iter().filter(|cpu| Some(**cpu) != watcher);
+        if left.count() < PEERS { PEERS } else { 1 }
+    }
 }
 
 const OPENING: u8 = 1;
@@ -388,6 +403,8 @@ struct Mail {
 pub(super) struct Shared {
     go: AtomicBool,
     stop: AtomicBool,
+    /// Set once a watching thread of several owners has left this owner's lanes.
+    left: AtomicBool,
     state: AtomicU8,
     most: [AtomicU32; 3],
     mail: Mutex<Mail>,
@@ -403,6 +420,11 @@ impl Shared {
 
     fn mail(&self) -> std::sync::MutexGuard<'_, Mail> {
         self.mail.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(super) fn stops(&self) {
+        self.stop.store(true, Ordering::Release);
     }
 
     pub(super) fn stopped(&self) -> bool {
@@ -447,6 +469,93 @@ impl Shared {
     }
 }
 
+/// The watchers that wait for the one thread on their processor, which owners of this process share.
+pub(super) struct Board {
+    cpu: usize,
+    joined: Mutex<Vec<(Watcher, Arc<Shared>)>>,
+    news: AtomicBool,
+}
+
+static BOARDS: Mutex<Vec<Arc<Board>>> = Mutex::new(Vec::new());
+
+/// The longest wait for a shared watching thread to leave an owner's lanes.
+const LEAVES: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl Board {
+    /// Gives `watcher` to the thread on `cpu`, which starts with the first owner that names it.
+    pub(super) fn join(cpu: usize, watcher: Watcher, shared: &Arc<Shared>) -> std::io::Result<()> {
+        let mut boards = BOARDS.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = (watcher, Arc::clone(shared));
+        if let Some(board) = boards.iter().find(|board| board.cpu == cpu) {
+            board.waiting().push(one);
+            board.news.store(true, Ordering::Release);
+            return Ok(());
+        }
+        let board = Arc::new(Self {
+            cpu,
+            joined: Mutex::new(vec![one]),
+            news: AtomicBool::new(true),
+        });
+        let theirs = Arc::clone(&board);
+        std::thread::Builder::new()
+            .name("cell-watch".to_owned())
+            .spawn(move || theirs.watch())?;
+        boards.push(board);
+        Ok(())
+    }
+
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Vec<(Watcher, Arc<Shared>)>> {
+        self.joined.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Looks at each owner's lanes in turn until every owner has stopped its own.
+    fn watch(self: Arc<Self>) {
+        let seated = seat(Some(self.cpu));
+        let mut held: Vec<(Watcher, Arc<Shared>)> = Vec::new();
+        loop {
+            if self.news.load(Ordering::Acquire) {
+                self.news.store(false, Ordering::Release);
+                held.append(&mut self.waiting());
+                if let Err(failed) = &seated {
+                    for (_, shared) in &held {
+                        shared.mail().failed.get_or_insert_with(|| failed.clone());
+                    }
+                }
+            }
+            let mut at = 0;
+            while at < held.len() {
+                if held[at].1.stopped() {
+                    let (watcher, shared) = held.swap_remove(at);
+                    drop(watcher);
+                    shared.left.store(true, Ordering::Release);
+                } else {
+                    held[at].0.round(&loads::clock);
+                    at += 1;
+                }
+            }
+            if held.is_empty() {
+                let mut boards = BOARDS.lock().unwrap_or_else(PoisonError::into_inner);
+                if self.waiting().is_empty() {
+                    boards.retain(|board| board.cpu != self.cpu);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Whether the shared watching thread left the lanes of the owner of `shared` within `wait`.
+pub(super) fn left(shared: &Shared, wait: std::time::Duration) -> bool {
+    let since = std::time::Instant::now();
+    while !shared.left.load(Ordering::Acquire) {
+        if since.elapsed() > wait {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
+
 pub(crate) struct Peer<'s> {
     threads: Vec<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
     /// The thread of each send of the latest offer.
@@ -454,7 +563,7 @@ pub(crate) struct Peer<'s> {
     /// Each thread's answers that `take` has fetched and not handed on.
     left: [VecDeque<Answer>; PEERS],
     taken: usize,
-    /// The thread that hands the sessions' finished datagrams over. It ends behind theirs.
+    /// The thread that hands the sessions' finished datagrams over. It ends behind theirs. With no handle it is the thread on a processor of its own, which owners of this process may share.
     watcher: Option<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
 }
 
@@ -480,23 +589,30 @@ impl<'s> Peer<'s> {
             taken: 0,
             watcher: None,
         };
+        let split = watch.clients(form, &cpus);
         if let Some(cpu) = watch.seat(form, &cpus) {
             cpus.retain(|peer| *peer != cpu);
             let watcher = far.watcher(wire.bounds().0);
             let shared = Arc::new(Shared::default());
-            let state = Arc::clone(&shared);
-            let thread = std::thread::Builder::new()
-                .name("cell-watch".to_owned())
-                .spawn_scoped(scope, move || {
-                    if let Err(failed) = seat(Some(cpu)) {
-                        state.mail().failed.get_or_insert(failed);
-                    }
-                    watcher.run(loads::clock, || state.stopped());
-                })?;
-            peer.watcher = Some((shared, Some(thread)));
+            let thread = if matches!(watch, Watch::At(_)) {
+                Board::join(cpu, watcher, &shared)?;
+                None
+            } else {
+                let state = Arc::clone(&shared);
+                let thread = std::thread::Builder::new()
+                    .name("cell-watch".to_owned())
+                    .spawn_scoped(scope, move || {
+                        if let Err(failed) = seat(Some(cpu)) {
+                            state.mail().failed.get_or_insert(failed);
+                        }
+                        watcher.run(loads::clock, || state.stopped());
+                    })?;
+                Some(thread)
+            };
+            peer.watcher = Some((shared, thread));
         }
         let mut lanes: Vec<_> = far.ports.into_iter().enumerate().collect();
-        let split = if cpus.len() < PEERS { PEERS } else { 1 };
+
         let mut cpus = cpus.into_iter();
         while !lanes.is_empty() {
             let rest = lanes.split_off(split);
@@ -546,8 +662,12 @@ impl<'s> Peer<'s> {
         }
         if let Some((shared, thread)) = &mut self.watcher {
             shared.stop.store(true, Ordering::Release);
-            if thread.take().is_some_and(|thread| thread.join().is_err()) {
-                return Err("the watcher's thread panicked".to_owned());
+            let ended = match thread.take() {
+                Some(thread) => thread.join().is_ok(),
+                None => left(shared, LEAVES),
+            };
+            if !ended {
+                return Err("the watcher's thread did not end".to_owned());
             }
         }
         self.failed()
@@ -567,6 +687,9 @@ impl Drop for Peer<'_> {
     fn drop(&mut self) {
         for (shared, _) in self.threads.iter().chain(&self.watcher) {
             shared.stop.store(true, Ordering::Release);
+        }
+        if let Some((shared, None)) = &self.watcher {
+            let _ = left(shared, LEAVES);
         }
     }
 }
