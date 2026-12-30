@@ -2887,6 +2887,11 @@ pub(crate) fn fitted(volume: &mut crate::storage::VolumeConfig, best_fit: bool, 
     (volume.best_fit, volume.hold_full) = (best_fit, hold_full);
 }
 
+/// Sets the volume's `write_cut`, the bound on the bytes of one write command of a record that leaves as lists, to `read_buffer`, and to 0, which leaves the bound at the largest write command, where the record states none.
+pub(crate) fn cut(volume: &mut crate::storage::VolumeConfig, read_buffer: Option<u32>) {
+    volume.write_cut = read_buffer.unwrap_or(0);
+}
+
 /// The two switches that the attach shape's row states for `kind`, `best_fit` then `hold_full`, and neither for a word that names no kind.
 pub(crate) fn fit(kind: &str) -> (bool, bool) {
     let row = crate::storage::AttachShape::named(kind);

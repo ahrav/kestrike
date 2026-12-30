@@ -2513,15 +2513,21 @@ pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {
     super::device::asked_of(depth, None)
 }
 
-/// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant, and [`Records`] has no value.
-pub(crate) fn queue_granted(_facts: Option<&AttachFacts>) -> Option<Records> {
+/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, so [`queue_granted`] makes no value of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Ungranted {
+    pub(crate) part: u32,
+}
+
+/// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant.
+pub(crate) fn queue_granted(_facts: Option<&AttachFacts>) -> Option<(u32, Ungranted)> {
     None
 }
 
 /// Writes the member `queue` of `io` as null and answers `false`: the start commit states no grant, so no attach falls short of one.
 pub(crate) fn queue_noted(
     mut io: serde_json::Value,
-    _granted: Option<Records>,
+    _granted: Option<(u32, Ungranted)>,
 ) -> (serde_json::Value, bool) {
     io["queue"] = serde_json::Value::Null;
     (io, false)
@@ -2703,6 +2709,9 @@ pub(crate) fn fitted(
     _hold_full: bool,
 ) {
 }
+
+/// Nothing: the start commit's `VolumeConfig` holds no `write_cut`, and its driver takes no list of write commands for a cut to bound.
+pub(crate) fn cut(_volume: &mut crate::storage::VolumeConfig, _read_buffer: Option<u32>) {}
 
 /// Neither switch, for every kind: the start commit holds no attach shape, so no row states one.
 pub(crate) fn fit(_kind: &str) -> (bool, bool) {
