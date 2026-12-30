@@ -173,10 +173,11 @@ fn a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_un
 
 /// What a cold open behind a committed fallback clear gives up: the entries of the refused checkpoint, and those that
 /// only the journal suffixes of its replay ancestry would recover. Object 1 is an entry of the checkpoint that the
-/// serving tenure loads. The body of object 9 that the test fills lands in that tenure's suffix, and the tenure
+/// serving tenure loads. The entry of the test's fill of object 9 lands in that tenure's suffix, and the tenure
 /// publishes nothing, so no checkpoint holds it. A warm restart hits both. One byte of the checkpoint's data unit
 /// then changes on the media. The next load is refused, and its settlement clears the record's checkpoint, cut and
-/// ancestry. The restart behind the clear installs nothing and misses both.
+/// ancestry. The byte is set back, so the media holds the checkpoint and the suffixes as the warm restart read them,
+/// and the restart behind the clear installs nothing and misses both.
 #[test]
 fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held()
  {
@@ -228,13 +229,15 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
         "the record names the loaded checkpoint, of a header and one data unit, and two suffixes"
     );
 
-    media.borrow_mut()[row_unit(named, 0) as usize * IO_UNIT + IO_UNIT / 2] ^= 0xff;
+    let flip = || media.borrow_mut()[row_unit(named, 0) as usize * IO_UNIT + IO_UNIT / 2] ^= 0xff;
+    flip();
     let link = Link::default();
     let over = ((store.clone(), media.clone()), filled.registry.clone());
     let settled = staged_unsettled_as(Identity::owner(), over, &link, |staged| {
         let settled = staged.err()?.settled(&link, &store);
         Some((settled.cause.to_string(), settled.fallback))
     });
+    flip();
     let misses = [1, 9].map(|n| (n, Fetched::Missing, Vec::new())).to_vec();
     assert_eq!(restarted(), (0, misses), "the cold open behind the clear");
     let (cause, fallback) = settled.expect("the load over the changed unit ends short of Live");

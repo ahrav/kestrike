@@ -14,7 +14,6 @@ use crate::host::lane::tests::bounds;
 use crate::host::recover_tests::{Identity, own_holds};
 use crate::host::serve::loop_tests::{staged_over, staged_unsettled_as};
 use crate::host::serve::tests::warm_volume_at;
-use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
 use crate::storage::checkpoint::WriteRefused;
@@ -24,7 +23,7 @@ use crate::storage::page_coverage::{Entry, Interval};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Client, Key, Refusal, StoreError};
 use crate::storage::store_tests::shard;
-use crate::storage::warm_sim::{block_unit, invalidation_of, object_key, storage};
+use crate::storage::warm_sim::{block_unit, invalidation_of, object_key};
 use crate::storage::{
     CacheVersion, FillReserveError, IO_UNIT, InvalidateError, LSN_LIMIT, Readiness, WorkBudget,
 };
