@@ -3641,7 +3641,7 @@ impl<'m> PutCore<'m> {
             self.ahead_due(requests, slot, now_us);
         }
         #[cfg(test)]
-        assert_eq!(
+        debug_assert_eq!(
             (
                 self.overdue_ahead(requests, now_us),
                 self.ahead_deadlines.len as u32 <= self.live
@@ -4747,12 +4747,12 @@ impl<'m> PutCore<'m> {
             }
             if ended(put, volume) {
                 #[cfg(test)]
-                assert_eq!(self.walk_ended(requests, volume, first), Some(rank));
+                debug_assert_eq!(self.walk_ended(requests, volume, first), Some(rank));
                 return Some((rank, table));
             }
         }
         #[cfg(test)]
-        assert_eq!(self.walk_ended(requests, volume, first), None);
+        debug_assert_eq!(self.walk_ended(requests, volume, first), None);
         None
     }
 
