@@ -3023,6 +3023,7 @@ fn a_served_poll_after_a_takeover_withdraws_once_the_own_entry_left_the_record()
         volume: Some(&record),
         listed: None,
         peers: &[],
+        led: None,
     };
     let sent_at = volume.serving_sample();
     assert_eq!(

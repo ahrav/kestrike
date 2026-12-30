@@ -29,7 +29,7 @@ pub enum Exit {
     /// own `(g, owner, E)` when its bootstrap or replay ended short of `Live` with no flip request, a deposing status
     /// included. For `MetadataOutcome::ForeignFormat` with `authority.state` outside `{State::Withdrawn,
     /// State::Closed}`, `serve::short_of_live` returns [`Exit::Retire`] at the tenure's target, and [`Exit::Fault`]
-    /// where the authority's basis is `Basis::Record`.
+    /// where the authority's basis is `Basis::Record`. A follower, which requests no flip, holds there.
     Held {
         recovery: Target,
     },

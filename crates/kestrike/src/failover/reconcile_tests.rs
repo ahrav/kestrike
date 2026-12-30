@@ -10496,6 +10496,7 @@ fn a_shard_created_over_another_shard_s_first_volume_takes_nothing_from_it_throu
             volume: Some(&provisioned),
             listed: Some(&both),
             peers: &[],
+            led: None,
         },
     );
     let Verdict::Retire(request) = asked else {
@@ -10539,6 +10540,7 @@ fn a_shard_created_over_another_shard_s_first_volume_takes_nothing_from_it_throu
             volume: Some(&displaced),
             listed: Some(&own),
             peers: &[],
+            led: None,
         },
     );
     assert_eq!(verdict, Verdict::Continue, "shard 7's poll");
@@ -10575,6 +10577,7 @@ fn the_operator_s_naming_names_an_unnamed_active_volume_under_the_one_shard_that
             volume: Some(volume),
             listed: Some(&own),
             peers: &[],
+            led: None,
         };
         fresh(&holder, &reads)
     };
@@ -11272,6 +11275,7 @@ fn a_standby_attach_entry_binds_its_instance_and_the_owners() {
                 volume: Some(volume),
                 listed: Some(&listing),
                 peers: &[],
+                led: None,
             },
             &wide(),
         )
@@ -15955,6 +15959,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
                 volume: Some(&volume),
                 listed: Some(&late),
                 peers: &[],
+                led: None,
             },
             &wide(),
         ),
@@ -16040,6 +16045,7 @@ fn owners_poll(
             volume: Some(&volume),
             listed: Some(listing),
             peers: &[],
+            led: None,
         },
         &wide(),
     )

@@ -96,6 +96,7 @@ fn poll_and_reclaim(dev: &mut Dev<'_, '_>, record: &VolumeRecord) -> (Verdict, V
         volume: Some(record),
         listed: Some(&alone),
         peers: &[],
+        led: None,
     };
     let polled = dev.poll_report().expect("a parsed Report");
     let report = polled.report();
@@ -274,6 +275,7 @@ fn copied_across_a_fault(planted: bool) {
         volume: Some(&record),
         listed: Some(&alone),
         peers: &[],
+        led: None,
     };
     let unread = dev.owner_poll(
         &holder,
@@ -451,6 +453,7 @@ fn a_conflict_for_a_key_no_registrant_carries_keeps_the_owner_serving() {
         volume: Some(&record),
         listed: Some(&alone),
         peers: &[],
+        led: None,
     };
     let polled = dev.poll_report().unwrap();
     let report = polled.report();
@@ -500,6 +503,7 @@ fn the_owner_withdraws_when_the_report_after_a_refused_preempt_shows_a_successor
         volume: Some(&record),
         listed: Some(&alone),
         peers: &[],
+        led: None,
     };
     let polled = dev.poll_report().unwrap();
     let report = polled.report();

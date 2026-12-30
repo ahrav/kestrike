@@ -1497,6 +1497,7 @@ fn the_owner_poll_of_a_record_basis_tenure_answers_from_the_records_and_never_co
                 volume: Some(volume),
                 listed: Some(listed),
                 peers: &[],
+                led: None,
             };
             let sent_at = owner.serving_sample();
             let verdict = owner.owner_poll(&holder, report, &reads, sent_at, world.now());
@@ -1714,13 +1715,13 @@ fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_b
         assert_eq!(read.value().active, owner.tenure().active(), "premise");
         advance(&mut owner, &world, STEP);
         let active = owner.tenure().active();
-        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        owner.observe_shard_view(active, Some(&read), None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Serving, None),
             "the positive twin: a holder of the bump's volume keeps the tenure"
         );
-        owner.observe_shard_view(other, Some(&read), None, None, world.now());
+        owner.observe_shard_view(other, Some(&read), None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Withdrawn, Some(Cause::HolderVolume)),
@@ -1756,7 +1757,7 @@ fn a_holder_volume_entry_carries_the_label_beside_absent_reservation_report_fiel
         let other = VolumeId::new("vol-0f").unwrap();
         let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
         advance(&mut owner, &world, STEP);
-        owner.observe_shard_view(other, Some(&read), None, None, world.now());
+        owner.observe_shard_view(other, Some(&read), None, None, None, world.now());
         assert_eq!(
             owner.authority_withdrawal(),
             Some(Cause::HolderVolume),
@@ -1808,7 +1809,7 @@ fn a_holder_of_another_volume_with_no_read_answered_withdraws_with_a_cause_that_
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         let other = VolumeId::new("vol-0f").unwrap();
         advance(&mut owner, &world, STEP);
-        owner.observe_shard_view(other, None, None, None, world.now());
+        owner.observe_shard_view(other, None, None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Withdrawn, Some(Cause::HolderVolume)),
@@ -1833,7 +1834,7 @@ fn a_mismatched_holder_raises_no_flip_request_on_a_tenure_withdrawn_with_no_flip
         advance(&mut owner, &world, STEP);
         owner.authority_event(Event::Withdraw(Cause::Unheld), world.now());
         assert_eq!(owner.authority_flip(), None, "premise: a no-flip cause");
-        owner.observe_shard_view(other, None, None, None, world.now());
+        owner.observe_shard_view(other, None, None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Withdrawn, Some(Cause::Unheld)),
@@ -2022,7 +2023,7 @@ fn a_first_live_view_of_a_record_naming_the_latched_volume_withdraws_the_tenure(
     started!(world, owner, control, gate);
     inline(|| {
         let other = VolumeId::new("vol-0f").unwrap();
-        owner.observe_shard_view(other, None, None, None, world.now());
+        owner.observe_shard_view(other, None, None, None, None, world.now());
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         assert!(
             owner.record_window_open(world.now()),
@@ -2031,7 +2032,7 @@ fn a_first_live_view_of_a_record_naming_the_latched_volume_withdraws_the_tenure(
         rewrite(&world.store, |record| record.active = other);
         let read = (world.client().read::<ShardRecord>(key())).expect("the rewritten record");
         let active = owner.tenure().active();
-        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        owner.observe_shard_view(active, Some(&read), None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Withdrawn, Some(Cause::Flipped)),
@@ -2059,7 +2060,7 @@ fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_li
     inline(|| {
         let other = VolumeId::new("vol-0f").unwrap();
         assert_eq!(owner.window_basis(), None, "premise: before the crossing");
-        owner.observe_shard_view(other, None, None, None, world.now());
+        owner.observe_shard_view(other, None, None, None, None, world.now());
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         let active = owner.tenure().active();
         assert_ne!(active, other, "premise: the bump committed another volume");
@@ -2070,7 +2071,7 @@ fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_li
             "premise: the record names the bump's volume"
         );
         advance(&mut owner, &world, STEP);
-        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        owner.observe_shard_view(active, Some(&read), None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Serving, None),
@@ -2081,7 +2082,7 @@ fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_li
         rewrite(&world.store, |record| record.active = other);
         let read = (world.client().read::<ShardRecord>(key())).expect("the rewritten record");
         advance(&mut owner, &world, STEP);
-        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        owner.observe_shard_view(active, Some(&read), None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Withdrawn, Some(Cause::Flipped)),
@@ -2114,13 +2115,13 @@ fn first_duty_turn(holder: fn(VolumeId) -> VolumeId, latched: Option<VolumeId>) 
     inline(|| {
         if let Some(other) = latched {
             assert_eq!(owner.window_basis(), None, "premise: before the crossing");
-            owner.observe_shard_view(other, None, None, None, world.now());
+            owner.observe_shard_view(other, None, None, None, None, world.now());
         }
         rise(&mut owner, &control, &gate, &mut renewal, &world);
         let active = owner.tenure().active();
         if latched.is_none() {
             let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
-            owner.observe_shard_view(active, Some(&read), None, None, world.now());
+            owner.observe_shard_view(active, Some(&read), None, None, None, world.now());
         }
         let volume = holder(active);
         rewrite(&world.store, |record| record.active = volume);
@@ -2255,7 +2256,7 @@ fn a_claim_built_before_the_first_live_view_asserts_no_bit_for_a_volume_latched_
         rewrite(&world.store, |record| record.active = other);
         let shard = (seed.read::<ShardRecord>(key())).expect("the record naming B");
         assert_eq!(owner.window_basis(), None, "premise: before the crossing");
-        owner.observe_shard_view(other, Some(&shard), Some(&volume), None, world.now());
+        owner.observe_shard_view(other, Some(&shard), None, Some(&volume), None, world.now());
         assert_eq!(owner.authority_withdrawal(), None, "premise: no withdrawal");
         rewrite(&world.store, |record| record.active = bumped.active);
         rise(&mut owner, &control, &gate, &mut renewal, &world);
@@ -2282,7 +2283,7 @@ fn a_claim_built_before_the_first_live_view_asserts_no_bit_for_a_volume_latched_
         );
         assert!(first.version() < shard.version(), "premise: an older read");
         assert_eq!(Some(first.value()), Some(&bumped), "premise: it names A");
-        owner.observe_shard_view(bumped.active, Some(&first), None, None, world.now());
+        owner.observe_shard_view(bumped.active, Some(&first), None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Withdrawn, Some(Cause::Regression)),
@@ -2326,7 +2327,7 @@ fn the_live_view_withdraws_on_a_record_naming_the_holders_volume_when_the_bump_c
             owner.record_window_open(world.now()),
             "premise: an open window"
         );
-        owner.observe_shard_view(other, Some(&read), None, None, world.now());
+        owner.observe_shard_view(other, Some(&read), None, None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Withdrawn, Some(Cause::Flipped)),

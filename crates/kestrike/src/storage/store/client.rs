@@ -604,6 +604,10 @@ impl Leading {
     pub fn of(leader: &crate::storage::Session) -> Self {
         Self(Followee::led_by(leader))
     }
+
+    pub(crate) fn tenure(&self) -> Followee {
+        self.0
+    }
 }
 
 /// `Transferred` confirms that the client's planned transfer committed. A session activates only from [`Bumped`]:
@@ -939,6 +943,12 @@ impl Tracked for Receipt {
         Some(self.request.namespace)
     }
 }
+
+/// A follower's view: the volume's record, and the leading shard's record ahead of the follower's own.
+pub(crate) type LedView = (
+    Result<Read<VolumeRecord>, StoreError>,
+    [Result<Read<ShardRecord>, StoreError>; 2],
+);
 
 /// The one store client. It makes one store call at a time and adopts a value only from its own acknowledged
 /// write. Whenever a call returns while the client is not withdrawn, the watermark it checks results against equals
@@ -1347,12 +1357,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let read = self.taken(keys[0], first, |bytes| memo.decoded(bytes));
         self.volumes = memo;
         let volume = self.settle_one(read);
-        let paired = self.taken(keys[1], second, <ShardRecord as Tracked>::decoded);
-        let paired = paired.map(|(mut read, raised)| {
-            read.sent_at = Some(sent_at);
-            (read, raised)
-        });
-        let paired = self.settle_one(paired);
+        let paired = self.shard_taken(keys[1], second, sent_at);
         match paired {
             Err(_) if self.withdrawn() => (volume, paired),
             _ if volume.is_ok() && !stood => match self.read_sent(keys[1], sent_at) {
@@ -1363,6 +1368,87 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             },
             _ => (volume, paired),
         }
+    }
+
+    /// A follower's view: the volume record, then the leading shard's record and the follower's own, `shards` in
+    /// that order, all under `sent_at`. The two shard reads are one [`Store::read_all`] call behind the volume read
+    /// (READ-ORDER in `failover::poll`). With `paired`, one call asks for the three records, and the client asks
+    /// for the two shard records again where the volume read returned a version above its watermark, so a view
+    /// takes at most two store calls. Where a second read returns [`StoreError::Unavailable`] and its first
+    /// succeeded, the client returns the first reads and [`StoreError::Unavailable`] for the volume read.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read_view`].
+    pub(crate) fn read_led_view(
+        &mut self,
+        volume: VolumeId,
+        shards: [Shard; 2],
+        sent_at: u64,
+        paired: bool,
+    ) -> LedView {
+        if !paired {
+            let volume = self.read_volume(volume);
+            return (volume, self.read_shards(shards, sent_at));
+        }
+        if let Err(error) = self.admit() {
+            return (Err(error), [Err(error), Err(error)]);
+        }
+        let [leader, own] = shards.map(Key::Shard);
+        let keys = [Key::Volume(volume), leader, own];
+        let mut memo = std::mem::take(&mut self.volumes);
+        let mut items = whole(self.store.read_all(&keys), keys.len()).into_iter();
+        let mut item = || items.next().unwrap_or(Err(Unavailable));
+        let (first, second, third) = (item(), item(), item());
+        let stood = matches!(&first, Ok(Some(item)) if self.mark.reuses(&keys[0], item.version));
+        let read = self.taken(keys[0], first, |bytes| memo.decoded(bytes));
+        self.volumes = memo;
+        let volume = self.settle_one(read);
+        let firsts = [
+            self.shard_taken(leader, second, sent_at),
+            self.shard_taken(own, third, sent_at),
+        ];
+        if self.withdrawn() || volume.is_err() || stood {
+            return (volume, firsts);
+        }
+        let again = self.read_shards(shards, sent_at);
+        let unread = (firsts.iter().zip(&again))
+            .any(|(first, again)| first.is_ok() && matches!(again, Err(StoreError::Unavailable)));
+        match unread {
+            true => (Err(StoreError::Unavailable), firsts),
+            false => (volume, again),
+        }
+    }
+
+    /// Reads the records of `shards` in one [`Store::read_all`] call, each under `sent_at`.
+    fn read_shards(
+        &mut self,
+        shards: [Shard; 2],
+        sent_at: u64,
+    ) -> [Result<Read<ShardRecord>, StoreError>; 2] {
+        if let Err(error) = self.admit() {
+            return [Err(error), Err(error)];
+        }
+        let keys = shards.map(Key::Shard);
+        let mut items = whole(self.store.read_all(&keys), keys.len()).into_iter();
+        keys.map(|key| {
+            let item = items.next().unwrap_or(Err(Unavailable));
+            self.shard_taken(key, item, sent_at)
+        })
+    }
+
+    fn shard_taken(
+        &mut self,
+        key: Key,
+        item: Result<Option<Item>, Unavailable>,
+        sent_at: u64,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        let read = self.taken(key, item, <ShardRecord as Tracked>::decoded);
+        let read = read.map(|(mut read, raised)| {
+            read.sent_at = Some(sent_at);
+            (read, raised)
+        });
+        self.settle_one(read)
     }
 
     /// The bytes and the value the volume memo keeps.
@@ -2537,6 +2623,8 @@ fn whole<T>(mut results: Vec<T>, asked: usize) -> Vec<T> {
 mod again_tests;
 #[cfg(test)]
 mod ask_tests;
+#[cfg(test)]
+mod led_view_tests;
 #[cfg(test)]
 mod successor_control_tests;
 #[cfg(test)]

@@ -63,6 +63,7 @@ fn below_floor_refuses_and_retires() {
         volume: Some(volume),
         listed: Some(&own),
         peers: &[],
+        led: None,
     };
     assert_eq!(fresh(&holder, &fresh_reads(&kept)), Verdict::Continue);
     assert_eq!(
@@ -76,6 +77,7 @@ fn below_floor_refuses_and_retires() {
         volume: Some(volume),
         listed: Some(&own),
         peers: &[],
+        led: None,
     };
     let held = [own_entry()];
     let held = report_of(&held);

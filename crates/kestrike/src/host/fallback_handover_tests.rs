@@ -377,7 +377,14 @@ fn live_entry(
         let shard = reads.read::<ShardRecord>(key).expect("the shard record");
         let active = shard.value().active;
         let volume = reads.read::<VolumeRecord>(crate::storage::store::Key::Volume(active));
-        owner.observe_shard_view(active, Some(&shard), volume.ok().as_ref(), None, 2_000);
+        owner.observe_shard_view(
+            active,
+            Some(&shard),
+            None,
+            volume.ok().as_ref(),
+            None,
+            2_000,
+        );
         let observed = Observed {
             recovery: Some(status),
             ..Observed::UNAVAILABLE

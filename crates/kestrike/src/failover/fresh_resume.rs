@@ -147,6 +147,7 @@ impl Fresh {
             volume: Some(held),
             listed: listed.as_deref(),
             peers: &[],
+            led: None,
         };
         match poll::resumed(&self.holder, &reads) {
             Verdict::Continue => {}

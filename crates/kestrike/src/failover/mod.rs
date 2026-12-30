@@ -117,6 +117,8 @@ mod flip_tenure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod late_ended_preempt_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod poll_follower_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod poll_no_observation_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod poll_own_ended_tests;

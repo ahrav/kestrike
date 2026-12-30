@@ -116,6 +116,7 @@ impl Owner {
             volume: Some(&self.clean),
             listed: Some(&self.own),
             peers: &self.peers,
+            led: None,
         }
     }
 }
@@ -147,6 +148,7 @@ impl Standby {
             volume: Some(&self.idle),
             listed: Some(&self.own),
             peers: &[],
+            led: None,
         }
     }
 }
@@ -178,6 +180,7 @@ impl Fresh {
             volume: Some(&self.clean),
             listed: Some(&self.own),
             peers: &[],
+            led: None,
         }
     }
 }

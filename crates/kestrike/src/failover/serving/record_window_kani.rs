@@ -243,6 +243,7 @@ pub(super) mod verification {
             cause: None,
             superseded: false,
             successor: false,
+            follows: false,
             withhold: Withhold::default(),
         }
     }

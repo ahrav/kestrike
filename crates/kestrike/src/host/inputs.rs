@@ -6,7 +6,7 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::fresh::Fresh;
-use crate::failover::poll::{Holder, Reads};
+use crate::failover::poll::{Holder, Led, Reads};
 use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::restart::Restart;
 use crate::failover::single_reach;
@@ -219,6 +219,7 @@ pub fn at_mark<'a>(
 pub fn reads<'a>(
     shard: Option<&'a ShardRecord>,
     volume: Option<&'a VolumeRecord>,
+    led: Option<Led<'a>>,
     listed: Option<&'a [String]>,
     peers: &'a [Peer],
 ) -> Reads<'a> {
@@ -227,5 +228,6 @@ pub fn reads<'a>(
         volume,
         listed,
         peers,
+        led,
     }
 }

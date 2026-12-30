@@ -2952,6 +2952,7 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
         volume: Some(&held),
         listed: Some(&listed),
         peers: &[],
+        led: None,
     };
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
     let target = Target::of(&tenure);

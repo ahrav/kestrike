@@ -78,7 +78,7 @@
 use crate::failover::attachments::{InstanceId, Mismatch, Peer, check};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Census, NotSole, Pair, Report, find_from};
-use crate::failover::flip::volume_state;
+use crate::failover::flip::{Followee, volume_state};
 use crate::failover::identity::Key;
 use crate::failover::records::{
     EventKind, Host, MAX_ATTACHED, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -104,7 +104,8 @@ impl Holder {
 }
 
 /// What one check read, each part `None` when its read returned no value. A `volume` record of another volume counts
-/// as unread. The caller reads `volume` before `shard` (READ-ORDER).
+/// as unread. The caller reads `volume` before `shard` (READ-ORDER). A follower's caller reads
+/// `volume`, then the leading shard's record in `led`, then `shard`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Reads<'a> {
     pub shard: Option<&'a ShardRecord>,
@@ -120,6 +121,17 @@ pub struct Reads<'a> {
     /// An entry's instance admits its listed instance only while `volume` holds that entry; with `volume` unread only
     /// `peers` admits a listed instance.
     pub peers: &'a [Peer],
+    /// `Some` for a tenure that follows another shard.
+    pub led: Option<Led<'a>>,
+}
+
+/// What a follower's view reads beside its own record: the leading tenure its own tenure stands under, and the
+/// record of the leading shard, `None` when that read returned no value. The volume's record names the leading
+/// shard, so the poll judges it under this record (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
+#[derive(Debug, Clone, Copy)]
+pub struct Led<'a> {
+    pub followee: Followee,
+    pub leader: Option<&'a ShardRecord>,
 }
 
 /// The outcome of one check.
@@ -135,7 +147,8 @@ pub enum Verdict {
     Unobserved,
     /// The holder stops every I/O to the volume at once and requests nothing.
     Deposed,
-    /// The holder stops every I/O to the volume at once, raises the alarm, and sends the request.
+    /// The holder stops every I/O to the volume at once, raises the alarm, and sends the request. A follower's owner
+    /// sends none: the leading shard's owner judges the same volume and alone requests its flip.
     Retire(Retirement),
     /// The owner's own entry is ended or gone (ENDED-GRANTS-NOTHING), with no other source deposing or retiring.
     /// RECORDED-HOLDER-HOLD: another pair holds beside recorded registrants, with at most one own record: a recorded
@@ -369,12 +382,19 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
         (_, None) => return Verdict::Unobserved,
     };
     let volume = reads.volume.filter(|record| record.volume == holder.volume);
-    let deposed = match reads.shard {
-        Some(shard) => !names(kind, holder, shard),
-        None => volume.is_some_and(|record| {
-            matches!(record.state, VolumeState::Retired | VolumeState::Deleted)
-        }),
+    // HOLD-UNDER-NAMED-SHARD: the record the volume's record is judged under, the leader's for a follower.
+    let ruling = match reads.led {
+        Some(led) => led.leader,
+        None => reads.shard,
     };
+    let superseded =
+        (reads.led).is_some_and(|led| led.leader.is_some_and(|leader| !led.followee.names(leader)));
+    let removed = ruling.is_none()
+        && volume.is_some_and(|record| {
+            matches!(record.state, VolumeState::Retired | VolumeState::Deleted)
+        });
+    let deposed =
+        superseded || removed || (reads.shard).is_some_and(|shard| !names(kind, holder, shard));
     if deposed || volume.is_some_and(|record| record.shard.is_none()) {
         return Verdict::Deposed;
     }
@@ -382,7 +402,8 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
         Retirement::new(issuing, holder.volume, kind.held(), target, trigger)
             .map_or(Seen::Unobserved, Seen::Retire)
     };
-    let mut unobserved = false;
+    // Without its own record a follower's poll has not observed its own tenure, whatever the leader's record shows.
+    let mut unobserved = reads.led.is_some() && reads.shard.is_none();
     let mut settle = |seen: Seen| match seen {
         Seen::Retire(retirement) => Some(Verdict::Retire(retirement)),
         Seen::Ended => Some(Verdict::Withdraw),
@@ -419,7 +440,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
         Some(Contradiction::Ended) => Seen::Ended,
         Some(Contradiction::Unnamed) => Seen::Unnamed,
     };
-    let volume = match (volume, reads.shard) {
+    let volume = match (volume, ruling) {
         (None, _) => Seen::Unobserved,
         (Some(record), Some(shard)) => seen(
             judged_volume(kind.held(), standbys, own, holder, shard, record),

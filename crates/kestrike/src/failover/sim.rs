@@ -602,6 +602,7 @@ impl World {
                 volume: volume.as_ref().map(Read::value),
                 listed: listed.as_deref(),
                 peers: &[],
+                led: None,
             },
             &bounds(),
         );
@@ -637,6 +638,7 @@ impl World {
                 volume: volume_read.as_ref().map(Read::value),
                 listed: listed.as_deref(),
                 peers: &[],
+                led: None,
             },
         );
         if let Verdict::Retire(retirement) = &verdict {
@@ -2082,6 +2084,7 @@ fn a_flip_between_the_record_reads_deposes() {
                 volume: Some(volume.value()),
                 listed: Some(&own),
                 peers: &[],
+                led: None,
             },
             &bounds(),
         )

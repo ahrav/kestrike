@@ -203,7 +203,9 @@
 //!   Open.
 //! - A `Deposed` verdict ends the incarnation with [`Exit::Deposed`] when [`Owner::has_successor`] returns `true`.
 //!   When it returns `false`, `Deposed` ends the incarnation with the exit from [`super::serve::ended`], or with
-//!   [`Rerun::Withdrawn`] if `ended` returns `None`. A `Retire` verdict parks it with [`Exit::Retire`]. The `Deposed`
+//!   [`Rerun::Withdrawn`] if `ended` returns `None`. A `Retire` verdict parks it with [`Exit::Retire`]. For a
+//!   follower, whose machine requests no flip, the serving loop takes the exit [`super::serve::ended`] names in
+//!   place of that one. The `Deposed`
 //!   and `Retire` paths perform zero writes (ROLE-BOUND). A `Withdraw` keeps the view running, and under a recorded
 //!   holder of another host while the shard read names this tenure it ends the incarnation with
 //!   [`Rerun::RecordedHolder`].
@@ -217,8 +219,8 @@ use super::lane::{Done, Job, Lane, Listing, Plane};
 use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, ReservationType};
-use crate::failover::flip::volume_state;
-use crate::failover::poll::{self, Holder, Verdict};
+use crate::failover::flip::{ruling, volume_state};
+use crate::failover::poll::{self, Holder, Led, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
 use crate::failover::records::{
     Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
@@ -476,6 +478,14 @@ type Snapshot = (
 );
 
 type Viewed<R> = Result<Read<R>, StoreError>;
+
+/// What one view read, with its send time: the volume's record, the leading shard's for a follower, and the own.
+type ViewReads = (
+    u64,
+    Viewed<VolumeRecord>,
+    Option<Box<Viewed<ShardRecord>>>,
+    Viewed<ShardRecord>,
+);
 
 pub struct Duties<'l, S, L, P: Platform> {
     /// The gate of the owner's reclaim step, [`Owner::owner_reclaim`], and of the planned transfer, which only test
@@ -1057,6 +1067,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let job = Job::View {
             volume: self.records.holder.volume,
             shard: owner.tenure().shard(),
+            leader: owner.followee().map(|followee| followee.shard()),
             sent_at: owner.serving_sample(),
             paired: self.viewed_whole,
         };
@@ -1103,9 +1114,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Done::View {
                 sent_at,
                 volume,
+                leader,
                 shard,
             } => {
-                let exit = self.viewed(owner, (sent_at, volume, shard), now);
+                let exit = self.viewed(owner, (sent_at, volume, leader, shard), now);
                 self.release_halted(owner);
                 return exit;
             }
@@ -1344,7 +1356,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn viewed<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        (sent_at, volume, shard): (u64, Viewed<VolumeRecord>, Viewed<ShardRecord>),
+        (sent_at, volume, leader, shard): ViewReads,
         now: u64,
     ) -> Option<Exit> {
         let snapshot = self.viewing.take();
@@ -1353,8 +1365,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             true => (owner.poll_report(), listed, stamp),
             false => (polled, listed, stamp),
         });
-        let errors = [volume.as_ref().err(), shard.as_ref().err()];
-        self.viewed_whole = errors == [None, None];
+        let unled = leader
+            .as_ref()
+            .and_then(|read| read.as_ref().as_ref().err());
+        let errors = [volume.as_ref().err(), unled, shard.as_ref().err()];
+        self.viewed_whole = errors == [None; 3];
         let refused = (errors.into_iter().flatten())
             .any(|e| matches!(e, StoreError::Codec(_) | StoreError::Absent));
         let ended = client_withdrawn(owner, errors.into_iter().flatten(), now) || refused;
@@ -1366,6 +1381,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         self.view_retried = failed;
         let (volume, shard) = (volume.ok(), shard.ok());
+        let leader = leader.and_then(|read| read.ok());
+        let led = owner.followee().map(|followee| Led {
+            followee,
+            leader: leader.as_ref().map(Read::value),
+        });
         if let Some(read) = &shard {
             self.target = Some(Target::of(read.value()));
         }
@@ -1374,7 +1394,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             host: target.owner,
             ..self.records.holder
         };
-        owner.observe_shard_view(holder.volume, shard.as_ref(), volume.as_ref(), None, now);
+        owner.observe_shard_view(
+            holder.volume,
+            shard.as_ref(),
+            led,
+            volume.as_ref(),
+            None,
+            now,
+        );
         let names = shard
             .as_ref()
             .is_some_and(|read| Target::of(read.value()) == target);
@@ -1457,6 +1484,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let reads = inputs::reads(
                 shard.as_ref().map(Read::value),
                 volume.as_ref().map(Read::value),
+                led,
                 listed.as_deref(),
                 peers,
             );
@@ -1495,7 +1523,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         match (&volume, shard) {
             (Some(volume), Some(shard)) if self.open == Open::Viewing => {
-                self.begin(owner, (volume.value(), shard));
+                self.begin(
+                    owner,
+                    (volume.value(), led.and_then(|led| led.leader), shard),
+                );
             }
             // After a store error the next view of the tenure that reconciles becomes the base. A newer read naming
             // the base's checkpoint, such as one after a spare designation, or the checkpoint of an unsettled
@@ -1592,7 +1623,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn begin<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        (volume, shard): (&VolumeRecord, Read<ShardRecord>),
+        (volume, leader, shard): (&VolumeRecord, Option<&ShardRecord>, Read<ShardRecord>),
     ) {
         let record = shard.value();
         let layout = volume.layout;
@@ -1600,7 +1631,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let names = volume.volume == own
             && record.shard == owner.tenure().shard()
             && record.active == own
-            && volume_state(record, volume) == Ok(VolumeState::Active);
+            && ruling(record, leader)
+                .is_some_and(|ruling| volume_state(ruling, volume) == Ok(VolumeState::Active));
         let (_, region) = required_history(record, &layout);
         let admits = layout.check_floor().is_ok() && self.bounds.admitted_over(region).is_ok();
         let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();

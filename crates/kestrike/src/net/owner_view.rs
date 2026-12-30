@@ -4,8 +4,11 @@
 //! found it current. Accepted shard reads move forward only: each one
 //! carries a store version and a `(g, E)` at or above the last accepted read's. The retirement state also becomes
 //! true where an observation's shard read returned no value and its own-volume read returned the own volume's
-//! record naming another shard than the session's (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
+//! record naming another shard than the session's, or for a follower than its leading shard
+//! (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
+use crate::failover::flip::{ruling, volume_state};
 use crate::failover::identity::Exhid;
+use crate::failover::poll::Led;
 use crate::failover::reconcile::foreign;
 use crate::failover::records::{
     Host, Layout, NamedCheckpoint, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -69,7 +72,7 @@ impl OwnerView {
         &mut self,
         session: &Session,
         own: VolumeId,
-        shard: Option<&Read<ShardRecord>>,
+        (shard, led): (Option<&Read<ShardRecord>>, Option<Led<'_>>),
         volume: Option<&Read<VolumeRecord>>,
         owner: Option<(Host, Exhid)>,
         now_us: u64,
@@ -126,14 +129,24 @@ impl OwnerView {
                 // HOLD-UNDER-NAMED-SHARD: beside a shard read that returned no value the owner's poll judges no
                 // pair of records, so the own volume's record that names another shard than the session's is read
                 // here as a retired one is. The view retires, and the owner withdraws with no flip request.
-                self.retired |= !shard_returned && foreign(record, session.shard());
+                // A follower's volume record names the leading shard, the one name it is judged for.
+                let named = led.map_or(session.shard(), |led| led.followee.shard());
+                self.retired |= !shard_returned && foreign(record, named);
                 let listed = record.records_pair_of(target.owner);
                 self.own_read = Some((record.state, listed));
                 self.layout = Some(record.layout);
                 self.attaches = Some(record.live_hosts().count());
-                Some(self.shard.as_ref().is_some_and(|shard| {
-                    crate::failover::flip::volume_state(shard, record) == Ok(VolumeState::Active)
-                }))
+                match led {
+                    // The leader's record gives the volume its state, so a view without it shows none.
+                    Some(Led { leader: None, .. }) => None,
+                    led => {
+                        let leader = led.and_then(|led| led.leader);
+                        let ruling = (self.shard.as_ref()).and_then(|shard| ruling(shard, leader));
+                        Some(ruling.is_some_and(|ruling| {
+                            volume_state(ruling, record) == Ok(VolumeState::Active)
+                        }))
+                    }
+                }
             }
             Some(_) => Some(false),
             None => None,

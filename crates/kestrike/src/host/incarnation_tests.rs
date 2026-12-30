@@ -1140,6 +1140,7 @@ fn incarnation_over(
                 let view = Job::View {
                     volume,
                     shard,
+                    leader: None,
                     sent_at,
                     paired: false,
                 };

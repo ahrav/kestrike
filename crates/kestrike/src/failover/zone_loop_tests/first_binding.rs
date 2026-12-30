@@ -67,6 +67,7 @@ pub(super) fn holder_poll(
         volume: Some(&held),
         listed: Some(&rows[..]),
         peers,
+        led: None,
     };
     let own = held.enrolled(of).unwrap();
     let registrants = [entry(1, own, true)];

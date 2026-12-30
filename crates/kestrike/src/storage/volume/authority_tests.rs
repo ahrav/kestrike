@@ -2153,6 +2153,7 @@ fn an_owner_poll_admits_a_standby_enrolled_after_activation() {
             volume: Some(record),
             listed: Some(&both),
             peers: &[],
+            led: None,
         };
         let target = Target::of(&shard);
         let Verdict::Retire(unbound) = dev.owner_poll(
@@ -2259,6 +2260,7 @@ fn an_owner_poll_after_a_successor_observation_is_deposed() {
         volume: Some(&record),
         listed: Some(&stray),
         peers: &[],
+        led: None,
     };
     dev.authority_event(Event::Withdraw(Cause::Status(Deposing::Conflict)));
     let verdict = dev.owner_poll(
@@ -2317,6 +2319,7 @@ fn an_owner_poll_after_a_planned_withdrawal_requests_no_retirement() {
         volume: Some(&record),
         listed: Some(&stray),
         peers: &[],
+        led: None,
     };
     let status = Cause::Status(Deposing::Conflict);
     for (withdrawals, retires) in [
@@ -2462,6 +2465,7 @@ fn an_owner_poll_replaces_the_recorded_pairs_only_when_its_volume_record_changes
         volume: Some(&record),
         listed: Some(&both),
         peers: &peers,
+        led: None,
     };
     let report = report_of(&entries);
     assert_eq!(
@@ -2611,6 +2615,7 @@ fn an_owner_poll_takes_no_pair_of_a_volume_record_that_names_another_shard() {
             volume: volume_read.then_some(&read),
             listed: Some(&both),
             peers: &peers,
+            led: None,
         };
         let verdict = dev.owner_poll(
             &holder,
@@ -2770,6 +2775,7 @@ fn ended_registrant_rounds(state: State) {
             volume: Some(record),
             listed: Some(&alone),
             peers: &[],
+            led: None,
         };
         let poll = |dev: &mut super::Volume<'_, '_, _, _>| {
             dev.owner_poll(
@@ -2870,6 +2876,7 @@ fn an_unrecorded_registrant_under_an_ended_entry_key_reads_ended() {
             volume: Some(record),
             listed: Some(&alone),
             peers: &[],
+            led: None,
         };
         let verdict = dev.owner_poll(
             &holder,
@@ -3065,6 +3072,7 @@ fn an_unrecorded_registrant_withdraws_after_one_window_or_without_the_own_holdin
                         volume,
                         listed: None,
                         peers: &[],
+                        led: None,
                     };
                     let verdict = dev.owner_poll(
                         &owner(),
@@ -8383,6 +8391,7 @@ fn a_registrant_under_an_ended_key_is_deferred_then_admitted_by_the_owner_poll()
             volume: Some(&record),
             listed: Some(&alone),
             peers: &[],
+            led: None,
         };
         let entries = [own_entry, late_entry];
         let sole = [own_entry];
@@ -8838,6 +8847,7 @@ fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
             volume: None,
             listed: None,
             peers: &[],
+            led: None,
         };
         time.set(lapsed + 300);
         let verdict = dev.owner_poll(
@@ -8936,6 +8946,7 @@ fn each_lapse_verification_arm_verifies_from_a_pending_pair() {
             volume,
             listed: None,
             peers: &[],
+            led: None,
         };
         let verdict = dev.owner_poll(
             &owner(),
@@ -9027,6 +9038,7 @@ fn an_unverified_owner_poll_takes_reports_inside_their_window_and_verifies_on_fu
             volume,
             listed: None,
             peers: &[],
+            led: None,
         };
         let verdict = dev.owner_poll(&holder, target, own(), Ok(report), &reads, sent);
         (matches!(verdict, Verdict::Retire(_)), dev.lapse_verified())

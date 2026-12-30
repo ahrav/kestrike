@@ -5113,6 +5113,7 @@ fn served_poll(
         volume: Some(record),
         listed: None,
         peers: &[],
+        led: None,
     };
     let sent_at = volume.serving_sample();
     volume.owner_poll(

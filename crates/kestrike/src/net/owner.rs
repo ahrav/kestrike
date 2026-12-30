@@ -3058,8 +3058,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// that returned no value, a store timeout or an unavailable store, and is no evidence. An observation in which
     /// both reads returned a value sets the owner's serving judgment, a returned read that contradicts the view clears
     /// it whatever the other read returned, and a deposition a returned read shows withdraws the tenure. A caller passes a record the store refused for its contents to the authority as a withdrawal cause.
-    /// The own volume's record that names another shard than the session's, returned beside a shard read that
-    /// returned no value, is such a deposition (HOLD-UNDER-NAMED-SHARD in `failover::flip`): the tenure withdraws
+    /// The own volume's record that names another shard than the session's, or for a follower than its leading
+    /// shard, returned beside a shard read that returned no value, is such a deposition (HOLD-UNDER-NAMED-SHARD in `failover::flip`): the tenure withdraws
     /// `Cause::Flipped` with no flip request.
     /// On [`Basis::Record`](crate::storage::Basis::Record) the view judges the record against the session's active
     /// volume.
@@ -3067,6 +3067,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         &mut self,
         own: crate::failover::records::VolumeId,
         shard: Option<&crate::storage::store::Read<crate::failover::records::ShardRecord>>,
+        led: Option<crate::failover::poll::Led<'_>>,
         volume: Option<&crate::storage::store::Read<crate::failover::records::VolumeRecord>>,
         owner: Option<(
             crate::failover::records::Host,
@@ -3083,9 +3084,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             _ => (own, false),
         };
-        let observed = self
-            .ownership_view
-            .observe(session, own, shard, volume, owner, now_us);
+        let observed =
+            self.ownership_view
+                .observe(session, own, (shard, led), volume, owner, now_us);
         let unnamed = misbound.then_some(crate::failover::serving::Cause::HolderVolume);
         if let Some(cause) = observed.or(unnamed) {
             self.authority_event(crate::failover::serving::Event::Withdraw(cause), now_us);
@@ -6475,6 +6476,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.coverage.as_mut()
     }
 
+    /// The leading tenure of a follower's tenure ([`Volume::followee`](crate::storage::Volume::followee)).
+    pub(crate) fn followee(&self) -> Option<crate::failover::flip::Followee> {
+        self.volume.followee()
+    }
+
     pub(crate) fn tenure(&self) -> &crate::storage::Session {
         self.volume.tenure()
     }
@@ -7781,7 +7787,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && Some(record.attempts) == own.attempts.checked_add(1);
         if named {
             self.handoff = Some(Handoff::Committed);
-            self.observe_shard_view(volume, Some(transferred.committed()), None, None, now);
+            self.observe_shard_view(volume, Some(transferred.committed()), None, None, None, now);
         }
         named
     }

@@ -16,6 +16,7 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{
     Census, Holding, NotSole, Pair, Registrant, Report, ReservationType, find_from,
 };
+use crate::failover::flip::Followee;
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::reconcile::{StandbyGate, foreign};
 use crate::failover::records::{Layout, RecordedPair, Registration, VolumeRecord};
@@ -197,6 +198,8 @@ pub struct ServingAuthority {
     /// [`Volume::owner_poll`] passes to [`poll::poll`]; `None` for an authority no restart, takeover or fresh
     /// activation built.
     pub(super) attach: Option<u32>,
+    /// The leading tenure the tenure's own record stands under, `None` for a tenure that follows no shard.
+    pub(super) followee: Option<Followee>,
     /// Each pair outside `recorded` that a deferred Report, a Report withdrawn under RECORDED-HOLDER-HOLD or
     /// NO-HOLDER-HOLD, or a Report that withdrew or kept withdrawn the machine under LAPSE-UNVERIFIED, the periodic
     /// Reports of a machine withdrawn with `Cause::Unverified` included, listed as a registrant, with the submission
@@ -527,6 +530,7 @@ impl ServingAuthority {
             ended_admitted: 0,
             ended_pairs: Box::new([]),
             attach: None,
+            followee: None,
             pending: Vec::new(),
             rejudge: None,
             polled: None,
@@ -544,6 +548,7 @@ impl ServingAuthority {
         restarted: crate::failover::restart::Restarted,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
         let attach = restarted.attach();
+        let followee = Followee::of(restarted.read().value());
         let crate::failover::restart::Parts {
             session,
             fenced,
@@ -560,6 +565,10 @@ impl ServingAuthority {
         );
         let mut authority = Self::crossed(bounds, clock, session, fenced, (recorded, ended));
         authority.attach = attach;
+        if followee.is_some() {
+            authority.followee = followee;
+            authority.machine = authority.machine.following();
+        }
         authority.ended_admitted = late;
         authority.warm = warm.map(Box::new);
         authority.layout = Some(layout);
@@ -1678,7 +1687,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// the last clock fault's deadline sample reads as `NotSole::Unreadable`, as [`Self::poll_report`] reads it.
     ///
     /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a volume record that names another shard than the serving
-    /// session's is no record of this tenure's volume to the admission refresh. The poll takes none of its pairs
+    /// session's is no record of this tenure's volume to the admission refresh. A follower's names its leading
+    /// shard, and it is one only beside that shard's record at the tenure the range was followed under. The poll takes none of its pairs
     /// into the recorded pairs, carries none of them and counts it as no record that admits a deferred pair;
     /// [`poll::poll`] still judges it, and retires on it beside a shard read.
     pub fn owner_poll(
@@ -1732,8 +1742,17 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             report => report,
         };
         let shard = self.authority.session().shard();
-        let volume = (reads.volume)
-            .filter(|record| record.volume == holder.volume && !foreign(record, shard));
+        // HOLD-UNDER-NAMED-SHARD: a follower's volume record names the leading shard, and only beside that shard's
+        // record of the same view.
+        let named = match &self.authority.followee {
+            None => Some(shard),
+            Some(followee) => (reads.led.and_then(|led| led.leader))
+                .filter(|leader| followee.names(leader))
+                .map(|_| followee.shard()),
+        };
+        let volume = (reads.volume).filter(|record| {
+            record.volume == holder.volume && named.is_some_and(|named| !foreign(record, named))
+        });
         if let Some(record) = volume {
             let a = &mut self.authority;
             a.pending
@@ -1803,6 +1822,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         verdict
     }
 
+    /// The leading tenure the tenure's own record stands under, `None` for a tenure that follows no shard.
+    pub(crate) fn followee(&self) -> Option<Followee> {
+        self.authority.followee
+    }
+
     /// LAPSE-UNVERIFIED: whether an owner poll of the tenure withdrawn with `Cause::Unverified` read a shard record
     /// naming the tenure beside a volume record that admits every deferred pair, or beside a conclusive Report inside
     /// its window, submitted after the last Report the lapse judged and every later Report that listed a deferred
@@ -1822,6 +1846,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// not list and that an earlier call saw ended at a reading before `report` was submitted. Every other verdict,
     /// state or read yields an empty list and no command, and so does a `report` submitted at or before the last
     /// clock fault's deadline sample. A submit refused for the device's loss sets `lost` and yields an empty list.
+    /// A follower's call yields an empty list and no command: the leading shard's owner alone reclaims.
     pub fn owner_reclaim(
         &mut self,
         _gate: &StandbyGate,
@@ -1830,6 +1855,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         report: Result<&Report<'_>, PolledRefusal>,
         volume: &VolumeRecord,
     ) -> Vec<Pair> {
+        if self.authority.followee.is_some() {
+            return Vec::new();
+        }
         let report = self.since_fault(report);
         let Some(token) = self.serving_token() else {
             return Vec::new();

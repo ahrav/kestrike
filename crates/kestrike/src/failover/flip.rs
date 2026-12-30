@@ -53,6 +53,16 @@
 //! reads a retired one and the owner withdraws with no flip request; the owner's poll
 //! (`Volume::owner_poll` in `storage`) takes no pair of such a record into the pairs its authority holds recorded.
 //!
+//! The rule has one exception, the range of a split volume that follows the volume's leading shard. The volume has
+//! one record, which names the leading shard, so a follower's record never stands beside a volume record that names
+//! the follower. A reader that holds the leading shard's record of the same view judges the volume under that
+//! record ([`ruling`]), and only where it stands at the tenure the range was followed under, with this volume
+//! active ([`Followee::names`]). These readers do: the owner's poll and its admission refresh, the open of the
+//! owner's duties and the owner's view of its records. The opening of a range (`Restart::follow` in
+//! [`restart`](super::restart)) judges the volume under the leading shard's record as well, held to the tenure of
+//! the leading shard's own session. [`volume_state`] refuses a follower's record by itself, whichever shard the
+//! volume record names and also where it names none, so each other reader refuses the volume.
+//!
 //! The rule adds no condition to a write or to a device command, and the writes differ in what they stand on. A
 //! write of the volume record itself, as the reconciler's steps make it over the record they read
 //! (`Client::replace`: an attach entry, an enrolled pair, an end, a gone mark), is an exact-version write over
@@ -203,6 +213,9 @@ fn unfollowing(read: &ShardRecord) -> Result<(), TenureRefusal> {
     }
 }
 
+/// The tenure of the leading shard that a follower's record stands under: that shard, its `(g, owner, E)` and the
+/// volume both records name active. A reader compares the leader's record of its view with it. It licenses no
+/// follow: `Leading`, which only the leader's own session gives, does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Followee {
     pub(super) shard: Shard,
@@ -211,6 +224,7 @@ pub struct Followee {
 }
 
 impl Followee {
+    /// `None` for a record that follows no shard, the leader's own among them.
     pub(crate) fn of(record: &ShardRecord) -> Option<Self> {
         let follow = record.follows()?;
         Some(Self {
@@ -229,6 +243,15 @@ impl Followee {
             tenure: session.target(),
             active: session.active(),
         }
+    }
+
+    pub(crate) fn shard(&self) -> Shard {
+        self.shard
+    }
+
+    /// Whether `leader` is the leading shard's record at this tenure, with this volume active.
+    pub(crate) fn names(&self, leader: &ShardRecord) -> bool {
+        (leader.shard, Target::of(leader), leader.active) == (self.shard, self.tenure, self.active)
     }
 
     fn under(&self) -> Under {
@@ -542,6 +565,20 @@ pub enum VolumeMismatch {
     ForeignShard,
 }
 
+/// The record under which [`volume_state`] judges the volume that `record` names active
+/// (HOLD-UNDER-NAMED-SHARD): `record` itself, and for a follower `leader`, the leader's record of the same view,
+/// where it stands at the tenure the follow was written under ([`Followee::names`]). `None` for a follower beside
+/// any other record or none.
+pub(crate) fn ruling<'a>(
+    record: &'a ShardRecord,
+    leader: Option<&'a ShardRecord>,
+) -> Option<&'a ShardRecord> {
+    match Followee::of(record) {
+        None => Some(record),
+        Some(followee) => leader.filter(|leader| followee.names(leader)),
+    }
+}
+
 /// The state of `volume` under `shard`: active when the shard record names it, otherwise the volume record's state.
 ///
 /// # Errors
@@ -553,7 +590,7 @@ pub fn volume_state(
     shard: &ShardRecord,
     volume: &VolumeRecord,
 ) -> Result<VolumeState, VolumeMismatch> {
-    if foreign(volume, shard.shard) {
+    if shard.follows().is_some() || foreign(volume, shard.shard) {
         return Err(VolumeMismatch::ForeignShard);
     }
     let named = shard.active == volume.volume;

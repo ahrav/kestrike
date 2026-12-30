@@ -65,7 +65,8 @@
 //!   `(g, owner, E)`, the request a restart refused on `restart::Check::Volume` raises: no retry changes a stored
 //!   format, and the remedy is the volume's retirement to the spare. Where that authority's basis is the record (a
 //!   single-reach tenure, whatever its label), the same end yields [`Exit::Fault`] with [`SINGLE_REACH_FOREIGN`]
-//!   in place of the retirement request, and the process ends. An authority that withdrew with no flip request, or
+//!   in place of the retirement request, and the process ends. A follower, which requests no
+//!   flip, holds. An authority that withdrew with no flip request, or
 //!   closed, holds, and the next tenure of shared reach that attaches the volume raises the request. A root whose
 //!   version field is damaged reads `Unsupported`, a root slot whose read failed reads `SlotUnreadable`, beside a
 //!   whole root of another version included, and a slot that fails its identity reads `Unloadable`; each holds,
@@ -346,6 +347,7 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
 /// - `MetadataOutcome::ForeignFormat` under a standing authority whose basis is the record yields [`Exit::Fault`]
 ///   with [`SINGLE_REACH_FOREIGN`];
+/// - `MetadataOutcome::ForeignFormat` under a follower's standing authority holds at the tenure's `(g, owner, E)`;
 /// - `MetadataOutcome::ForeignFormat` under any other standing authority parks as [`Exit::Retire`] at the tenure's
 ///   `(g, owner, E)` (STORED-FORMAT-RETIRES);
 ///
@@ -753,11 +755,15 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         Readiness::Live => Rising::Live,
         _ => {
             let report = owner.authority_report();
-            let exit = short_of_live(
+            let exit = match short_of_live(
                 &report,
                 owner.volume_metadata_outcome(),
                 owner.tenure().target(),
-            );
+            ) {
+                // A follower asks for no flip, so it holds over a root of another format.
+                Exit::Retire(recovery) if owner.followee().is_some() => Exit::Held { recovery },
+                exit => exit,
+            };
             let cleared = owner.volume_zeroed() && matches!(exit, Exit::Held { .. });
             Rising::Short(if cleared {
                 Exit::Rerun(Rerun::Cleared)

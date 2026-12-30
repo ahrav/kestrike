@@ -226,6 +226,7 @@ fn partial_reads_retire_only_on_a_trigger_they_show() {
         volume: Some(&clean),
         listed: Some(&own),
         peers: &[],
+        led: None,
     };
     assert_eq!(polled(&holder, target, Ok(()), &full), Verdict::Continue);
     let other_volume = VolumeRecord {
@@ -380,6 +381,7 @@ fn partial_reads_retire_only_on_a_trigger_they_show() {
                     volume: Some(&gone),
                     listed: Some(&foreign),
                     peers: &[],
+                    led: None,
                 }
             ),
             Verdict::Deposed,
@@ -400,6 +402,7 @@ fn poll_retires_on_every_report_refusal_and_listing_mismatch() {
         volume: Some(&clean),
         listed: Some(&own),
         peers: &[],
+        led: None,
     };
     for refusal in [
         NotSole::Excess,
@@ -494,6 +497,7 @@ fn owner_listing_reads_the_check_the_poll_judged() {
         volume: Some(&clean),
         listed: Some(&own),
         peers: &peers,
+        led: None,
     };
     assert_eq!(owner_listing(&holder, &full), Some(Ok(())));
     assert_eq!(polled(&holder, target, Ok(()), &full), Verdict::Continue);
@@ -571,6 +575,7 @@ fn volume_record_contradictions_retire_each_role() {
         volume: Some(&clean),
         listed: Some(&own),
         peers: &[],
+        led: None,
     };
     let at_zero = Reads {
         shard: Some(&record()),
@@ -727,6 +732,7 @@ fn volume_record_contradictions_retire_each_role() {
         volume: None,
         listed: Some(&own_spare),
         peers: &[],
+        led: None,
     };
     let base = idle();
     let spare_retired = |trigger| retired(&standby, Role::Spare, Target::of(&record()), trigger);
@@ -784,6 +790,7 @@ fn a_check_outside_its_role_or_tenure_requests_nothing() {
         volume: Some(&clean),
         listed: Some(&foreign),
         peers: &[],
+        led: None,
     };
     let bumped = ShardRecord {
         attempts: 2,
@@ -862,6 +869,7 @@ fn a_check_outside_its_role_or_tenure_requests_nothing() {
                     volume: Some(&idle()),
                     listed: Some(&foreign),
                     peers: &[],
+                    led: None,
                 }
             ),
             Verdict::Deposed,
@@ -885,6 +893,7 @@ fn resumed_continues_only_past_attempt_zero_for_the_named_owner_of_the_active_vo
             volume: Some(&clean),
             listed,
             peers: &[],
+            led: None,
         };
         resumed(&holder, &reads)
     };
@@ -916,6 +925,7 @@ fn resumed_continues_only_past_attempt_zero_for_the_named_owner_of_the_active_vo
         volume: Some(&clean),
         listed: Some(&own),
         peers: &[],
+        led: None,
     };
     assert_eq!(resumed(&holder, &unread), Verdict::Unobserved);
 }
@@ -931,6 +941,7 @@ fn fresh_continues_only_at_attempt_zero_on_a_full_observation() {
         volume: Some(&clean),
         listed: Some(&own),
         peers: &[],
+        led: None,
     };
     assert_eq!(fresh(&holder, &at_zero), Verdict::Continue);
     for reads in [
@@ -1005,6 +1016,7 @@ fn the_spare_and_fresh_checks_admit_no_instance_an_entry_binds() {
                     volume: Some(&idle),
                     listed: Some(&listing),
                     peers: &[],
+                    led: None,
                 }
             ),
             retired(
@@ -1026,6 +1038,7 @@ fn the_spare_and_fresh_checks_admit_no_instance_an_entry_binds() {
                     volume: Some(&active),
                     listed: Some(&listing),
                     peers: &[],
+                    led: None,
                 }
             ),
             retired(
@@ -1055,6 +1068,7 @@ fn spare_check_retires_only_on_a_trigger() {
         volume: Some(&idle),
         listed: Some(&own),
         peers: &[],
+        led: None,
     };
     assert_eq!(spare(&standby, &reads), Verdict::Continue);
     let other_fresh = VolumeRecord {
@@ -1403,6 +1417,7 @@ fn owner_verdict_of(
         volume,
         listed: Some(&listing),
         peers: &peers,
+        led: None,
     };
     poll(
         &owner(),
@@ -1666,6 +1681,7 @@ fn the_owner_poll_judges_its_reads_without_allocating() {
         volume: Some(&volume),
         listed: Some(&listing),
         peers: &peers,
+        led: None,
     };
     let serving_entries = registered(&[(own_pair(), true), (standby_pair(), false)]);
     let unknown_entries = registered(&[(own_pair(), true), (unknown_pair(), false)]);
@@ -1732,6 +1748,7 @@ fn a_listing_outside_the_admitted_set_retires_the_owners_volume() {
                 volume: Some(&idle),
                 listed: Some(&spare_listing),
                 peers: &peers,
+                led: None,
             }
         ),
         retired(
@@ -1751,6 +1768,7 @@ fn a_listing_outside_the_admitted_set_retires_the_owners_volume() {
                 volume: Some(&clean),
                 listed: Some(&fresh_listing),
                 peers: &peers,
+                led: None,
             }
         ),
         retired(
@@ -1927,6 +1945,7 @@ fn a_recorded_holder_holds_while_the_shard_record_holds_the_owners_target() {
         volume: Some(&volume),
         listed: None,
         peers: &peers,
+        led: None,
     };
     assert_eq!(
         poll(
@@ -2108,6 +2127,7 @@ fn an_enrolled_standby_outside_the_bound_peers_retires_only_on_its_listing() {
             volume: Some(&volume),
             listed: Some(&listing),
             peers: &[],
+            led: None,
         };
         assert_eq!(
             poll(
@@ -2152,6 +2172,7 @@ fn a_reattached_standby_with_only_its_earlier_pair_needs_its_binding() {
             volume: Some(&reattached),
             listed: Some(&listing),
             peers: bound,
+            led: None,
         };
         assert_eq!(
             poll(
@@ -2207,6 +2228,7 @@ fn standby_enrollment_and_loss_request_no_retirement() {
                 volume: Some(&attached_alone),
                 listed: Some(&only_own),
                 peers: &[],
+                led: None,
             },
             &wide(),
         ),
@@ -2221,6 +2243,7 @@ fn standby_enrollment_and_loss_request_no_retirement() {
                 volume: Some(&with_standby()),
                 listed: Some(&only_own),
                 peers: &peers(),
+                led: None,
             }
         ),
         retired(
@@ -2317,6 +2340,7 @@ fn a_report_beyond_n_reg_retires_unless_the_recorded_pairs_account_for_it() {
             volume,
             listed: Some(&own_listing),
             peers: &[],
+            led: None,
         };
         assert_eq!(
             poll(
@@ -2545,6 +2569,7 @@ fn a_record_with_removed_entries_passes_the_owners_poll() {
         volume: Some(&removed),
         listed: Some(&listing),
         peers: &[],
+        led: None,
     };
     assert_eq!(
         poll(
@@ -2581,6 +2606,7 @@ fn unbound_poll(
         volume,
         listed: Some(&listing),
         peers: &[],
+        led: None,
     };
     poll(
         &owner(),
@@ -2803,6 +2829,7 @@ fn an_over_bound_report_counts_a_late_register_under_an_ended_key() {
         volume: Some(&record),
         listed: Some(&listing),
         peers: &[],
+        led: None,
     };
     for (late, verdict) in [
         (standby_pair(), Verdict::Unobserved),
@@ -3057,6 +3084,7 @@ fn an_over_bound_report_with_an_ended_key_holder_retires_on_excess() {
         volume: Some(&record),
         listed: Some(&listing),
         peers: &[],
+        led: None,
     };
     for (holds, verdict) in [
         (true, owner_retired(Trigger::Report(NotSole::Excess))),
@@ -3738,6 +3766,7 @@ fn record_alone(record: &VolumeRecord, attach: Option<u32>) -> Verdict {
         volume: Some(record),
         listed: None,
         peers: &[],
+        led: None,
     };
     poll(
         &owner(),
@@ -3929,6 +3958,7 @@ fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_a
             volume: Some(&active),
             listed: Some(&own),
             peers: &[],
+            led: None,
         };
         let fresh_reads = Reads {
             shard: Some(&record()),
@@ -3939,6 +3969,7 @@ fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_a
             volume: Some(&spare_record),
             listed: Some(&own_spare),
             peers: &[],
+            led: None,
         };
         let judged = |of: &Holder, role, target| match named {
             None => Verdict::Deposed,
@@ -3986,6 +4017,7 @@ fn a_volume_record_that_names_no_shard_is_a_deposition_ahead_of_the_listing_and_
             volume: Some(&active),
             listed: Some(&foreign),
             peers: &[],
+            led: None,
         };
         let unread = Reads {
             shard: None,
@@ -4004,6 +4036,7 @@ fn a_volume_record_that_names_no_shard_is_a_deposition_ahead_of_the_listing_and_
             volume: Some(&spare_record),
             listed: Some(&foreign_spare),
             peers: &[],
+            led: None,
         };
         let judged = |of: &Holder, role, target, trigger| match named {
             None => Verdict::Deposed,
@@ -4059,6 +4092,7 @@ fn an_owner_s_request_names_the_serving_shard_where_the_poll_holds_no_shard_read
         volume: Some(&named),
         listed: Some(&foreign),
         peers: &[],
+        led: None,
     };
     let target = Target::of(&serving());
     let trigger = Trigger::Attachment(Mismatch::Foreign(FOREIGN.to_owned()));

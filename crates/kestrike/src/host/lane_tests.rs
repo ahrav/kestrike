@@ -234,6 +234,7 @@ fn view() -> Job {
     Job::View {
         volume: volume_id(),
         shard: shard(),
+        leader: None,
         sent_at: 7,
         paired: false,
     }
@@ -387,6 +388,7 @@ fn each_job_kind_runs_on_the_lane_thread_and_completes_once() {
             Some(Done::View {
                 sent_at: 7,
                 volume: Err(StoreError::Absent),
+                leader: None,
                 shard: Ok(shard_read),
             }) => assert_eq!(shard_read.value(), read.value()),
             other => panic!("{other:?}"),
@@ -510,6 +512,7 @@ fn a_paired_view_sends_its_two_reads_in_one_call_and_an_unpaired_view_in_two() {
     let paired = Job::View {
         volume: volume_id(),
         shard: shard(),
+        leader: None,
         sent_at: 9,
         paired: true,
     };
@@ -518,6 +521,7 @@ fn a_paired_view_sends_its_two_reads_in_one_call_and_an_unpaired_view_in_two() {
         Some(Done::View {
             sent_at: 9,
             volume: Ok(volume),
+            leader: None,
             shard: Ok(shard),
         }) => assert_eq!((volume, shard), unpaired),
         other => panic!("{other:?}"),
