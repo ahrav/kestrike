@@ -207,16 +207,19 @@
 //! child alone and to no number of the successor. Where the start under the mark is refused, it ends
 //! with status 10 as well and leaves the mark; the supervisor starts the next child behind it, and while
 //! each is refused `supervised-restart` waits, up to the lane's deadline of the case. The hold-device
-//! runbook (`docs/runbooks/failover/RB-hold-device.md`) then restores the host. No run has shown a
-//! restart under the mark.
+//! runbook (`docs/runbooks/failover/RB-hold-device.md`) then restores the host. No recorded run has
+//! shown a restart under the mark.
 //!
-//! Neither case has run on a host, and neither can pass at this revision of the tree. The lab build
+//! No run of either case on a host is recorded. Over a volume that no earlier run seeded, neither can
+//! pass at this revision of the tree. The lab build
 //! answers each command line a case sends, but the owner program has no word that seeds a fresh volume's
 //! records: `init` writes neither the volume's record nor the shard's, and `reset` seeds nothing. A child
 //! of the unit that comes as far as its read of the two ends there, `rerun` at status 3, and the
 //! supervisor starts the next behind it, so no child reaches `Serving`. `start` waits for a serving child
 //! only while its unit stays active and ends short where the unit reads `inactive` or `failed`; behind
-//! such children the unit stays active, so the wait has no end of its own. The cases give `start` and
+//! such children the unit stays active, so the wait has no end of its own. The cases require only that
+//! no mappings file stands ahead of their `start`, and call neither `init` nor `reset`: over a volume
+//! whose records an earlier run seeded, a child can reach `Serving`, and the second case its kill. The cases give `start` and
 //! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
 //! none.
 //!
