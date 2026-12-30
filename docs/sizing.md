@@ -3588,9 +3588,12 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
   trip apart. Changes that share a block lengthen the tenure, and an
   eviction that takes a block of its own shortens it.
 - An owner whose objects have a lifetime needs room for the new keys of one
-  tenure beside the objects that live at once: 15,363 keys. With less it evicts residents that live while ended
-  ones stand: in the runs a tenure of a full owner evicted 4,565 residents
-  while 8,832 stood expired.
+  tenure beside the objects that live at once: 15,363 keys. With less it takes an ended
+  object for each new key, and each removal takes a share of a journal
+  block. It takes them ahead of the living where its PUTs ask for up to
+  five lifetimes. With ten, or with one that a single PUT in fifty asks for,
+  under 5,000 of 1,000,000 objects stood ended in the mean beside the living
+  ones it evicted, on a simulated volume of either kind.
 - The rule has no row for deletes, for an owner whose record names no
   standby, for the first tenure behind a takeover, for a cold start, or for
   a rate that changes inside a tenure.

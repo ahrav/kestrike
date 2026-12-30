@@ -984,25 +984,153 @@ fn behind_a_living_oldest_member_the_expired_leave_in_queue_order_from_the_hand(
     }
 }
 
-/// Nine living members stand between the first and the second expired
-/// member, one more than a scan from the hand reads. The second step's scan
-/// names none and the slot walk takes the member at its cursor, the third
-/// expired one; the hand then rests on the fourth, which leaves next, and
-/// the last step finds no hand behind the queue's newest member and walks to
-/// the second. A scan from the hand with no bound takes the four in the
-/// order of their publications.
 #[test]
-fn a_scan_from_the_hand_reads_eight_members_and_leaves_the_rest_to_the_slot_walk() {
-    let storage = joining(14);
-    let slots = behind_a_living_oldest(&storage, 9);
+fn a_scan_from_the_hand_reads_128_members_and_leaves_the_rest_to_a_walk_of_16_slots_a_step() {
+    let storage = joining(205);
+    let slots = behind_a_living_oldest(&storage, 200);
     ticks(&storage, &[Some(10)]);
-    let mut left = Vec::new();
-    for _ in 0..slots.len() {
-        left.push(removed(&expire(&storage)).expect("an expired member"));
-        drain(&storage);
+    let (mut left, mut most) = (Vec::new(), 0);
+    for step in 0.. {
+        let report = expire(&storage);
+        most = most.max(report.visited);
+        if let Some(slot) = removed(&report) {
+            left.push(slot);
+            drain(&storage);
+        }
+        if left.len() == slots.len() {
+            break;
+        }
+        assert!(step < 64, "{left:?} of {slots:?}");
     }
-    assert_eq!(left, [slots[0], slots[2], slots[3], slots[1]]);
-    assert_eq!(removed(&expire(&storage)), None);
+    assert!(
+        (130..=145).contains(&most),
+        "the oldest member, 128 from the hand and 16 slots of the walk at most, where a scan with no bound \
+         reads the 200 living members between the first two expired ones: {most}"
+    );
+}
+
+fn two_lifetimes(storage: &Storage<TestPlatform>) {
+    publish(storage, 0, 1_000);
+    for n in 0..21 {
+        publish(storage, 1 + n, 10 + u64::from(n));
+    }
+    for n in 0..130 {
+        publish(storage, 22 + n, 1_000);
+    }
+    for n in 0..21 {
+        publish(storage, 152 + n, 10 + u64::from(n));
+    }
+}
+
+fn two_end_in_each_second(before_a_step: impl Fn(&Storage<TestPlatform>)) {
+    let expire = |storage: &Storage<TestPlatform>| {
+        before_a_step(storage);
+        expire(storage)
+    };
+    let storage = joining(173);
+    two_lifetimes(&storage);
+    ticks(&storage, &[Some(10)]);
+    let mut left = 0;
+    for step in 0.. {
+        left += usize::from(removed(&expire(&storage)).is_some());
+        if left == 2 {
+            break;
+        }
+        assert!(step < 64, "premise: the walk reaches both lifetimes");
+    }
+    for second in 11..=30 {
+        ticks(&storage, &[Some(second)]);
+        let steps = [expire(&storage), expire(&storage)];
+        assert!(
+            steps.iter().all(|step| removed(step).is_some()),
+            "second {second}: a sweep of one hand holds one lifetime and walks to the other: {steps:?}"
+        );
+        let [rests, fourth] = [expire(&storage), expire(&storage)];
+        assert_eq!((removed(&rests), removed(&fourth)), (None, None));
+        assert!(
+            fourth.visited <= 17,
+            "second {second}: once its hands rest a step reads the oldest member and 16 slots, and no member \
+             that a hand names: {fourth:?}"
+        );
+    }
+}
+
+#[test]
+fn behind_the_first_of_each_of_two_lifetimes_the_two_that_end_in_a_second_leave_in_two_steps() {
+    two_end_in_each_second(|_| {});
+}
+
+#[test]
+#[should_panic(expected = "a sweep of one hand holds one lifetime")]
+fn negative_control_a_sweep_that_keeps_one_hand_walks_to_the_second_lifetime() {
+    two_end_in_each_second(|storage| storage.maintain.expiry_hands.keep_one());
+}
+
+#[test]
+fn a_clock_that_jumps_a_day_ends_every_member_that_a_hand_waits_for_and_no_living_one() {
+    let storage = joining(173);
+    two_lifetimes(&storage);
+    ticks(&storage, &[Some(12)]);
+    let mut left = 0;
+    for _ in 0..64 {
+        left += usize::from(removed(&expire(&storage)).is_some());
+    }
+    assert_eq!(
+        left, 6,
+        "premise: three of each lifetime ended by second 12"
+    );
+    ticks(&storage, &[None]);
+    let blind = expire(&storage);
+    assert_eq!((blind.visited, removed(&blind)), (0, None), "{blind:?}");
+    ticks(&storage, &[Some(900)]);
+    for _ in 0..64 {
+        left += usize::from(removed(&expire(&storage)).is_some());
+    }
+    assert_eq!((left, storage.expired_in_place()), (42, Some(0)));
+    let mut reader = storage.register().unwrap();
+    for n in std::iter::once(0).chain(22..152) {
+        drop(lookup(&mut reader, &key(n), RETRIES).expect("a living member is served"));
+    }
+}
+
+#[test]
+fn a_sweep_with_nothing_left_to_take_walks_two_rounds_at_most_and_rests_until_the_least_deadline() {
+    let storage = joining(173);
+    two_lifetimes(&storage);
+    ticks(&storage, &[Some(500)]);
+    let mut left = 0;
+    while left < 42 {
+        let report = expire(&storage);
+        assert!(
+            removed(&report).is_some() || report.budget_exhausted,
+            "{report:?}"
+        );
+        left += usize::from(removed(&report).is_some());
+    }
+    let mut walked = 0;
+    let rests = (0..64).position(|_| {
+        let report = expire(&storage);
+        walked += report.visited;
+        assert_eq!(
+            report.budget_exhausted,
+            report.visited > 0,
+            "a step that owes a round says so, and one at rest says it is done: {report:?}"
+        );
+        report.visited == 0
+    });
+    assert!(
+        rests.is_some() && walked <= 2 * 173 + 64,
+        "two rounds of 173 slots, and the oldest member once a step: {walked} read, rests at {rests:?}"
+    );
+    ticks(&storage, &[Some(999)]);
+    let resting = expire(&storage);
+    assert_eq!((resting.visited, resting.budget_exhausted), (0, false));
+    ticks(&storage, &[Some(1_000)]);
+    assert_eq!(
+        removed(&expire(&storage)),
+        Some(0),
+        "the least deadline it saw ends the rest"
+    );
 }
 
 #[test]

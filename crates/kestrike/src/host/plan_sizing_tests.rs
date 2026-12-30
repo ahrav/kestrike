@@ -4941,7 +4941,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ends)
     ));
     page.states(
-        "in the runs a tenure of a full owner evicted 4,565 residents while 8,832 stood expired.",
+        "With less it takes an ended object for each new key, and each removal takes a share of a journal block. \
+         It takes them ahead of the living where its PUTs ask for up to five lifetimes.",
     );
 
     let (whole, quarters) = (units(430, full as usize, 1024), units(430, 6_401, 1024));

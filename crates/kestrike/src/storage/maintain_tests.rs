@@ -5373,3 +5373,105 @@ fn free_units_over_the_low_mark_beside_both_wanted_runs_leave_a_pool_of_small_me
         "806 units stand free over a mark of 758 and both runs stand, so no one-unit member leaves: {read:?}"
     );
 }
+
+const SECOND_NS: u64 = 1_000_000_000;
+const WIDE: usize = 2_048;
+const FLOOR: usize = 8;
+
+fn wide_key(n: usize) -> crate::index::Key {
+    let mut key = [0xa5; 32];
+    key[..8].copy_from_slice(&(n as u64).to_le_bytes());
+    key
+}
+
+fn wide_and_full(ends: impl Fn(usize) -> bool) -> Storage<TestPlatform> {
+    let cap = storage_config(WIDE).body_cap;
+    let storage = storage_arena(2 * WIDE, Some(watermarks(2, FLOOR)), cap, 1, 0, WIDE);
+    for n in 0..WIDE - FLOOR {
+        let deadline = match ends(n) {
+            true => 10 * SECOND_NS,
+            false => u64::MAX,
+        };
+        super::lookup_tests::publish(&storage, wide_key(n), deadline, &[1; 100]);
+    }
+    storage.platform.ticks(&[Some(10 * SECOND_NS)]);
+    storage
+}
+
+fn lean(storage: &Storage<TestPlatform>) -> MaintainReport {
+    let funded = storage.maintain_minimum() + 32 * super::evict::SELECT_PER_VISIT;
+    open(storage.maintain(&mut WorkBudget::new(funded)))
+}
+
+fn ended_in_the_highest_slots(call: impl Fn(&Storage<TestPlatform>) -> MaintainReport) {
+    const ENDED: usize = 64;
+    let storage = wide_and_full(|n| n >= WIDE - FLOOR - ENDED);
+    assert_eq!(storage.expired_in_place(), Some(ENDED), "premise");
+    for new in 0..2 * ENDED {
+        super::lookup_tests::publish(&storage, wide_key(WIDE + new), u64::MAX, &[2; 100]);
+        for calls in 0.. {
+            call(&storage);
+            if !storage.domain_report().unwrap().short() {
+                break;
+            }
+            assert!(calls < 64, "key {new}: the storage stays short");
+        }
+    }
+    let totals = storage.maintain_totals();
+    assert_eq!(
+        totals.expired + totals.evicted,
+        2 * ENDED as u64,
+        "{totals:?}"
+    );
+    assert_eq!(
+        (totals.expired, storage.expired_in_place()),
+        (ENDED as u64, Some(0)),
+        "each ended resident left before the last of the living that made room: {totals:?}"
+    );
+}
+
+#[test]
+fn behind_a_sweep_that_found_none_each_eviction_follows_a_further_look_for_an_ended_resident() {
+    ended_in_the_highest_slots(lean);
+}
+
+#[test]
+#[should_panic(expected = "each ended resident left before the last of the living")]
+fn negative_control_a_cursor_that_stays_in_front_of_headroom_evicts_the_living_beside_the_ended() {
+    ended_in_the_highest_slots(|storage| {
+        let headroom = MaintainStage::Headroom as usize;
+        (storage.maintain.stage).store(headroom, std::sync::atomic::Ordering::Relaxed);
+        lean(storage)
+    });
+}
+
+#[test]
+fn a_full_storage_refuses_none_of_256_puts_at_one_a_call_while_an_ended_resident_stands_in_each_64_slots()
+ {
+    const PUTS: usize = 256;
+    let storage = wide_and_full(|n| n % 64 == 32);
+    assert_eq!(storage.expired_in_place(), Some(WIDE / 64), "premise");
+    let mut refused = 0;
+    for new in 0..PUTS {
+        match storage.reserve(Some(0), Some(100), &mut generous()) {
+            Ok(mut claim) => {
+                claim.mark_written();
+                let Ok(completed) = claim.complete(wide_key(WIDE + new), u64::MAX, &mut generous())
+                else {
+                    panic!("key {new} completes");
+                };
+                completed
+                    .publish(super::publish_tests::TRIES, &mut generous())
+                    .unwrap();
+            }
+            Err(_) => refused += 1,
+        }
+        lean(&storage);
+    }
+    let totals = storage.maintain_totals();
+    assert_eq!(
+        refused, 0,
+        "PUTs refused of {PUTS}, one a maintenance call. The wrong form evicts no living resident until the \
+         sweep has covered every slot, so a PUT finds no slot while the sweep walks: {totals:?}"
+    );
+}
