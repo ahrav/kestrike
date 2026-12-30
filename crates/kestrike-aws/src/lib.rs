@@ -14,9 +14,9 @@
 //! output stays empty and no complete line is owed: the stream holds
 //! none of it or a prefix of it. A build under
 //! the lab cfg prints a line that names it a lab build first; it answers
-//! twelve words, `init`, `reset`, `format-set`, `retire`, `abandon`, `run`,
-//! `supervise`, `status`, `start`, `kill`, `supervised-restart` and `stop`,
-//! and refuses every other
+//! thirteen words, `init`, `reset`, `format-set`, `retire`, `abandon`, `run`,
+//! `supervise`, `status`, `launch`, `start`, `kill`, `supervised-restart` and
+//! `stop`, and refuses every other
 //! invocation behind that line.
 //! The serving composition of `kestrike::host` stands behind
 //! the host gate and the standby gate, whose lab constructors compile under
@@ -63,7 +63,7 @@ pub mod ec2;
 
 pub use client::{Call, Client, Fault, Stage};
 pub use clock::{Clock, SystemClock};
-pub use config::{Config, DYNAMODB, EC2, MAX_DEADLINE, Service};
+pub use config::{ASK, Config, DYNAMODB, EC2, MAX_DEADLINE, Service};
 pub use credentials::{REFRESH_MARGIN, REFRESH_SPACING, REFRESH_WAIT, Role};
 pub use dynamo::{CallFaults, Faults, OpenError, Table};
 pub use sign::sha256_hex;

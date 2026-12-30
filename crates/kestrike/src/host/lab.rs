@@ -138,6 +138,7 @@ pub use super::owner_store::lab_seed;
 pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
+pub use crate::storage::device::held::LabHeldDrive;
 pub use crate::storage::device::withheld::LabHanded;
 pub use crate::storage::device::withheld::LabPending;
 pub use crate::storage::device::withheld::LabStopped;

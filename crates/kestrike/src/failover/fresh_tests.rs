@@ -190,7 +190,7 @@ impl LocalRecords for Records {
         self.log.borrow_mut().push("record");
         self.record.get_or_insert_with(local_record);
         if self.crash {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         Ok(self.record.clone().unwrap())
     }
@@ -203,7 +203,7 @@ impl LocalRecords for Records {
         );
         if self.retain_fails {
             self.record = None;
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         self.refused = true;
         Ok(())
@@ -838,7 +838,7 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
             let Check::Retention { original, error } = &refused.check else {
                 panic!("{:?}", refused.check);
             };
-            assert_eq!(*error, AdmissionError::DurableWrite);
+            assert_eq!(*error, AdmissionError::UNWRITTEN);
             let refusing = match after_fb {
                 true => Check::Write(Failed(None)),
                 false => Check::Bump(StoreError::Unknown),
@@ -1236,6 +1236,10 @@ fn flip_for_exhaustion_is_retryable_after_four_version_losses() {
                 other.replace(&read, read.value().clone()).unwrap();
             }
             self.inner.write(key, write)
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.inner.request_us()
         }
     }
     let store = store(shard_record(0), volume_record());
@@ -1932,6 +1936,10 @@ impl Store for Racing {
         }
         outcome
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 fn fresh_client(store: &Shared, local: &mut Records) -> Client<Racing, MemLog> {
@@ -1995,6 +2003,113 @@ fn replaced(store: &Shared, local: &Records, card: &mut Card) -> Result<(), Stri
         return Err("a later start activated the refused volume".to_owned());
     }
     Ok(())
+}
+
+struct Answering(AdmissionError);
+
+impl LocalRecords for Answering {
+    fn persist(
+        &mut self,
+        _: &Holder,
+        _: u32,
+        _: ReservationKey,
+    ) -> Result<LocalRecord, AdmissionError> {
+        Err(self.0)
+    }
+
+    fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        panic!("a refusal at the local-record step retains no marker")
+    }
+}
+
+#[test]
+fn a_failed_local_write_no_metadata_answer_and_a_500_or_a_503_alone_of_the_persist_errors_ask_for_no_flip()
+ {
+    use crate::failover::admission::{IoCause, LocalEntry, LocalStep, MetadataFault, Unwritten};
+    use crate::failover::assignment::AssignmentError;
+    use crate::failover::record::RecordError;
+    use std::io::ErrorKind;
+    let full = |entry, step| {
+        AdmissionError::DurableWrite(Unwritten {
+            entry,
+            step,
+            cause: IoCause::Os(28),
+        })
+    };
+    let metadata = AdmissionError::Metadata;
+    let read = Some(Target::of(&shard_record(0)));
+    let timed_out = IoCause::Kind(ErrorKind::TimedOut);
+    let malformed = IoCause::Kind(ErrorKind::InvalidData);
+    for (error, flip) in [
+        (full(LocalEntry::Authority, LocalStep::Write), None),
+        (full(LocalEntry::Authority, LocalStep::Sync), None),
+        (full(LocalEntry::Authority, LocalStep::Rename), None),
+        (full(LocalEntry::Authority, LocalStep::Removal), read),
+        (full(LocalEntry::Staged, LocalStep::Write), read),
+        (full(LocalEntry::Replaced, LocalStep::Rename), read),
+        (full(LocalEntry::Refusal, LocalStep::Write), read),
+        (full(LocalEntry::Unconfirmed, LocalStep::Write), read),
+        (metadata(MetadataFault::NoAnswer(timed_out)), None),
+        (metadata(MetadataFault::NoAnswer(IoCause::Os(111))), None),
+        (metadata(MetadataFault::Status(400)), read),
+        (metadata(MetadataFault::Status(401)), read),
+        (metadata(MetadataFault::Status(403)), read),
+        (metadata(MetadataFault::Status(404)), read),
+        (metadata(MetadataFault::Status(405)), read),
+        (metadata(MetadataFault::Status(499)), read),
+        (metadata(MetadataFault::Status(500)), None),
+        (metadata(MetadataFault::Status(501)), read),
+        (metadata(MetadataFault::Status(502)), read),
+        (metadata(MetadataFault::Status(503)), None),
+        (metadata(MetadataFault::Status(504)), read),
+        (metadata(MetadataFault::Status(505)), read),
+        (metadata(MetadataFault::Status(599)), read),
+        (metadata(MetadataFault::NotUnderstood(malformed)), read),
+        (AdmissionError::Instance, read),
+        (AdmissionError::Record, read),
+        (AdmissionError::Volume, read),
+        (AdmissionError::DeleteOnTermination, read),
+        (AdmissionError::Az, read),
+        (AdmissionError::Binding, read),
+        (AdmissionError::Key, read),
+        (AdmissionError::Retained, read),
+        (AdmissionError::AttemptConsumed, read),
+        (AdmissionError::Entropy, read),
+        (AdmissionError::StateDirectory, read),
+        (AdmissionError::OverflowUser, read),
+        (AdmissionError::HostKey, read),
+        (AdmissionError::Assignment(AssignmentError::Tag), read),
+        (AdmissionError::RecordCodec(RecordError::Length), read),
+        (AdmissionError::Unattached, read),
+    ] {
+        let store = store(shard_record(0), volume_record());
+        let received = store.0.borrow().received();
+        let log = Log::default();
+        let mut monitor = Refusals::default();
+        let refused = fresh()
+            .run(
+                &mut client(&store),
+                &mut plane(),
+                &mut Answering(error),
+                &mut Card::new(&log),
+                &mut monitor,
+            )
+            .unwrap_err();
+        let check = Check::Persist(error);
+        assert_eq!(refused, Refused { check, flip });
+        assert_eq!(
+            (monitor.before_commands, monitor.flip_requests),
+            (1, u64::from(flip.is_some())),
+            "{error:?}"
+        );
+        assert!(!refused.check.restarts(), "{error:?}");
+        assert_eq!(
+            (log.borrow().len(), store.0.borrow().received()),
+            (0, received),
+            "{error:?}: (device commands, store writes)"
+        );
+        assert_eq!(shard_now(&store), shard_record(0), "{error:?}");
+    }
 }
 
 #[test]
@@ -3050,6 +3165,10 @@ impl Store for Ordered {
             }
         }
         outcome
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

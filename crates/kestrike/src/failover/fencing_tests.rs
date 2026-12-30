@@ -35,8 +35,8 @@ use super::records::{CodecError, Namespace, ShardRecord};
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US};
 use crate::storage::page_coverage::{
-    FENCE_CALL_US, FENCE_LIMIT_US, FENCE_SPAN_US, FENCE_WAIT_US, FenceRefused, Fencing, Progress,
-    Withdraw, fence_calls, fence_fits,
+    FENCE_CALL_US, FENCE_LIMIT_US, FENCE_PACE_US, FENCE_SPAN_US, FENCE_WAIT_US, FenceRefused,
+    Fencing, Progress, Withdraw, fence_calls, fence_fits,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::session_at;
@@ -563,6 +563,10 @@ impl Store for Calls {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 fn fenced_over(pages: u16, dark: u16, unread: usize) -> (Result<Held, FenceRefused>, Sizes, Sizes) {
@@ -746,6 +750,10 @@ impl Store for Metered {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -917,7 +925,7 @@ fn a_fence_pass_behind_one_the_store_throttled_waits_and_carries_as_many_pages_a
     assert_eq!(writes[..9], [16, 16, 16, 16, 4, 1, 2, 1, 2], "{writes:?}");
     assert!(writes[5..].iter().all(|&pages| pages <= 2), "{writes:?}");
     let throttled = 2 + (writes.len() - 5) / 2;
-    assert_eq!(waits, vec![FENCE_WAIT_US as usize; throttled], "{writes:?}");
+    assert_eq!(waits, vec![FENCE_PACE_US as usize; throttled], "{writes:?}");
     assert_eq!(commits, vec![2; 64]);
 }
 
@@ -928,13 +936,171 @@ fn a_throttled_fence_write_fences_its_page_by_the_next_pass_at_a_store_with_a_cl
         let arms = [Arm::Pass, Arm::Throttled { commit }];
         let (ended, writes, waits, commits) = fenced_with(1, usize::MAX, &arms);
         assert!(ended, "commit {commit}");
-        assert_eq!((writes, waits), (vec![1, 1], vec![FENCE_WAIT_US as usize]));
+        assert_eq!((writes, waits), (vec![1, 1], vec![FENCE_PACE_US as usize]));
         assert_eq!(commits, [2 + usize::from(commit)], "commit {commit}");
 
         let (outcome, _, commits) = fenced_under(1, &arms);
         assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 0 }));
         assert_eq!(commits, [1 + usize::from(commit)], "commit {commit}");
     }
+}
+
+#[test]
+fn a_fence_pass_with_a_throttled_write_and_a_read_that_returned_no_value_waits_before_the_next_pass()
+ {
+    let arms = [
+        Arm::Pass,
+        Arm::Unavailable,
+        Arm::Throttled { commit: false },
+    ];
+    let (ended, writes, waits, commits) = fenced_with(2, usize::MAX, &arms);
+    assert!(ended);
+    assert_eq!(
+        (writes, waits),
+        (vec![1, 1, 1], vec![FENCE_WAIT_US as usize])
+    );
+    assert_eq!(commits, [2, 2]);
+}
+
+#[test]
+fn a_start_whose_table_throttles_every_page_write_sends_20018_store_calls_of_1_ms_or_2860_of_10_ms_and_ends_refused_at_its_span()
+ {
+    let first_pass = 2 * 430_u64.div_ceil(16);
+    assert_eq!(first_pass, 54);
+    for (call_us, passes) in [(1_000, 9_982), (10_000, 1_403)] {
+        let waited_first = first_pass * call_us + FENCE_PACE_US;
+        let pass_us = 2 * call_us + FENCE_PACE_US;
+        assert_eq!((FENCE_SPAN_US - waited_first).div_ceil(pass_us), passes);
+        let start = started_dry(430, (11_429, 301), call_us, 1, 0)[0];
+        let expected = Start {
+            ended: false,
+            fenced: 0,
+            calls: (first_pass + 2 * passes) as usize,
+            sent: 430 + passes as usize,
+            throttled: 430 + passes as usize,
+            elapsed_us: waited_first + passes * pass_us,
+        };
+        assert_eq!(start, expected, "calls of {call_us} us");
+    }
+    assert_eq!((54 + 2 * 9_982, 54 + 2 * 1_403), (20_018, 2_860));
+}
+
+#[test]
+fn a_start_alone_on_a_table_under_its_ask_ends_no_later_than_it_did_behind_waits_of_100_ms_and_waits_at_most_1_ms_a_pass()
+ {
+    const WAITED_US: u64 = 10_660_000;
+    let start = started_at(430, (11_429, 301), 10_000, 1)[0];
+    let least = (430 * 301 - 11_429) * 1_000_000 / 11_429;
+    assert_eq!(least, 10_324_700);
+    assert!(start.ended && start.fenced == 430, "{start:?}");
+    assert!((least..=WAITED_US).contains(&start.elapsed_us), "{start:?}");
+    let waited = start.elapsed_us - start.calls as u64 * 10_000;
+    assert!(
+        waited <= start.calls as u64 / 2 * FENCE_PACE_US,
+        "{start:?}"
+    );
+}
+
+const OFFER_US: u64 = 200_000;
+
+const PURGING_VIEW_US: u64 = 1_000_000;
+
+struct Purging {
+    table: Metered,
+    owners: Vec<(u64, u64)>,
+    draws: SplitMix64,
+}
+
+impl Purging {
+    fn beside(table: Metered, owners: u64, seed: u64) -> Self {
+        Self {
+            table,
+            owners: (0..owners)
+                .map(|owner| (0, owner * OFFER_US / owners))
+                .collect(),
+            draws: SplitMix64::new(seed),
+        }
+    }
+
+    fn asked(&mut self, until: u64) {
+        let count = self.owners.len() as u64;
+        while let Some(owner) = (0..self.owners.len()).min_by_key(|&owner| self.owners[owner].1)
+            && self.owners[owner].1 <= until
+        {
+            let (acknowledged, at) = self.owners[owner];
+            let call = 7_000 + self.draws.below(6_001);
+            let offered = owner as u64 * OFFER_US / count + acknowledged * OFFER_US;
+            if at < offered {
+                self.owners[owner].1 = offered + call;
+                continue;
+            }
+            let cost = self.table.page * 1_000_000;
+            let (held, covered) = refilled(self.table.units, self.table.reserve.get(), at, cost);
+            let taken = if covered { cost } else { 0 };
+            self.table.reserve.set((held - taken, at));
+            self.owners[owner] = match covered {
+                true => (acknowledged + 1, at + call),
+                false => (acknowledged, at + PURGING_VIEW_US / 32 + call),
+            };
+        }
+    }
+}
+
+impl Store for Purging {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.table.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.table.read_all(keys)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.write_all(&[(*key, write.clone())]).remove(0)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.asked(self.table.now.get() + self.table.call_us);
+        self.table.write_all(writes)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.table.pause(us)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.table.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.table.request_us()
+    }
+}
+
+#[test]
+fn a_start_beside_eight_owners_that_ask_a_refused_page_again_a_thirty_second_of_a_view_period_later_ends_inside_the_time_a_ninth_of_the_table_covers_its_pages()
+ {
+    const BEGUN_US: u64 = 60_000_000;
+    let record = record_of(430);
+    let store = seeded_with(record);
+    let table = Metered::over(&store, (11_429, 301), 10_000);
+    let purging = Purging::beside(table.clone(), 8, 1);
+    let mut client = Client::open(purging, MemLog::default()).unwrap();
+    let session = session_at(record.generation.get(), 0);
+    table.now.set(BEGUN_US);
+    let before = table.calls.get();
+    let ended = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
+    let (elapsed, calls) = (table.now.get() - BEGUN_US, table.calls.get() - before);
+    let waits = table.waits.take();
+    let ninth = 430 * 301 * 9 * 1_000_000 / 11_429;
+    assert_eq!(ninth, 101_922_302);
+    assert!(ended, "{calls} calls in {elapsed} us");
+    assert!(elapsed < ninth, "{calls} calls in {elapsed} us");
+    assert_eq!(waits, vec![FENCE_PACE_US as usize; waits.len()]);
+    assert_eq!(
+        elapsed,
+        calls as u64 * 10_000 + waits.len() as u64 * FENCE_PACE_US
+    );
 }
 
 const WIDE_CALL_US: u64 = 10_000;
@@ -1031,6 +1197,10 @@ impl Store for Wide {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -1231,7 +1401,7 @@ fn a_wide_call_the_store_throttles_leaves_the_call_behind_it_going_and_the_next_
             "{row}"
         );
         assert_eq!((&run.reads, &run.writes), (&calls, &calls), "{row}");
-        assert_eq!(run.waits, [FENCE_WAIT_US as usize], "{row}");
+        assert_eq!(run.waits, [FENCE_PACE_US as usize], "{row}");
         assert_eq!(commits, expected, "{row}");
     }
 }
@@ -1536,6 +1706,10 @@ impl Store for Zoned {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1716,6 +1890,10 @@ impl Store for Beside {
 
     fn namespace(&self) -> Namespace {
         self.table.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.table.request_us()
     }
 }
 

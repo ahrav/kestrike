@@ -51,21 +51,51 @@ fn with_name(path: &Text, name: &Text) -> Text {
 }
 
 /// The dependency file beside the one library artifact of the kernel crate that the messages
-/// of `file` name with the ending `ending`, `.rlib` or `.rmeta`: the artifact's path with its
-/// last name cut of `lib` and the ending and given `.d`. A message counts where its reason is
-/// `compiler-artifact`, its target is named `kestrike` with `lib` among its kinds, and its
-/// profile is no test's. The file is read as UTF-8 with each ill-formed sequence replaced, and
-/// a line that opens with `{` and is no JSON is passed over.
+/// of `file` name with the ending `ending`, `.rlib` or `.rmeta`: [`unit_record`] over the file's
+/// text for the target named `kestrike` with `lib` among its kinds, whatever the message's
+/// `fresh` reads. The file is read as UTF-8 with each ill-formed sequence replaced.
 ///
 /// # Errors
 ///
-/// `library_record` returns `Err` with the count of artifacts where the messages name another
-/// count than one, for the caller to word. It refuses a file that cannot be read, a message
-/// nested past the reader's depth, a counted message's target that is no object, and one
-/// without a profile's `test` or without `filenames` of strings.
+/// `library_record` refuses a file that cannot be read and what [`unit_record`] refuses.
 pub fn library_record(file: &OsStr, ending: &str) -> Result<Result<String, usize>, Stop> {
     let text = read_replaced(Path::new(file))
         .map_err(|error| Stop::refused(format!("{}: {error}", Path::new(file).display())))?;
+    let library = Unit {
+        name: "kestrike",
+        kind: "lib",
+        ending,
+        compiled: false,
+    };
+    unit_record(text, &library)
+}
+
+/// The unit of a build whose artifact message names a dependency file.
+pub struct Unit<'u> {
+    /// The target's name.
+    pub name: &'u str,
+    /// A kind that stands among the target's kinds.
+    pub kind: &'u str,
+    /// The ending of the artifact's file name: `.rlib` or `.rmeta`.
+    pub ending: &'u str,
+    /// Whether a message counts only where its `fresh` is the boolean false, which is Cargo's
+    /// word that the compiler ran for the unit in this build.
+    pub compiled: bool,
+}
+
+/// The dependency file beside the one artifact of `unit` that the messages of `text` name: the
+/// artifact's path with its last name cut of `lib` and the ending and given `.d`. A message
+/// counts where its reason is `compiler-artifact`, its target has the unit's name and the
+/// unit's kind among its kinds, its profile is no test's and, for a unit that asks a compiled
+/// artifact, its `fresh` is false. A line that opens with `{` and is no JSON is passed over.
+///
+/// # Errors
+///
+/// `unit_record` returns `Err` with the count of artifacts where the messages name another
+/// count than one, for the caller to word. It refuses a message
+/// nested past the reader's depth, a counted message's target that is no object, and one
+/// without a profile's `test` or without `filenames` of strings.
+pub fn unit_record(text: String, unit: &Unit<'_>) -> Result<Result<String, usize>, Stop> {
     let mut found = Vec::new();
     let empty = Value::Object(Object::new());
     for line in lines(text) {
@@ -84,23 +114,26 @@ pub fn library_record(file: &OsStr, ending: &str) -> Result<Result<String, usize
             _ => &empty,
         };
         if !equals(get(&message, "reason")?, "compiler-artifact")
-            || !equals(get(target, "name")?, "kestrike")
+            || !equals(get(target, "name")?, unit.name)
         {
             continue;
         }
-        let library = Value::String(Text::from("lib"));
-        let is_library = match get(target, "kind")? {
-            Some(kinds) => contains(kinds, "the target's kinds", &library, "lib")
+        let kind = Value::String(Text::from(unit.kind));
+        let of_kind = match get(target, "kind")? {
+            Some(kinds) => contains(kinds, "the target's kinds", &kind, unit.kind)
                 .map_err(|error| Stop::refused(error.to_string()))?,
             None => false,
         };
-        if !is_library || truthy(members(&message, &["profile", "test"])?) {
+        if !of_kind || truthy(members(&message, &["profile", "test"])?) {
+            continue;
+        }
+        if unit.compiled && !matches!(get(&message, "fresh")?, Some(Value::Bool(false))) {
             continue;
         }
         let names = members(&message, &["filenames"])?;
         for name in iterate(names, "the artifact's file names")?.iter() {
             let name = string(name, "an artifact's file name")?;
-            if name.ends_with(&Text::from(ending)) {
+            if name.ends_with(&Text::from(unit.ending)) {
                 found.push(name.clone());
             }
         }
@@ -111,7 +144,7 @@ pub fn library_record(file: &OsStr, ending: &str) -> Result<Result<String, usize
     let (_, last) = artifact.rpartition(b'/');
     let codes: Vec<u32> = last.code_points().collect();
     let stem = codes
-        .get(3..codes.len().saturating_sub(ending.len()))
+        .get(3..codes.len().saturating_sub(unit.ending.len()))
         .unwrap_or(&[]);
     let mut name = Text::from_code_points(stem.iter().copied()).expect("code points of a text");
     name.push_str(".d");

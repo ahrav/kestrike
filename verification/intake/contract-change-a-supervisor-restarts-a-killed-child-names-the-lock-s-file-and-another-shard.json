@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-supervisor-restarts-a-killed-child-names-the-lock-s-file-and-another-shard",
+  "kind": "contract-change",
+  "changed": "Two clauses in the invariant of a-supervisor-restarts-a-killed-child in verification/obligations.json. The first read \"the state directory then holds the two record files and no staging entry\" and reads \"the state directory then holds the owner lock's file, the two record files and no staging entry\": ahead of its first start the shell makes one read of the state directory's host key and assignment under the owner lock, also where that read refuses, and the lock's acquisition makes the lock's file where none stands; the case the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_the_record holds the directory to those three names. The second read \"a status of another incarnation or volume\" and reads \"a status of another incarnation, volume or shard\": the shell's intake drops a status of another shard than the lab store's with a line of its own, and the case a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and_the_frames_around_them_count holds a frame of shard 2 with that line. No case, control, rule text or model changes with this row.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property the record states is as it was: what the shell does with a child's end, its starts, its lines and its frames. Each clause now says what the case it cites holds: behind a supervision the state directory's entries are the lock's file and the two record files, and a frame is dropped where its status names another incarnation, volume or shard than the supervision's."
+  }
+}

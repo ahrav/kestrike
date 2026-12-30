@@ -8,7 +8,9 @@
 //! DynamoDB class with one value of the owner's own: the deadline of one request is the configuration's
 //! `store_request_deadline_us`, which the loader held at or below `store_deadline_us`, the deadline of one
 //! store call that the owner's periods were accepted under (REQUEST-WITHIN-CALL of `kestrike::host::config`).
-//! The class's own deadline of one second fits under no periods the loader accepts.
+//! The class's own deadline of one second fits under no periods the loader accepts, and a request deadline
+//! at or under the class's short deadline of 250 ms gives no class (`Service::within`), so the open
+//! refuses a configuration that states one.
 //!
 //! What an open sends: one `DescribeTable` request, in one call of the client or, where that call ended at
 //! its fetch of the role's credentials on a timeout, in a second call, each call under one request's
@@ -16,30 +18,29 @@
 //! and no watermark. Behind it, one read or one write of the store is
 //! one request under that deadline, and a group of them shares one deadline.
 
-use std::time::Duration;
-
 use kestrike::host::config::Config;
 use kestrike::storage::store::dynamo::Dynamo;
-use kestrike_aws::{Client, DYNAMODB, Https, Role, Service, SystemClock, Table};
+use kestrike_aws::{Client, DYNAMODB, Https, Role, SystemClock, Table};
 
 /// The store the process's own invocation opens.
 pub(crate) type Store = Dynamo<Table<Https, SystemClock>>;
 
 /// The store client's settings for `config`, with the table's name: the AWS crate's DynamoDB class in the
-/// configuration's Region, under the deadline of one request that the configuration states in
-/// microseconds. The call makes no client and sends nothing, and [`opened`] builds from its value alone.
+/// configuration's Region, within the deadline of one request that the configuration states in
+/// microseconds (`Service::within`). That deadline stands above the class's short deadline of an asked
+/// write (`kestrike_aws::ASK`), which a class of a shorter one would outlast. The call makes no client and
+/// sends nothing, and [`opened`] builds from its value alone.
 ///
 /// # Errors
 ///
-/// As the text its caller prints to its operator: a Region or a request deadline the AWS client's
-/// configuration refuses, which names both behind the table's name.
+/// As the text its caller prints to its operator: a request deadline at or under the class's short
+/// deadline, zero among them, or a Region the AWS client's configuration refuses, which names both behind
+/// the table's name.
 pub(crate) fn settings(config: &Config) -> Result<(kestrike_aws::Config, &str), String> {
     let (table, region) = (&config.table, &config.region);
-    let service = Service {
-        deadline: Duration::from_micros(config.store_request_deadline_us),
-        ..DYNAMODB
-    };
-    let aws = kestrike_aws::Config::new(service, region).ok_or_else(|| {
+    let service = DYNAMODB.within(config.store_request_deadline_us);
+    let aws = service.and_then(|service| kestrike_aws::Config::new(service, region));
+    let aws = aws.ok_or_else(|| {
         let request = config.store_request_deadline_us;
         format!("the table {table}: the store client takes no Region {region} with a request of {request} us")
     })?;

@@ -14,13 +14,14 @@ use sys::{
     spdk_nvme_reservation_acquire_action_SPDK_NVME_RESERVE_PREEMPT as PREEMPT,
     spdk_nvme_reservation_acquire_action_SPDK_NVME_RESERVE_PREEMPT_ABORT as PREEMPT_ABORT,
     spdk_nvme_reservation_register_action_SPDK_NVME_RESERVE_REGISTER_KEY as REGISTER_KEY,
+    spdk_nvme_reservation_register_action_SPDK_NVME_RESERVE_UNREGISTER_KEY as UNREGISTER_KEY,
     spdk_nvme_reservation_register_cptpl_SPDK_NVME_RESERVE_PTPL_NO_CHANGES as PTPL_UNCHANGED,
     spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS as EXCLUSIVE_ACCESS,
 };
 
 use super::super::acceptance::{
-    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict, facts_hold,
-    mechanism,
+    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict,
+    facts_hold_grown, mechanism,
 };
 use super::super::disk::LossLatch;
 use super::super::disk::{
@@ -37,7 +38,9 @@ use super::super::identify::{
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::profile::PersistenceProfile;
-use super::super::reservation::{ReservationCommand, ReservationLimits, check_report_identity};
+use super::super::reservation::{
+    KEY_DATA_BYTES, ReservationCommand, ReservationLimits, check_report_identity,
+};
 use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
@@ -53,7 +56,8 @@ use super::native::{Native, Spdk};
 use super::place::place;
 use super::staging::{self, Held, Slots, Staging};
 use super::statistics::{
-    LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, StatisticsReceipt, parse,
+    DeviceNotes, Grown, INSTANCE_STORE_PAGE, LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure,
+    StatisticsHandle, StatisticsReceipt, parse,
 };
 use crate::bind::{
     AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, MappingsError, NvmeBinding,
@@ -66,6 +70,7 @@ use crate::native::{
     ArenaRegistration, DeviceLease, DeviceStopped, Kept, Readiness, RegistrationId, Unregistered,
     Watchdog,
 };
+use crate::soak::OwnUnregister;
 
 /// The canary's token, outside the command table's token space.
 #[cfg(any(test, feature = "measure"))]
@@ -73,6 +78,9 @@ const CANARY: CommandToken = CommandToken::from_raw(u64::MAX);
 
 #[path = "drive.rs"]
 pub(super) mod drive;
+#[cfg(any(test, kestrike_lab))]
+#[path = "held.rs"]
+pub(crate) mod held;
 
 /// A running driver samples its controller's PCI removal flag once per `PICKS_PER_REMOVAL_READ` picks with room in
 /// the sink.
@@ -80,6 +88,9 @@ pub(super) const PICKS_PER_REMOVAL_READ: u32 = 64;
 
 /// `PICKS_BEFORE_REMOVAL_READ` counts the picks with room between successive removal reads.
 const PICKS_BEFORE_REMOVAL_READ: u32 = PICKS_PER_REMOVAL_READ - 1;
+
+/// A long write spans at most `LONG_PARTS` transfers.
+pub(crate) const LONG_PARTS: u32 = 4;
 
 /// Controller addresses a driver in this process attached. SPDK hands a
 /// second connect to an attached controller the same controller, so a
@@ -149,8 +160,9 @@ pub struct SpdkConfig {
     /// Commands the driver may hold accepted; the effective depth may be lower.
     pub queue_depth: u32,
     pub queue_pairs: u32,
-    /// Report-only threshold for a slow I/O command, in microseconds; positive.
-    pub timeout_io_us: u64,
+    /// The age, in microseconds and positive, past which SPDK reports a command to the driver's count; `None` registers no report.
+    /// The report ends no command and stops no driver. A registration makes each poll of a queue pair that holds a command read the clock and that pair's oldest command.
+    pub timeout_io_us: Option<u64>,
     /// Threshold for a slow admin command, in microseconds; positive.
     pub timeout_admin_us: u64,
     /// The part of the namespace the driver serves; `None` is the whole namespace.
@@ -158,11 +170,11 @@ pub struct SpdkConfig {
 }
 
 impl SpdkConfig {
-    /// Whether every field is positive.
+    /// Whether every threshold and count given is positive.
     pub fn is_valid(&self) -> bool {
         self.queue_depth > 0
             && self.queue_pairs > 0
-            && self.timeout_io_us > 0
+            && self.timeout_io_us != Some(0)
             && self.timeout_admin_us > 0
     }
 }
@@ -398,6 +410,10 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     picks_to_removal_read: u32,
     slots: Option<Slots>,
     limits: Limits,
+    part: u32,
+    pace: super::super::parts::Pace,
+    /// The start of the time that `pace` reads.
+    attached: Instant,
     /// Every read and write lands inside this part of the namespace, and `geometry` answers its length.
     slice: Slice,
     reservation_limits: Option<ReservationLimits>,
@@ -429,6 +445,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     /// The request flag, the receipts and the latest reading every [`StatisticsHandle`] shares.
     statistics: Arc<Shared>,
     log_page: LogPage,
+    notes: DeviceNotes,
     /// A Host Identifier command that a poll failure or the admin timeout left outstanding: its request stays
     /// allocated until the controller detached, because SPDK may still run its callback.
     host_id: Option<NonNull<AdminRequest<16>>>,
@@ -1043,7 +1060,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // it until `release`.
         let ctrlr = unsafe {
             N::connect_options(&mut opts, sent.map(Exhid::bytes));
-            if let Some(entries) = AttachShape::queue_entries(binding.kind) {
+            if let Some(entries) = asked_entries(binding.kind) {
                 opts.io_queue_size = entries;
             }
             // `disable_read_changed_ns_list_log_page` at 1 makes SPDK's handler of a Namespace Attribute Changed notice
@@ -1341,18 +1358,28 @@ impl DeviceClaim {
         nvme: &NvmeBinding,
         mark: Option<crate::bind::InstanceMark>,
     ) -> Result<Self, SpdkAttachError> {
+        Self::acquire_at(host, &nvme.bdf, |live| live == nvme.pci, mark)
+    }
+
+    /// `acquire_at` takes the device lock of `bdf`. Under the lock it requires `recorded` to accept the live PCI pair and, when `mark` is `Some`, the host's instance mark at `bdf` to equal `mark`.
+    fn acquire_at(
+        host: &Host,
+        bdf: &str,
+        recorded: impl FnOnce((u16, u16)) -> bool,
+        mark: Option<crate::bind::InstanceMark>,
+    ) -> Result<Self, SpdkAttachError> {
         let dir = host.under_root(Path::new(DEVICE_LOCKS));
-        let lock = DeviceLock::acquire(&dir, &nvme.bdf).map_err(SpdkAttachError::of_device_lock)?;
-        let live = host.pci_id(&nvme.bdf);
-        if live != Some(nvme.pci) {
+        let lock = DeviceLock::acquire(&dir, bdf).map_err(SpdkAttachError::of_device_lock)?;
+        let live = host.pci_id(bdf);
+        if !live.is_some_and(recorded) {
             return Err(SpdkAttachError::Identity(IdentityPart::Pci { read: live }));
         }
-        if mark.is_some_and(|recorded| host.instance_mark(&nvme.bdf) != Some(recorded)) {
+        if mark.is_some_and(|recorded| host.instance_mark(bdf) != Some(recorded)) {
             return Err(SpdkAttachError::Identity(IdentityPart::Instance));
         }
         Ok(Self {
             dir,
-            bdf: nvme.bdf.clone(),
+            bdf: bdf.to_owned(),
             lock,
             mark,
         })
@@ -1394,6 +1421,31 @@ impl BoundClaim {
     ) -> Result<Self, SpdkAttachError> {
         let recorded = mark.ok_or(SpdkAttachError::Identity(IdentityPart::Unmarked))?;
         DeviceClaim::acquire_marked(host, nvme, Some(recorded)).map(Self)
+    }
+}
+
+/// `PortClaim` holds the device lock of the recorded network function until it drops.
+#[cfg(any(test, kestrike_lab))]
+pub(super) struct PortClaim {
+    _lock: DeviceClaim,
+}
+
+#[cfg(any(test, kestrike_lab))]
+impl PortClaim {
+    /// `acquire` takes the device lock of `function`'s address. Under the lock it requires the live PCI pair to be an ENA pair and the host's instance mark at the address to equal `mark`.
+    ///
+    /// # Errors
+    ///
+    /// `acquire` returns `Identity(IdentityPart::Unmarked)` before locking if `mark` is `None` and propagates device-lock errors. Under the lock, it returns `Identity(IdentityPart::Pci { read })` if `read` is `None` or contains a pair outside `ENA_PCI`, and `Identity(IdentityPart::Instance)` if the host's instance mark differs from `mark`.
+    pub(super) fn acquire(
+        host: &Host,
+        function: &crate::bind::EniBinding,
+        mark: Option<crate::bind::InstanceMark>,
+    ) -> Result<Self, SpdkAttachError> {
+        let recorded = mark.ok_or(SpdkAttachError::Identity(IdentityPart::Unmarked))?;
+        let ena = |live| crate::bind::ENA_PCI.contains(&live);
+        let lock = DeviceClaim::acquire_at(host, &function.eni.bdf, ena, Some(recorded))?;
+        Ok(Self { _lock: lock })
     }
 }
 
@@ -1546,6 +1598,7 @@ impl Checked<'_> {
 struct Configured {
     ns: NonNull<sys::spdk_nvme_ns>,
     limits: Limits,
+    part: u32,
     slice: Slice,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     pci: NonNull<sys::spdk_pci_device>,
@@ -1558,6 +1611,36 @@ fn off_grain(facts: &AttachFacts, base: u64) -> Option<u64> {
     match PersistenceProfile::derive(facts) {
         Ok(profile) => profile.off_grain(base),
         Err(_) => Some(0),
+    }
+}
+
+fn parts_of(kind: DeviceKind, boundary: u32, limits: &Limits) -> Option<(u32, u32)> {
+    let part =
+        AttachShape::part_bytes(kind).filter(|&part| boundary == 0 && part < limits.transfer)?;
+    let each = super::super::parts::count(limits.transfer, part);
+    let records = super::super::parts::of_table(limits.depth, each, LONG_PARTS)?;
+    Some((part, records))
+}
+
+fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> (u32, u32) {
+    parts_of(kind, boundary, limits)
+        .filter(|&(_, records)| records <= limits.commands)
+        .unwrap_or((limits.transfer, limits.depth))
+}
+
+fn pace_of(kind: DeviceKind, capacity: u64) -> super::super::parts::Pace {
+    super::super::parts::Pace::at(AttachShape::near_full_rate(kind, capacity))
+}
+
+fn asked_entries(kind: DeviceKind) -> Option<u32> {
+    let row = AttachShape::queue_entries(kind);
+    let parts = AttachShape::part_bytes(kind).and_then(|part| {
+        let each = super::super::parts::count(AttachShape::expected_grant(kind), part);
+        super::super::parts::of_table(AttachShape::asked(kind), each, LONG_PARTS)
+    });
+    match parts {
+        Some(parts) => Some(row.unwrap_or(0).max(super::limits::entries_for(parts))),
+        None => row,
     }
 }
 
@@ -1675,6 +1758,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(configured.slots),
             limits: configured.limits,
+            part: configured.part,
+            pace: pace_of(kind, configured.slice.length),
+            attached: Instant::now(),
             slice: configured.slice,
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
             own,
@@ -1691,6 +1777,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             nsid: expected.nsid,
             statistics: Arc::default(),
             log_page: LogPage::None,
+            notes: DeviceNotes::default(),
             host_id: None,
             stop: None,
             event: None,
@@ -1902,7 +1989,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             None => (ns, defaults),
         };
         qopts.io_queue_size = limits.io_queue_size;
-        qopts.io_queue_requests = qopts.io_queue_requests.max(limits.io_queue_requests);
+        let most = limits.over(config.queue_depth, config.queue_pairs);
+        let most = parts_of(kind, facts.boundary, &most).map_or(0, |(_, records)| records);
+        let requests = qopts.io_queue_requests.max(limits.io_queue_requests);
+        qopts.io_queue_requests = requests.max(most);
         // A submit writes its queue entry; the next completion poll rings the
         // submission doorbell once for all entries written since the last ring.
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
@@ -1924,29 +2014,34 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         }
         let taken = pairs.len() as u32;
         let limits = limits.over(config.queue_depth, taken);
+        let (part, records) = parted(kind, facts.boundary, &limits);
         attach_facts.identify.grant(QueueGrant {
             entries: limits.io_queue_size,
             commands: limits.commands,
             pairs: taken,
+            part,
         });
-        let slots = Slots::over(limits.depth, taken, limits.commands);
+        let slots = Slots::over(records, taken, limits.commands);
         super::connect::admit_within(
             deadline,
             "the attach outlived its deadline ahead of its timeout registration",
         );
-        // SAFETY: the timeout argument stays allocated until detach, after which SPDK holds no pointer to it.
-        unsafe {
-            N::register_timeout(
-                ctrlr.as_ptr(),
-                config.timeout_io_us,
-                config.timeout_admin_us,
-                Some(staging::timed_out),
-                slots.timeout_arg(),
-            );
+        if let Some(io_us) = config.timeout_io_us {
+            // SAFETY: the timeout argument stays allocated until detach, after which SPDK holds no pointer to it.
+            unsafe {
+                N::register_timeout(
+                    ctrlr.as_ptr(),
+                    io_us,
+                    config.timeout_admin_us,
+                    Some(staging::timed_out),
+                    slots.timeout_arg(),
+                );
+            }
         }
         Ok(Configured {
             ns,
             limits,
+            part,
             slice,
             pairs: pairs.into_boxed_slice(),
             pci,
@@ -2030,6 +2125,35 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
         Self::scripted_with(address, (limits, pairs), None, Readiness::verified())
     }
 
+    /// `scripted_hdd` returns a scripted driver over `pairs` qpairs whose attach facts state the kind `hdd` and
+    /// an optimal I/O boundary of `boundary` sectors.
+    pub(crate) fn scripted_hdd(address: &str, limits: Limits, pairs: u32, boundary: u32) -> Self {
+        let mut disk = Self::scripted_pairs(address, limits, pairs);
+        let kept = disk.facts.identify.transfer();
+        disk.facts.identify = IdentifySnapshot::new(
+            IdentifyRaw::from_parts(1, Box::new([0; IDENTIFY_LEN]), Box::new([0; IDENTIFY_LEN])),
+            TransferLimits { boundary, ..kept },
+        );
+        disk.facts.kind = DeviceKind::Hdd;
+        let (part, records) = parted(DeviceKind::Hdd, boundary, &limits);
+        if records != limits.depth {
+            let slots = Slots::over(records, pairs, limits.commands);
+            let contexts = [0, records - 1].map(|index| slots.context(index).addr());
+            super::disk_tests::scripted_sector(contexts, limits.sector_size);
+            if let Some(first) = disk.slots.replace(slots) {
+                // SAFETY: The driver retains exclusive access to its initial slots before its first native call.
+                unsafe { first.free() };
+            }
+        }
+        disk.part = part;
+        disk
+    }
+
+    /// `paced` makes `limit` bytes a second the rate from which on the parts of a write are wide.
+    pub(crate) fn paced(&mut self, limit: u64) {
+        self.pace = super::super::parts::Pace::at(Some(limit));
+    }
+
     /// A scripted driver holding a lease from `registration`.
     pub(crate) fn scripted_leased(
         address: &str,
@@ -2106,6 +2230,9 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(slots),
             limits,
+            part: limits.transfer,
+            pace: super::super::parts::Pace::at(None),
+            attached: Instant::now(),
             slice: Slice::whole(limits.capacity),
             reservation_limits: None,
             own: Some(Pair {
@@ -2127,6 +2254,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             nsid: 1,
             statistics: Arc::default(),
             log_page: LogPage::None,
+            notes: DeviceNotes::default(),
             host_id: None,
             stop: None,
             event: None,
@@ -2151,7 +2279,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
 }
 
 impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
-    fn staging(&mut self) -> &mut Staging {
+    pub(super) fn staging(&mut self) -> &mut Staging {
         let Some(slots) = &mut self.slots else {
             unreachable!("slots live until the driver detaches")
         };
@@ -2320,6 +2448,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             self.take_log_page(request);
         } else if let Some(answered) = self.statistics.take_request() {
+            if self.notes.instance_store {
+                self.statistics.publish(answered, Err(INSTANCE_STORE_PAGE));
+                self.read_changed_list();
+                return;
+            }
             let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
             // SAFETY: the request was just allocated and stays live.
             let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
@@ -2377,8 +2510,13 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         }
         let read = matches!(completed.classify(PAGE_LEN as u32), Classification::Success);
         let Some(answered) = answered else {
-            if !(read && list_spares(&request.payload, self.nsid)) {
+            let names_own = read && !list_spares(&request.payload, self.nsid);
+            if names_own && self.notes.grown.is_none() {
                 self.failed(ControllerEvent::Reset, None);
+            }
+            if completed.refuses_log_page() {
+                self.notes.list_refused = Some(status);
+                self.statistics.note(self.notes);
             }
             return;
         };
@@ -2387,6 +2525,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         } else {
             Err(StatisticsFailure::Status(status))
         };
+        if outcome == Err(INSTANCE_STORE_PAGE) {
+            self.notes.instance_store = true;
+            self.statistics.note(self.notes);
+        }
         self.statistics.publish(answered, outcome);
         self.read_changed_list();
     }
@@ -2398,8 +2540,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     /// it, and a later change of a namespace raises its notice again.
     ///
     /// An empty list, or one that names other namespaces alone, leaves the driver serving. A list that names the
-    /// driver's namespace or every namespace ends the use of the connection, and so does a read SPDK refuses or
-    /// the controller fails: SPDK refreshes its cache only inside its notice handler, ahead of this read, and
+    /// driver's namespace or every namespace ends the use of the connection while `notes.grown` is `None`: SPDK refreshes its cache only inside its notice handler, ahead of this read, and
     /// the driver holds no Identify command to refresh behind it, so a change between that refresh and this read
     /// would stay hidden from every later compare while commands were still sized from the accepted geometry.
     /// The driver turns gone and submits nothing more.
@@ -2407,7 +2548,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         /// The Changed Namespace List's log page identifier, and the namespace ID of a log page that belongs to
         /// the controller (NVMe base specification 2.0c, section 5.16.1.5).
         const CHANGED_NAMESPACES: (u8, u32) = (0x04, u32::MAX);
-        if self.state != State::Running {
+        if self.state != State::Running || self.notes.list_refused.is_some() {
             return;
         }
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
@@ -2422,7 +2563,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if rc != 0 {
             // SAFETY: SPDK refused the command, so it holds no reference to the request.
             drop(unsafe { Box::from_raw(request.as_ptr()) });
-            self.failed(ControllerEvent::Reset, Some(-rc));
+            if refusal_for(rc).1 {
+                self.failed(ControllerEvent::Reset, Some(-rc));
+            }
             return;
         }
         self.log_page = LogPage::Listing(request);
@@ -2486,7 +2629,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     /// The stop proof for the registration, once a quiesce returned `Stopped`.
     pub fn stop_proof(&mut self) -> Option<DeviceStopped> {
         (self.state == State::Stopped)
-            .then(|| self.lease.take().map(DeviceLease::stopped))
+            .then(|| self.lease.take().map(|lease| self.holder.proof(lease)))
             .flatten()
     }
 
@@ -2519,11 +2662,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     }
 
     /// Whether SPDK's cache still holds the namespace the attach accepted: the recorded namespace on the active
-    /// list, the facts of its Identify structures that [`facts_hold`] lists (every fact the attach decodes and
+    /// list, the facts of its Identify structures that [`facts_hold_grown`] lists (every fact the attach decodes and
     /// reads, with NMIC bit 0, the torn-write fields and RESCAP), and every member of the facts SPDK reports for
-    /// it: that it is active, with no metadata and no protection information, as every accepted namespace is, its
-    /// sector size and capacity, its largest transfer and boundary, and the controller's queue size the driver's
-    /// limits were formed from. The two whole structures stay in the attach's capture as its evidence and are not
+    /// it: that it is active, with no metadata and no protection information, as every accepted namespace is. The two whole structures stay in the attach's capture as its evidence and are not
     /// held byte for byte here: the fields this compare leaves out are the namespace's allocation counts, which
     /// move while a volume is written, and the fields that neither the acceptance, the limits nor the profile
     /// reads, so a refresh in which those alone changed is no loss. The compare reads the live structures in
@@ -2551,7 +2692,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             let Some((controller, namespace)) = IdentifyRaw::live(identity, namespace) else {
                 return false;
             };
-            if !facts_hold(&self.facts.identify, controller, namespace) {
+            if !facts_hold_grown(&self.facts.identify, controller, namespace) {
                 return false;
             }
             let mut opts = sys::spdk_nvme_io_qpair_opts::default();
@@ -2559,16 +2700,27 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             (ns, read)
         };
         let (accepted, kept) = (&self.facts.identity, self.facts.identify.transfer());
-        let unchanged = read.active
+        let capacity = read.sectors.checked_mul(u64::from(read.sector_size));
+        let grown = capacity
+            .filter(|&now| now > accepted.capacity)
+            .map(|now| Grown {
+                bound: accepted.capacity,
+                now,
+            });
+        let accepts = read.active
             && (read.metadata_size, read.protection_type) == (0, 0)
             && read.max_queue_size == self.limits.io_queue_size
             && read.sector_size == accepted.sector_size
-            && read.sectors.checked_mul(u64::from(read.sector_size)) == Some(accepted.capacity)
+            && (capacity == Some(accepted.capacity) || grown.is_some())
             && (read.max_transfer, read.boundary) == (kept.namespace_max, kept.boundary);
-        if unchanged {
+        if accepts {
             self.ns = ns;
+            if self.notes.grown != grown {
+                self.notes.grown = grown;
+                self.statistics.note(self.notes);
+            }
         }
-        unchanged
+        accepts
     }
 
     /// Runs one native call that may invoke callbacks outside a completion
@@ -2871,7 +3023,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         memory: DmaRange,
         canary: bool,
     ) -> Result<(), SubmitRefusal> {
-        if self.state != State::Running {
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
             return Err(self.gone_refusal());
         }
         if self.medium_withheld {
@@ -2905,12 +3057,138 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 
     #[cold]
     #[inline(never)]
-    fn gone_refusal(&self) -> SubmitRefusal {
+    fn gone_refusal(&mut self) -> SubmitRefusal {
+        if let Some(event) = self.holder.loss_seen() {
+            self.failed(event, None);
+        }
         let code = match self.state {
             State::Gone(code) => code,
             _ => None,
         };
         refusal(RefusalReason::DeviceGone, code)
+    }
+
+    fn long_bytes(&self) -> u32 {
+        let boundary = self.facts.identify.transfer().boundary;
+        let hdd = self.facts.kind == DeviceKind::Hdd;
+        let room = self.part < self.limits.transfer || self.limits.depth >= LONG_PARTS;
+        match hdd && boundary == 0 && room {
+            true => self.limits.transfer.saturating_mul(LONG_PARTS),
+            false => self.limits.transfer,
+        }
+    }
+
+    /// # Safety
+    ///
+    /// As for [`Disk::submit_write`].
+    #[cold]
+    #[inline(never)]
+    unsafe fn submit_long(
+        &mut self,
+        data: Data,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
+            return Err(self.gone_refusal());
+        }
+        if self.medium_withheld {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        }
+        let limits = self.limits;
+        let placed = place(
+            self.slice.base,
+            self.slice.length,
+            device.start(),
+            device.end(),
+        );
+        let long = match data {
+            Data::Read => limits.transfer,
+            Data::Write => self.long_bytes(),
+        };
+        let Some(at) = placed.filter(|_| {
+            memory.byte_len() == device.byte_len()
+                && device.byte_len() <= long
+                && device.byte_len() & (limits.sector_size - 1) == 0
+        }) else {
+            return Err(refusal(RefusalReason::InvalidRange, None));
+        };
+        let Some(registered) = self.registered.filter(|_| self.ready.get()) else {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        };
+        if !within(registered, memory) {
+            return Err(refusal(RefusalReason::InvalidRange, None));
+        }
+        let most = match data {
+            _ if device.byte_len() > limits.transfer => limits.transfer,
+            Data::Read => self.part,
+            Data::Write => {
+                let now = self.attached.elapsed().as_nanos() as u64;
+                self.pace.most(now, self.part).min(limits.transfer)
+            }
+        };
+        let one = super::super::parts::share(device.byte_len(), most);
+        let parts = super::super::parts::count(device.byte_len(), most);
+        let Some(pair) = self.staging().long_pair(parts) else {
+            return Err(refusal(RefusalReason::QueueFull, None));
+        };
+        let (mut taken, mut refused) = (0, None);
+        for part in 0..parts {
+            if self.state != State::Running {
+                refused = Some(self.gone_refusal());
+                break;
+            }
+            let offset = part * one;
+            let len = (device.byte_len() - offset).min(one);
+            let (lba, count) = (
+                (at + u64::from(offset)) >> limits.sector_shift,
+                len >> limits.sector_shift,
+            );
+            // SAFETY: `offset + len` is at most the length of `memory`.
+            let payload = unsafe { memory.addr().add(offset as usize) }
+                .as_ptr()
+                .cast::<c_void>();
+            let Some(index) = self.staging().accept_on(token.raw(), pair) else {
+                unreachable!("long_pair found a free record for each part")
+            };
+            let Some(slots) = &self.slots else {
+                unreachable!("slots live until the driver detaches")
+            };
+            let arg = slots.context(index);
+            let (ns, qpair) = (self.ns.as_ptr(), self.pairs[pair].as_ptr());
+            // SAFETY: the caller keeps `memory` exclusive to the device until the terminal or a proven stop, the
+            // checks above admitted the whole range, and the context and staging outlive the command.
+            let rc = self.outside_poll(|| unsafe {
+                match data {
+                    Data::Read => {
+                        N::read(ns, qpair, payload, lba, count, Some(staging::complete), arg)
+                    }
+                    Data::Write => {
+                        N::write(ns, qpair, payload, lba, count, Some(staging::complete), arg)
+                    }
+                }
+            });
+            if rc != 0 {
+                refused = Some(self.refused_native(index, rc));
+                break;
+            }
+            if data == Data::Read {
+                let start = device.start() + u64::from(offset);
+                (self.staging()).keep_read(index, (start, start + u64::from(len)));
+            }
+            taken += 1;
+        }
+        match (taken, refused) {
+            (0, Some(first)) => Err(first),
+            (taken, refused) => {
+                (self.staging().parts).open(token.raw(), taken, refused.is_some());
+                if data == Data::Write {
+                    self.pace.sent(device.byte_len());
+                }
+                Ok(())
+            }
+        }
     }
 
     /// # Safety
@@ -3044,7 +3322,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         self.staging().deliver(room, |token, status| {
             let pushed = sink.push(Completion {
                 token: CommandToken::from_raw(token),
-                status: DeviceStatus::Nvme(status),
+                status,
             });
             // The sink's room never exceeds its vector's spare capacity, so a push within it lands.
             debug_assert!(pushed.is_ok());
@@ -3105,14 +3383,76 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         // SAFETY: `ctrlr` is the controller attach connected, and a `Running` driver has not detached it.
         !fatal && !unsafe { N::is_failed(self.ctrlr.as_ptr()) }
     }
+
+    /// Sends one Reservation Register with the action Unregister and the own pair's key as its current key.
+    ///
+    /// # Safety
+    ///
+    /// `token` and `memory` meet the contract of [`Disk::submit_reservation`].
+    pub(crate) unsafe fn unregister_own(
+        &mut self,
+        token: CommandToken,
+        memory: DmaRange,
+        _: OwnUnregister,
+    ) -> Result<(), SubmitRefusal> {
+        if self.state != State::Running {
+            return Err(self.gone_refusal());
+        }
+        let Some(own) = self.own else {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        };
+        if self.reservation_limits.is_none() {
+            return Err(refusal(RefusalReason::Unsupported, None));
+        }
+        if memory.byte_len() != KEY_DATA_BYTES {
+            return Err(refusal(RefusalReason::InvalidRange, None));
+        }
+        let registered = self
+            .reservation_registered
+            .filter(|_| self.ready.get())
+            .ok_or(refusal(RefusalReason::NotVerified, None))?;
+        if !within(registered, memory) {
+            return Err(refusal(RefusalReason::InvalidRange, None));
+        }
+        let mut keys = [0; KEY_DATA_BYTES as usize];
+        keys[..8].copy_from_slice(&own.key.encode().to_le_bytes());
+        // SAFETY: the caller grants exclusive live memory, and its 16-byte length and registered range were checked above.
+        unsafe { std::ptr::copy_nonoverlapping(keys.as_ptr(), memory.addr().as_ptr(), keys.len()) };
+        let index = self
+            .staging()
+            .accept(token.raw())
+            .ok_or(refusal(RefusalReason::QueueFull, None))?;
+        let placed = self.staging().placed(index);
+        let arg = self
+            .slots
+            .as_ref()
+            .expect("slots live until detach")
+            .context(index);
+        let (ns, qpair) = (self.ns.as_ptr(), self.pairs[placed].as_ptr());
+        // SAFETY: the contract of `Native::reservation_register` for Unregister (1) holds: the payload is the own key and zero, exclusive by the caller until its terminal or proven stop, the handles are the running controller's, and `arg` lives until the detach.
+        let rc = self.outside_poll(|| unsafe {
+            N::reservation_register(
+                ns,
+                qpair,
+                memory.addr().as_ptr().cast(),
+                UNREGISTER_KEY,
+                PTPL_UNCHANGED,
+                Some(staging::complete),
+                arg,
+            )
+        });
+        if rc == 0 {
+            return Ok(());
+        }
+        Err(self.refused_native(index, rc))
+    }
 }
 
 // SAFETY: the driver upholds I1 to I10: a refusal returns before SPDK queues
 // anything; one terminal per accepted token comes from its record; SPDK
 // transfers within the given range; a terminal is delivered only after a
 // healthy poll observed it; picks deliver at most the sink's room and keep
-// the rest staged; `Stopped` follows observed CC.EN = 0 and CSTS.RDY = 0
-// before the qpair is freed; status passes through raw; each value owns its
+// the rest staged; status passes through raw; each value owns its
 // qpair, and attach refuses a second driver on one controller; a submit that
 // unwinds after SPDK queued its command leaves it to the same disable proof,
 // and staging keeps its token, so later picks and quiesce run unchanged.
@@ -3122,6 +3462,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 // controller reads enabled and ready with CSTS.CFS and the failure flag
 // clear, and only for `own`, the pair `admit_medium` opens for.
 // I12: Each successful sink push counts as the token's sole report even if the pick later unwinds. On unwind, the driver retains the remaining queued terminals for a later pick.
+// When `H::DRIVER` is true, `quiesce` reports `Stopped` after observing `CC.EN = 0` and `CSTS.RDY = 0`.
 unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
@@ -3177,14 +3518,8 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if self.state != State::Running {
-            return Err(refusal(
-                RefusalReason::DeviceGone,
-                match self.state {
-                    State::Gone(code) => code,
-                    _ => None,
-                },
-            ));
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
+            return Err(self.gone_refusal());
         }
         if self.authority.as_ref().is_some_and(|a| match command {
             ReservationCommand::Report { .. } => false,
@@ -3299,6 +3634,10 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        if device.byte_len() > self.part {
+            // SAFETY: The caller keeps `memory` exclusive to the device until the terminal or a proven stop.
+            return unsafe { self.submit_long(Data::Read, token, device, memory) };
+        }
         // SAFETY: the caller's contract.
         unsafe { self.submit(Data::Read, token, device, memory, false) }
     }
@@ -3309,6 +3648,10 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        if device.byte_len() > self.part {
+            // SAFETY: The caller keeps `memory` exclusive to the device until the terminal or a proven stop.
+            return unsafe { self.submit_long(Data::Write, token, device, memory) };
+        }
         // SAFETY: the caller's contract.
         unsafe { self.submit(Data::Write, token, device, memory, false) }
     }
@@ -3320,7 +3663,7 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         pieces: &[DmaRange],
     ) -> Result<(), SubmitRefusal> {
         const PAGE: usize = super::super::config::IO_UNIT;
-        if self.state != State::Running {
+        if self.holder.loss_seen().is_some() || self.state != State::Running {
             return Err(self.gone_refusal());
         }
         if self.medium_withheld {
@@ -3394,6 +3737,10 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         Err(self.refused_native(index, rc))
     }
 
+    fn long_write(&self) -> u32 {
+        self.long_bytes()
+    }
+
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
         if let Some(event) = self.holder.loss_seen() {
@@ -3455,6 +3802,17 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         if H::DRIVER {
             self.serve_statistics();
         }
+    }
+
+    fn service_waits(&self) -> bool {
+        matches!(
+            self.log_page,
+            LogPage::Outstanding(..) | LogPage::Listing(_)
+        )
+    }
+
+    fn statistics_handle(&self) -> Option<StatisticsHandle> {
+        H::DRIVER.then(|| StatisticsHandle(Arc::clone(&self.statistics)))
     }
 
     fn ring(&mut self) -> u32 {

@@ -47,19 +47,19 @@ use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::RefusedReports;
+use kestrike::failover::zone_loop::observe::{RefusedReports, Source};
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::Client;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike_aws::CallFaults;
 
 use crate::change::{self, Keyed};
-use crate::config::{ConfigError, GuardError, Service};
+use crate::config::{ConfigError, GuardError, Service, Target};
 use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources, Timed};
 use crate::state::{LockedState, StateError, Watermarks};
 use crate::status::DirectoryRead;
-use crate::{check, cli, directory, signal, status};
+use crate::{base, check, cli, directory, signal, status};
 
 /// How a run ended.
 #[derive(Debug)]
@@ -132,7 +132,7 @@ pub fn wall_us() -> u64 {
         .map_or(0, micros)
 }
 
-fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, check::Unread> {
+fn read_directory(path: &Path, zone: Zone) -> (Option<String>, Result<Keyed, check::Unread>) {
     check::read(path, zone)
 }
 
@@ -337,6 +337,7 @@ where
         Err(error) => return Exit::Open(format!("the status writer's nonce draw: {error:?}")),
     };
     let mut announced = false;
+    let mut foreign = false;
     let directory_path = config.directory.clone();
     let facts = status::Run::of(config, std::env::var_os(status::INVOCATION).as_deref());
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), service.bounds.clone());
@@ -346,13 +347,22 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
+    let mut left = base::left(&Target {
+        zone,
+        directory: directory_path.clone(),
+        state: service.state.clone(),
+        capped: service.capped,
+        tick_us,
+    });
+    let mut held = left.as_ref().map(|left| left.held.clone());
     let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
     cli::report(format_args!(
-        "store table {:?} at {}: opened, TableId {}",
+        "store table {:?} at {}: opened, TableId {}, state {}",
         service.table,
         service.dynamodb.host(),
-        table_id(instance)
+        table_id(instance),
+        service.state.display()
     ));
     let (last_us, mut unstamped) =
         match status::sealed_stamp(state, service.writer, service.status_key) {
@@ -385,17 +395,39 @@ where
             ));
         }
         let wall_us = wall();
-        let (read, keys, rejected) = match read_directory(&directory_path, zone) {
+        let (read_sha256, read) = read_directory(&directory_path, zone);
+        let refused_before = (left.as_ref())
+            .filter(|left| read.is_ok() && read_sha256.as_deref() == Some(left.sha256.as_str()));
+        let (read, keys, rejected) = match read {
+            Ok(_) if refused_before.is_some() => (Err(Unreachable), None, None),
             Ok((directory, keys)) => (Ok(directory), Some(keys), None),
             Err(unread) => (Err(Unreachable), None, Some(unread)),
         };
-        let tick = zone_loop.tick(read, sources, now_us);
+        let version = read.as_ref().ok().map(Directory::version);
+        let mut tick = zone_loop.tick(read, sources, now_us);
+        if let Some(before) = refused_before {
+            before.count(&mut tick.part);
+        }
+        // The loop admits the directory before reading the stores, so a store read failure still updates `held`
+        // with the admitted directory's version and SHA-256.
+        let unadmitted = matches!(
+            tick.survey.observation().zone,
+            Err(Source::Directory | Source::Succession(_))
+        );
+        if let (false, Some(version), Some(sha256)) = (unadmitted, version, &read_sha256) {
+            let sha256 = sha256.clone();
+            held = Some(status::Held { version, sha256 });
+        }
         let (failed, lost) = (sources.failures.take(), faults());
         let spans = marks.spans();
-        let directory_read = match &rejected {
-            Some(unread) => DirectoryRead::failed(unread),
-            None => DirectoryRead::observed(&tick.survey.observation().zone),
+        let directory_read = match (&rejected, refused_before) {
+            (Some(unread), _) => DirectoryRead::failed(unread),
+            (None, Some(before)) => DirectoryRead::Left(before.succession.clone()),
+            (None, None) => DirectoryRead::observed(&tick.survey.observation().zone),
         };
+        if !unadmitted {
+            left = None;
+        }
         let report_failed = || {
             let number = tick.survey.status().tick;
             if let Some(rejected) = &rejected {
@@ -422,6 +454,15 @@ where
                      so the tick read no store record; {SUCCESSION}",
                     tick.survey.status().tick,
                     directory_path.display()
+                ));
+            }
+            if let (DirectoryRead::Left(rule), Some(held)) = (&directory_read, &held) {
+                cli::report(format_args!(
+                    "tick {}: directory file {}: refused by succession ({rule}) in the run before this one, which held \
+                     version {}, so the tick read no store record; {SUCCESSION}",
+                    tick.survey.status().tick,
+                    directory_path.display(),
+                    held.version
                 ));
             }
         };
@@ -454,6 +495,8 @@ where
             alarm: tick.part.store.alarm,
             run: &facts,
             read: &directory_read,
+            read_sha256: read_sha256.as_deref(),
+            held: held.as_ref(),
             now_us,
             ended_us,
             tick_us,
@@ -501,6 +544,17 @@ where
         report_refused();
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
+        }
+        let warming = tick.survey.status().holds.warm_up;
+        if !foreign && warming && tick.survey.observation().records_foreign() == Some(true) {
+            foreign = true;
+            cli::report(format_args!(
+                "tick {}: no live attach entry in store table {:?} names an instance of this zone in directory file \
+                 {}, so the loop holds every step",
+                tick.survey.status().tick,
+                service.table,
+                directory_path.display()
+            ));
         }
         let cap_below = tick.survey.status().cap_below;
         name_cap(

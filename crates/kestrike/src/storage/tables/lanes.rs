@@ -16,7 +16,9 @@
 //!   deadline and, as the pool's kept run, the units of the longest `Held::Direct` extent a lane installed.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so a fold whose `turn` is `None`
 //!   equals installing the same bindings one at a time in lane order.
-//! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order.
+//! - ORDER-BY-PLACE: on a single-place volume, [`Tables::order_by_place`] moves a warm load's members to the head by
+//!   their extents' first units, from the allocator's cursor on, a bounded count a step. A step ends with every
+//!   member linked.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,13 +27,14 @@ use super::super::recovery::Capture;
 
 use super::super::held::Held;
 use super::super::owner::Pool;
-use super::super::policy::{POLICY_NONE, PolicySlot};
+use super::super::place::{PlaceLists, REGION_UNITS};
+use super::super::policy::{POLICY_NONE, PolicySlot, Queue};
 use super::super::record::{RecordIdentity, admits};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY, VISITED};
-use super::Tables;
+use super::{TAIL_BITS, Tables};
 
 /// One lane's share of the slot tables for slots `[start, end)`.
 pub(crate) struct Lane<'t> {
@@ -68,6 +71,27 @@ pub(crate) struct Folded {
     earliest: u32,
     /// The last insertion step the lane gave, or the clock it started from.
     last: u64,
+}
+
+/// [`Tables::order_by_place`] budgets this many region visits per movable member.
+const REGIONS_A_MEMBER: usize = 64;
+
+/// A warm load's walk of the lists by place: the allocator's cursor at the first visit and the region visits made.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Walk {
+    cursor: Option<u64>,
+    visits: usize,
+}
+
+/// How a step of [`Tables::order_by_place`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ordered {
+    /// The allocator returned no memory for the lists by place.
+    Refused,
+    /// The walk continues in a later step.
+    Paused,
+    /// The walk visited every region.
+    Whole,
 }
 
 /// The slot index where [`Tables::fold_lanes`] starts its search for the list's tail: `slots` scaled by bits 32 to
@@ -161,7 +185,8 @@ impl<'t> Tables<'t> {
 
     /// Folds the lanes' pending effects into the tables, in lane order, consuming each, and returns whether the earliest deadline
     /// lowered, which the caller publishes. `turn` holds the writer session at the load's last install tick and is
-    /// `None` at every earlier fold.
+    /// `None` at every earlier fold. On a single-place volume the last fold keeps the lanes' order, which
+    /// [`Tables::order_by_place`] replaces.
     pub(in crate::storage) fn fold_lanes(
         &mut self,
         live: &Pool,
@@ -197,12 +222,10 @@ impl<'t> Tables<'t> {
         }
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
-        if let Some(writer) = turn.filter(|_| self.domain.head != self.domain.tail) {
-            if self.places() != 0 {
-                self.link_by_place();
-            } else {
-                self.link_from(drawn_slot(writer, slots));
-            }
+        if let Some(writer) =
+            turn.filter(|_| self.places() == 0 && self.domain.head != self.domain.tail)
+        {
+            self.link_from(drawn_slot(writer, slots));
         }
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
@@ -214,37 +237,59 @@ impl<'t> Tables<'t> {
         installed > 0 && self.state.note_deadline(earliest)
     }
 
-    fn link_by_place(&mut self) {
-        let records = self.records;
-        let start = |slot: u32| match Held::decode(records[slot as usize].locator()) {
-            Some(Held::Direct(extent)) => extent.start_unit(),
-            Some(Held::Sequence { .. }) => u64::MAX,
-            None => panic!("a linked slot's locator names neither an extent nor a sequence"),
-        };
-        let mut members = Vec::with_capacity(self.domain.members as usize);
-        members.extend(
-            (0..records.len() as u32)
-                .filter(|&slot| word::checked(records[slot as usize].word()) & LINKED != 0),
-        );
-        assert_eq!(
-            members.len() as u64,
-            u64::from(self.domain.members),
-            "the linked slots are the domain's members"
-        );
-        members.sort_unstable_by_key(|&slot| start(slot));
-        let cursor = self.extent_root.cursor();
-        let oldest = members.partition_point(|&slot| start(slot) < cursor) % members.len();
-        let (low, high) = members.split_at(oldest);
-        let mut order = high.iter().chain(low).copied().peekable();
-        let mut older = POLICY_NONE;
-        while let Some(slot) = order.next() {
-            let newer = order.peek().copied().unwrap_or(POLICY_NONE);
-            self.policy_next[slot as usize] = older;
-            records[slot as usize].set_prev(newer);
-            older = slot;
+    /// If `place` is unbuilt, `order_by_place` attempts a full build and returns `Ordered::Paused` on `Some` or
+    /// `Ordered::Refused` on `None`, before visiting any region. Starting at the cursor and wrapping around,
+    /// `order_by_place` moves queue members with `Held::Direct` extents to the head in order of their extents'
+    /// first units. A region visit can move more than `run` members because `order_by_place` checks the limit only
+    /// before each visit.
+    pub(in crate::storage) fn order_by_place(
+        &mut self,
+        live: &Pool,
+        walk: &mut Walk,
+        run: usize,
+    ) -> Ordered {
+        let (records, place) = (self.records, &live.place);
+        if !place.built() {
+            return match place.build(records, usize::MAX) {
+                Some(_) => Ordered::Paused,
+                None => Ordered::Refused,
+            };
         }
-        (self.domain.tail, self.domain.head) = (high[0], older);
-        self.domain.hand = POLICY_NONE;
+        let regions = place.regions();
+        let cursor = *walk.cursor.get_or_insert(self.extent_root.cursor());
+        let first = PlaceLists::region(cursor).min(regions.saturating_sub(1));
+        let split = cursor.saturating_sub(first as u64 * REGION_UNITS);
+        let split = split.min(REGION_UNITS) as usize;
+        let mut queue = Queue::new(records, self.policy_next, self.domain);
+        let (mut moved, mut visited) = (0, 0);
+        while walk.visits <= regions && regions != 0 {
+            if moved >= run || visited >= REGIONS_A_MEMBER * run {
+                return Ordered::Paused;
+            }
+            let region = (first + walk.visits) % regions;
+            let range = match walk.visits {
+                0 => split..REGION_UNITS as usize,
+                last if last == regions => 0..split,
+                _ => 0..REGION_UNITS as usize,
+            };
+            (walk.visits, visited) = (walk.visits + 1, visited + 1);
+            let mut member = place.first(region);
+            if member.is_none() {
+                continue;
+            }
+            let mut starts = [POLICY_NONE; REGION_UNITS as usize];
+            while let Some(slot) = member {
+                if let Some(Held::Direct(extent)) = Held::decode(records[slot].locator()) {
+                    starts[(extent.start_unit() % REGION_UNITS) as usize] = slot as u32;
+                }
+                member = place.behind(slot);
+            }
+            for &slot in starts[range].iter().filter(|&&slot| slot != POLICY_NONE) {
+                queue.renew(slot as usize);
+                moved += 1;
+            }
+        }
+        Ordered::Whole
     }
 
     /// Links the domain's members in the order of the slots `from..slots` and then `0..from`: the first linked
@@ -268,6 +313,7 @@ impl<'t> Tables<'t> {
         }
         (self.domain.tail, self.domain.head) = (tail, newest);
         self.domain.hand = POLICY_NONE;
+        self.domain.clearing = POLICY_NONE;
     }
 }
 
@@ -354,7 +400,7 @@ impl Lane<'_> {
         record.set_locator(restored.locator);
         record.set_fingerprint(restored.fingerprint);
         record.set_expires_at_s(restored.expires_at_s);
-        self.tails[local] = restored.tail;
+        self.tails[local] = restored.tail & TAIL_BITS;
         self.generations[local].store(restored.session, Ordering::Relaxed);
         self.versions[local].store(restored.version, Ordering::Relaxed);
         assert_eq!(

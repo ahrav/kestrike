@@ -266,6 +266,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         self.disk.geometry()
     }
 
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
+    }
+
     unsafe fn submit_read(
         &mut self,
         _: CommandToken,
@@ -970,6 +974,7 @@ fn status_json(status: DeviceStatus) -> Value {
             json!({"nvme": raw, "type": (raw >> 9) & 7, "code": (raw >> 1) & 255})
         }
         DeviceStatus::Kernel(result) => json!({"kernel": result}),
+        DeviceStatus::Unsent => json!({"unsent": true}),
     }
 }
 
@@ -1707,7 +1712,7 @@ pub(crate) fn served_by(
 ) -> i32 {
     let mut road = Return::new((base.run.clone(), base.cycle, ordinal), probe);
     let (mut judged, mut passed) = (None, false);
-    let exit = commands::owner_held(base, ordinal, |lock| {
+    let exit = commands::owner_held(base, ordinal, None, |lock| {
         let (handed, after) = tenure(&mut road, lock);
         judged = road.published(base, (instance, after), put);
         passed = handed && judged == Some(0);

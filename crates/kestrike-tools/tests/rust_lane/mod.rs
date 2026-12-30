@@ -74,12 +74,73 @@ const ENDED: Duration = Duration::from_secs(60);
 
 const PASS: Duration = Duration::from_millis(10);
 
+/// What a check of the mount list meets in a user and mount namespace of its own: the row's name, the
+/// Bash lines that stand ahead of the check, what those lines print, and whether the check reads the
+/// list. A failed mount ends the lines with 77.
+///
+/// The first two rows mount a tmpfs at `$HELD`, which stands throughout. In the second it is the
+/// list's last mount, behind those of `$OLDER`, and a function takes the place of `read`. Behind the
+/// read that takes the line two ahead of `$HELD`, by itself or with the rest of the list, the function
+/// unmounts that line's mount. A loop that takes one line a `read` then gets the line between the two
+/// right, and its seek to that line's end passes the shorter list's last line. The other rows cover
+/// `/proc`, so the list is absent, is empty, or opens and fails its read.
+pub(crate) const MOUNT_LISTS: [(&str, &str, &str, bool); 5] = [
+    (
+        "held",
+        "mount -t tmpfs held \"$HELD\" || exit 77\n",
+        "",
+        true,
+    ),
+    (
+        "an older mount goes",
+        r#"older=("$OLDER"/*)
+for at in "${older[@]}"; do mount -t tmpfs older "$at" || exit 77; done
+mount -t tmpfs held "$HELD" || exit 77
+taken=0 going=$(($(wc -l < /proc/self/mountinfo) - 2))
+read() {
+  local code=0
+  builtin read "$@" || code=$?
+  taken=$((taken + 1))
+  if [ "$taken" -eq "$going" ] || { [ "$code" -ne 0 ] && [ "$taken" -lt "$going" ]; }; then
+    umount "${older[-2]}"
+    echo gone
+  fi
+  return "$code"
+}
+"#,
+        "gone\n",
+        true,
+    ),
+    (
+        "absent",
+        "mount -t tmpfs none /proc || exit 77\n",
+        "",
+        false,
+    ),
+    (
+        "empty",
+        "mount -t tmpfs none /proc || exit 77\nmkdir /proc/self\n: > /proc/self/mountinfo\n",
+        "",
+        false,
+    ),
+    (
+        "a failed read",
+        "mount -t tmpfs none /proc || exit 77\nmkdir -p /proc/self/mountinfo\n",
+        "",
+        false,
+    ),
+];
+
 /// The `bin/cargo` stand-in. With `STUB_RUN`, a call that reaches the last arm prints that file and
 /// then sends SIGKILL to itself for `STUB_RUN_KILL=self`, or to its parent for
 /// `STUB_RUN_KILL=supervisor`. A call that no arm of its `case` answers exits with `STUB_EXIT` when
 /// that value is nonempty; otherwise the stand-in appends its PID to `STUB_PIDS` and runs until a
 /// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
 /// A doctest run (`--doc`) exits 0, so the first long command of a fuzz lane is its frame run.
+/// With `STUB_CONTROL_DIR`, a command that names a `negative_control_` case is one control's run: it
+/// has 11 words and prints that control's file, and any other form exits 97. With `STUB_RUN` as well, a
+/// command of more than 11 words is the run of the inventory's whole list, which can hold cases of that
+/// name too, and it reaches the last arm.
 pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
 if [ -n "${STUB_WATCH:-}" ]; then
@@ -124,7 +185,7 @@ case " $* " in
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
   *"::negative_control_"*)
-    if [ -n "${STUB_CONTROL_DIR:-}" ]; then
+    if [ -n "${STUB_CONTROL_DIR:-}" ] && { [ "$#" -le 11 ] || [ -z "${STUB_RUN:-}" ]; }; then
         [ "$#" -eq 11 ] || exit 97
         case "${10}" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
         [ "$*" = "+$NIGHTLY miri test --locked -p kestrike --lib -- --exact ${10} --test-threads=1" ] || exit 97
@@ -391,7 +452,8 @@ impl Lane {
         fs::write(self.path("outside/kept"), "kept\n").expect("the entry beyond the mount");
         let mut mounted = self.command("unshare");
         mounted
-            .args(["--user", "--map-root-user", "--mount", "bash", "-c"])
+            .args(["--user", "--map-root-user", "--mount"])
+            .args(["--propagation", "unchanged", "bash", "-c"])
             .arg("mount --bind \"$OUTSIDE\" \"$HELD\" || exit 77; exec \"$@\"")
             .arg("bash")
             .arg(command.get_program())
@@ -407,6 +469,25 @@ impl Lane {
             .env("OUTSIDE", self.path("outside"))
             .env("HELD", self.path(held));
         mounted
+    }
+
+    /// `under_mounts` returns `bash` with `words` in a user and mount namespace of its own, with `HELD`
+    /// as `held` and `OLDER` as a directory of mount points for [`MOUNT_LISTS`]. Their names take the
+    /// line of the mount at `HELD` past the first 4,096 bytes of the list, which Bash reads at once.
+    pub(crate) fn under_mounts(&self, held: &Path, words: &[&OsStr]) -> Command {
+        let older = self.path("older");
+        for at in 10..30 {
+            fs::create_dir_all(older.join(format!("{at}-{}", "older".repeat(40))))
+                .expect("an older mount point");
+        }
+        fs::create_dir_all(held).expect("the held mount point");
+        let mut command = self.command("unshare");
+        command
+            .args(["--user", "--map-root-user", "--mount", "bash"])
+            .args(words)
+            .env("HELD", held)
+            .env("OLDER", older);
+        command
     }
 
     pub(crate) fn mount_kept(&self, step: &Run, evidence: &str, held: &str, tree: &Path) -> bool {

@@ -163,6 +163,7 @@ fn room_refuses_each_cap_and_each_partner_in_flight() {
     let flight = |hosts: &[u64], transfers| Flight {
         hosts: hosts.iter().copied().map(host).collect(),
         transfers,
+        rolls: Vec::new(),
     };
     let cases = [
         (flight(&[4], 0), host(2), false, 1, Err(Reason::HostCap)),
@@ -974,7 +975,7 @@ fn this_build_declares_writes_of_checkpoint_version_3_and_is_refused_beside_each
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 3), (3, 3)));
+    assert_eq!((versions.reads, versions.writes), ((0, 4), (3, 3)));
     let (form_0, both_forms, reader) = checkpoint_builds(current);
     let (keyed, marked) = (keyed_build(current), marked_reader(current));
     let (present, target) = (
@@ -1082,7 +1083,7 @@ fn this_build_declares_writes_of_checkpoint_version_3_and_is_refused_beside_each
 fn a_peer_that_writes_family_version_1_is_refused_beside_this_build_in_both_orders() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
-    assert_eq!(current.versions(forms).reads, (0, 3));
+    assert_eq!(current.versions(forms).reads, (0, 4));
     let peer = Versions {
         reads: (0, 1),
         writes: (1, 1),
@@ -1855,7 +1856,8 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
-            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_MARKED_VERSION),
+            Family::RecordHeader => (range.0, 4),
+            Family::CheckpointUnit => (0, 4),
             Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
             Family::Link => wide(crate::host::link::READS),
             Family::Report => wide(report::READS),
@@ -2260,8 +2262,11 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
             Reason::Roll,
         ),
         (
-            "another host in an active roll",
-            |world| world.entry(2).roll_active = Some(true),
+            "another host in the restart that a request asked for",
+            |world| {
+                world.entry(2).roll_active = Some(true);
+                world.entry(2).exit = exit(operation(9), ExitStatus::Exited);
+            },
             State::Verifying,
             Reason::HostCap,
         ),
@@ -4255,7 +4260,7 @@ fn an_abandoned_action_frees_its_slot() {
 }
 
 #[test]
-fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window() {
+fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_or_hold_alarm_bound_within_the_window() {
     assert_eq!(
         Bounds::new(0, 1, 1, 2, 1, 1, 0, u64::MAX),
         Err(BoundsError::Hosts)
@@ -4274,6 +4279,10 @@ fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window()
     );
     assert_eq!(
         Bounds::new(1, 1, 1, 2, 0, 1, 0, u64::MAX),
+        Err(BoundsError::HoldAlarm)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 2, 3, 1, 1, 0, u64::MAX),
         Err(BoundsError::HoldAlarm)
     );
     assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0, 0), Err(BoundsError::Retry));

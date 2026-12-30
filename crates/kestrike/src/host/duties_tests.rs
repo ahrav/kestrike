@@ -36,6 +36,9 @@ use crate::storage::{
 
 const VIEW_US: u64 = TEST_VIEW_US;
 
+#[path = "duties_open_retry_tests.rs"]
+mod open_retry_tests;
+
 pub(crate) const TEST_VIEW_US: u64 = 2_500;
 
 pub(crate) fn periods() -> Periods {
@@ -171,6 +174,23 @@ fn serve_turns<'w>(
     served.exit
 }
 
+/// One turn of `duties` at the turn's sample `now`, on a thread that pauses for `pause_us` between that sample and
+/// the turn's later steps: the turn clock reads `now + pause_us` at each reading behind the sample. Returns the
+/// turn's exit and the count of those readings.
+pub(crate) fn turn_behind_a_pause<'w, S: Store, L: WatermarkLog, D: Disk>(
+    duties: &mut Duties<'_, S, L, TestPlatform>,
+    owner: &mut TestOwner<'w, D>,
+    now: u64,
+    pause_us: u64,
+) -> (Option<Exit>, u32) {
+    let mut reads = 0;
+    let exit = duties.turn_reading(owner, now, &mut || {
+        reads += 1;
+        now + pause_us
+    });
+    (exit, reads)
+}
+
 pub(crate) fn rewrite<R: Record>(store: &Shared, key: Key, edit: impl FnOnce(R) -> R) {
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let write = Write::Exact {
@@ -246,7 +266,7 @@ pub(crate) fn fill_step<'w, D: Disk>(
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes_until<'w, D: Disk>(
+pub(crate) fn fill_bytes_until<'w, D: Disk>(
     owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
@@ -998,7 +1018,7 @@ fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_an
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert_eq!(opens.len(), 2, "{opens:?}");
-        assert!(opens[1].0 >= opens[0].0 + VIEW_US, "{opens:?}");
+        assert_eq!(opens[1].0, opens[0].0 + 2 * ROUND_US, "{opens:?}");
         assert_eq!(
             (opens[0].1, opens[1].1),
             (1, 1),
@@ -1760,6 +1780,10 @@ impl Store for Gated {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

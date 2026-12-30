@@ -11,7 +11,9 @@ use spdk_sys as sys;
 
 use std::num::NonZeroU32;
 
-use super::burst::{Health, Port, PortCounts, Prepared, Translation, TxBurst, Unproven};
+use super::burst::{Burst, Health, Port, PortCounts, Prepared, Translation, TxBurst, Unproven};
+use super::burst_tests::{LOCAL, PEERS};
+use super::egress::EgressRead;
 use super::wire::{RxMeta, Station, Wire};
 use crate::net::FRAME_OVERHEAD;
 
@@ -48,6 +50,30 @@ pub(crate) fn watch() -> RecoveryWatch {
 pub(crate) fn unarmed_watch() -> RecoveryWatch {
     let no_worker = |_, _| Err(std::io::Error::other("no watchdog thread"));
     RecoveryWatch::with_start(Duration::from_secs(60), Arc::new(NoContainment), no_worker)
+}
+
+/// Burst logic over `port`, whose receive pool it sets, and the three pools of a leaked arena.
+pub(crate) fn burst(port: MockPort, watch: RecoveryWatch) -> Burst<'static, MockPort> {
+    let arena = arena();
+    let header = arena_pool(arena, PoolKind::PacketHeader, Role::Header);
+    let payload = payload_pool(arena, COUNT);
+    let receive = arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
+    let port = MockPort {
+        receive: Some(receive.state),
+        ..port
+    };
+    let translate: Box<dyn Fn(usize, usize) -> Option<u64>> = Box::new(iova);
+    let recheck: Box<dyn Fn() -> bool> = Box::new(|| true);
+    Burst::new(
+        port,
+        Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap(),
+        [header.state, payload.state, receive.state],
+        Box::leak(Box::new(Forged(translate, recheck))),
+        watch,
+        8,
+        &mut EngineBudget::unlimited(),
+    )
+    .unwrap()
 }
 
 /// A leaked heap arena: read-response sources, packet receive buffers of 16 KiB and header buffers of 4 KiB.
@@ -540,6 +566,8 @@ pub(crate) struct MockPort {
     pub(crate) unwind_after_post: bool,
     /// The script of the port's counts, which a case that keeps a clone writes and reads while a burst holds the port. A port with none answers each count absent.
     pub(crate) counted: Option<Rc<Counted>>,
+    /// What a read of the port's egress count does and gives, on the thread that makes it. A port with none reads no such count.
+    pub(crate) egress: Option<Arc<dyn Fn() -> Option<u64> + Send + Sync>>,
 }
 
 /// What a case scripts of a mock port's counts, and reads of it, through a clone of its own.
@@ -553,6 +581,8 @@ pub(crate) struct Counted {
     pub(crate) reads: Cell<u32>,
     /// A reset the case asks for: the next service reports it pending, once.
     pub(crate) reset: Cell<bool>,
+    /// What the service that reports that reset runs ahead of its answer, once: a case's act inside the turn whose poll reads the reset, as a stop that closes admission there.
+    pub(crate) at_reset: Cell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl MockPort {
@@ -728,6 +758,11 @@ unsafe impl Port for MockPort {
         self.ring
     }
 
+    fn egress_read(&self) -> Option<EgressRead> {
+        let read = Arc::clone(self.egress.as_ref()?);
+        Some(EgressRead::new(move || read()))
+    }
+
     fn counts(&self) -> PortCounts {
         let Some(counted) = &self.counted else {
             return PortCounts::default();
@@ -742,6 +777,11 @@ unsafe impl Port for MockPort {
     fn service(&mut self) -> Health {
         self.calls += 1;
         let asked = (self.counted.as_ref()).is_some_and(|counted| counted.reset.take());
+        if asked
+            && let Some(act) = (self.counted.as_ref()).and_then(|counted| counted.at_reset.take())
+        {
+            act();
+        }
         if std::mem::take(&mut self.reset) | asked {
             Health::Reset
         } else {

@@ -150,6 +150,9 @@ pub(crate) fn pools_on<P: super::os::Platform>(
 #[cfg(test)]
 thread_local! {
     pub(crate) static MAINTENANCE_LEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static MAINTENANCE_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+    /// A nonzero `LONG_WRITE` is the long-write limit in bytes of each device `attach_granted` builds.
+    pub(crate) static LONG_WRITE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(crate) static RECOVERY_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
 }
 
@@ -194,7 +197,8 @@ pub(crate) fn specs_with(
     reservation: u32,
 ) -> Vec<PoolSpec> {
     let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
-    pool_specs(read, receive, (1, maintenance_len), reservation)
+    let maintenance = (MAINTENANCE_COUNT.get(), maintenance_len);
+    pool_specs(read, receive, maintenance, reservation)
 }
 
 #[cfg(test)]
@@ -719,6 +723,9 @@ pub(crate) fn attach_granted<'s, 'a>(
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
     let config = config(7, granted);
     let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts(granted));
+    if LONG_WRITE.get() > 0 {
+        control.set_long_write(LONG_WRITE.get());
+    }
     let volume = Volume::attach(
         storage,
         arena,
@@ -1570,6 +1577,46 @@ impl<'s, 'a> Device<'s, 'a> {
         assert_eq!(delivered.status, ReadStatus::Complete);
         delivered.bytes
     }
+}
+
+#[cfg(test)]
+pub(crate) fn matching(old: &[u8], at: usize) -> Vec<u8> {
+    let crc = Crc32c::detect();
+    let sum = |bytes: &[u8]| crc.checksum(bytes);
+    let mut new = old.to_vec();
+    new[at] ^= 0x5A;
+    let mut basis = [(0u32, 0u32); 32];
+    for bit in 0..32 {
+        let mut flipped = old.to_vec();
+        flipped[at + 1 + bit / 8] ^= 1 << (bit % 8);
+        let (mut effect, mut mask) = (sum(&flipped) ^ sum(old), 1u32 << bit);
+        for high in (0..32).rev() {
+            if effect >> high & 1 == 0 {
+                continue;
+            }
+            if basis[high].0 == 0 {
+                basis[high] = (effect, mask);
+                break;
+            }
+            effect ^= basis[high].0;
+            mask ^= basis[high].1;
+        }
+    }
+    let (mut owed, mut mask) = (sum(&new) ^ sum(old), 0u32);
+    for high in (0..32).rev() {
+        if owed >> high & 1 == 1 {
+            owed ^= basis[high].0;
+            mask ^= basis[high].1;
+        }
+    }
+    for bit in (0..32).filter(|bit| mask >> bit & 1 == 1) {
+        new[at + 1 + bit / 8] ^= 1 << (bit % 8);
+    }
+    assert!(
+        owed == 0 && sum(&new) == sum(old) && new != old,
+        "premise: other bytes with the old chunk's crc32c"
+    );
+    new
 }
 
 #[cfg(test)]

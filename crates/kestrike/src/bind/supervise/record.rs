@@ -12,7 +12,22 @@
 //! wait that returned the end, then the kind's own fields:
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
-//!   or `none` where the process table did not show it; `command=`, its command line to the line's end.
+//!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256, as 64 lowercase
+//!   hexadecimal digits, of the bytes the supervisor read from the file the child's process executed when
+//!   the supervisor's helper thread opened it, the kernel's link of the process, behind the spawn and
+//!   beside the shell's loop, or `unread` where the shell took no digest inside 1 s of the spawn's return
+//!   (`IMAGE_WAIT` of `shell`): the image could not be read, the child had ended ahead of the open, the
+//!   read was still out at that bound, the shell had not offered the read by that bound, an earlier
+//!   start's read was still out at this start, or the helper thread had not started; `command=`, its
+//!   command line to the line's end. A child that ends behind the open does not read `unread` for that
+//!   reason. The file is the program of the command line only where that program had not replaced itself
+//!   by a further exec ahead of the open: where it had, once or more than once, the line states, under
+//!   the first program's command line, the digest of the image the process ran at the open. The digest is
+//!   of the bytes that were read: bytes of the file that another hand changes behind the open are not
+//!   excluded. The digest's field stands in that one place: the
+//!   command line's text neither supplies a digest nor invalidates the field's. A line that an earlier
+//!   build wrote holds no such field, and reads as a start whose digest is `unread`. A reader of the build
+//!   before the field stops at `pid=` and ignores the field.
 //! - `status`: `phase=`, the phase of a status the child wrote to its status pipe, and for the phase
 //!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where it holds one. Each
 //!   is the name of the label's variant in the report's label table, which holds no other text for it.
@@ -84,6 +99,7 @@ use super::super::tool::{Word, raw};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
+use crate::version::DIGEST;
 
 /// The name of the supervisor's record in the state directory.
 pub const RECORD_NAME: &str = "supervisor";
@@ -249,7 +265,8 @@ impl Record {
     }
 
     /// The `start` line of the child `pid` the shell started as `incarnation` with `command`, whose process
-    /// started in the clock tick `started`.
+    /// started in the clock tick `started` and ran the image of the SHA-256 `image` when the shell read it,
+    /// `None` where the shell took no digest of that image inside its bound.
     ///
     /// # Errors
     ///
@@ -258,11 +275,16 @@ impl Record {
         &mut self,
         incarnation: Incarnation,
         at_us: u64,
-        (pid, started): (u32, Option<u64>),
+        (pid, started, image): (u32, Option<u64>, Option<[u8; 32]>),
         command: &[OsString],
     ) -> io::Result<()> {
         let started = started.map_or_else(|| "none".to_owned(), |tick| tick.to_string());
-        let mut fields = format!("pid={pid} started={started} command=").into_bytes();
+        let image = image.map_or_else(
+            || "unread".to_owned(),
+            |digest| digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        );
+        let mut fields =
+            format!("pid={pid} started={started} {DIGEST}{image} command=").into_bytes();
         for (at, word) in command.iter().enumerate() {
             if at > 0 {
                 fields.push(b' ');
@@ -366,6 +388,12 @@ impl Record {
         let mut whole = line.to_vec();
         whole.push(b'\n');
         replaced(&self.state, OsStr::new(REGISTRANT_NAME), &whole)
+    }
+
+    /// The state directory the record holds (HELD-STATE): the directory whose lock this supervisor took, in
+    /// which the shell's one read takes the owner lock.
+    pub(super) fn state(&self) -> &HeldDirectory {
+        &self.state
     }
 }
 

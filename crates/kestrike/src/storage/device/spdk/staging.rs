@@ -24,6 +24,7 @@ use std::ptr::NonNull;
 
 use spdk_sys as sys;
 
+use super::super::parts::{PartEnd, Parts};
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::certify::{self, Record};
 
@@ -70,8 +71,6 @@ pub(crate) struct Staging {
     pub(crate) failed_write: bool,
     /// `polled` identifies the active completion poll's qpair.
     polled: Option<usize>,
-    /// `crossed` counts terminals staged during an active completion poll whose qpair differs from the terminal
-    /// record's qpair in `placed`.
     pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
@@ -81,6 +80,7 @@ pub(crate) struct Staging {
     pub(crate) last_timeout: Option<(usize, u16)>,
     /// `event` retains the first controller event reported by a staged status.
     pub(crate) event: Option<ControllerEvent>,
+    pub(crate) parts: Parts,
 }
 
 /// One record's callback argument: the staging cell and the record index.
@@ -133,6 +133,7 @@ impl Slots {
             timeouts: 0,
             last_timeout: None,
             event: None,
+            parts: Parts::holding(depth as usize),
         };
         let cell = NonNull::from(Box::leak(Box::new(UnsafeCell::new(staging))));
         let contexts: Box<[Context]> = (0..depth)
@@ -291,7 +292,16 @@ impl Staging {
         least
     }
 
-    fn accept_on(&mut self, token: u64, pair: usize) -> Option<u32> {
+    /// `long_pair` returns the first qpair with room for `parts` commands while the ledger has room and `parts`
+    /// records are free.
+    pub(crate) fn long_pair(&self, parts: u32) -> Option<usize> {
+        if !self.parts.room() || self.free.len() < parts as usize {
+            return None;
+        }
+        (self.out.iter()).position(|&out| out.saturating_add(parts) <= self.commands)
+    }
+
+    pub(crate) fn accept_on(&mut self, token: u64, pair: usize) -> Option<u32> {
         let index = self.free.pop()?;
         debug_assert!(
             certify::takes(self.records[index as usize]),
@@ -354,7 +364,7 @@ impl Staging {
         }
         self.ranges[index as usize] = NO_READ;
         let pair = self.placed[index as usize] as usize;
-        self.crossed += u64::from(self.polled.is_some_and(|polled| polled != pair));
+        self.crossed += u64::from(self.polled != Some(pair));
         self.out[pair] = self.out[pair].saturating_sub(1);
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {
@@ -391,7 +401,11 @@ impl Staging {
 
     /// Delivers at most `limit` certified terminals, oldest first, freeing their records.
     #[inline(always)]
-    pub(crate) fn deliver(&mut self, limit: usize, mut push: impl FnMut(u64, u16)) -> usize {
+    pub(crate) fn deliver(
+        &mut self,
+        limit: usize,
+        mut push: impl FnMut(u64, DeviceStatus),
+    ) -> usize {
         let count = certify::deliverable(limit, self.certified);
         for _ in 0..count {
             let index = self.fifo[self.head];
@@ -399,7 +413,20 @@ impl Staging {
             self.len -= 1;
             self.certified -= 1;
             if let Some((token, status)) = certify::terminal(self.records[index as usize]) {
-                push(token, status);
+                let status = DeviceStatus::Nvme(status);
+                let end = match self.parts.idle() {
+                    true => PartEnd::Single,
+                    false => {
+                        let success = status.classify(0) == Classification::Success;
+                        self.parts.ended(token, status, success)
+                    }
+                };
+                match end {
+                    PartEnd::Single | PartEnd::Whole => push(token, status),
+                    PartEnd::Out => {}
+                    PartEnd::Posted(posted) => push(token, posted),
+                    PartEnd::Unsent => push(token, DeviceStatus::Unsent),
+                }
             }
             self.records[index as usize] = Record::Free;
             self.free.push(index);
@@ -415,6 +442,7 @@ impl Staging {
         self.out.fill(0);
         self.ranges.fill(NO_READ);
         self.held.clear();
+        self.parts.clear();
         self.failed_write = false;
         (self.head, self.len, self.certified) = (0, 0, 0);
     }

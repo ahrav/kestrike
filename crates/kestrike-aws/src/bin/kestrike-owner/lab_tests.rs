@@ -165,6 +165,7 @@ fn configured(attachment: &str) -> Config {
         engine_bytes: 1 << 28,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
         table: "kestrike-lab".to_owned(),
         region: "us-east-1".to_owned(),
@@ -497,6 +498,12 @@ impl Exchange for Tabled {
     fn namespace(&self) -> Namespace {
         Namespace::new([7; 16]).expect("a namespace")
     }
+
+    // The double states the request deadline of the lab host's configuration, as the table's client states
+    // the one it was built with.
+    fn request_us(&self) -> Option<u64> {
+        Some(4_000)
+    }
 }
 
 /// The table of the cell whose owner host keeps `state` as its state directory: one table a state directory
@@ -536,8 +543,16 @@ pub(crate) fn seed_table(config: &Path) {
     let loaded = Config::load(config).expect("the lab configuration loads");
     let mappings = Mappings::ruled_at(&loaded.state).expect("the mappings");
     let nvme = mappings.nvme.expect("a mapped volume");
+    tabled(&loaded.state).rows().items.clear();
+    seed_drive(config, &nvme);
+}
+
+/// Adds to the table of the cell of the configuration at `config` the record of `nvme`'s volume, with the
+/// layout a start plans from that configuration for `nvme` where the volume has no record.
+pub(crate) fn seed_drive(config: &Path, nvme: &NvmeBinding) {
+    let loaded = Config::load(config).expect("the lab configuration loads");
     let cpus = CpuSet::current().expect("the thread's affinity mask");
-    let plan = Plan::starting(&loaded, cpus, Some(&nvme)).expect("the configuration's plan");
+    let plan = Plan::starting(&loaded, cpus, Some(nvme)).expect("the configuration's plan");
     let held = VolumeRecord {
         volume: VolumeId::new(&nvme.volume).expect("a volume ID"),
         state: VolumeState::Active,
@@ -552,10 +567,8 @@ pub(crate) fn seed_table(config: &Path) {
         events: Vec::new(),
         shard: Some(Shard::new(1).expect("a shard")),
     };
-    let table = tabled(&loaded.state);
-    table.rows().items.clear();
     let (key, value) = (Key::Volume(held.volume), held.encode());
-    let created = Dynamo(table).write(&key, &StoreWrite::Create(value));
+    let created = Dynamo(tabled(&loaded.state)).write(&key, &StoreWrite::Create(value));
     assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
 }
 
@@ -811,26 +824,43 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
 }
 
 /// The table's own open refuses, ahead of every request, a configuration the store client's own takes no
-/// endpoint or deadline from: a Region outside the form of a Region's label, and a request deadline of
-/// zero. Each refusal names the table, the Region and the request's deadline. The loader holds a file to
-/// both forms; the open judges the values it is given again, and builds no client over a refused one.
+/// endpoint or deadline from: a Region outside the form of a Region's label, a request deadline of zero,
+/// and one at the class's short deadline of an asked write, 250,000 us, which the lab host's 4,000 us
+/// stand under. Each refusal names the table, the Region and the request's deadline. The loader holds a
+/// file to the Region's form and to a request above zero; the open judges the values it is given again, and
+/// builds no client over a refused one.
 ///
-/// The settings the open builds from are held with no client made. For the lab's configuration, whose
-/// request deadline is 4,000 us, they are the DynamoDB class under a deadline of 4 ms in `us-east-1`, whose
-/// endpoint is `dynamodb.us-east-1.amazonaws.com`, with the table `kestrike-lab`. Settings that took the
-/// file's microseconds for milliseconds state a deadline of 4 s, and fail the comparison. The open is held
-/// to those settings by the module's text: it calls the settings once and builds its client and its table
-/// from that call's two values, and no case sends the table's open a request.
+/// The settings the open builds from are held with no client made. For a request deadline of 400,000 us
+/// they are the DynamoDB class under a deadline of 400 ms in `us-east-1`, whose endpoint is
+/// `dynamodb.us-east-1.amazonaws.com`, with the table `kestrike-lab`, and for 250,001 us the class under
+/// that deadline. Settings that took the store call's deadline for the request's state another deadline,
+/// and fail the comparison. The open is held to those settings by the module's text: it calls the settings
+/// once and builds its client and its table from that call's two values, and no case sends the table's
+/// open a request.
 #[test]
 fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does_not_take() {
-    let service = kestrike_aws::Service {
-        deadline: std::time::Duration::from_millis(4),
-        ..kestrike_aws::DYNAMODB
+    let class = |deadline: std::time::Duration| {
+        let service = kestrike_aws::Service {
+            deadline,
+            ..kestrike_aws::DYNAMODB
+        };
+        kestrike_aws::Config::new(service, "us-east-1").expect("the class in a Region")
     };
-    let expected = kestrike_aws::Config::new(service, "us-east-1").expect("the class in a Region");
+    let asking = |request: u64| Config {
+        store_request_deadline_us: request,
+        ..configured(INSTANCE)
+    };
+    let expected = class(std::time::Duration::from_millis(400));
     assert_eq!(expected.host(), "dynamodb.us-east-1.amazonaws.com");
-    let lab = configured(INSTANCE);
-    assert_eq!(crate::table::settings(&lab), Ok((expected, "kestrike-lab")));
+    assert_eq!(
+        crate::table::settings(&asking(400_000)),
+        Ok((expected, "kestrike-lab"))
+    );
+    let least = class(std::time::Duration::from_micros(250_001));
+    assert_eq!(
+        crate::table::settings(&asking(250_001)),
+        Ok((least, "kestrike-lab"))
+    );
     let module = include_str!("table.rs");
     for built in [
         "let ((aws, table), region) = (settings(config)?, &config.region);",
@@ -842,18 +872,18 @@ fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does
     assert_eq!(module.matches("Client::new(").count(), 1, "one client");
     let unformed = Config {
         region: "US_EAST_1".to_owned(),
-        ..configured(INSTANCE)
-    };
-    let unbounded = Config {
-        store_request_deadline_us: 0,
-        ..configured(INSTANCE)
+        ..asking(400_000)
     };
     let refused = |config: &Config| crate::table::opened(config).map(drop);
-    let region = "the table kestrike-lab: the store client takes no Region US_EAST_1 with a request of 4000 us";
+    let region = "the table kestrike-lab: the store client takes no Region US_EAST_1 with a request of 400000 us";
     assert_eq!(refused(&unformed), Err(region.to_owned()));
-    let request =
-        "the table kestrike-lab: the store client takes no Region us-east-1 with a request of 0 us";
-    assert_eq!(refused(&unbounded), Err(request.to_owned()));
+    for request in [0, 4_000, 250_000] {
+        let line = format!(
+            "the table kestrike-lab: the store client takes no Region us-east-1 with a request of \
+             {request} us"
+        );
+        assert_eq!(refused(&asking(request)), Err(line));
+    }
 }
 
 /// Whether this process catches SIGTERM: bit 14 of the `SigCgt` line of its status.
@@ -1136,7 +1166,7 @@ impl Metadata for Reader {
 
 /// The status and the text of the two streams of one invocation with `words`, on a host whose instance reads
 /// as `instance`, in the boot its mappings were written in.
-fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
+pub(crate) fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
     invoked_in(words, instance.map(|instance| (instance, BOOT)))
 }
 
@@ -1425,8 +1455,9 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
-/// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
-/// answers `run`, `supervise` and `status` through their own modules, `format-set` through the lab module's
+/// word is none of the lab module's four, `init`, `reset`, `retire` and `abandon`, `run` among them,
+/// prints nothing here and is left to the binary's entry, which
+/// answers `run`, `supervise`, `status` and `launch` through their own modules, `format-set` through the lab module's
 /// `format_set` and the exercise's four words through the module `exercise`, and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
@@ -1485,7 +1516,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // it does not: `init` could stage no file under it, and `reset` empties nothing for such a configuration.
     let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join("k".repeat(252));
     let rows = [
-        ("staged", Some(staged), "staging name"),
+        ("staged", Some(staged), "ends in \".tmp\" or \".displaced\""),
         (
             "entry",
             Some(entry),

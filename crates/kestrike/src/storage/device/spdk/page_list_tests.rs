@@ -46,7 +46,7 @@ fn filled(address: &str, kind: DeviceKind, pointers: Pointers) -> Sent {
     let env = Environment::detached();
     let arena = pools_with(
         TestPlatform::heap(4096),
-        (40, 16_384),
+        (40, row.transfer),
         (4, row.transfer),
         16_384,
         2,
@@ -193,13 +193,29 @@ fn a_put_on_a_controller_of_a_larger_page_copies_each_run() {
 }
 
 #[test]
-fn a_put_on_an_ebs_volume_joins_its_writes_and_sends_no_list() {
+fn a_put_on_an_ebs_volume_without_sgl_leaves_as_one_list_and_copies_no_payload() {
     let sent = filled("scripted:page-list-ebs", DeviceKind::Ebs, PAGES);
-    assert_eq!((sent.lists, sent.copied), (0, 0));
-    assert_eq!(sent.gathered.len(), 0);
-    let sectors: u32 = sent.commands.iter().map(|command| command.1).sum();
-    let record = header_bytes(BODY as u64, CHUNK) as usize + BODY;
-    assert_eq!(sectors as usize, record.next_multiple_of(IO_UNIT) / 512);
+    assert_eq!((sent.lists, sent.copied), (1, 0));
+    let header = header_bytes(BODY as u64, CHUNK) as usize;
+    let sectors = ((header + BODY).next_multiple_of(IO_UNIT) / 512) as u32;
+    let counts: Vec<u32> = sent.commands.iter().map(|command| command.1).collect();
+    assert_eq!(counts, [sectors], "the record leaves in one write command");
+    let lengths: Vec<usize> = sent
+        .gathered
+        .iter()
+        .map(|bytes| bytes.len() / 512)
+        .collect();
+    assert_eq!(
+        lengths,
+        [sectors as usize],
+        "the command is one native call over the pieces of the record's whole range"
+    );
+    let record = &sent.gathered[0];
+    assert!(
+        record[header..header + BODY] == sent.payload,
+        "the listed pieces hold the payload in the record's order"
+    );
+    assert!(record[header + BODY..].iter().all(|&byte| byte == 0));
 }
 
 /// The most pieces of a list fill the greatest transfer of a local drive: a part of a page, 31 pages and the rest of a

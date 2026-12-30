@@ -380,28 +380,35 @@ fn the_configured_parts_reach_the_allocator_from_a_payload_of_48_gib() {
 }
 
 #[test]
-fn validation_admits_one_part_or_eight_and_one_part_on_a_volume_that_joins() {
+fn validation_admits_one_part_or_eight_and_one_part_on_a_volume_that_places_in_address_order() {
     let refused = [
-        (0, 0),
-        (2, 0),
-        (4, 0),
-        (12, 0),
-        (16, 0),
-        (32, 0),
-        (64, 0),
-        (8, 4096),
+        (0, 0, false),
+        (2, 0, false),
+        (4, 0, false),
+        (12, 0, false),
+        (16, 0, false),
+        (32, 0, false),
+        (64, 0, false),
+        (64, 4096, true),
+        (8, 4096, false),
     ];
-    for (parts, write_join) in refused {
+    for (parts, write_join, best_fit) in refused {
         let mut config = config(UNITS, parts);
-        config.volume.write_join = write_join;
+        (config.volume.write_join, config.volume.best_fit) = (write_join, best_fit);
         let refused = ConfigError::PayloadParts {
             payload_parts: parts,
         };
         assert_eq!(config.validate().err(), Some(refused), "{parts} parts");
     }
-    for (parts, write_join) in [(1, 0), (8, 0), (1, 262_144)] {
+    let admitted = [
+        (1, 0, false),
+        (8, 0, false),
+        (1, 262_144, false),
+        (8, 131_072, true),
+    ];
+    for (parts, write_join, best_fit) in admitted {
         let mut config = config(UNITS, parts);
-        config.volume.write_join = write_join;
+        (config.volume.write_join, config.volume.best_fit) = (write_join, best_fit);
         assert!(
             config.validate().is_ok(),
             "{parts} parts, join {write_join}"

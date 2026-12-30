@@ -114,7 +114,11 @@ pub(super) fn noticed(line: &str) {
 }
 
 /// `BEHIND` lists `(family, model)` pairs whose recorded model text differs from the checkout's.
-const BEHIND: &[(&str, &str)] = &[];
+const BEHIND: &[(&str, &str)] = &[
+    ("tenure", "tenure.qnt"),
+    ("saturation", "saturation.qnt"),
+    ("join", "saturation.qnt"),
+];
 
 /// `stands` requires [`BEHIND`] to name the recording exactly while its model differs from the checkout's.
 pub(super) fn stands(family: &str, model: &str, same: bool) -> Result<(), String> {
@@ -1722,6 +1726,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
                     | "coverage"
                     | "creation"
                     | "detect"
+                    | "displaced"
                     | "keyops"
                     | "loss"
                     | "prefix"

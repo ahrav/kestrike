@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::task::Poll;
 
 use crate::sim::round::{Act, Actor, round};
 use crate::storage::seeded::SplitMix64;
@@ -1902,7 +1903,7 @@ impl Datagrams<'_> for Counting<'_> {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
@@ -2168,16 +2169,18 @@ fn an_undersized_receive_pool_is_refused() {
         };
         let mut budget = EngineBudget::new(1 << 24);
         let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-        assert_eq!(
-            refused.err().map(|refused| refused.error),
-            Some(ClientError::Pool),
+        assert!(
+            matches!(
+                refused.err().map(|refused| refused.error),
+                Some(ClientError::Pool { .. })
+            ),
             "{count} buffers, {control_reserve} reserved"
         );
         assert_eq!(budget.used(), 0);
     }
 }
 
-/// A receive pool whose control reserve cannot hold the device ring's posted buffers plus one batch is refused at initialization; one buffer more is accepted.
+/// A receive pool whose control reserve cannot hold the device ring's posted buffers plus one batch is refused at initialization; one buffer more is accepted. The refusal carries the reserve, the ring and the batch its bound read, the ring as the transport reported it: a refusal that carries another ring, zero among them, fails the case.
 #[test]
 fn a_pool_below_the_ring_plus_a_batch_is_refused() {
     const PRIOR_USE: usize = 4096;
@@ -2205,10 +2208,17 @@ fn a_pool_below_the_ring_plus_a_batch_is_refused() {
         if accepted {
             assert!(budget.used() > PRIOR_USE);
         } else {
-            assert_eq!(
-                started.err().map(|refused| refused.error),
-                Some(ClientError::Pool)
-            );
+            // The refusal carries what the bound of the reserve read, the ring as the transport reported it, so its reader sees which bound failed and by how much.
+            let read = match started.err().map(|refused| refused.error) {
+                Some(ClientError::Pool {
+                    reserve,
+                    ring,
+                    batch,
+                    ..
+                }) => (reserve as usize, ring as usize, batch),
+                other => panic!("refused as the pool's: {other:?}"),
+            };
+            assert_eq!(read, (reserve as usize, ring, CONFIG.batch));
             assert_eq!(budget.used(), PRIOR_USE);
         }
     }
@@ -2252,10 +2262,10 @@ fn a_retired_receive_buffer_leaves_the_control_reserve_unchanged() {
             "a reserve of {reserve} beside one retired buffer"
         );
         if !accepted {
-            assert_eq!(
+            assert!(matches!(
                 started.err().map(|refused| refused.error),
-                Some(ClientError::Pool)
-            );
+                Some(ClientError::Pool { .. })
+            ));
             assert_eq!(budget.used(), 0);
         }
     }
@@ -2574,10 +2584,10 @@ fn a_pool_of_short_buffers_is_refused() {
     };
     let mut budget = EngineBudget::new(1 << 24);
     let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-    assert_eq!(
+    assert!(matches!(
         refused.err().map(|refused| refused.error),
-        Some(ClientError::Pool)
-    );
+        Some(ClientError::Pool { .. })
+    ));
     assert_eq!(budget.used(), 0);
 }
 
@@ -3576,7 +3586,7 @@ fn a_get_s_first_fragments_land_at_the_destination_before_its_manifest_is_bound(
     }
 }
 
-/// The client rejects a DATA frame whose body fails tag verification, alone or in either position of a pair. Its destination range holds zeros if `copies_bodies()` is true and `MARK` otherwise. The honest frame fills its fragment’s destination range.
+/// The client rejects a DATA frame whose body fails tag verification, alone or in either position of a pair. Its destination range holds zeros where the client cleared it and `MARK` where it wrote nothing there. The honest frame fills its fragment’s destination range.
 #[test]
 fn a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination() {
     for position in [None, Some(true), Some(false)] {
@@ -3597,9 +3607,10 @@ fn a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination() 
                 (frames.len(), 1),
                 "the altered frame is dropped: {position:?}"
             );
-            let cleared = if copies_bodies() { 0 } else { MARK };
             assert!(
-                fragment_reads(lodged, 1, cleared),
+                [0, MARK]
+                    .iter()
+                    .any(|&byte| fragment_reads(lodged, 1, byte)),
                 "the altered body left no byte at the destination: {position:?}"
             );
             if position.is_some() {

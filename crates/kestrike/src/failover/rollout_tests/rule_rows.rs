@@ -357,39 +357,66 @@ fn run_failures() -> Vec<String> {
 }
 
 #[test]
-fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_this_build()
+fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_the_reader_of_longer_commands()
  {
-    let this = run_row((0, 3), 2);
+    let reads = (0, 5);
+    let writes = (2, 3);
+    let this = with_row(FormatSet::current(), RUN, Versions { reads, writes });
     assert_eq!(
         FormatSet::current(),
         this,
-        "this build reads run forms 0 to 3 and writes form 2"
+        "this build reads versions 0 to 5 and writes 2 and 3"
     );
     assert!(!RUN.loop_rule());
     let long = run_row((0, 3), 3);
     for (name, less) in run_readers() {
-        for rollback in [false, true] {
-            assert_eq!(
-                compatible(&long, &less, rollback),
-                Err(FormatRefusal::TargetReads(RUN)),
-                "{name} as target, rollback {rollback}"
-            );
-            assert_eq!(
-                compatible(&less, &long, rollback),
-                Err(FormatRefusal::PresentReads(RUN)),
-                "{name} as present, rollback {rollback}"
-            );
+        for (writer, written) in [(long, "form 3"), (this, "forms 2 and 3")] {
+            for rollback in [false, true] {
+                assert_eq!(
+                    compatible(&writer, &less, rollback),
+                    Err(FormatRefusal::TargetReads(RUN)),
+                    "{written}: {name} as target, rollback {rollback}"
+                );
+                assert_eq!(
+                    compatible(&less, &writer, rollback),
+                    Err(FormatRefusal::PresentReads(RUN)),
+                    "{written}: {name} as present, rollback {rollback}"
+                );
+            }
         }
     }
     assert_eq!(run_failures(), Vec::<String>::new());
-    let [(_, landed), (_, reader), ..] = run_readers();
+    let padding = run_row((0, 4), 4);
+    let reader = run_row((0, 3), 2);
+    for rollback in [false, true] {
+        assert_eq!(
+            compatible(&padding, &reader, rollback),
+            Err(FormatRefusal::TargetReads(RUN)),
+            "a reader of run forms 0 to 3 as the target of a writer of pads, rollback {rollback}"
+        );
+        assert_eq!(
+            compatible(&reader, &padding, rollback),
+            Err(FormatRefusal::PresentReads(RUN)),
+            "a reader of run forms 0 to 3 as present under a writer of pads, rollback {rollback}"
+        );
+    }
     let pairs = [
         (this, long, "this build under the writer of run form 3"),
         (long, this, "the writer of run form 3 under this build"),
-        (this, landed, "this build under the landed writer"),
-        (landed, this, "the landed writer under this build"),
-        (this, reader, "this build under the landed reader"),
-        (reader, this, "the landed reader under this build"),
+        (
+            this,
+            reader,
+            "this build under the reader of longer commands",
+        ),
+        (
+            reader,
+            this,
+            "the reader of longer commands under this build",
+        ),
+        (long, reader, "the writer of run form 3 under that reader"),
+        (reader, long, "that reader under the writer of run form 3"),
+        (this, padding, "this build under the writer of pads"),
+        (padding, this, "the writer of pads under this build"),
     ];
     for (present, target, pair) in pairs {
         for (command, kind) in commands() {
@@ -425,6 +452,167 @@ fn control_the_suffix_run_s_row_taken_out_admits_a_writer_of_run_form_3_beside_e
     for other in [BOUND, Family::Probe] {
         let kept = with_plant(Plant::HostRowOut(other), run_failures);
         assert_eq!(kept, Vec::<String>::new(), "{other:?}");
+    }
+}
+
+const PAGE_FAMILIES: [Family; 3] = [Family::RecordHeader, Family::CheckpointUnit, RUN];
+
+fn page_build(reads: &[Family], writes: &[Family]) -> FormatSet {
+    let rows = [
+        (Family::RecordHeader, (3, 3), (3, 3), 4),
+        (Family::CheckpointUnit, (0, 3), (3, 3), 4),
+        (RUN, (0, 4), (2, 3), 5),
+    ];
+    (rows.into_iter()).fold(
+        FormatSet::current(),
+        |set, (family, read, written, page)| {
+            let top = |list: &[Family], plain| if list.contains(&family) { page } else { plain };
+            let versions = Versions {
+                reads: (read.0, top(reads, read.1)),
+                writes: (written.0, top(writes, written.1)),
+            };
+            with_row(set, family, versions)
+        },
+    )
+}
+
+fn page_builds() -> [FormatSet; 3] {
+    [
+        page_build(&[], &[]),
+        page_build(&PAGE_FAMILIES, &[]),
+        page_build(&PAGE_FAMILIES, &PAGE_FAMILIES),
+    ]
+}
+
+const UNREAD_PAGE: &str = "a wave was admitted beside a build that reads less of a shared page than the other build writes";
+
+fn page_pairs() -> Vec<Pair> {
+    let [unread, _, writer] = page_builds();
+    let mut builds = vec![(
+        "every form".to_owned(),
+        unread,
+        writer,
+        Family::RecordHeader,
+    )];
+    for family in PAGE_FAMILIES {
+        let others: Vec<Family> = (PAGE_FAMILIES.into_iter())
+            .filter(|other| *other != family)
+            .collect();
+        builds.push((
+            format!("the form of {family:?} alone"),
+            page_build(&others, &[]),
+            page_build(&PAGE_FAMILIES, &[family]),
+            family,
+        ));
+    }
+    (builds.into_iter())
+        .flat_map(|(form, less, writes, family)| {
+            [
+                (
+                    format!("a writer of {form} as present"),
+                    writes,
+                    less,
+                    FormatRefusal::TargetReads(family),
+                ),
+                (
+                    format!("a writer of {form} as target"),
+                    less,
+                    writes,
+                    FormatRefusal::PresentReads(family),
+                ),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_this_reader_stands_beside_both()
+ {
+    let [unread, reader, writer] = page_builds();
+    let this = FormatSet::current();
+    assert_eq!(unrefused(&page_pairs(), UNREAD_PAGE), Vec::<String>::new());
+    for (present, target, pair) in [
+        (this, writer, "the writer over this build"),
+        (writer, this, "this build over the writer"),
+        (unread, this, "this build over a build that reads none"),
+        (this, unread, "a build that reads none over this build"),
+    ] {
+        for (command, kind) in commands() {
+            let (outcome, installed) = decided(command, present, target);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {pair}");
+            assert_eq!(admitted_pairs(&outcome), [(1, 1)], "{kind}: {pair}");
+            assert!(installed, "{kind}: {pair}");
+        }
+    }
+    assert_eq!((this, this.sharing(true, true)), (reader, writer));
+}
+
+#[test]
+fn a_standby_s_build_that_reads_less_of_a_shared_page_refuses_its_writer_as_target_and_as_present()
+{
+    const STANDBY: [u8; 32] = [0x3C; 32];
+    let [unread, reader, writer] = page_builds();
+    let header = Family::RecordHeader;
+    let (present, target) = (
+        FormatRefusal::PresentReads(header),
+        FormatRefusal::TargetReads(header),
+    );
+    for (onto, standby, refusal) in [
+        (writer, unread, Some(present)),
+        (unread, writer, Some(target)),
+        (writer, reader, None),
+        (reader, writer, None),
+        (reader, unread, None),
+    ] {
+        for (command, kind) in commands() {
+            let (mut gate, mut world) = (gate(), solo());
+            let record = &world.records[&shard(1)];
+            assert_eq!((record.owner, record.standby), (host(1), Some(host(3))));
+            world.hosts.get_mut(&host(3)).unwrap().digest = Some(STANDBY);
+            let mut release = release(1, NEW);
+            release.formats = vec![(OLD, reader), (NEW, onto), (STANDBY, standby)];
+            let outcome = tick(&mut gate, &mut world, vec![command(release)]);
+            let detail = refusal.map(|refusal| Detail::Incompatible {
+                host: host(3),
+                digest: STANDBY,
+                refusal,
+            });
+            let decision = match detail {
+                Some(_) => Decision::Refused(Reason::Incompatible),
+                None => Decision::Accepted,
+            };
+            let what = format!("{kind} with {refusal:?}");
+            assert_eq!(outcome.decisions, [decision], "{what}");
+            assert_eq!(outcome.details, [detail], "{what}");
+            assert_eq!(outcome.admitted.is_empty(), detail.is_some(), "{what}");
+            assert_eq!(gate.members().is_some(), detail.is_none(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn control_a_shared_page_s_row_taken_out_admits_the_writer_of_its_form() {
+    for family in PAGE_FAMILIES {
+        let failures = with_plant(Plant::HostRowOut(family), || {
+            unrefused(&page_pairs(), UNREAD_PAGE)
+        });
+        let lines = |read: &str, form: &str| -> Vec<String> {
+            (["present", "target"].into_iter())
+                .flat_map(|role| {
+                    ["start", "rollback"]
+                        .map(|kind| format!("{read}: {kind} with a writer of {form} as {role}"))
+                })
+                .collect()
+        };
+        let named = "the command read neither the row's refusal nor an admission";
+        let violation = "a wave was admitted beside a build that reads less of a shared page than the other build writes";
+        assert_eq!(violation, UNREAD_PAGE);
+        let mut expected = match family {
+            Family::RecordHeader => lines(named, "every form"),
+            _ => Vec::new(),
+        };
+        expected.extend(lines(violation, &format!("the form of {family:?} alone")));
+        assert_eq!(failures, expected, "{family:?}");
     }
 }
 

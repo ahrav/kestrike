@@ -11,6 +11,8 @@ use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use serde_json::{Value, json};
 
 use super::{Installed, Name, Order, Placing, Real, Step, Stopped, install};
+use crate::base::Unbased;
+use crate::base::tests::refusing;
 use crate::check::{Change, Prior, Refused, Words};
 use crate::fixture::{DIRECTORY, Scratch};
 use crate::state::LockedState;
@@ -737,7 +739,7 @@ fn a_kept_name_that_stands_is_left_as_it_is_and_the_copy_takes_the_next_name() {
 }
 
 #[test]
-fn a_repair_goes_in_over_the_refused_file_under_prior_and_a_prior_the_file_follows_is_refused() {
+fn a_repair_goes_in_over_the_file_the_loop_s_document_refuses_and_over_no_file_put_there_since() {
     let site = Site::new("install-repair");
     let admitted = site.written("directory.json.kept.admitted", |d| d["version"] = json!(4));
     site.scratch.directory(|d| {
@@ -764,6 +766,7 @@ fn a_repair_goes_in_over_the_refused_file_under_prior_and_a_prior_the_file_follo
         prior: Some(recorded(&admitted)),
         ..Words::default()
     };
+    refusing(&site.scratch, &admitted);
     assert!(crate::check::check(&site.config, &candidate, &words).is_ok());
     let before = fs::read(&admitted).unwrap();
     site.scratch.directory(|d| {
@@ -775,7 +778,11 @@ fn a_repair_goes_in_over_the_refused_file_under_prior_and_a_prior_the_file_follo
         .install(&candidate, &digest, &words, &mut Recorded::new())
         .unwrap_err();
     assert!(
-        matches!(&stale, Stopped::Refused(Some(_), Refused::Prior { .. })),
+        matches!(
+            &stale,
+            Stopped::Refused(Some(_), Refused::Base(unbased))
+                if matches!(**unbased, Unbased::Standing { .. })
+        ),
         "{stale}"
     );
     assert!(site.entries() == newer, "an entry changed");
@@ -816,6 +823,7 @@ fn a_former_file_that_others_may_read_is_kept_under_a_repair_word_and_one_they_m
                 _ => uncompared.clone(),
             };
             fs::set_permissions(&site.configured, fs::Permissions::from_mode(mode)).unwrap();
+            refusing(&site.scratch, &admitted);
             let former = fs::read(&site.configured).unwrap();
             let (candidate, digest) = site.candidate(|d| d["version"] = json!(2));
             let plain = site

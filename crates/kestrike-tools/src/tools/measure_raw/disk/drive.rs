@@ -18,6 +18,7 @@ use super::super::bounded::until;
 use super::super::state::pinned;
 use super::asked::SIZE_LEAST;
 use super::settle::{Limits, OVERWRITE_S};
+use crate::hardware_host::{Clocks, System};
 use crate::measure::input;
 use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
@@ -39,7 +40,15 @@ pub(super) struct Host {
     pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
     pub(super) overwrites: Limits,
     pub(super) clock: fn(Instant, Duration) -> Duration,
+    pub(super) now_us: fn() -> Result<u64, String>,
+    pub(super) pause: fn(Duration),
     pub(super) file_size: fn() -> io::Result<u64>,
+}
+
+pub(super) fn now_us() -> Result<u64, String> {
+    let now = System.monotonic_ns();
+    let now = now.map_err(|error| format!("the monotonic clock is not read: {error}"))?;
+    Ok(now / 1_000)
 }
 
 impl Host {
@@ -57,6 +66,8 @@ impl Host {
                 most: Duration::from_secs(5_400),
             },
             clock: |begun, _| begun.elapsed(),
+            now_us,
+            pause: std::thread::sleep,
             file_size: soft_file_size,
         }
     }
@@ -173,28 +184,28 @@ pub(super) fn descriptors(
 ) -> Result<Vec<RawFd>, String> {
     let unread = |error: io::Error| format!("{path:?}: its descriptors do not read: {error}");
     let own = pin.metadata().map_err(unread)?;
-    let mut numbers = vec![pin.as_raw_fd(), lock.as_raw_fd()];
+    let known = [pin.as_raw_fd(), lock.as_raw_fd()];
+    let (mut claim, mut count) = (None, known.len() as u64);
     for entry in fs::read_dir("/proc/self/fd").map_err(unread)? {
         let entry = entry.map_err(unread)?;
         let name = entry.file_name();
         let number = name.to_str().and_then(|name| name.parse::<RawFd>().ok());
-        let Some(number) = number.filter(|number| !numbers.contains(number)) else {
+        let Some(number) = number.filter(|number| !known.contains(number)) else {
             continue;
         };
         match named(&entry.path()) {
             Ok(named) if (named.dev(), named.ino()) == (own.dev(), own.ino()) => {
-                numbers.push(number);
+                (claim, count) = (Some(number), count + 1);
             }
             Ok(_) => {}
             Err(error) if error.kind() == NotFound => {}
             Err(error) => return Err(unread(error)),
         }
     }
-    match numbers.len() as u64 == Drive::HELD {
-        true => Ok(numbers),
-        false => Err(format!(
-            "{path:?}: {} descriptors of the command name the drive, and it holds {}",
-            numbers.len(),
+    match claim.filter(|_| count == Drive::HELD) {
+        Some(claim) => Ok(vec![known[0], known[1], claim]),
+        None => Err(format!(
+            "{path:?}: {count} descriptors of the command name the drive, and it holds {}",
             Drive::HELD
         )),
     }

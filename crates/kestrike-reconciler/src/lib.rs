@@ -10,7 +10,11 @@
 //! marks, and `format-set` ([`cli::Command::FormatSet`]) reads the regular file at `/proc/self/exe` alone,
 //! which on the kernel's own `/proc` is the file the kernel started, the program's own executable where it is
 //! started by its path,
-//! and prints the format set its build declares, with no configuration and no state directory. The operator's
+//! and prints the format set its build declares, with no configuration and no state directory. Two more read
+//! what a sealed record holds and write nothing ([`viewers`]): `sealed` prints the zone part of the sealed status
+//! in the state directory, which it reads without the directory's lock and authenticates under the status key,
+//! and `report` prints one host report file, authenticated under its writer's report key of the directory file
+//! ([`host_report`] renders it). The operator's
 //! guide is `docs/agents/reconciler.md`.
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an
@@ -18,7 +22,8 @@
 //! build under the lab cfg, which this crate names nowhere. [`run`] moves its
 //! `Reconciler` into `ZoneLoop::new` and calls only `ZoneLoop::tick` and `ZoneLoop::deadline`, the survey makes
 //! reads only, and the binary constructs the store table and the zone listings alone. [`verdict`] takes no gate: it
-//! calls the volume source and the loop's volume memory, and no step of the reconciler. Naming the gate's
+//! calls the volume source and the loop's volume memory, and no step of the reconciler. The words of [`viewers`]
+//! take none: each reads files and prints, and calls no step of the reconciler. Naming the gate's
 //! constructor here fails to compile:
 //!
 //! ```compile_fail,E0599
@@ -32,12 +37,14 @@
 //! ```
 
 pub mod aws;
+pub mod base;
 pub mod change;
 pub mod check;
 pub mod cli;
 pub mod config;
 pub mod directory;
 pub mod file;
+pub mod host_report;
 pub mod install;
 pub mod part;
 pub mod process;
@@ -47,6 +54,7 @@ pub mod sources;
 pub mod state;
 pub mod status;
 pub mod verdict;
+pub mod viewers;
 
 #[cfg(test)]
 mod aliased_inputs_tests;

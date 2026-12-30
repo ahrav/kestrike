@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 49 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -184,7 +184,10 @@
   no list. The command asks for JSON output, whatever format the profile configures: the listing is read only
   where its output is one JSON object that holds an `Items` array and neither `LastEvaluatedKey` nor
   `NextToken`. An absent output, or an output of another form, is unread and is no list, whatever status the
-  command ends with. The shard rows of `status.json` are no such list either: the document holds the shards of the current
+  command ends with. A listing names neither its table nor its account, and an empty `Items` array passes as well. So
+  it is the zone's list only where the place is proved for the three values of this command
+  ([reading a store record](README.md#reading-a-store-record)) and each key that it holds decodes. A listed key whose
+  own read prints `no item:` shows that the two reads went to two places. The shard rows of `status.json` are no such list either: the document holds the shards of the current
   directory alone, and the store keeps the record and the receipt of a shard the directory omits
   ([RB-volume-unnamed](RB-volume-unnamed.md) step 1). A volume record names a shard only where a replacement's
   create or a flip wrote it. Step 4's `retire` writes only under the shard the record names and reads no other
@@ -211,7 +214,7 @@
 - **Timeout:** none.
 - **Deviation:** by case. A stop is for the volume the case names, unless the case says otherwise.
   - The scan fails, its output is absent or is no JSON object that holds an `Items` array, its output is cut short (it carries `NextToken` or `LastEvaluatedKey`), or it ran with an option
-    added: the list proves nothing; stop for every candidate.
+    added, or its place is not proved, or a key that it holds reads `no item:`: the list proves nothing; stop for every candidate.
   - A record's read ends otherwise than with the record's fields; each outcome has its act, and a stop of this
     case takes nothing from the record. `no item:` and the key, for the candidate's volume record: the store
     holds no volume record, which the orphan's test of the Expected invariant asks; for the shard record or the
@@ -430,6 +433,9 @@
   that built it alone and on the table that FILE names, and a default build refuses it
   ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) gives its access, its line and
   its statuses).
+  The production command takes the version of the volume record that both persons read, the `ver:` line of step 2's
+  read, and refuses any other version ahead of its first write. `retire` conditions its writes on a read of its own,
+  so over an attach record that commits behind the reviewed read it would retire a volume that step 2 stops for.
 - **Expected invariant:** `retire` refuses `Named` while the record of the shard it is given names the volume
   active or spare, then refuses `ForeignVolume` unless the volume record names that shard, then reads that
   shard's receipt, since the volume record reads short of active, and refuses `Conflict` while the receipt reads
