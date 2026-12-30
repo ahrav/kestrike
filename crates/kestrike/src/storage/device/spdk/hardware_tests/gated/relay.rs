@@ -65,6 +65,10 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         self.disk.long_write()
     }
 
+    fn long_read(&self) -> u32 {
+        self.disk.long_read()
+    }
+
     unsafe fn submit_read(
         &mut self,
         token: CommandToken,
@@ -245,6 +249,10 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
 
     fn long_write(&self) -> u32 {
         self.disk.long_write()
+    }
+
+    fn long_read(&self) -> u32 {
+        self.disk.long_read()
     }
 
     unsafe fn submit_read(

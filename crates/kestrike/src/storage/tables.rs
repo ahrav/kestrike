@@ -79,7 +79,7 @@ use super::word;
 mod lanes;
 mod readings;
 pub use super::word::SlotState;
-pub(crate) use lanes::{Folded, Lane, Links, Ordered, Walk, lane_len};
+pub(crate) use lanes::{Folded, Lane, Links, Ordered, Part, Walk, lane_len};
 pub(crate) use readings::{ByReading, PARTS};
 
 /// Panic message for a sequence block that refuses its slot's own

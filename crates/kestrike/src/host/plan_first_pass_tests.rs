@@ -28,7 +28,7 @@ use crate::storage::checkpoint::SuffixLimits;
 const DEADLINE_US: u64 = 10_000_000;
 const WITH_NO_PASS_US: u64 = 10_000;
 
-fn ask(volume: &Volume, n: u8) {
+pub(super) fn ask(volume: &Volume, n: u8) {
     let deadline = NonZeroU32::new(u32::MAX).expect("a deadline above zero");
     let request = transfer_tests::sealed_by(&volume.shard(), Kind::Restart, n, deadline);
     REQUESTS.with_borrow_mut(|requests| requests.as_mut().expect("a list").push(request));

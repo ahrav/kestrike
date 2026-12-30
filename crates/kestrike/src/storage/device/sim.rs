@@ -747,6 +747,8 @@ struct Core {
     attach: Option<Attach>,
     /// `long_write` is the maximum write size in bytes the device accepts as one command.
     long_write: u32,
+    /// `long_read` is the maximum read size in bytes the device accepts as one command.
+    long_read: u32,
     part: u32,
     parts: Parts,
     long: Vec<Long>,
@@ -1179,6 +1181,7 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         admissions: 0,
         attach: None,
         long_write: config.max_transfer,
+        long_read: config.max_transfer,
         part: config.max_transfer,
         parts: Parts::holding(depth),
         long: Vec::new(),
@@ -1738,7 +1741,7 @@ impl Core {
 
     fn room(&self) -> usize {
         let (depth, transfer) = (self.config.queue_depth, self.config.max_transfer);
-        let long = self.long_write.max(transfer);
+        let long = self.long_write.max(self.long_read).max(transfer);
         let parts = match self.part < transfer {
             true => parts::of_table(
                 depth,
@@ -2409,7 +2412,7 @@ unsafe impl Disk for SimDisk {
     ) -> Result<(), SubmitRefusal> {
         let mut core = self.0.borrow_mut();
         let len = device.byte_len();
-        if len > core.part && len <= core.config.max_transfer {
+        if len > core.part && len <= core.long_read.max(core.config.max_transfer) {
             return core.submit_long(Operation::Read, token, device, memory);
         }
         core.submit(Operation::Read, token, device, memory)
@@ -2461,6 +2464,11 @@ unsafe impl Disk for SimDisk {
     fn long_write(&self) -> u32 {
         let core = self.0.borrow();
         core.long_write.max(core.config.max_transfer)
+    }
+
+    fn long_read(&self) -> u32 {
+        let core = self.0.borrow();
+        core.long_read.max(core.config.max_transfer)
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
@@ -3322,6 +3330,11 @@ impl SimControl {
     /// `set_long_write` sets the maximum write size in bytes the device accepts as one command.
     pub(crate) fn set_long_write(&self, bytes: u32) {
         self.0.borrow_mut().long_write = bytes;
+    }
+
+    /// `set_long_read` sets the maximum read size in bytes the device accepts as one command.
+    pub(crate) fn set_long_read(&self, bytes: u32) {
+        self.0.borrow_mut().long_read = bytes;
     }
 
     pub(crate) fn set_part(&self, bytes: u32) {

@@ -257,10 +257,18 @@ pub(super) struct Metadata<'a> {
     pub(super) fenced: Option<Fenced>,
     /// `unit[n]` holds the result of the command of the cell `UNITS[n]` until the capture takes it.
     pub(super) unit: [Option<super::checkpoint::UnitDone>; UNITS.len()],
+    /// `unit_lacks[n]` counts the units that the buffer of the write staged in the cell `UNITS[n]` still lacks. The
+    /// command goes to the device at 0 (RUN-BY-TURNS).
+    pub(super) unit_lacks: [u32; UNITS.len()],
     /// The pass may keep two unit commands out (UNIT-BESIDE-JOURNAL).
     pub(super) paired: bool,
     /// `copies` holds the bytes of the last checkpoint-unit read-back, the root area's copy and its read marks. `Metadata::new` allocates it at attach.
     pub(super) copies: Box<Copies>,
+    /// The buffer of the last checkpoint-unit read-back where it is longer than `copies.unit_bytes`: the capture
+    /// compares it in place, one turn's units at a time (RUN-BY-TURNS).
+    pub(super) long_back: Option<ReadDone<'a>>,
+    /// The units of the last checkpoint-unit read-back that the capture compared so far.
+    pub(super) compared: u32,
     /// `submit` names the cell of a checkpoint-unit command here before its driver call and clears it after, so an
     /// unwound call leaves its cell named.
     pub(super) unit_unwound: Option<usize>,
@@ -302,7 +310,8 @@ pub(super) fn unit_room(blocks: u64, share: &super::super::recovery::IoShare, by
 
 /// Boxing `Copies` lets its fields grow while preserving the size of `Metadata` and the offsets of its other fields.
 pub(super) struct Copies {
-    /// `unit_bytes` holds the bytes of the last checkpoint-unit read-back. Attach allocates it for the longest run.
+    /// `unit_bytes` holds the bytes of the last checkpoint-unit read-back of its length or less. Attach allocates it for
+    /// the longest run, and for one turn's units at the most.
     pub(super) unit_bytes: Box<[u8]>,
     pub(super) root_area: Option<Box<[u8]>>,
     /// Bit `n` is set once a read returned piece `n` of [`UNIT_BYTES`] bytes of `root_area`.
@@ -712,6 +721,7 @@ impl<'a> Metadata<'a> {
             attempts: 0,
             fenced: None,
             unit: [None, None],
+            unit_lacks: [0; UNITS.len()],
             paired: false,
             copies: Box::new(Copies {
                 unit_bytes: vec![0; unit_copy].into_boxed_slice(),
@@ -723,6 +733,8 @@ impl<'a> Metadata<'a> {
                 zeroed: false,
                 again: false,
             }),
+            long_back: None,
+            compared: 0,
             unit_unwound: None,
             unit_owed: false,
             delta: None,
@@ -1278,6 +1290,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // RETRY-FIRST: a pending journal retry takes priority over a staged checkpoint-unit command.
         let unit = unit_failed(target).is_some();
         if unit && metadata.delta_retry.1 > 0 && !metadata.delta_shut {
+            return 0;
+        }
+        if unit && metadata.unit_lacks[cell - UNITS[0]] > 0 {
             return 0;
         }
         if !warm_read {
@@ -1995,7 +2010,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             (Terminal::Read { done, .. }, Target::UnitRead { slot, unit, count }) if admits => {
                 let len = count as usize * super::super::recovery::checkpoint::UNIT_LEN;
-                self.metadata.copies.unit_bytes[..len].copy_from_slice(&done.bytes()[..len]);
+                self.metadata.compared = 0;
+                self.metadata.long_back = match self.metadata.copies.unit_bytes.get_mut(..len) {
+                    Some(copy) => {
+                        copy.copy_from_slice(&done.bytes()[..len]);
+                        None
+                    }
+                    None => Some(done),
+                };
                 self.metadata.unit[at] = Some(UnitDone::Read { slot, unit, count });
             }
             (ended, _) => drop(ended),
