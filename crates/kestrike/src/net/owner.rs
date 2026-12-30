@@ -36,10 +36,13 @@ macro_rules! unit_test {
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::task::Poll;
 
 use crate::index::Key;
 use crate::storage::CacheVersion;
-use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint, Units};
+#[cfg(test)]
+use crate::storage::checkpoint::PossiblyNamed;
+use crate::storage::checkpoint::{StagedCheckpoint, UnitTerms, Units};
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Withdraw, page_of,
 };
@@ -76,6 +79,7 @@ use super::geometry::{
 use super::held::{HeldPairs, Pair};
 use super::hit_walk::Hits;
 use super::namespace::{Operation, Route};
+use super::pace::Shaper;
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
@@ -242,6 +246,7 @@ mod verification {
                 publish_tries: 1,
                 publish_work: 1,
                 ahead: 0,
+                ahead_large: 0,
             },
             follow: FollowConfig::OFF,
         };
@@ -583,6 +588,9 @@ pub(super) const MAINTAIN_LOOK_US: u64 = 2;
 /// The most consecutive turns of such a rest that pass the watermark read.
 pub(super) const MAINTAIN_LOOK_TURNS: u32 = 4;
 
+const STATISTICS_US: u64 = 1_005_000;
+const SERVICE_US: u64 = 1_000;
+
 /// The gate tries and work the planted aborting detach's invalidation takes.
 #[cfg(test)]
 const PLANT_TRIES: usize = 4;
@@ -875,6 +883,10 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     maintain_looked_us: u64,
     /// Consecutive turns of that rest that passed the watermark read.
     maintain_look_passed: u32,
+    /// `timed_at_us` lets `poll` check one deadline for both egress control and volume service.
+    timed_at_us: u64,
+    service_at_us: u64,
+    service_waits: bool,
     /// Whether the last maintenance call left work, read the volume short of its watermarks, or was refused.
     maintain_owed: bool,
     /// The latest domain report sets the fill budget for maintenance deferral. Each PUT PREPARE and publication consumes one budgeted fill, down to zero.
@@ -910,6 +922,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     armed: bool,
     /// Whether the last turn ended behind a recovery of its transport's device ([`Datagrams::recovered`]), ahead of its stages. Each turn writes it once, behind its reclaim: set where that turn ends so, clear in every other turn. A turn ends so only where it reads the flag clear, so no two turns in a row do.
     ended_behind_recovery: bool,
+    /// Whether a control step ended without the answer of its ask for the transport's exceeded count, which that ask still owes.
+    exceeded_late: bool,
     /// A turn unwound: while the owner is open or its volume lost, later GETs and PUT BEGINs are refused `OwnerUnavailable`; every read keeps its custody, and the flag stays set after a close.
     poisoned: bool,
     /// The owner's own receive returned its transport closed ([`DatagramError::Closed`]). That arm of the receive is the flag's one write, and the flag stays set for the rest of the attach; a receive that reports a failure sets none.
@@ -2103,6 +2117,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             close_effects: CloseEffects::Awaiting,
             quiesce: None,
             maintain_rest_until_us: None,
+            timed_at_us: 0,
+            service_at_us: 0,
+            service_waits: false,
             turn_ended: false,
             turn_begun: false,
             maintain_passed: 0,
@@ -2131,6 +2148,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             kept_reads: vec![0; (shape.read_ops as usize).div_ceil(64)].into_boxed_slice(),
             armed: false,
             ended_behind_recovery: false,
+            exceeded_late: false,
             poisoned: false,
             transport_closed: false,
             coverage: None,
@@ -2286,6 +2304,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub fn volume_report(&self) -> crate::storage::VolumeReport {
         self.volume.report()
+    }
+
+    pub fn device_notes(&self) -> crate::storage::DeviceNotes {
+        self.volume.device_notes()
     }
 
     /// The volume's recovery report; see [`Volume::recovery_report`](crate::storage::Volume::recovery_report).
@@ -2735,7 +2757,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.turn_stages = (0, 0);
         }
         // A recovery inside the reclaim held this thread and restarted the device, so `now_us` lies before what the restarted device took since and before every completion that came meanwhile. The turn ends here, and the next one runs at a time read behind the hold: a request admitted now would count its wait from before the hold and end `TimedOut` with its client's wait unspent. A turn ends here only where the turn before it did not: the second recovering turn in a row goes on at its `now_us`, since an owner that ended every turn here would run none of its stages while its device recovered at each reclaim.
-        self.ended_behind_recovery = self.transport.recovered() && !self.ended_behind_recovery;
+        let recovered = self.transport.recovered();
+        if recovered {
+            self.serve.forget_exceeded();
+            self.exceeded_late = false;
+        }
+        self.ended_behind_recovery = recovered && !self.ended_behind_recovery;
         if self.ended_behind_recovery {
             self.end_turn_sources();
             self.armed = false;
@@ -2849,9 +2876,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         }
         self.release(now_us);
-        if now_us >= self.serve.control_due_us() {
-            let exceeded = self.transport.egress_exceeded();
-            self.serve.control(now_us, exceeded);
+        if now_us >= self.timed_at_us {
+            self.timed(now_us);
         }
         let released = self.put.take_released();
         let run_waiter = self.put.take_run_waiter();
@@ -2872,6 +2898,35 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         self.end_turn_sources();
         self.armed = false;
+        #[cfg(test)]
+        debug_assert_eq!(self.put.check_waits(&self.requests, &self.volume), Ok(()));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn timed(&mut self, now_us: u64) {
+        if let Some(late_us) = now_us.checked_sub(self.serve.control_due_us()) {
+            // The step waits for the answer of its own ask: a count as old as an interval would cut the rate twice for one rise. So the answer of an ask whose step ended without it is dropped, and the next turn asks anew.
+            match self.transport.egress_exceeded() {
+                Poll::Ready(_) if std::mem::take(&mut self.exceeded_late) => {}
+                Poll::Ready(exceeded) => self.serve.control(now_us, exceeded),
+                Poll::Pending if late_us >= Shaper::CONTROL_US => {
+                    self.exceeded_late = true;
+                    self.serve.control(now_us, None);
+                }
+                Poll::Pending => {}
+            }
+        }
+        if now_us >= self.service_at_us {
+            let serviced = self.volume.service_asked(!self.service_waits);
+            self.service_waits = serviced == Some(true);
+            let rest = match serviced {
+                Some(false) => STATISTICS_US,
+                Some(true) | None => SERVICE_US,
+            };
+            self.service_at_us = now_us.saturating_add(rest);
+        }
+        self.timed_at_us = self.serve.control_due_us().min(self.service_at_us);
     }
 
     /// State or token changes retire buffered work before a new incarnation can send it, but for one reply. On the step from `Recovering` to `Serving` under one token, equal in every field, a peer's waiting CHALLENGE that still names its pending handshake's epoch, nonces and caps stays queued with the bootstrap sequence it echoes: the owner took its HELLO in the custody of the token that now serves and sent no bootstrap reply under it, and the send admits the reply under that serving token alone. The first observation of a withdrawal cause ends every session and starts the readiness withdrawal, whatever state the machine reached since; each call makes one nonblocking pool gate attempt until the withdrawal completes, so the owner's turn never waits on another thread's hold.
@@ -4350,7 +4405,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .placed(&self.requests, place)
             .map(|(packet, peer)| {
                 let frame = verdict
-                    .frame(self.crc, packet.bytes())
+                    .frame(packet.bytes())
                     .ok_or(Unsettled::upload(DropReason::Body))?;
                 let frame = (self.ring)
                     .authenticate_checked(&frame, peer, verdict)
@@ -4735,7 +4790,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .sessions
                     .admit(&frame)
                     .map_err(|_| DropReason::Session)?;
-                if header.flags != 0 && self.put.ahead() == 0 {
+                if header.flags != 0 && self.put.stated_ahead() == 0 {
                     return Err(DropReason::Declined);
                 }
                 let open = self.fill_open();
@@ -5608,7 +5663,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             let body = &body[..body_len];
             let put_ahead = match reply.kind {
-                Kind::Ready => self.put.ahead() as u16,
+                Kind::Ready => self.put.stated_ahead(),
                 _ => 0,
             };
             let header = Header {
@@ -6070,8 +6125,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let spares = |version| {
             fencing.is_some_and(|(fencing, interval)| fencing.spares((*key, interval), version))
         };
-        let invalidation =
-            (self.volume.storage()).invalidate_sparing(key, spares, tries, budget)?;
+        let removed = (self.volume.storage()).invalidate_sparing(key, spares, tries, budget);
+        if matches!(
+            removed,
+            Ok(Invalidation {
+                revoked: Some(_),
+                ..
+            }) | Err(InvalidateError::History)
+        ) {
+            self.put.revoked();
+        }
+        let invalidation = removed?;
         self.maintain_rest_until_us = None;
         Ok(invalidation)
     }
@@ -6126,6 +6190,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .checked_add(self.checks_beyond)
     }
 
+    pub(crate) fn granted_queue(&self) -> u32 {
+        self.volume.granted_queue()
+    }
+
     pub(crate) fn admit_reserving(
         &self,
         next: &crate::storage::NextStart<'_>,
@@ -6139,6 +6207,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         record: &crate::failover::records::ShardRecord,
     ) -> Result<(), crate::storage::StartRefusal> {
         use crate::storage::StartRefusal;
+        if let Some(grown) = self.volume.device_notes().grown {
+            return Err(StartRefusal::Grown(grown));
+        }
         let named = (record.pages.get(), u64::from(record.page_cap.get()));
         let fenced = (self.coverage.as_ref()).map(Fencing::page_shape);
         if let Some(serving) = fenced.filter(|serving| *serving != named) {
@@ -6200,29 +6271,33 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.price_units(price, paired);
     }
 
+    #[cfg(test)]
+    pub(crate) fn journal_block_charge(&self) -> u64 {
+        self.volume.journal_block_charge()
+    }
+
     pub(crate) fn unit_share_span(&self, units: u64, journal: (u64, u64)) -> u64 {
         self.volume.unit_share_span(units, journal)
     }
 
     pub(crate) fn stage_unit_run(
         &mut self,
-        possible: &PossiblyNamed,
+        held: impl Into<UnitTerms>,
         staged: &mut StagedCheckpoint,
         (unit, count): (u32, u32),
     ) -> Result<(), UnitRefused> {
         self.unit_open()?;
-        self.volume.stage_unit_run(possible, staged, (unit, count))
+        self.volume.stage_unit_run(held, staged, (unit, count))
     }
 
     pub(crate) fn stage_unit_read_run(
         &mut self,
-        possible: &PossiblyNamed,
+        held: impl Into<UnitTerms>,
         (slot, unit): (u32, u32),
         count: u32,
     ) -> Result<(), UnitRefused> {
         self.unit_open()?;
-        self.volume
-            .stage_unit_read_run(possible, (slot, unit), count)
+        self.volume.stage_unit_read_run(held, (slot, unit), count)
     }
 
     #[cfg(test)]
@@ -6771,6 +6846,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn lends_ahead(&self) -> bool {
         self.volume.lends_ahead()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lend_fill(
+        &mut self,
+        fill: &mut WritableFill<'s, 'a, P>,
+        piece: crate::storage::NicHold<'a>,
+        checksum: u32,
+        budget: &mut WorkBudget,
+    ) -> Result<(), (crate::storage::NicHold<'a>, ReceiveError)> {
+        fill.lend(&mut self.volume, piece, checksum, budget)
     }
 
     /// Begins replay once readiness reads `Loaded`, under a subscription to `feed` resuming after position `from`,

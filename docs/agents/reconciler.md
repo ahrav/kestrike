@@ -221,9 +221,15 @@ configuration, and no command ends by that signal.
   directory it last admitted, so every later tick is refused the same way
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
-  on disk: a new run admits, with no comparison, a file that the run before
-  it refused by succession, and stops with exit 2 on one that fails a
-  check. The run names each directory it admits on standard error. Its
+  on disk: a new run admits its first directory with no comparison, and
+  stops with exit 2 on a file that fails a check. It refuses one file as the
+  run before it did: where the state directory's `status.json` reads a
+  refusal by succession of the very bytes at the directory file, by the
+  document's `sha256`, the new run reads them refused under the same rule,
+  states that run's `directory_held` as its own, reads no store record and
+  prints `tick 1: directory file <path>: refused by succession (Version) in the run before this one, which held version 7, ...`,
+  until the file's bytes are others. A file of other bytes is then its first
+  directory. The run names each directory it admits on standard error. Its
   first reads
   `directory file <path>: admitted version 7 as this run's first directory, compared with no earlier directory`,
   and each later one that does not repeat the last reads
@@ -2000,6 +2006,9 @@ Two readings wait on a tick that leaves a shard unread:
   Each start of the service counts a volume's
   `error` observations from its own first complete listing, so a run
   counts none lost until its `loss_ticks`-th complete listing in a row.
+  A run that keeps the refusal of the run before it reads no listing
+  and counts, until it admits a directory, what that run's last status
+  counted.
   The firing ends, and the volume pages again, where the evaluator
   accepts one of those statuses that counts none lost. So one volume that
   stays lost can page once
@@ -2863,7 +2872,7 @@ A shard's `layout` is the layout of the shard's volumes: the `units`,
 `engine_bytes` where its file states one. That line is of an `ebs` volume.
 For an owner of kind `nvme` or `hdd` take `slots`, `slot_units` and
 `entries` from it, and work out `units`, which hold a longer delta region
-([The delta region of a local volume](../sizing.md#the-delta-region-of-a-local-volume)):
+([The delta region of a volume](../sizing.md#the-delta-region-of-a-volume)):
 the line's `units` at a `keys_max` of 4,096 or fewer, four units more for
 each key above 4,096 up to 16,384 keys, and 49,152 units more from there on.
 For 1,831,821 keys of 1,000 bytes on 16 GiB the line gives 195,124 units and
@@ -2955,8 +2964,11 @@ its own, which ends `; no file stood there before`.
 `shards` lists this zone's shards alone. A row holds a shard's number and
 its layout and names no zone, so the load holds no row to the zone: a file
 that keeps the rows of another zone, as one made from that zone's file
-does, loads, and no line of the start or of a tick names it. Its sign
-stands in `status.json`. `part.volumes.unknown` counts each such row on
+does, loads, and no line of the start names it. Where the live entries that
+those rows' records hold bind no host of this zone, and no other listed row
+binds one, the loop holds every step and one line names the table
+([State directory](#state-directory)). Beside one row of this zone's own no
+line comes, and the sign stands in `status.json`. `part.volumes.unknown` counts each such row on
 every tick while `complete.volumes` reads true, since the zone's volume
 listing shows no volume that the records of the row's shard name, and the
 ticket `volume-unjudged` fires at the thirty-sixth such status in a row. A lost
@@ -2972,8 +2984,12 @@ a volume no health. Its shard's row reads as it does over an available
 volume, and no line of the tick names it. The ticket `volume-unjudged`
 fires once the count stands above zero on 36 statuses in a row. At the
 default tick of 10 s that is 6 minutes, one more than the 5 minutes between
-two of EC2's volume status checks, so a new volume's wait for its first
-check raises none. A status whose volume listing failed counts every read
+two of EC2's volume status checks, so one new volume's wait for its first
+check raises none by itself. Three things can bring the run to 36:
+six failed listings directly around the wait, a second volume whose wait
+overlaps the first one's, and a shard record that no tick reads, beside
+which no status ends the run. At a tick under 8.4 s the 5 minutes alone
+are 36 statuses. A status whose volume listing failed counts every read
 shard's volume and counts toward the row, so a listing that fails now and
 then ends no run. A listing that fails on 36 statuses in a row raises the
 row beside `volumes-unread`, which came at the sixth: read the count from a
@@ -3911,32 +3927,38 @@ step W1 names.
 The table is the zone. A loop that starts over a table that holds records
 takes them for its own zone's, over an empty watermark too, once one live
 attach entry of a shard's active volume binds an instance that its
-directory lists, in any state, or once none of those entries binds an
-instance: the key of a shard record holds the shard's number and
+directory lists in its own zone, in any state, or once none of those
+entries binds an instance: the key of a shard record holds the shard's number and
 no zone, and a record made in the table that the loop opened passes the
 client's `Namespace` check
 ([Store restore](../runbooks/failover/RB-store-degraded.md#store-restore)).
 A zone that shall begin empty needs a table of its own.
 
-A loop whose table binds instances, and none that its directory lists,
-holds every step: its warm-up hold stays on, `warm-up-unended` fires,
-`shard-unserved` pages for each shard whose owner's report it reads and
-finds not serving, and the journal reads once
-`tick <n>: no live attach entry in store table "<table>" names an instance of directory file <path>, so the loop holds every step`.
+A loop whose table binds instances, and none that its directory lists in
+its own zone, holds every step: a host that the file lists in another zone
+counts for nothing here. While that lasts, its warm-up hold stays on,
+`warm-up-unended` fires, `shard-unserved` pages for each shard whose owner's
+report it reads and finds not serving, and the journal reads once
+`tick <n>: no live attach entry in store table "<table>" names an instance of this zone in directory file <path>, so the loop holds every step`.
 The `table` or `region` word then names another fleet's table, or the
-directory file is another zone's or was written anew without the zone's
-retired hosts. A zone's own directory passes, since each later version
-keeps every host with its instance.
+directory file is another zone's, was written anew without the zone's
+retired hosts, or places the zone's own hosts in another zone. A zone's own
+directory passes, since each later version keeps every host with its
+instance.
 
 Settle first whose table it is, by the operator's own record of the zone's
 table and Region. Where it is another fleet's, stop the unit and set the
 word right: the watermark then holds that table's marks, as below. Add no
-row to the directory there. One listed instance ends the hold for every
-record of the table, and a loop that writes then moves that fleet's
+row to the directory there. One instance listed in the zone ends the hold
+for every record of the table, and a loop that writes then moves that fleet's
 standbys. Where the table is the zone's own, the hold ends in the same run
 at a directory that lists one of those instances, and a retired host
-counts. List each host that the entries bind, since the end of the hold
-shows one right row and says nothing of the others.
+counts. A host that no compared directory lists enters as `retired` under
+`--retire <host> --lost <host>`. List each host that the entries bind, since
+the end of the hold shows one right row and says nothing of the others.
+While the warm-up stays on for the host reports, no line and no member of
+the document shows that end: the next start does, by printing the line again
+or not.
 
 Nothing binds the watermark's marks to a table. The client holds a shard
 record to the opened table's `TableId` and each marked record to its mark.
@@ -4172,7 +4194,8 @@ The files:
   `tick_us`), `observed_at_us` (the tick's start) on the wall clock,
   `directory_version` (the directory the tick admitted, `null` when it
   admitted none), `directory_held` (the directory that the run's loop
-  holds behind the tick's read, `null` while the run has admitted none),
+  holds behind the tick's read, `null` while the run has admitted none and
+  carries no refusal of the run before it),
   `census` (the census length, `null` when unread), `cap`,
   `cap_below`, `inflight` (the in-flight count, `null` when the census was
   unread), `unit_holders` (the shard and host of each unit the tick's
@@ -4475,6 +4498,8 @@ The files:
   admitting tick read. On a tick that reads `admitted` it is the tick's own
   file. On a tick that reads `refused` or `unread` it is what the last
   admitting tick held, and it reads `null` while the run has admitted no
+  directory. A run that carries the refusal of the run before it
+  ([Commands](#commands)) states what that run held, until it admits a
   directory. The digest is the one that `sha256sum` prints for a
   byte-for-byte copy of that file, as the copy that `install` keeps of the
   file it replaces, and `check` and `install` hold the copy that `--prior`
@@ -4872,7 +4897,10 @@ later run, read no `status.json`. The
 columns read this way:
 
 - **Fires when** and **In a row**: the row fires once the field meets the
-  condition on that many accepted statuses in a row. The firing ends at
+  condition on that many accepted statuses in a row. The statuses are those
+  of one writer host for the zone, and a new run goes on with them: a
+  restart of the service, which gives the writer another boot, ends no run
+  of statuses and no firing. The firing ends at
   the first accepted status on which the condition does not hold, and the
   row can fire again from there; `again after 30 clear` ends the firing
   only at the thirtieth such status in a row, and `again after 36 clear`
