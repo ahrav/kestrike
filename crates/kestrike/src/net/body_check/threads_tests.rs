@@ -226,7 +226,18 @@ fn a_thread_takes_the_units_of_each_set_s_source_where_no_job_waits() {
     assert!(sets.into_iter().all(|set| set.end().is_empty()));
 }
 
-/// Two workers on one thread, with the first's passes of places 0 and 1 held at gates, so the jobs each worker holds at each of its turns are fixed. The first worker's five jobs wait while the second checks its two; the first then checks four in one turn, two batches, and its fifth waits behind the job the second took in the meantime. A turn of one batch would check the second worker's third job behind place 2, and a turn of every job seen would check it last.
+/// Opens the gates at its drop, so a case that fails beside a held pass lets the thread end its workers and the checkers' drops return.
+struct Opened([Arc<AtomicU32>; 2]);
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        for gate in &self.0 {
+            gate.store(1, Ordering::Release);
+        }
+    }
+}
+
+/// Two workers on one thread, with the first's passes of places 0 and 1 held at gates, so the jobs each worker holds at each of its turns are fixed. The second worker's pass of its place 0 comes first: it shows both workers on the thread, the first ahead of the second, before a gate holds the thread. The first worker's five jobs then wait while the second checks its two; the first checks four in one turn, two batches, and its fifth waits behind the job the second took in the meantime. A turn of one batch would check the second worker's last job behind place 2, and a turn of every job seen would check it last.
 #[test]
 fn a_worker_s_turn_checks_two_batches_of_the_jobs_it_had_seen_and_then_the_next_worker_has_its_turn()
  {
@@ -258,6 +269,7 @@ fn a_worker_s_turn_checks_two_batches_of_the_jobs_it_had_seen_and_then_the_next_
         checker
     };
     let (mut first, mut second) = (seat(0, Some(gates.clone())), seat(100, None));
+    let _opened = Opened(gates.clone());
     let mut leases = Vec::new();
     let mut push = |checker: &mut Checker<NicHold<'static>, u32, Std>,
                     places: std::ops::Range<u32>| {
@@ -270,20 +282,22 @@ fn a_worker_s_turn_checks_two_batches_of_the_jobs_it_had_seen_and_then_the_next_
         checker.publish();
     };
     let passes = |count: usize| order.lock().expect("the order").len() == count;
+    push(&mut second, 0..1);
+    within("the second worker's first pass", || passes(1));
     push(&mut first, 0..1);
-    within("the pass of place 0", || passes(1));
+    within("the pass of place 0", || passes(2));
     push(&mut first, 1..6);
     push(&mut second, 1..3);
     gates[0].store(1, Ordering::Release);
-    within("the pass of place 1", || passes(4));
+    within("the pass of place 1", || passes(5));
     push(&mut second, 3..4);
     gates[1].store(1, Ordering::Release);
-    within("every pass", || passes(9));
+    within("every pass", || passes(10));
     assert_eq!(
         *order.lock().expect("the order"),
-        [0, 101, 102, 1, 2, 3, 4, 103, 5]
+        [100, 0, 101, 102, 1, 2, 3, 4, 103, 5]
     );
-    assert_eq!((first.end().len(), second.end().len()), (6, 3));
+    assert_eq!((first.end().len(), second.end().len()), (6, 4));
     drop((leases, threads));
     assert_eq!(pool.report().free, 16);
 }
