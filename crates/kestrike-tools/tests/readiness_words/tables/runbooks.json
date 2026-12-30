@@ -7188,7 +7188,7 @@
    "out": ["and then holds an error of the operating system, as", "or a publish failed: repair"]},
   {"case": "the_committed_restart_reads_the_line_of_a_failed_watermark_write_ahead_of_any_repair_of_the_disk",
    "document": "docs/agents/reconciler.md",
-   "region": [{"section": "## Exit codes"}],
+   "region": [{"row": "3"}],
    "in": ["A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`.",
           "It ends with the operating system's words where a system call failed",
           "a name `watermark` that is gone (`No such file or directory (os error 2)`)",

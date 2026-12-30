@@ -86,7 +86,7 @@ configuration, and no command ends by that signal.
   beside one whose read failed or beside one on another mount than the
   state directory, or a whole one
   that holds marks beside a `watermark` that is missing, stands on another
-  mount than the state directory, fails to load,
+  mount than the state directory, has a second hard link, fails to load,
   fails its write-back or its sync, or behind that sync has lost its name,
   has another length or cannot be looked at. Both commands ignore `SIGXFSZ` before the
   open, so a write-back past the process's file size limit returns `EFBIG`
@@ -4073,7 +4073,7 @@ where `<path>` is the configured path, as in `init`'s line, ahead of
 the store table's open. A second name made between that check and the
 service's reload of the file refuses at the reload, once the table is open,
 with the same exit and line. A `watermark` that its load or its reload
-refused for its kind, for its length at the read or for bytes that do not
+refused as no regular file, for its length at the read or for bytes that do not
 decode reads the same way, as the file `watermark` behind the path with one
 of the three conditions that [Exit codes](#exit-codes) lists. A `watermark` that
 gains a second name during a run fails the next raise that writes in place:

@@ -24,10 +24,12 @@
 //! one mark with its presence, or the free marker, and closes with a digest of its index and bytes; the marks fill
 //! a prefix of the table.
 //! [`FileLog`] raises a set of marks by rewriting their slots in place, then one data sync, and replaces the file
-//! whole on a record, on a raise that brings two or more new marks, and when a new mark finds no free slot.
-//! Outside a failed writeback, either the path names the file the log last published and that file's bytes
+//! whole on a record, on a reload, on a raise that brings two or more new marks, and when a new mark finds no free
+//! slot. Behind a first record whose directory sync returned, and outside a failed writeback and another writer's
+//! change of the file or its name, either the path names the file the log last published and that file's bytes
 //! differ at most in the slots of the one raise whose sync did not return, or the path names the previous file of a
-//! record whose directory sync was unconfirmed; either way the file loads a watermark whose every mark is its value
+//! record or a reload whose directory sync was unconfirmed; either way the file loads a watermark whose every mark
+//! is its value
 //! before or after that raise or record. A slot at a
 //! multiple of 128 bytes lies inside one 512-byte sector of the file,
 //! and the log relies on the device writing a sector atomically: NVMe specifies atomic writes in whole logical
@@ -753,7 +755,8 @@ impl Watermark {
         // Each format's table is read at its own slot length, fixed at compile time, so the slot loop's splits,
         // digest input and zero checks run over constant lengths. Each length arm is a format this build reads,
         // and the decoder rejects a header version outside `READS`. A reload reads the slot indices of a
-        // `FORMAT` file, which it rewrites in place, and the sweep reads the indices of a stage of each format.
+        // `FORMAT` file, which later raises rewrite in the copy it publishes, and the sweep reads the indices of a
+        // stage of each format.
         let indexed = every || version == FORMAT;
         let (mark, indices, count) = match width(version) {
             Some(SLOT) => Self::table::<SLOT>(r, rest, indexed)?,
@@ -1502,11 +1505,11 @@ impl WatermarkLog for FileLog {
     /// load refuses it, and for a file with more than one hard link, before any write. Returns `NotFound`
     /// when the path no longer names the file it read ahead of the exchange, or the file it published once the
     /// directory is
-    /// synced, as after another writer renamed a file over it: a later load of the path reads another watermark. A path it cannot open for reading and writing, such as a directory or a file without
+    /// synced, as after another writer renamed a file over it: a later load of the path reads another file or none. A path it cannot open for reading and writing, such as a directory or a file without
     /// owner write permission, returns the open error, and later I/O errors propagate. The reload writes a new file, so its sync
     /// sends the marks to the device even when the page cache holds the read file's bytes clean after a failed writeback.
     ///
-    /// Over a format 2 file the reload makes each of those refusals before any write, then records the marks whole
+    /// Over a format 2 file the reload makes each refusal of the file it reads before any write, then records the marks whole
     /// in format 3, each presence not observed, in a table of the source's slot count: a crash leaves the format 2
     /// file or the format 3 file,
     /// each whole. Both load the marks the reload read where the format 2 file's bytes and its name were durable
@@ -1524,8 +1527,8 @@ impl WatermarkLog for FileLog {
     /// Over a file of either format the reload holds the file it keeps, the one it wrote, to its table's length
     /// behind its last look at the path. It returns `InvalidData` that carries `Resized` on another length, as
     /// after another writer lengthened or cut that file. A later load refuses a file whose length its header does
-    /// not state; it can load a whole watermark of another slot count that another writer put into the file, which
-    /// the reload refuses as well. Behind each error the log
+    /// not state; it can load a whole watermark of another length that another writer put into the file, which
+    /// the reload refuses as well. A refusal of the kept file undoes no publication. Behind each error the log
     /// holds no open file. The file the reload read refuses nothing where its bytes or its length change behind the
     /// read: the reload replaces a format 3 file with a copy of the bytes it read, and a format 2 file with the
     /// marks it read.
