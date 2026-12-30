@@ -616,6 +616,65 @@ fn a_fill_prints_no_line_for_a_hold_first_read_at_the_end_of_its_outstanding_cal
     }
 }
 
+/// The observer models a competing fill thread at `RecordStep::DirectorySync`.
+/// The watcher holds `limit` through `RecordStep::DirectorySync`, so `try_lock` fails for both proposed changes.
+#[test]
+fn a_fill_s_watcher_holds_a_record_to_the_end_that_stood_ahead_of_its_read_though_the_fill_clears_or_replaces_it_under_the_sync()
+ {
+    use super::super::super::cell::binding::{RecordStep, SCRIPT, Script};
+    const END: u64 = 160_000_000;
+    let state = State::SegmentWrite;
+    let rows = [(None, END), (Some(2 * END), END), (None, END - 1)];
+    let turns = rows.map(|(change, reading)| {
+        let cycle = Cycle::new();
+        launched(&cycle, 1);
+        let dir = cycle.dir();
+        let trip = trip_of((dir, cycle.base()), (1, state));
+        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+        let limit = Arc::new(Mutex::new(Some(END)));
+        let refused = Rc::new(Cell::new(None));
+        let (shared, noted) = (Arc::clone(&limit), Rc::clone(&refused));
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::DirectorySync {
+                    let held = shared.try_lock();
+                    noted.set(Some(held.is_err()));
+                    if let Ok(mut limit) = held {
+                        *limit = change;
+                    }
+                }
+            }),
+        }));
+        let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
+        let (word, mut out) = (std::sync::OnceLock::new(), Vec::new());
+        let relayed = watched(
+            (dir, cycle.base(), 1),
+            (Instant::Point(state), Some(SESSION), cycle.exercise.keys),
+            (&asked, &raised),
+            (&raised, &word),
+            (&limit, &move || Some(reading), &|| Ok(false)),
+            (Lines::Instant, &mut out),
+        );
+        SCRIPT.take();
+        let out = String::from_utf8(out).unwrap();
+        (relayed, out, word.get().is_none(), refused.get())
+    });
+    let line = "\nINSTANT segment-write\n".to_owned();
+    let expected = [
+        (Ok(false), String::new(), true, Some(true)),
+        (Ok(false), String::new(), true, Some(true)),
+        (Ok(true), line, false, Some(true)),
+    ];
+    assert_eq!(
+        turns, expected,
+        "what the turn returned, what it wrote, whether it left the word open, and whether the limit's lock \
+         refused the fill's write under the sync: for an end cleared and an end replaced with the clock at \
+         the end, and for an end cleared with the clock a microsecond inside it"
+    );
+}
+
 /// Ahead of its take of the word the fill looks once whether its owner has ended, by the end of its own
 /// connection. An owner that ended behind its confirmed record and ahead of that look gives no `INSTANT` line,
 /// and the fill exits 1 behind its call, which ends with no reply. Beside an owner that has not ended at the

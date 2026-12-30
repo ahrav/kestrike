@@ -665,7 +665,8 @@ owner opened with no hold, where the directory's sync failed and where its line 
 `FILLED` and exits 1 with no `INSTANT`. While a call of the fill is outstanding, the fill's limit is the end
 of that call: one limit behind a reading of the clock that the fill takes ahead of the request, so no later
 than the end the channel holds the call to. A hold whose confirmed record the fill first reads at or behind
-that end gives no line: the call ends at its limit and the fill exits 1. An owner whose end of the fill's
+that end gives no line: the call ends at its limit and the fill exits 1. Such a record gives no line also
+where that call is acknowledged behind the read. An owner whose end of the fill's
 connection reads as closed at the fill's look gives no line either: the call ends with no reply and the fill
 exits 1. A look that fails gives no line either: the fill tells `the fill's look at its owner's end:` with
 the failed copy of the connection's descriptor or the failed poll on its error stream and exits 1. Behind a

@@ -346,6 +346,7 @@ impl<C> Noted<C> {
 /// each request it writes the end of that call, a reading of the fill's clock and the limit's seconds behind it,
 /// into the watcher's limit, and it takes that end back behind the reply, once a call that failed has closed the
 /// word. The channel arms its own limit behind that reading, so the end is no later than the channel's.
+/// Both writes of the limit wait until [`watched`] releases the limit's lock.
 pub(super) struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
@@ -484,7 +485,7 @@ impl Drop for Ended<'_> {
 /// standing trip record in the place of the owner's record, which [`super::point::held`] holds to the fill's start
 /// and that point, and `limit` and `word` bind the relay of its line as they bind the owner's record's. Under
 /// [`Lines::Instant`], whose line times a power cut, it takes that record through [`super::point::synced`], ahead of
-/// its look at the limit.
+/// reading `now`.
 ///
 /// `watched` requires `sent` before reading a record, and takes `word`, the fill's [`Noted::word`], before writing
 /// either line. It takes `word` for a matching record alone. Once `limit` holds the end of the fill's wait for the
@@ -494,6 +495,10 @@ impl Drop for Ended<'_> {
 /// record that finds no limit there was read ahead of that wait. Under [`Lines::Instant`] the fill's [`Relay`]
 /// also writes the end of each call it is about to make into `limit`, so the watcher relays no record that it
 /// first read at or behind the end of the call that is outstanding.
+/// `watched` checks each record against the `limit` in effect when it reads the record.
+/// `watched` holds `limit` from the record read through `word.set(Word::Taken)`.
+/// The end in effect at the read governs whether `watched` can take the record, even if the call's
+/// acknowledgment follows the read.
 ///
 /// Behind a record inside the limit and ahead of its take of the word it asks `ended` once, and relays no record
 /// beside an owner whose connection reads as ended: the line then says that the owner had not ended at that look,
@@ -523,6 +528,7 @@ pub(super) fn watched(
 ) -> Result<bool, String> {
     loop {
         let last = done.load(Ordering::Acquire);
+        let limit = limit.lock().unwrap();
         let fits = |record: &Record| {
             let number = asked.load(Ordering::Acquire);
             let named = match instant.held() {
@@ -559,7 +565,6 @@ pub(super) fn watched(
             },
         };
         if let Some(record) = read {
-            let limit = limit.lock().unwrap();
             if limit.is_some_and(|end| !inside(now(), end)) {
                 return Ok(false);
             }
@@ -579,6 +584,7 @@ pub(super) fn watched(
                 Err(error) => Err(format!("standard output: {:?}", error.kind())),
             };
         }
+        drop(limit);
         if last {
             return Ok(false);
         }
