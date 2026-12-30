@@ -269,6 +269,10 @@ pub trait Device {
     ///
     /// [`Failed`] when the command did not complete with success.
     fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed>;
+
+    /// A read of the driver's first unit under `fenced`, the planted fault of a range's opening.
+    #[cfg(test)]
+    fn reads_under(&mut self, _fenced: &Fenced) {}
 }
 
 /// The host-local record the sequence reads at step 2.
@@ -1475,6 +1479,8 @@ pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Re
     }
 }
 
+#[path = "restart_follow.rs"]
+pub(crate) mod follow;
 #[cfg(test)]
 #[path = "restart_lineage_tests.rs"]
 mod lineage_tests;
