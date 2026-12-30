@@ -133,6 +133,14 @@
   tenure restarts once (`restarting-transfer-refused`, `restarting-transfer-unknown`), a later tenure ends it
   `Deposed` (TRANSFER-OFF-POLL in `host/duties_roll.rs`).
 
+**A planned restart of a host goes behind the drain of [step 5](#step-5-drain-a-host).** Once a shard's standby
+nominates in one report, the loop ends the owner's attach (`Zone::fences` in `failover/zone_loop/plan.rs`), and an
+owner that comes back behind that starts nowhere: the shard waits out the takeover fence, 620 s at the default
+configuration, however short the restart was. In a simulation of the zone loop, ten hosts with four shards each
+restarted one after another left a shard without service for 737 to 1,028 s in the mean, and with a handoff of
+each owned shard ahead of its host's restart for 14 s. A standby nominates only where its host runs an agent that
+takes syncs, which no program of this tree starts yet.
+
 ### Step 1: Prove the target
 
 - **Effect:** READ-ONLY
