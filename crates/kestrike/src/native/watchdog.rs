@@ -51,7 +51,8 @@ use std::time::{Duration, Instant};
 /// with the panic, and the watchdog's drop then joins a thread that has
 /// unwound and returns with nothing contained; a port's stop passes the
 /// panic to the stop's caller, and a port dropped on a thread that already
-/// unwinds ends it in its drop.
+/// unwinds ends it in its drop. Such a drop asks at most once: through its stop,
+/// or itself where its stop panicked ahead of its request.
 pub trait Supervisor: Send + Sync {
     fn contain(&self);
 

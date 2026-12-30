@@ -1537,10 +1537,11 @@ impl<P: Platform> Stages<P> for Native {
 /// stays unproven, and no port is closed. A stop that itself panics ahead
 /// of that request, as the pause in its wait for the function's pending
 /// request can where the host's system call policy refuses the sleep, ends
-/// in the drop's catch: the unwind goes on with its own payload and then
-/// shows the clear of bus mastering read back and does not show a request
-/// of the function's own gone, no supervisor was asked and no thread is
-/// held, and the port keeps its lease, so the arena stays registered and
+/// in the drop's catch, and the drop then asks the supervisor in the
+/// stop's place, once. Where the supervisor returns or panics there, the
+/// unwind goes on with its own payload: it then shows the clear of bus
+/// mastering read back and does not show a request of the function's own
+/// gone, and the port keeps its lease, so the arena stays registered and
 /// mapped while the process lives. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
 /// as a held release leaves them, and an environment that had started
