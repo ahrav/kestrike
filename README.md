@@ -131,8 +131,8 @@ The commands above set no `KESTRIKE_SOURCE_REVISION`, the variable a build
 takes its source revision from. Run with `--version`, each of the five
 programs of the second command then prints on standard output
 `<program> unrecorded` and one line for each format it reads or writes, names
-the variable on the error stream and exits 1, and a receipt of
-`kestrike-soak` holds the word `unrecorded` as its `revision`. The text on
+the variable on the error stream and exits 1. A receipt of `kestrike-soak`
+from such a build holds the word `unrecorded` as its `revision`. The text on
 `--version` in `crates/kestrike/help/kestrike-bind.md` gives the command that
 sets the variable to the checkout's commit and builds `kestrike-bind`. Set
 the same way ahead of the second command above, the variable records that
