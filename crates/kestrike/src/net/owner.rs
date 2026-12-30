@@ -83,7 +83,7 @@ use super::put::{Claim, Departed, Place, Put, PutConfig, PutCore, PutLimits, nex
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
     Asker, ChunkInput, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd, ServeConfig, ServeCore,
-    header,
+    WireRequest, header,
 };
 use super::served::{Request, Requests};
 use super::session::{
@@ -917,6 +917,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     ended_behind_recovery: bool,
     /// A turn unwound: while the owner is open or its volume lost, later GETs and PUT BEGINs are refused `OwnerUnavailable`; every read keeps its custody, and the flag stays set after a close.
     poisoned: bool,
+    /// The request whose follower the wake pass took out of the parked table for its acquisition, from the take until the acquisition returns. A turn that unwound inside the acquisition leaves it set: the follower dropped with the unwind, so that request is neither parked nor bound to a read, and the next [`wake`](Self::wake) counts it among the requests a wake ended and, unless it ended in between, ends it as it ends a parked request under the read admission an unwound turn leaves. A read that the acquisition had admitted ahead of the unwind, where the unwind came in that read's first device submit, stays in the volume's custody: the owner bound it to no request, so the request's release waits for no read.
+    waking: Option<RequestId>,
     /// The owner's own receive returned its transport closed ([`DatagramError::Closed`]). That arm of the receive is the flag's one write, and the flag stays set for the rest of the attach; a receive that reports a failure sets none.
     transport_closed: bool,
     /// The tenure's coverage fencing governs FILL admission and INVALIDATE writes. Invalidation returns `InvalidateError::Withdrawn` when `coverage` is `None`.
@@ -2137,6 +2139,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             armed: false,
             ended_behind_recovery: false,
             poisoned: false,
+            waking: None,
             transport_closed: false,
             coverage: None,
             warm_read: None,
@@ -4692,8 +4695,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         if self.holds_parked(outcome, session, &header, now_us) {
                             let answer = self.serve.queue_parked(
                                 session.peer,
-                                session.epoch,
-                                header.request,
+                                WireRequest {
+                                    epoch: session.epoch,
+                                    request: header.request,
+                                },
                                 header.key,
                             );
                             self.parked.count_answer(answer);
@@ -5071,8 +5076,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.by_op[op.slot as usize] = Some(id.slot());
     }
 
-    /// The turn's wake and detach pass: at most `follow.wake` visits to a check's fills or to owed entries from the persistent cursor. The pass runs only while a GET is parked and a PUT fill departed, an entry is owed a visit, a check is under way or due, or the read admission changed. Each visit detaches an ended request's follower; ends a request the owner no longer admits reads for, or whose deadline passed, with that cause; or acquires the version the producer published under the read credit and starts the read under the request's deadline. The read checks the manifest against the GET's caps at its first chunk. The producer's terminal, or the observation's, acquisition's or read's refusal, ends the request with that cause. Pending, contended and budget-short followers stay parked; contended and budget-short ones are owed another visit.
+    /// The turn's wake and detach pass: at most `follow.wake` visits to a check's fills or to owed entries from the persistent cursor. The pass runs only while a GET is parked and a PUT fill departed, an entry is owed a visit, a check is under way or due, or the read admission changed. Each visit detaches an ended request's follower; ends a request the owner no longer admits reads for, or whose deadline passed, with that cause; or acquires the version the producer published under the read credit and starts the read under the request's deadline. The read checks the manifest against the GET's caps at its first chunk. The producer's terminal, or the observation's, acquisition's or read's refusal, ends the request with that cause. Pending, contended and budget-short followers stay parked; contended and budget-short ones are owed another visit. Ahead of the pass, a request whose acquisition an earlier turn unwound in is counted among the requests a wake ended and, unless it ended in between, ends with the read admission's status, as a parked request does behind an unwound turn; its end empties the answer the reply ring still queues for it.
     fn wake(&mut self, now_us: u64) {
+        // A note that stands here was left by a turn that unwound inside the acquisition, which leaves the owner poisoned, so the admission refuses.
+        if let Some(id) = self.waking.take()
+            && let Err(status) = self.read_admission()
+        {
+            self.parked.ended(id, status);
+            self.serve
+                .read_refused(&mut self.requests, id, status, now_us);
+        }
         // Departures while no GET is parked owe no visit.
         let departed = self.put.take_departed();
         if self.parked.is_empty()
@@ -5174,6 +5187,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         peer,
                         follower,
                     } = self.parked.take(slot);
+                    self.waking = Some(id);
                     let (serve, requests) = (&mut self.serve, &mut self.requests);
                     let (seats, mut asked, mut version) = (&self.seats, None, None);
                     let joined = self.volume.read_joined(
@@ -5194,11 +5208,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             )
                         },
                     );
+                    self.waking = None;
                     match joined {
                         Ok(op) => {
                             self.parked.woke(id);
                             left = true;
-                            self.serve.restart_progress(&mut self.requests, id, now_us);
+                            self.serve.woke(&mut self.requests, id, now_us);
                             let cost = asked.map_or(self.seats.cost(0), |(cost, _)| cost);
                             self.bind(id, op, cost);
                             continue;
@@ -5211,7 +5226,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         {
                             self.parked.woke(id);
                             left = true;
-                            self.serve.restart_progress(&mut self.requests, id, now_us);
+                            self.serve.woke(&mut self.requests, id, now_us);
                             continue;
                         }
                         Err(JoinedRefusal::Read(refusal)) => self.read_refusal(refusal),

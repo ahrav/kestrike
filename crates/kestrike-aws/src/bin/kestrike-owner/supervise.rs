@@ -199,7 +199,7 @@ const DRAIN: Duration = Duration::from_secs(2);
 
 /// Hands `line` to `err` as the command's word to its operator, whole in one call. A stream that refuses the
 /// line changes no status.
-fn said(err: &mut dyn Write, line: impl std::fmt::Display) {
+pub(crate) fn said(err: &mut dyn Write, line: impl std::fmt::Display) {
     let _ = err.write_all(format!("kestrike-owner: {line}\n").as_bytes());
 }
 
@@ -291,8 +291,18 @@ fn configured(
         return Err(REFUSED);
     }
     let path = PathBuf::from(file);
-    match lab_provision(&path, &Host::system()) {
-        Ok((_, config)) => Ok((path, config)),
+    match loaded(command, &path, err) {
+        Ok(config) => Ok((path, config)),
+        Err(_) => Err(REFUSED),
+    }
+}
+
+/// The configuration at `file`, for the word `command` of this module or of the exercise's: loaded through
+/// the admission the lab's other words pass (`lab_provision`), or the status of the refusal behind the line
+/// that says so.
+pub(crate) fn loaded(command: &str, file: &Path, err: &mut dyn Write) -> Result<Config, u8> {
+    match lab_provision(file, &Host::system()) {
+        Ok((_, config)) => Ok(config),
         Err(refused) => {
             let line = format_args!("{command}: the configuration is refused: {refused}");
             said(err, line);
