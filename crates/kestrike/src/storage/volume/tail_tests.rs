@@ -1880,6 +1880,21 @@ fn a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index() {
 }
 
 #[test]
+fn a_release_through_which_the_mutex_stays_held_ends_and_its_object_is_counted() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let _ = dev.volume.close();
+    let _busy = storage.pool().capture_lock().unwrap();
+    drive(&mut dev.volume, &dev.control);
+    poll(&mut dev);
+    assert_eq!(dev.volume.unrecorded_fills(), 1, "the entry that stands");
+    assert!(dev.volume.release().is_ok(), "premise: the volume quiesced");
+    assert_eq!((found(&storage, 1), refs(&storage, id)), (Some(id), 1));
+}
+
+#[test]
 fn a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let (storage, arena) = (sharing(4 * UNIT as u32), buffers());
@@ -2112,6 +2127,7 @@ mod sealed {
         an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound,
         an_answered_object_past_its_bound_gets_no_insert_once_the_busy_mutex_is_free,
         a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index,
+        a_release_through_which_the_mutex_stays_held_ends_and_its_object_is_counted,
         a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end,
         a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit,
         a_fill_whose_page_ends_ahead_of_its_publication_follows_the_page,

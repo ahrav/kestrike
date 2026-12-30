@@ -636,7 +636,8 @@ still refused at the end of its 50,000 is given up for good. Its object leaves t
 that end in which the owner takes the capture's mutex. A GET hits the object until then, and misses it from then on.
 A crash ahead of the INSERT's durable block loses the object. A recorded version that it replaced got its REMOVE in
 the journal in the step of the answer, as with no shared page, so that version stays out once the REMOVE's block is
-durable. A page whose write fails turns each answered object that it
+durable. The INSERT follows behind the page's end, so a power cut between the two durable blocks leaves the key a miss.
+With no shared page both go as one REPLACE, and the same cut leaves the older version readable. A page whose write fails turns each answered object that it
 holds into a miss: 40 objects for bodies of 4,096 bytes with no metadata, and 64 at the most for shorter rows. At the
 most 256 answered objects wait for their INSERT at one time. An INVALIDATE of one drops its INSERT for good and is
 acknowledged by the rule of every other object. A requested stop sends the open page and waits for these INSERTs
