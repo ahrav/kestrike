@@ -3725,9 +3725,10 @@ fn the_regeneration_takes_the_metadata_path_variable_by_the_build_s_rule() {
 /// Under an inherited `nocasematch` a pattern of the shell matches without regard to case, and a
 /// library `-lASAN` of libdpdk would read as the sanitizer's `-lasan`. The regeneration turns the
 /// option off at its start: under a start-up file that sets it, an install whose libdpdk links
-/// `-lASAN`, or `-lasan2`, a library whose name opens with the sanitizer's, gives the record of
-/// an ordinary install, and one that links `-lasan` the record of a sanitized install, so the
-/// libraries' words are read whole and by their bytes.
+/// `-lASAN`, or `-lasan2`, a library whose name opens with the sanitizer's, or `-lvendor-lasan`,
+/// one whose name ends in it, gives the record of an ordinary install, and one that links
+/// `-lasan`, last or ahead of another library, the record of a sanitized install, so the
+/// libraries' words are read whole and by their bytes, in any place of the answer.
 #[test]
 fn the_regeneration_reads_libdpdk_s_libraries_by_their_bytes_under_an_inherited_nocasematch() {
     let tree = Tree::new("regenerate-nocasematch");
@@ -3741,8 +3742,14 @@ fn the_regeneration_reads_libdpdk_s_libraries_by_their_bytes_under_an_inherited_
     for (library, name, sanitizer) in [
         ("-lASAN", ordinary.clone(), ""),
         ("-lasan2", ordinary.clone(), ""),
+        ("-lvendor-lasan", ordinary.clone(), ""),
         (
             "-lasan",
+            std::format!("{ordinary}-asan"),
+            " Sanitizer: address.",
+        ),
+        (
+            "-lasan -lm",
             std::format!("{ordinary}-asan"),
             " Sanitizer: address.",
         ),
