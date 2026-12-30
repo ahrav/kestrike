@@ -1207,9 +1207,9 @@ fn invalidated(owner: &mut TestOwner<'_>, n: u8) -> Removed {
 }
 
 /// The tenure fills object `keys[0]` and invalidates object `keys[1]`, then starts its first planned exit under
-/// [`LATE_CAP_US`]: a restart request for [`LatePass::Requested`], and a roll otherwise. After the first resume
-/// and before the next planned exit, the tenure fills object `keys[2]` and then invalidates object `keys[3]`.
-/// `late` sets the outcome of the first exit's pass.
+/// [`LATE_CAP_US`]: a restart request for [`LatePass::Requested`], and a roll otherwise. After a first resume and
+/// before the next planned exit, the tenure asks for the FILL of object `keys[2]` and then for the INVALIDATE of
+/// object `keys[3]`. `late` sets the outcome of the first exit's pass.
 fn late_tenure(
     late: LatePass,
     volume: (Shared, Media),
