@@ -99,6 +99,18 @@ const MODEL: &[u8] = include_bytes!("../../../../quint/standbys.qnt");
 /// The model's `step`, whose ten choices the replay drives.
 const STEP: &str = "  action step = any {beginStep, procStep, faultStep, deliver, hostStep, evidenceStep, attachStep, endStep,
     tenureStep, flipStep}";
+/// The lines under each action that `step` names, but `deliver`.
+const WRAPPED: [&str; 9] = [
+    "    any {request(r), crash(r)}",
+    "    any {lose(h), occupy(h)}",
+    "    any {learn(r, h), suspect(r, h)}",
+    "    attachEnds(s, h, completes)",
+    "    any {endRead(s, h), endWrite(s, h)}",
+    "    any {bump(s), fresh(s), takeover(s), transfer(s)}",
+    "    flip(s, h)",
+    "    unknown(r, fault)",
+    "    begin(r, op, s, h)",
+];
 const ST: &str = "standbysCase::standbys::st";
 const EV: &str = "standbysCase::standbys::ev";
 const PROCS: &str = "standbysCase::standbys::procs";
@@ -1916,20 +1928,11 @@ fn committed_standbys_traces_replay_and_reach_every_step_choice() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let model = std::str::from_utf8(MODEL).unwrap();
     assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
-    for choice in [
-        "    any {request(r), crash(r)}\n",
-        "    any {lose(h), occupy(h)}\n",
-        "    any {learn(r, h), suspect(r, h)}\n",
-        "    attachEnds(s, h, completes)\n",
-        "    any {endRead(s, h), endWrite(s, h)}\n",
-        "    any {bump(s), fresh(s), takeover(s), transfer(s)}\n",
-        "    flip(s, h)\n",
-        "    unknown(r, fault)\n",
-        "    begin(r, op, s, h)\n",
-    ] {
-        assert!(
-            model.contains(choice),
-            "the model's step chooses among other actions than the replay drives: {choice}"
+    for choice in WRAPPED {
+        assert_eq!(
+            replay_trace::wrapped_choice(model, choice),
+            Ok(()),
+            "{choice}"
         );
     }
     type Reached = BTreeSet<(&'static str, String, String, String, String)>;
@@ -2183,6 +2186,13 @@ fn generated_standbys_traces_replay() {
 #[test]
 fn negative_control_a_standbys_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// A text of the model that keeps the lines under an action of `step` in a comment alone, or holds them twice, is
+/// refused.
+#[test]
+fn negative_control_a_standbys_model_whose_wrapped_choice_is_a_comment_is_refused() {
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
 
 #[test]

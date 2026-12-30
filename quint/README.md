@@ -8615,7 +8615,8 @@ and of `post`, and every outcome of `ret` and `view`; the test asserts that
 set. It requires the model's text to hold the `step` declaration that the set
 is written for, as whole lines outside comments and once with comments counted,
 so a text whose `step` has one more choice is refused, also beside the
-committed declaration in a comment. The replay refuses a trace in which an
+committed declaration in a comment. The choices under `some` have to stand
+outside comments once as well. The replay refuses a trace in which an
 object names a member twice, a
 trace whose recorded `model_sha256` differs from the SHA-256 of `pool.qnt`,
 one whose `states`
@@ -10517,7 +10518,8 @@ it covers the schedules of the committed traces alone. The test requires the
 model's text to hold the `step` declaration whose choices the replay drives, as
 whole lines outside comments and once with comments counted, so a text whose
 `step` has one more choice is refused, also beside the committed declaration in
-a comment. The link leaves out
+a comment. The lines under each action that `step` names have to stand outside
+comments once as well. The link leaves out
 layouts, since every receipt and provider call carries the replay's one
 layout; the token's text beyond its equality with the production
 `Receipt::token` of the model's shard and attempt, which the expected token
@@ -12939,7 +12941,8 @@ schedules of the committed traces alone. The test requires the model's text to
 hold the two lines of the `step` declaration whose choices the replay drives,
 as whole lines outside comments and once with comments counted, so a text whose
 `step` has one more choice is refused, also beside the committed declaration in
-a comment.
+a comment. The lines under each action that `step` names, but `deliver`, have to
+stand outside comments once as well.
 
 The Rust standbys writer, `bash scripts/tool.sh standbys_fixtures --quint QUINT --output DIR`,
 uses the [Rust declaration](../crates/kestrike-tools/src/quint_check/standbys/fixtures.rs).
