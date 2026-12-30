@@ -288,6 +288,12 @@ fn a_successor_takes_the_carried_store_s_volume_warm_and_serves_what_the_former_
     assert_eq!(result["reason_code"], OPENED_WARM, "{result}");
 
     warm(&took.setup, 1).unwrap();
+    let start = record(&took.setup, "cell-gated.1");
+    assert_eq!(
+        start.get("recovery"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
     let open = record(&took.setup, "cell-open.1");
     assert_eq!(
         (&open["open"], &open["authority"], &open["coverage"]),

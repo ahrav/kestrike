@@ -1661,6 +1661,7 @@ pub(super) const OWN: Given = Given {
     rounds: DEFAULT_ROUNDS,
     pace_ms: DEFAULT_PACE_MS,
     endings: false,
+    ceiling_ns: None,
     takeover: Some(Form::Own),
 };
 

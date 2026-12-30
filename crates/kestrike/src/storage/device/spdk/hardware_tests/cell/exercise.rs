@@ -1392,11 +1392,15 @@ pub(crate) fn opening(
 
 /// Each pair is a form of a gated start's record and its count of members. Form 2 holds thirteen: `form`, `run`,
 /// `cycle`, `ordinal`, `owner`, `why`, `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed`, `keys` and
-/// `queue`. Form 1 holds the first twelve.
-const GATED_MEMBERS: [(u64, usize); 2] = [(1, 12), (2, 13)];
+/// `queue`. Form 1 holds the first twelve. Form 3 holds fifteen: the thirteen of form 2 with `ceiling_ns` and
+/// `recovery`.
+const GATED_MEMBERS: [(u64, usize); 3] = [(1, 12), (2, 13), (3, 15)];
 
 /// A start record's `queue` object holds exactly these keys, each with a `u64` value.
 const QUEUE_MEMBERS: [&str; 4] = ["pairs_requested", "pairs", "entries", "commands"];
+
+/// A start record's `recovery` object holds exactly these keys, each with a `u64` value.
+const RECOVERY_MEMBERS: [&str; 3] = ["installed", "omitted", "replayed"];
 
 /// `Gated` is what a whole gated start's record states: the owner it names, whether the store named a checkpoint
 /// as the start began, whether the record names the turn of a committed first Publish, and the seed and key
@@ -1415,13 +1419,14 @@ struct Gated {
 ///
 /// `gated` returns `held`'s error for the record. It returns an error for a record that holds another count of
 /// members than `GATED_MEMBERS`; whose `owner` is no string; whose `why` is no nonempty string; whose
-/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; whose `seed` or `keys` is
-/// no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause` with the string
-/// `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a record whose
-/// `owner` is another word than the cache's own.
+/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; whose `seed`, `keys` or, in
+/// form 3, `ceiling_ns` is no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause`
+/// with the string `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a
+/// record whose `owner` is another word than the cache's own.
 ///
-/// In form 2, `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value for each
-/// key. Only form 2 defines `queue`.
+/// In forms 2 and 3, `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value
+/// for each key. Only forms 2 and 3 define `queue`. Only form 3 defines `ceiling_ns`, a `u64`, and `recovery`, null
+/// or an object with exactly the keys in `RECOVERY_MEMBERS` and a `u64` value for each key.
 fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
     let name = record_name("gated", ordinal);
     let Some(value) = held(dir, "gated", ordinal, base)? else {
@@ -1447,23 +1452,41 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         }
         _ => None,
     };
+    let counts = |member: &str, keys: &[&str]| match value.get(member) {
+        Some(Value::Null) => true,
+        Some(Value::Object(stated)) => {
+            let counted = |key: &&str| stated.get(*key).is_some_and(Value::is_u64);
+            stated.len() == keys.len() && keys.iter().all(counted)
+        }
+        _ => false,
+    };
     let form = value["form"].as_u64();
     let queue = match value.get("queue") {
         None => form == Some(1),
-        Some(Value::Null) => form == Some(2),
+        Some(Value::Null) => matches!(form, Some(2 | 3)),
         Some(Value::Object(queue)) => {
             let stated = |member: &&str| queue.get(*member).is_some_and(Value::is_u64);
-            form == Some(2)
+            matches!(form, Some(2 | 3))
                 && queue.len() == QUEUE_MEMBERS.len()
                 && QUEUE_MEMBERS.iter().all(stated)
         }
         _ => false,
+    };
+    let ceiling = match value.get("ceiling_ns") {
+        None => matches!(form, Some(1 | 2)),
+        Some(ceiling) => form == Some(3) && ceiling.is_u64(),
+    };
+    let recovery = match value.get("recovery") {
+        None => matches!(form, Some(1 | 2)),
+        Some(_) => form == Some(3) && counts("recovery", &RECOVERY_MEMBERS),
     };
     let members = value.as_object().map_or(0, serde_json::Map::len);
     let whole = GATED_MEMBERS
         .iter()
         .any(|&(of, count)| form == Some(of) && members == count)
         && queue
+        && ceiling
+        && recovery
         && value["why"].as_str().is_some_and(|why| !why.is_empty())
         && strings("seeded")
         && strings("played");
