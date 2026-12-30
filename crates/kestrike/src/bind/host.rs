@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::eni::TABLE_LISTINGS;
+use super::eni::{TABLE_LISTINGS, priority};
 use super::held_directory::HeldDirectory;
 #[cfg(test)]
 use super::identity::ControllerIdentity;
@@ -230,7 +230,10 @@ pub trait Kernel {
     /// alone; and the words
     /// `linkdown` and `dead`, which `ip` prints on a route by the state of
     /// its device's link, as a release's own link set up changes it while
-    /// its route read runs.
+    /// its route read runs. Both are left out of a route's printed line
+    /// alone: a printed line that a priority leads is a rule's and counts
+    /// as printed, and on a route's line the word behind `dev` is a
+    /// device's name and stays, whatever it spells.
     ///
     /// A run's output is compared in one of two forms (`compared`). An
     /// output that reads as one array of the tool's JSON for each command
@@ -975,7 +978,11 @@ fn ifindex(link: &Value) -> Option<u64> {
 /// continued line does, so no part
 /// of an output is passed over because it could not be read. An output
 /// that holds that count of arrays is read by its elements also where a
-/// comment stands behind a command on its line. Each line
+/// comment stands behind a command on its line. A line whose first
+/// word is a priority, decimal digits and a colon, is a rule's. It counts
+/// as the run printed it: a rule holds no countdown and no flag of a
+/// link, and the name of the device it selects by can spell either flag.
+/// Every other line
 /// counts as the run printed it but for the count of seconds of
 /// a countdown and the two flags of a link's state. `ip` prints a route's
 /// expiry behind `expires`, as a count
@@ -986,9 +993,13 @@ fn ifindex(link: &Value) -> Option<u64> {
 /// device has no carrier or is down: they follow the link's state and no
 /// write to the table, and a release reads its routes right behind its own
 /// link set up, where the carrier can arrive between two runs. Each whole
-/// word `linkdown` or `dead` is left out, as the route readers drop both.
-/// In a listing of rules such a word can be a device's name, and leaving
-/// it out of both runs alike hides no change of a route. Every other byte
+/// word `linkdown` or `dead` is left out but the word directly behind
+/// `dev`, which is a device's name whatever it spells, a route's own
+/// device and a next hop's alike; a word `dev` or `expires` that is such
+/// a name opens no name and no count. A word of either spelling behind
+/// another attribute, as the name a host's file gives a protocol, a
+/// scope, a table or a realm, is left out as a flag is, of both runs
+/// alike. Every other byte
 /// counts: a count with no `sec` behind it,
 /// a word gained or lost, a line's place and each line's end.
 pub(super) fn compared(output: &str, input: &str) -> Vec<Unit> {
@@ -999,9 +1010,15 @@ pub(super) fn compared(output: &str, input: &str) -> Vec<Unit> {
             .collect();
     }
     let line = |line: &str| {
-        let mut counted = false;
+        if (line.split_ascii_whitespace().next()).is_some_and(priority) {
+            return line.to_owned();
+        }
+        let (mut counted, mut named) = (false, false);
         let words = line.split(' ').filter_map(|word| {
-            if matches!(word, "linkdown" | "dead") {
+            // Whether this word is the name behind `dev`.
+            let name = named;
+            named = !name && word == "dev";
+            if !name && matches!(word, "linkdown" | "dead") {
                 return None;
             }
             let seconds = word.strip_suffix("sec").is_some_and(|count| {
@@ -1009,7 +1026,7 @@ pub(super) fn compared(output: &str, input: &str) -> Vec<Unit> {
                 !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
             });
             let kept = if counted && seconds { "sec" } else { word };
-            counted = word == "expires";
+            counted = !name && word == "expires";
             Some(kept)
         });
         words.collect::<Vec<&str>>().join(" ")

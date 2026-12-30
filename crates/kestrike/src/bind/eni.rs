@@ -2647,7 +2647,7 @@ fn derived_entry(addresses: &[Assigned], words: &[&str]) -> bool {
 /// leads a rule, `32765:`. A
 /// route's first word is its destination, which for an IPv6 host route
 /// such as `2001:db8::` also ends in a colon.
-fn priority(word: &str) -> bool {
+pub(super) fn priority(word: &str) -> bool {
     (word.strip_suffix(':')).is_some_and(|number| number.parse::<u32>().is_ok())
 }
 

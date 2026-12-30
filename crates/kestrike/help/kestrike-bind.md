@@ -318,9 +318,11 @@ list routes and rules and a
 release's route read runs `ip` again on the same commands, six runs at
 the most, until two runs that count print the same listings, with no
 run that counts between them, the count of
-seconds of an expiry and a route's words `linkdown`
+seconds of an expiry and a route's flags `linkdown`
 and `dead` apart, and hold each line or element a run
-before them printed. Every run counts but a run of a capture's IPv6
+before them printed. In a printed listing the word behind `dev` is a
+device's name and counts whatever it spells, and a rule's line counts
+as printed. Every run counts but a run of a capture's IPv6
 program that the counts below moved across, so in every other read
 the two are two runs in a row. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
