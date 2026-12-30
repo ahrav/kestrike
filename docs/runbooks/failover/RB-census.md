@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -145,9 +145,10 @@
   owner entry of the owner the record names ([reading a host report](README.md#reading-a-host-report)). A report
   holds one entry for each volume, so take the entry whose `entries.shard` is the shard, whose `entries.volume` is
   the record's active volume and whose `entries.tenure` reads the record's `(g, 2E)`, its generation and twice its
-  attempt count. The owner serves where that entry passes the serving check, which reads three of its fields:
-  `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal` reads null.
-  The three fields are a sample taken when the entry was built, and each of them can change inside one tenure.
+  attempt count. The owner serves where that entry passes the serving check, which reads four of its fields:
+  `entries.serving` reads `serving`, `entries.withheld` reads false, `entries.refusal` reads null and `entries.phase`
+  neither `held` nor `parked`: an entry of either phase can keep the serving state of the tenure that ended.
+  The four fields are a sample taken when the entry was built, and each of them can change inside one tenure.
   So take the entry from a report observed to advance when the step decides: read the host's report twice then, two
   sealing periods apart (`report_period_us` in the reconciler's configuration), and take the entry from the
   later read where it shows the same `writer.boot` as the earlier one and a `sequence` higher than any already
@@ -190,8 +191,8 @@
   leaves the serving check undecided.
   An entry below the record's tenure is of an earlier tenure: read a later report, and where the entry of
   the then-named owner and active volume stays below, that report holds no entry at that volume and tenure. Where the
-  report holds no entry at the record's volume and tenure, or that entry reads another state, read the owner as
-  not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
+  report holds no entry at the record's volume and tenure, or that entry reads another state or `entries.phase` `held` or
+  `parked`, read the owner as not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
   `entries.refusal`, it has not passed the check: whether the owner serves stays pending until a later report
   reads `entries.withheld` false and `entries.refusal` null. With each later report read the shard record
   again, and the record of the active volume that it names then. Read the row again.
@@ -206,9 +207,9 @@
   current reads leave it so. For a required check, an entry still above the reread tenure is pending. If the
   check is still pending at the bound, it closes as pending, without a pass or RB-blocker.
   Take the entry at the owner, active volume and tenure that the record names then,
-  by the rule above for an entry above or below that tenure, and judge all three fields of the check on that
+  by the rule above for an entry above or below that tenure, and judge all four fields of the check on that
   entry. The wait ends as a pass only on an entry that passes the whole check. An entry that then reads
-  another state, or a report that then holds no entry at that volume and tenure, reads the owner as not
+  another state or either phase, or a report that then holds no entry at that volume and tenure, reads the owner as not
   serving, as above, and the Deviation applies by the need taken again. The later reads have a bound: for each
   pending shard, one further pair of reads of its owner's report
   in this pass. A shard still pending behind them, on a withhold, on a label or on a report that does not
@@ -223,7 +224,7 @@
   serving gate answers each GET that reaches it as a miss. A label in `entries.refusal` names the last recorded
   cause, or reads `admission`
   where none is recorded, and shows that the owner's read gate would refuse a read when the entry was built. The
-  check's three fields are three of the readings that the rollout gate's grade asks of a serving host. The check
+  check's four fields are four of the readings that the rollout gate's grade asks of a serving host. The check
   does not ask the entry's served count `entries.served`: the count is of the tenure's completed reads, so no
   traffic since the tenure began is no failed probe. A hit that an operator observed is no reading of the
   entry: record it apart from the check, which it neither passes nor fails.
