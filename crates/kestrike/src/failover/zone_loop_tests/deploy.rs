@@ -75,6 +75,7 @@ use super::directory::{host_key, instance};
 use super::observe::{Fixture, S, START, ZONE, entry, error, in_use, volume};
 use super::replace::{receipt, warning};
 use super::survey::{designate_all, roomy_fixture, state_of, warm};
+use super::takeover_fence::{FRESH_US, nominating};
 
 pub(crate) const SLOT: &str = "an action left flight with no verified evidence and no abandonment";
 
@@ -142,6 +143,8 @@ struct Zone {
     /// An entry of another shard the owner's host reports after its entry of the record's shard.
     sibling: Option<VolumeEntry>,
     serving: Serving,
+    /// The attempt of the owner's tenure that the standby's entry nominates for the takeover fence.
+    nominates: Option<u32>,
 }
 
 fn deadline() -> NonZeroU32 {
@@ -181,6 +184,7 @@ impl Zone {
             bystander: None,
             sibling: None,
             serving: Serving::Serving,
+            nominates: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -236,6 +240,9 @@ impl Zone {
 
     fn standby_entry(&self) -> VolumeEntry {
         let record = self.record();
+        if let Some(attempts) = self.nominates {
+            return nominating(&ShardRecord { attempts, ..record }, FRESH_US);
+        }
         VolumeEntry {
             shard: record.shard,
             named: Some(true),
@@ -1887,6 +1894,7 @@ impl Zone {
             bystander: None,
             sibling: None,
             serving: Serving::Serving,
+            nominates: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -3282,6 +3290,65 @@ fn an_admitted_restart_sends_one_restart_request_to_the_owner_and_its_slot_ends_
     assert_eq!(zone.unreleased(), 0);
     assert_eq!(zone.requests().len(), 1);
     assert_eq!(states[2], Some((State::Verifying, None)), "{states:?}");
+}
+
+/// The standby nominates the owner behind the admission, once at the record's tenure and once at the attempt below it.
+#[test]
+fn an_admitted_action_sends_no_request_once_its_owner_s_standby_nominates_the_owner() {
+    for (restart, below) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let mut zone = Zone::new();
+        for number in 1..=zone.fixture.hosts {
+            zone.fixture.digests.insert(number, OLD);
+        }
+        let mut client = Client::open(zone.fixture.store.clone(), MemLog::default()).unwrap();
+        let active = Key::Volume(zone.record().active);
+        let held = client.read::<VolumeRecord>(active).unwrap();
+        let pair = super::survey::standby_pair(held.value(), host(OWNER));
+        let bounds = zone.fixture.zone.bounds.bounds();
+        let paired = held.value().enroll(host(OWNER), pair, bounds);
+        client.replace(&held, paired.unwrap().unwrap()).unwrap();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let command = match restart {
+            true => zone.start(),
+            false => zone.handoff(7),
+        };
+        zone.fixture.zone.phased(command).unwrap();
+        zone.step();
+        assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+        zone.nominates = Some(zone.record().attempts - below);
+        zone.step();
+        let ended = client.read::<VolumeRecord>(active).unwrap();
+        let ended = ended.value().ended(host(OWNER));
+        assert_eq!(
+            (ended, zone.requests().len()),
+            (below == 0, below as usize),
+            "restart {restart}, {below} below"
+        );
+        if ended {
+            zone.nominates = None;
+            zone.publish();
+            let survey = zone.survey();
+            let [every, _] = (zone.fixture.zone.gate_answers(&survey, zone.now_us)).unwrap();
+            assert_eq!(every.1, [Err(Reason::OwnerNotServing)], "restart {restart}");
+            zone.actuated(survey);
+            assert_eq!(zone.requests().len(), 0, "restart {restart}");
+        }
+    }
+}
+
+#[test]
+fn a_handoff_of_an_owner_that_its_standby_nominates_is_refused_owner_not_serving() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.step();
+    zone.nominates = Some(zone.record().attempts);
+    zone.fixture.zone.phased(zone.handoff(7)).unwrap();
+    zone.step();
+    let decisions = &zone.fixture.zone.deployed().unwrap().decisions;
+    assert_eq!(*decisions, [Decision::Refused(Reason::OwnerNotServing)]);
 }
 
 #[test]
@@ -6113,6 +6180,7 @@ impl Zone {
             bystander: None,
             sibling: None,
             serving: Serving::Serving,
+            nominates: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -6566,6 +6634,7 @@ impl Zone {
             bystander: None,
             sibling: None,
             serving: Serving::Serving,
+            nominates: None,
         };
         for _ in 0..3 {
             zone.step();

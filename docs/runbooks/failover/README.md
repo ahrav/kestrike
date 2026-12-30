@@ -86,13 +86,22 @@ Each step is a heading `### Step N: <name>` followed by these fields:
 
 - **Effect**: READ-ONLY, REVERSIBLE or IRREVERSIBLE, with any overlay
   (TWO-PERSON-REQUIRED, HIGH-BLAST-RADIUS, EMERGENCY-BYPASS).
-- **Precondition**: what holds before the step.
+- **Precondition**: what holds before the step. A reader whom a step of
+  another page sends enters with that step's reading in the place of an
+  entry point that has not fired: he records the page, the step and the
+  reading, and goes on where the rest of the Precondition holds. Where it
+  does not hold, he escalates to the owner that the sending step names, or
+  to `{escalation_owner}`, with that reading.
 - **Target proof**: the observation that shows the step acts on the right
   shard, volume, host or zone.
 - **Action**: the command or the observation. A command no production binary
   provides reads `TBD - BLOCKS EXECUTION` and names the function it would drive.
 - **Expected invariant**: what stays true and what the operator should see.
-- **Timeout**: how long to wait, as a parameter or a code constant.
+- **Timeout**: how long to wait, as a parameter or a code constant. Where the step states no start, it counts
+  from the return of the Action's last command. Where no line of an acting step says what follows its end: change
+  nothing, take each read of the Expected invariant once more one tick period later, leave every edit as it
+  stands, release each lock that the step took, also one that it holds until an event that has not come, and
+  escalate with both readings. A step that keeps a lock past its Timeout says so in its Timeout or its Deviation.
 - **Deviation**: what to do when the expected result does not appear.
 - **Retry or reconcile**: whether the step may repeat, and what to read first.
 - **Rollback or roll-forward**: how the step is undone, or why it cannot be.
@@ -1652,7 +1661,21 @@ file and records them. No runbook step writes the first line.
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
 names of the persons who acted. Never copy key material: for a key in the
 directory file, record its host and the SHA-256 of the key's 32 bytes, the
-value that `check` prints for it. A step that takes a
+value that `check` prints for it.
+
+Open an acting step's entry ahead of its act, with the object, its ids and the time,
+and write what followed behind it: each wait that a step counts from its act counts
+from that time. Read first whether another run holds an open entry on the same object: one
+fault can fire alarms of two routes whose pages lead two readers to one step. Where one
+stands, join that run, with its provider case and its approver, and send no act of your
+own beside it. A person who takes a step over reads the last entry first. Where no
+entry stands, the state reads show the act neither made nor open, and nobody can say
+which it is, he treats the act as made and counts from his own first read, a time that
+is never too early. A step with a rule of its own for a missing time, as
+[step 2 of RB-handoff](RB-handoff.md#step-2-request-the-handoff) and
+[step F2 of RB-retirement](RB-retirement.md#step-f2-force-the-detach-of-a-fenced-instance), goes by that rule.
+
+A step that takes a
 proof of [editing the directory file](#editing-the-directory-file) records
 its readings as read: each reply of the unit, for each document its `tick`, its `run` and `directory_read`
 members and its whole seconds with their time in UTC, which of them was a baseline, and the count of seconds that
@@ -1768,7 +1791,10 @@ try again, for at most three tick periods, and then escalate. A unit whose build
 baseline, so no edit has a proof under it: escalate for the upgrade.
 
 The **deadline** is three tick periods of elapsed time behind the read of the baseline. No later document, reply or
-restart starts it again, and it holds in the place of the calling step's timeout. A document's `tick` is the loop's
+restart starts it again, and it holds in the place of the calling step's timeout. In a zone whose ticks run over, count
+each of these three periods, and those of the baseline, as the `<d>` of the last line
+`tick <n> took <d> us, longer than tick_us (<t> us)` in the journal behind the unit's last `Started` line, since the
+next tick starts at once behind such a tick; read that line with the baseline and record it. A document's `tick` is the loop's
 count of its ticks in one run, so it orders two documents of one run on no clock. The tick one above the baseline can
 have read the file ahead of the lock or of the rename; a tick two or more above it, in the same run, read the file as
 it stands. Record the count that `date` prints in part 5 and each document's whole seconds with their time in UTC, as

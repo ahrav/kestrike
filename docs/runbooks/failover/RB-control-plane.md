@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 106 |
+| Revision | 107 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
-| Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
+| Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
 | Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 1's read of `status.sealed`, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.tick` as `{reconciler_user}`, which the read role's one sudo rule does not; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 3's check of a kept copy of the configuration file behind an exit 2, a second sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}.kept` as `{reconciler_user}`, with the right to read `{config}` and that copy; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's check of the store table requires `{store_read_role}` for each run of step R1 whose rollback left the unit under another run's hold and for which no later checked start of that unit on that host is recorded. The record reads ahead of a removal from the list `disks` (step 3) require it as well. `{host_change_record}`, with the right to read it, for each condition of steps 2 and 3 that rules out a mount, by the reading that [Parameters](README.md#parameters) states. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
@@ -119,7 +119,19 @@
   ([the reconciler guide](../../agents/reconciler.md#commands)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory
   succession chain start again, and tick numbers count from 1. A directory file that the run before it refused by
-  succession stays refused while its bytes are the same, with `directory_held`, `part.volumes.lost` and `part.stale_serving` as that run left them. Each shard's count of owner changes, its marks and
+  succession stays refused while its bytes are the same, with `directory_held`, `part.volumes.lost` and `part.stale_serving` as that run left them. That holds where the new run's build has the rule and reads
+  the format of the last `status.json`. A build from before the rule, which no line of `--version` tells apart,
+  admits the refused file at its first tick and prints
+  `admitted version N as this run's first directory, compared with no earlier directory`: the refused edit is in
+  force from then on. A build whose `family=status.json reads=` leaves out the `writes=` of the build before it does
+  the same, and one that has the rule prints `the status document <path> ...; this run keeps no refusal of the directory file from the run before it`
+  with the cause behind the table's `opened` line, as it does for each document that it could not read. That line is no
+  refusal of a start. So ahead of a planned restart that changes the executable, forward or back, read `directory_read` of the
+  last `status.json`. Where it reads `refused` with a `succession`, make
+  [the repair of the refused edit](README.md#the-repair-of-a-refused-edit) with the unit running, and restart
+  behind a document that reads `admitted`. A run killed inside the publish of the first tick that refused a file
+  leaves the document of the tick before, which reads `admitted`, and printed no line of the refusal: the next run
+  admits the file, as behind a kill ahead of that tick. Each shard's count of owner changes, its marks and
   the latch of `moved-unserved` start again too
   ([RB-route-standby-capacity](RB-route-standby-capacity.md)): where step 1's Action allows a read of the last
   `status.json`, record its shard rows whose `moved` is an object ahead of a start. A volume's run of `error` observations starts
@@ -896,7 +908,8 @@
   `InvocationID`, the service manager's records from the unit's last `Started` line on, as the Action's
   journal read prints them; for a unit that runs, one whose loop refuses the directory file and one that prints no
   line, the reply of `systemctl show` that step 1 took, which reads `active` under one `InvocationID`: such a
-  unit has no exit to show.
+  unit has no exit to show. For a running unit that the `moved-unserved` row sent here, that reply is one that this
+  step takes now, by step 1's command.
 - **Action:** first read whether a hold of
   [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) stands for
   this unit, under the unit's lock and by the rule in that step's Action, which states the lock, when a hold
@@ -1065,7 +1078,7 @@
     made ahead of a restart as well. Where the restart command exits above 0, or has not returned at 600 s, the
     unit's `TimeoutStopSec` of 300 s and a start's 300 s, no run is shown, as behind a start command.
 
-    A wave at work. Ahead of a start, and ahead of the restart of a running unit, read `gate` in the last `status.json` of the run that ended or is to end ([reading the reconciler status](README.md#reading-the-reconciler-status)), and where it is an object record it whole: its `state`, `reason`, `halt`, `unreleased`, `moves` and `release`. `null` shows no deploy phase at that document alone. Where no controller serves the zone, as on this tree's service, the start ends no wave. Where one does, ask the wave's owner, also where the unit restarted by itself: the new run's first document has then replaced the last one of the run that ended. An object shows the deploy gate of that run, which ends with the run ([What the code does](#what-the-code-does)): the new run's documents read `gate` `null` until a deploy controller opens its phase, and the gate of that phase holds no command that the earlier run had queued. Behind the start read `gate` in each document that counts, and take the wave up at [RB-wave](RB-wave.md) step 4 or step 5, by its state, at the page `wave-halted` or at the first document whose `gate` is an object. Where an object was recorded ahead of the start and the second document that counts behind it still reads `null`, escalate to `{escalation_owner}` with that object. With none recorded, as on this tree's service, `null` asks no act. This step sends the gate no command. Where the recorded `reason` reads `owner-not-serving` or `stale` beside `Held`, record as well each shard whose record names a restarted host `standby` and whose owner serves nothing, found as [RB-wave](RB-wave.md#step-5-a-halted-wave) step 5 finds the owner of a `withdrawal`: the hold ends with the run, and the wave's owner sends no `Start` of the release until each such owner serves.
+    A wave at work. Ahead of a start, and ahead of the restart of a running unit, read `gate` in the last `status.json` of the run that ended or is to end ([reading the reconciler status](README.md#reading-the-reconciler-status)), and where it is an object record it whole: its `state`, `reason`, `halt`, `unreleased`, `moves` and `release`. `null` shows no deploy phase at that document alone. Where no controller serves the zone, as on this tree's service, the start ends no wave. Where one does, ask the wave's owner, and make no restart of a running unit ahead of his answer: no answer is no consent. Ask him also where the unit restarted by itself: the new run's first document has then replaced the last one of the run that ended. An object shows the deploy gate of that run, which ends with the run ([What the code does](#what-the-code-does)): the new run's documents read `gate` `null` until a deploy controller opens its phase, and the gate of that phase holds no command that the earlier run had queued. Behind the start read `gate` in each document that counts, and take the wave up at [RB-wave](RB-wave.md) step 4 or step 5, by its state, at the page `wave-halted` or at the first document whose `gate` is an object. Where an object was recorded ahead of the start and the second document that counts behind it still reads `null`, escalate to `{escalation_owner}` with that object. With none recorded, as on this tree's service, `null` asks no act. This step sends the gate no command. Where the recorded `reason` reads `owner-not-serving` or `stale` beside `Held`, record as well each shard whose record names a restarted host `standby` and whose owner serves nothing, found as [RB-wave](RB-wave.md#step-5-a-halted-wave) step 5 finds the owner of a `withdrawal`: the hold ends with the run, and the wave's owner sends no `Start` of the release until each such owner serves.
 
     Two runs in a row, for the Deviation. Another `InvocationID`, or another last `Started` line, shows a
     later run and does not show the next one. Two runs that ended by exit 1, by another status outside 2
@@ -1094,7 +1107,8 @@
     named: a start ends the same
     way while it stands, and the unit starts again by itself every 75 s and opens the table once the
     open's call answers. Change no resolver file and no trust store under this runbook. A line
-    `store table ...: DescribeTable returned ...` or `store table ...: DescribeTable reply is unusable`, and a
+    `store table ...: DescribeTable returned ...`, `store table ...: DescribeTable answered HTTP ...` or
+    `store table ...: DescribeTable reply is unusable`, and a
     `DescribeTable call failed` line with `stage: Exchange`, is the line of a failed open of the store table:
     the branch of [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) for a unit that
     ended by exit 1 judges it and names its party. Issue no start for it, and this step's Deviation stops no
@@ -1577,7 +1591,9 @@
   - A running unit that the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)
     sent here: record from `status.json` the shard, its owner and the row's `moved`, then
     `sudo systemctl restart kestrike-reconciler`, behind this step's read of step R1's evidence as ahead of
-    every start and by the read of a running unit's restart above. The new loop holds no count of a shard's
+    every start and by the read of a running unit's restart above. Make it only behind a read of
+    `part.owners_ended` at 0, as [What the code does](#what-the-code-does) states that read and its exception for
+    this tree's service, and behind the answer that the paragraph on a wave at work asks. The new loop holds no count of a shard's
     owner changes, no mark and no reading of that row, for the named shard and for every other shard of the
     zone, so a shard that read `MoveBound` can change its owner up to twice more. The restart stops no owner
     process and ends no attach.
@@ -1607,8 +1623,21 @@
     service's own, raised by a run over another table, and neither this runbook nor step W1 of
     [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file), which restores a lost file
     or one the service did not last write, holds an act for it. Where the lines name one `<table>` and
-    `<endpoint>` under two `<id>`s, the table was made again or restored between those runs. In that case,
-    wherever the lines name one table and one `<id>`, and where the journal holds no such line, follow
+    `<endpoint>` under two `<id>`s, the table was made again or restored between those runs.
+    Where they name one `<table>`, one `<id>` and one `<path>`, read the last `status.json` of the stopped run.
+    A shard row whose `error` reads `Regression(Value(Shard(...)))` can stand for a record of a later format
+    than that run's build reads, at the version that the watermark holds, as behind a way back of the
+    executable. Read that shard's record with the decoder of `main`'s head ([reading a store
+    record](README.md#reading-a-store-record)), hold its `ver:` to the version that
+    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler marks {state_dir}/watermark` prints for the
+    shard, and hold its `format:` line to the `reads=` range of the line `family=ShardRecord` that the stopped
+    run's own file prints for `--version`. A format above that range is a whole record, and no store went back:
+    keep the unit stopped and the `watermark` as it stands, open no step of the store restore, and escalate to
+    `{escalation_owner}` with both lines. The way out is an executable whose range holds the format, installed
+    by the status reader entry of [RB-activation step
+    11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) over the same
+    state directory.
+    In every other case of one table and one `<id>`, under two `<id>`s, and where the journal holds no such line, follow
     [RB-store-degraded](RB-store-degraded.md#store-restore).
     `Log`: first read the line `the watermark did not record: <error>` among the same lines. A run prints it
     once, for the watermark write whose failure withdrew its client, and `<error>` is that write's own error,
@@ -1946,6 +1975,7 @@
   [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick, from its two
   listings and its count of store reads, before reading a Deviation. No step stops, repairs or
   starts the unit on that delay alone.
+  The restore of a directory file keeps `{directory_lock}` past this Timeout, until the restore's own edit ends.
 - **Deviation:** it exits again with the same status, or two runs in a row, as the Action's rule reads a row,
   end by exit 1, by another status
   outside 2 to 4 and 126 or by a signal, whether or not the two match: stop the unit
@@ -2279,7 +2309,7 @@ restart delay (`RestartSec=75`) stands above the window, so each run that publis
 restarted by the unit raises the row once, a single restart among them, where the evaluator received the two
 statuses more than 60 s apart: between the ended run's last accepted status and the next run's first
 lie the time from that publish to the exit, the 75 s, the start, the first tick and the new status's collection
-delay, less the old status's collection delay. A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table ends inside 1.5 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the new status's collection delay, less the old status's. Leaving the two collection delays aside, in a zone whose ticks keep their period that stays inside this window; it passes the 20 s of `status-late`, which then fires once, where the start and the first tick take longer than 20 s less the time from the last publish to the exit. A last status that reached the evaluator more than 15 s later
+delay, less the old status's collection delay. A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table sends two calls at the most, each under a deadline of 1 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the new status's collection delay, less the old status's. Leaving the two collection delays aside, in a zone whose ticks keep their period that stays inside this window; it passes the 20 s of `status-late`, which then fires once, where the start and the first tick take longer than 20 s less the time from the last publish to the exit. A last status that reached the evaluator more than 15 s later
 than the first status of the next run does can keep the two inside the window, and the row then stays quiet. The
 row stops at the next accepted status. An evaluator that starts again with no kept boots accepts the first seal it
 reads, whatever its age, so behind its start a quiet row shows a running reconciler only once `run.invocation` of
@@ -2367,9 +2397,11 @@ directory and the host disagree on, after a key change on one side, or a report 
   `part.events.refused.tag` and `part.hosts.silent`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)): read both on the documents of
   this step, and record them beside the `verdicts` reading.
-- **Timeout:** one report period for a new refusal to count; two report periods for the acceptance to show, since
-  the first accepted report after the key change sets the baseline alone.
-- **Deviation:** refused again: escalate to `{escalation_security}`.
+- **Timeout:** from the edit's end, two report periods for a new refusal to count and three for the acceptance to
+  show, since the first accepted report after the key change sets the baseline alone and can come a tick late.
+- **Deviation:** the report refused again: escalate to `{escalation_security}`. The edit itself refused: take
+  [the repair of a refused edit](README.md#the-repair-of-a-refused-edit) under the same `{directory_lock}`, to that
+  repair's own end.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the previous key at a raised version.
 - **Evidence:** both persons, both version numbers and a SHA-256 of each key, never the key, and
