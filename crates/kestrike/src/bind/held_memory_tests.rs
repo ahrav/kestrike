@@ -683,6 +683,28 @@ fn the_native_library_s_files_stand_beside_the_ranges_and_go_back_with_them() {
     assert!(!start.exists());
 }
 
+/// A right of the group on the new directory is one refusal of its open. Every range laid ahead of it goes as well.
+#[test]
+fn a_range_s_directory_that_was_made_and_does_not_open_goes_back_with_its_start() {
+    use crate::bind::replay_control::ahead_of;
+    let place = Place::new();
+    let start = place.owner_dir().join("0");
+    let count = NonZeroU32::new(2).unwrap();
+    let kept = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (slot, second) = (std::rc::Rc::clone(&kept), start.join("owner.1"));
+    let first = ahead_of("rangeOpen", move || {
+        slot.set(Some(ahead_of("rangeOpen", move || {
+            fs::set_permissions(&second, fs::Permissions::from_mode(0o750)).unwrap();
+        })));
+    });
+    let refused = place.lock.held_ranges(&place.pool, count).unwrap_err();
+    drop((first, kept.take()));
+    let refused = refused.to_string();
+    let named = format!("{}: the directory grants ", start.join("owner.1").display());
+    assert!(refused.starts_with(&named), "{refused}");
+    assert_eq!(names(&place.owner_dir()), [""; 0], "no directory is left");
+}
+
 #[test]
 fn each_range_has_a_directory_of_its_own_under_the_start_s_in_the_order_of_the_ranges() {
     let place = Place::new();

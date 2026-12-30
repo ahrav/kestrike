@@ -223,6 +223,18 @@ fn refused(path: &Path, why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, line)
 }
 
+/// The refusal `refused` of a step behind the creation of the directory `at`, with the error of its removal beside it.
+fn undone(refused: io::Error, at: &Path, removed: io::Result<()>) -> io::Error {
+    let Err(stays) = removed else {
+        return refused;
+    };
+    let both = format!(
+        "{refused}; the new directory {} stays: {stays}",
+        at.display()
+    );
+    io::Error::new(refused.kind(), both)
+}
+
 fn make(above: &HeldDirectory, name: &OsStr) -> io::Result<()> {
     let entry = CString::new(name.as_bytes())?;
     // SAFETY: `entry` is NUL-terminated and outlives the call, and `above` keeps its descriptor open.
@@ -581,9 +593,9 @@ impl OwnerLock {
             ranges: Vec::new(),
         };
         for k in 0..ranges.get() {
-            let made = start.lay_range(k).inspect_err(|_| {
-                let _ = held.clear();
-            })?;
+            let made = start.lay_range(k);
+            let made =
+                made.map_err(|refused| undone(refused, start.path(), held.clear().map(drop)))?;
             held.ranges.push(shared(made));
         }
         Ok(held)
@@ -713,7 +725,14 @@ impl HeldMemory {
         let name = OsString::from(format!("{RANGE}{k}"));
         fits(self.path(), &name)?;
         make(&self.0.held, &name)?;
-        locked(Self::opened(self.0.held.try_clone()?, self.path(), name)?)
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("rangeOpen");
+        let above = self.0.held.try_clone();
+        let opened = above.and_then(|above| Self::opened(above, self.path(), name.clone()));
+        opened.and_then(locked).map_err(|refused| {
+            let removed = self.0.held.remove_directory(&name);
+            undone(refused, &self.path().join(&name), removed)
+        })
     }
 
     fn ranges(&self) -> io::Result<Vec<Self>> {
