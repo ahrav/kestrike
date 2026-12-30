@@ -313,7 +313,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 let reads = (self.reads.get(slot, generation)).is_some_and(|record| {
                     matches!(
                         record.stage,
-                        Stage::Next | Stage::Reading | Stage::Verifying(_)
+                        Stage::Next
+                            | Stage::Reading
+                            | Stage::Verifying(_)
+                            | Stage::Ending(ReadStatus::DeviceError | ReadStatus::Short)
                     )
                 });
                 if !reads {

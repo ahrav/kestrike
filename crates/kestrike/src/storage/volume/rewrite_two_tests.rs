@@ -347,11 +347,10 @@ fn a_second_command_that_fails_or_stays_out_past_2_000_ticks_sends_no_write_and_
             }
             assert!(ends.complete(hit, &bytes(LEN, 1)), "{:?}", ends.done);
         }
-        let own = if fails { 2 } else { 0 };
         assert_eq!(
             writes(&dev),
-            sent + own,
-            "fails: {fails}: a hit whose second command failed is no source, and the later one is"
+            sent,
+            "fails: {fails}: the count went back, so the later hit is no source"
         );
         let after = report(&dev);
         assert_eq!(
@@ -570,6 +569,65 @@ fn a_byte_that_stays_bad_in_the_second_part_gives_every_chunk_ahead_of_it_and_it
         drop(lease);
         assert_eq!(evicted(&storage), 1, "thread {thread}");
         assert!(missing(&storage, 1), "thread {thread}");
+        settle(&mut dev.volume, &dev.control);
+    }
+}
+
+#[test]
+fn a_second_part_that_the_drive_cannot_read_gives_the_first_part_s_chunks_and_its_object_leaves_once()
+ {
+    for behind in [false, true] {
+        let storage = storage();
+        let buffers = arena_with(8, 4);
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        assert!(turn_on(&mut dev));
+        let lease = publish(&storage, &mut dev, 1, LEN);
+        primed(&mut dev, &lease);
+        dev.volume.bound_open_writes(2);
+        read_once(&mut dev, &lease);
+        dev.volume.bound_open_writes(u32::MAX);
+        assert_eq!(report(&dev).refused, 1, "premise: past its bar");
+        dev.control.clear_capture();
+        let sent = writes(&dev);
+        let hit = ask(&mut dev, &lease, u64::MAX);
+        let mut ends = Ends::default();
+        if behind {
+            let second = tokens(&dev, Operation::Read)[1];
+            dev.control.hold(second);
+            steps(&mut dev, 3, &mut ends);
+            assert_eq!(report(&dev).begun, 2, "premise: the first part is held");
+            dev.control.release(second);
+        }
+        let mut seen = 1;
+        for _ in 0..8 {
+            for token in tokens(&dev, Operation::Read).into_iter().skip(seen) {
+                (dev.control).fault(token, Fault::Status(UNRECOVERED));
+                seen += 1;
+            }
+            steps(&mut dev, 1, &mut ends);
+        }
+        let read = of(&dev, Operation::Read);
+        let layout = storage.record.layout(0, LEN as u32);
+        let shown = (0..layout.chunk_count())
+            .map(|at| layout.chunk(at).unwrap().end)
+            .take_while(|end| layout.header_bytes() as u64 + end <= u64::from(read[0].byte_len()))
+            .last();
+        let shown = shown.expect("premise: the first part holds a chunk") as usize;
+        assert_eq!(ends.status(hit), Some(ReadStatus::DeviceError));
+        assert_eq!(
+            ends.bytes.get(&hit).map(Vec::as_slice),
+            Some(&bytes(LEN, 1)[..shown]),
+            "behind: {behind}: the chunks of the first part"
+        );
+        assert_eq!(read[2..], [read[1]], "behind: {behind}: one second look");
+        assert_eq!(writes(&dev), sent, "nothing goes back");
+        let after = report(&dev);
+        assert_eq!((after.begun, after.given_up, after.off), (2, 2, false));
+        assert_eq!(dev.volume.write_held, 0, "both write slots came back");
+        drop(lease);
+        assert_eq!(evicted(&storage), 1, "behind: {behind}");
+        assert!(missing(&storage, 1), "behind: {behind}");
         settle(&mut dev.volume, &dev.control);
     }
 }

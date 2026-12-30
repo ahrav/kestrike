@@ -475,6 +475,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     );
                 }
             }
+            if self.rewrites.any() {
+                self.rewrite_second_failed(slot, out);
+            }
             let Some((generation, record)) = self.reads.slot_mut(slot) else {
                 debug_assert!(every, "a slot with work holds an operation");
                 continue;
@@ -798,6 +801,28 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let validated = self.tick.validate_bytes - budget;
         self.report.validated_bytes += validated as u64;
         (submitted, validated)
+    }
+
+    fn rewrite_second_failed(&mut self, slot: u32, out: &mut Vec<ReadEvent<'a>>) {
+        let Some((generation, record)) =
+            (self.reads.generation_of(slot)).zip(self.reads.slot(slot))
+        else {
+            return;
+        };
+        let failed = matches!(
+            record.stage,
+            Stage::Ending(ReadStatus::DeviceError | ReadStatus::Short)
+        );
+        let authority = record.authority;
+        let serving = crate::failover::serving::Operation::Read;
+        if failed
+            && self.rewrites.gathering(slot).is_some()
+            && !self.lost
+            && !self.closed
+            && self.admit_authority_at_sample(serving, authority).is_ok()
+        {
+            self.rewrite_unheld(ReadOp { slot, generation }, out);
+        }
     }
 
     fn rewrite_unheld(&mut self, op: ReadOp, out: &mut Vec<ReadEvent<'a>>) {
