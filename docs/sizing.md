@@ -1385,10 +1385,11 @@ count alone:
 
 - A hit that reads one page. Its rewrite would write 7 in 100 of the bytes
   it reads.
-- A hit that takes its record's last unit from memory, which a record whose
-  last unit holds 128 bytes or fewer does where the volume keeps tails. An
-  object of 4,096 bytes falls here, whose hit reads one page from the drive,
-  and one of 8,192 bytes, whose hit reads two of three.
+- A hit of an object of 4,096 bytes, which reads one page from the drive and
+  takes the end of its record from memory. A longer record whose
+  last unit holds 128 bytes or fewer, as that of 8,192 bytes, is rewritten:
+  the hit that finds its object at the bar reads that unit from the drive
+  too, one page more on one hit in some 40.
 - A hit of a record longer than one command of 131,072 bytes, so the
   largest objects stay uncured.
 - Every hit of a volume whose reads move under 7,500 bytes for each block

@@ -748,41 +748,67 @@ fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there() {
 }
 
 #[test]
-fn a_record_whose_last_unit_is_read_from_memory_is_no_source() {
-    let mut config = wide_config(8, 128);
-    config.volume.maintenance = Some(watermarks(64, 1));
-    config.volume.kept_tails = 8;
-    let storage = wide_from(2, &config);
-    let buffers = arena();
-    let _kind = held(DeviceKind::Nvme);
-    let mut dev = Device::new(&storage, &buffers);
-    let len = (8_000..9_000usize)
-        .find(|len| {
-            let layout = storage.record.layout(0, *len as u32);
-            layout.record_units() == 3 && kept_len(layout.record_len(), 3).is_some()
-        })
-        .expect("premise: a three-unit record whose last unit holds 128 bytes or fewer");
-    let lease = publish(&storage, &mut dev, 1, len);
-    assert_eq!(dev.read(&lease), bytes(len, 1));
-    assert!(turn_on(&mut dev));
-    let fills = writes(&dev);
-    dev.control.clear_capture();
-    for _ in 0..8 * PAGE_TOUCHES {
+fn a_hit_at_its_bar_reads_the_unit_kept_in_memory_too_and_is_a_source_but_for_a_two_unit_record() {
+    for units in [3_u32, 2] {
+        let mut config = wide_config(8, 128);
+        config.volume.maintenance = Some(watermarks(64, 1));
+        config.volume.kept_tails = 8;
+        let storage = wide_from(2, &config);
+        let buffers = arena();
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        let len = (3_900..9_000usize)
+            .find(|len| {
+                let layout = storage.record.layout(0, *len as u32);
+                layout.record_units() == u64::from(units)
+                    && kept_len(layout.record_len(), units).is_some()
+            })
+            .expect("premise: a record whose last unit holds 128 bytes or fewer");
+        let lease = publish(&storage, &mut dev, 1, len);
         assert_eq!(dev.read(&lease), bytes(len, 1));
+        assert!(turn_on(&mut dev));
+        let bar = units * PAGE_TOUCHES;
+        dev.control.clear_capture();
+        for _ in 0..4 * bar {
+            assert_eq!(dev.read(&lease), bytes(len, 1));
+        }
+        let short = (units - 1) * 4_096;
+        let commands = ranges(&dev);
+        let writes: Vec<usize> = (commands.iter().enumerate())
+            .filter(|(_, (operation, _))| *operation == Operation::Write)
+            .map(|(at, _)| at)
+            .collect();
+        let whole = (commands.iter())
+            .filter(|(operation, range)| *operation == Operation::Read && range.byte_len() != short)
+            .count();
+        assert_eq!(whole, writes.len(), "{units}: one whole read a rewrite");
+        for at in &writes {
+            let [(_, read), (_, write)] = commands[at - 1..=*at] else {
+                panic!("a read ahead of each rewrite");
+            };
+            assert_eq!(read, write, "{units}: the read's own range");
+            assert!(write.byte_len() > short, "{units}: the whole record");
+        }
+        let apart: Vec<usize> = writes.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let found = report(&dev);
+        assert_eq!(found.rewrites, writes.len() as u64, "{units}");
+        match units {
+            3 => assert_eq!(
+                (
+                    writes.len() >= 3,
+                    apart.iter().all(|&at| at == bar as usize + 2)
+                ),
+                (true, true),
+                "a bar of short reads, the whole one and its rewrite: {writes:?}"
+            ),
+            _ => assert!(
+                writes.is_empty() && found.past_bar > 0,
+                "a hit that reads one page stays out: {found:?}"
+            ),
+        }
+        drop(lease);
+        settle(&mut dev.volume, &dev.control);
     }
-    let commands = ranges(&dev);
-    assert!(
-        commands
-            .iter()
-            .all(|(operation, range)| *operation == Operation::Read && range.byte_len() == 8_192),
-        "premise: each hit reads two units from the device and the last from memory"
-    );
-    assert_eq!(writes(&dev), fills);
-    let found = report(&dev);
-    assert_eq!((found.rewrites, found.due), (0, 0));
-    assert!(found.past_bar > 0, "premise: past its bar: {found:?}");
-    drop(lease);
-    settle(&mut dev.volume, &dev.control);
 }
 
 #[test]
