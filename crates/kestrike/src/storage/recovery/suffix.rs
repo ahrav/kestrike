@@ -127,6 +127,17 @@ pub enum SuffixShort {
     Unopened,
 }
 
+impl SuffixShort {
+    /// `of_stamp` expects a [`room_stamp`](SuffixLog::room_stamp) with bit 0 set. Bit 1 is then set only while the log
+    /// awaits its first open.
+    pub(crate) fn of_stamp(stamp: u64) -> Self {
+        match stamp & 2 {
+            0 => Self::Room,
+            _ => Self::Unopened,
+        }
+    }
+}
+
 /// Why an append was refused. A refusal changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuffixRefusal {
@@ -376,11 +387,16 @@ impl SuffixLog {
     /// the journal's room at a PUT's reservation and a publication the log refuses both take it here, so the two
     /// name one cause for one log.
     pub fn shortage(&self) -> SuffixShort {
-        if self.required && self.layout.is_none() {
+        if self.unopened() {
             SuffixShort::Unopened
         } else {
             SuffixShort::Room
         }
+    }
+
+    /// `unopened` returns true while the tenure requires the log and awaits its first successful [`open`](Self::open).
+    pub(crate) fn unopened(&self) -> bool {
+        self.required && self.layout.is_none()
     }
 
     /// Records whether the store's record names a checkpoint or a suffix of another tenure, `inherited`. The
@@ -678,35 +694,34 @@ impl SuffixLog {
     }
 
     /// `awaits_room` reports a recoverable admission shortage for one widest-body record. A `true` result signals
-    /// the publisher to wait for [`room_stamp`](Self::room_stamp) to change before retrying. It returns false
-    /// while admission is closed, and when the reserved end stands at the tenure's bound with less than that room
-    /// below it.
+    /// the publisher to wait for [`room_stamp`](Self::room_stamp) to change before retrying.
     pub fn awaits_room(&mut self) -> bool {
         let short = self.short();
-        if short {
+        if short == Some(SuffixShort::Room) {
             self.admits_puts(1);
         }
-        short
+        short.is_some()
     }
 
     fn holds_widest(&self, limits: SuffixLimits) -> bool {
         self.widest_left() >= 1 && self.queue_holds_widest(limits)
     }
 
-    fn short(&self) -> bool {
+    fn short(&self) -> Option<SuffixShort> {
         let Some((limits, j)) = self.open else {
-            return false;
+            return self.unopened().then_some(SuffixShort::Unopened);
         };
         if self.holds_widest(limits) {
-            return false;
+            return None;
         }
         let below = self.reserved.saturating_sub(self.head).saturating_sub(1);
-        self.reserved < self.exhausted(j) || below >= widest_span()
+        let returns = self.reserved < self.exhausted(j) || below >= widest_span();
+        returns.then_some(SuffixShort::Room)
     }
 
     fn spent(&self) -> bool {
         match self.open {
-            Some((limits, _)) => !self.short() && !self.holds_widest(limits),
+            Some((limits, _)) => self.short().is_none() && !self.holds_widest(limits),
             None => self.session != 0,
         }
     }
@@ -722,7 +737,7 @@ impl SuffixLog {
             | u64::from(self.required) << 3
             | u64::from(self.spent()) << 2
             | u64::from(self.open.is_none()) << 1
-            | u64::from(self.short());
+            | u64::from(self.short().is_some());
         word as u16
     }
 

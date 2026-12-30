@@ -4077,6 +4077,47 @@ fn a_publication_waits_for_room_that_a_write_a_certification_an_extension_or_a_r
 }
 
 #[test]
+fn a_publication_waits_for_a_required_log_to_open_and_for_neither_an_unrequired_nor_a_closed_one() {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+        rest_ns: 50_000_000,
+    };
+    let reads = |log: &mut SuffixLog| (log.awaits_room(), log.room_stamp() & 0b111);
+    const SHORT: u16 = 0b001;
+    const CLOSED: u16 = 0b010;
+    const SPENT: u16 = 0b100;
+    let mut log = SuffixLog::default();
+    assert_eq!(
+        reads(&mut log),
+        (false, CLOSED),
+        "an unrequired log records nothing, so a publication passes it at once"
+    );
+    log.hold(true);
+    let held = log.room_stamp();
+    assert_eq!(
+        reads(&mut log),
+        (true, SHORT | CLOSED),
+        "the wrong form reads a log that has not opened as one that closed for good"
+    );
+    log.hold(false);
+    assert_eq!(reads(&mut log), (false, CLOSED), "the pass ended its hold");
+    assert_ne!(log.room_stamp(), held, "the hold's end moves the stamp");
+    let mut log = opened((limits, 1_027), (0, 1_024), 0);
+    assert_eq!(reads(&mut log), (false, 0), "the log opened with room");
+    assert_ne!(log.room_stamp(), held, "the open moves the stamp");
+    log.close();
+    assert!(log.required(), "premise: a closed log stays required");
+    assert_eq!(
+        reads(&mut log),
+        (false, SPENT | CLOSED),
+        "the wrong form waits at a log that closed behind its open"
+    );
+}
+
+#[test]
 fn a_command_carries_at_most_256_blocks_at_distances_up_to_255_and_ends_at_the_region_s_last_unit()
 {
     let limits = SuffixLimits {
