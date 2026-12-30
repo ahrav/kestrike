@@ -2477,6 +2477,7 @@
             "host::duties::cover_tests::a_purge_sent_page_by_page_writes_at_most_ten_times_what_its_entries_take_once",
             "host::duties::cover_tests::no_turn_reads_more_than_256_held_rows_behind_its_page_writes",
             "host::duties::cover_tests::sixteen_pages_that_commit_4096_pairs_of_one_peer_answer_every_pair_at_256_a_turn",
+            "host::duties::cover_tests::a_repeat_joined_to_a_purge_of_512_pairs_is_answered_in_the_idle_turn_behind_the_turn_that_adopts_the_page_write",
             "host::duties::cover_tests::a_purge_of_4096_pairs_at_a_store_that_throttles_every_page_write_keeps_its_window_and_its_holds",
             "host::duties::cover_tests::an_idle_turn_behind_a_throttled_page_sorts_the_held_pairs_again_only_once_a_hold_ends_or_a_pair_is_held",
             "host::duties::cover_tests::a_pair_held_behind_a_drain_and_a_resume_inside_a_throttle_hold_is_written_on_the_next_turn",
