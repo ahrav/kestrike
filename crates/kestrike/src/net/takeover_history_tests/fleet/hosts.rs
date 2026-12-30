@@ -4634,6 +4634,8 @@ impl<'c> Fleet<'c> {
             clock: Clock::Trusted { sampled_at: t },
             wall_us: t,
             host: sample,
+            unread: None,
+            attempts: None,
         };
         // A case's watch reads the slice this turn hands the agent, at the hand itself: each status of the
         // watched volume, in the slice's order, with the round. A status a case builds through
@@ -5823,7 +5825,7 @@ impl<'c> Fleet<'c> {
                 let up = self.hosts[holder].up == Up::Running;
                 serving && !rising && up && !lost.contains(&at) && !holding
             })
-            .map(|at| self.sample(at))
+            .map(|at| self.sample(live, at))
             .collect();
         let mut draws = self.draws.take().expect("the run's decisions");
         let due = self.draw_gets(&before, &mut draws);
@@ -7283,8 +7285,8 @@ impl<'c> Fleet<'c> {
                     }
                 }
             }
-            let (short, cell) = (self.swept < eligible, &mut self.cells[at]);
-            cut |= short && cell.fenced_tenure(tenure, &cell.record_read());
+            let cell = &mut self.cells[at];
+            cut |= cell.fenced_tenure(tenure, &cell.record_read());
             if cut {
                 cell.unserved.retain(|(of, _)| *of != tenure);
             }

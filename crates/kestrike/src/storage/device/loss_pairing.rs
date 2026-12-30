@@ -183,6 +183,7 @@ const ROWS: &[Row] = &[
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Sampled", "device/spdk/hardware_tests/gated/relay_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Relayed", "device/spdk/hardware_tests/gated/relay_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/hold.rs", "HoldAt", "device/spdk/hardware_tests/gated/hold_tests.rs"),
+    row!(Wrapper, "device/spdk/hardware_tests/gated/late.rs", "Late", "device/spdk/hardware_tests/gated/late_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/warm_cycle/bootstrap_deadline.rs", "Timing", "device/spdk/hardware_tests/warm_cycle/bootstrap_deadline_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/returned.rs", "Barred", "device/spdk/hardware_tests/gated/returned_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/returned_tests.rs", "Conflicting"),
@@ -191,9 +192,11 @@ const ROWS: &[Row] = &[
     row!(Wrapper, "device/spdk/reach_tests.rs", "Recording<'_>"),
     row!(Wrapper, "device/table_tests.rs", "Recording"),
     row!(Wrapper, "device/table_tests.rs", "Silent"),
+    row!(Wrapper, "device/table_charge_tests.rs", "Spent"),
     row!(Wrapper, "device/spdk/hardware_tests/fence_premise/tests/fencing.rs", "Preparing<'_>"),
     row!(Wrapper, "device/spdk/hardware_tests/fence_premise/tests/own_key.rs", "Ordered"),
-    // The one implementor outside the storage tree: the owner's lent driver of the host-pair cases.
+    // Outside the storage tree: the soak's release and the owner's lent driver of the host-pair cases.
+    Row { kind: Kind::Wrapper, file: "crates/kestrike/src/soak/release.rs", ty: "Releasing", case: "crates/kestrike/src/soak/release_tests.rs" },
     Row { kind: Kind::Wrapper, file: "crates/kestrike/src/net/host_pair_tests/lent.rs", ty: "Lent", case: "crates/kestrike/src/net/host_pair_tests/lent.rs" },
     row!(NoLatch, "device/spdk/hardware_tests/cell/shape.rs", "Dry", "device/spdk/hardware_tests.rs"),
     row!(NoLatch, "device/spdk/hardware_tests/gated/hold_tests.rs", "Unwinding"),

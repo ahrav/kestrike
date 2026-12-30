@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 121 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
-| Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
+| Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume for the shard's next tenure ([RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold) reads how it ends), and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
 | Entry conditions | Alarm `retirement-requested` (a serving owner's reported `entries.flip`), or a shard row whose state reads `RetirementRequested`; or alarm `fence-foreign` or `fence-overdue`, which opens step F1 of [a fence stopped with no flip committed](#a-fence-stopped-with-no-flip-committed) in place of step 1. Open step 1 on the `retirement-parked-fresh` ticket, even at `E = 0`, or on a separately reported owner entry with `entries.recovery.next` `flip` and `entries.ended` `retire`. For this volume and incarnation, a captured `Exit::Retire` or a captured parked status labelled `retire` opens the same read-only check without a report entry. Step 5's return opens that check, confirms no target and authorizes neither exit. The shipped host code supplies neither the `entries.recovery.next` `flip` and `entries.ended` `retire` entry for a restart or fresh acquisition that parks before serving, nor the `entries.metadata` `foreign-format` entry for a shared-reach bring-up that parks short of `Live`. The planner would read the latter label as a request only with `entries.serving` present and neither `withdrawn` nor `closed`. As with [a hold without a final entry](RB-blocker.md#a-restart-held-on-a-store-error), the agent could report either refusal only from a separately published status carrying its entry. |
 | Global abort | A step would create a volume, release a hold or declare a loss without its two approvals. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`; `{evidence_store}` and root on `{reconciler_host}`, for the read of which build runs ([a single-reach shard](#a-single-reach-shard)); `{directory_file}` on `{reconciler_host}` (a host's instance), for steps F1 and F2; for step 7's release, the Required access of [RB-bind-volume](RB-bind-volume.md) on the instance the detached attachment stood on, with `{stray_state_dir}` and each `{other_state_dir}` of that instance. For the `open` line that steps 1, 2 and 5 read: on a lab build, a shell on the owner's host as the user its supervisor runs under; on every other build that read is `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
@@ -460,14 +460,17 @@ later record that closed either. With no such record, or where one of the reads 
     marker ([RB-blocker](RB-blocker.md#a-stopped-takeover)). No
     run removes a marker, and the code reads every
     marker the same way, whichever run wrote it: a marker that an earlier build left at the fencing boundary,
-    behind a process that ended with no refusal, reads as a retained refusal too. A `persist` entry is
-    therefore a retained refusal, a failed write, or another refusal of
-    `FreshRecords::persist` (`bind/authority.rs`): the state directory check, the instance or mappings reads, the
+    behind a process that ended with no refusal, reads as a retained refusal too. A `persist` entry with `next`
+    `flip` is therefore a retained refusal or another refusal of
+    `FreshRecords::persist` (`bind/authority.rs`): the state directory check, which a wrong mode or owner fails, the
+    read of the host's own instance, an answer of the metadata service that is no ID of this host, the mappings read, the
     volume the mappings name, the binding, a mapped device the writers' gate refuses ahead of the local write
-    (`Unattached`: a kind and PCI pair that no row of the identity table lists or that has no mechanism for a supply, a single-reach kind outside the crate's test build, a serial that breaks its identity row's rule, a namespace ID of 0 or 0xFFFFFFFF, or a recorded
+    (`Unattached`: a kind and PCI pair that no row of the identity table lists or that has no mechanism for a supply, a single-reach kind outside the crate's test build and a lab build of the measuring program, a serial that breaks its identity row's rule, a namespace ID of 0 or 0xFFFFFFFF, or a recorded
     sector size and capacity no attach accepts), an unreadable or mismatched marker file, the key, a
     consumed attempt,
-    the record codec or entropy. The entry does not say which. An earlier `bump` with store class `unknown` and `next`
+    the record codec or entropy. The entry does not say which. A failed write of the local record and a metadata
+    service that gave no answer or status 500 or 503 are not among them: such a start asks for nothing, reads `next` `stop` and runs again
+    ([RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request)). An earlier `bump` with store class `unknown` and `next`
     `flip` in `{evidence_store}` shows retention for that run's binding and key incarnation. It does not identify this
     `persist` refusal, even on the same host and volume. A matching marker shows which attachment and key incarnation
     carry the refusal, not which error this run returned. Reading the owner host's state directory is
@@ -475,7 +478,7 @@ later record that closed either. With no such record, or where one of the reads 
     retained-refusal rule if a complete, unjoined
     `open` line kept for this owner, boot, volume and run passes step 1's line check and reads
     `refused fresh::Check::Persist error=Retained` after the volume and incarnation. If the evidence already read
-    shows neither retention nor a failed write for this `persist`, take neither exit on it: follow step 3's loss rule
+    shows no retention for this `persist`, take neither exit on it: follow step 3's loss rule
     where it applies; otherwise retain the volume and escalate to `{escalation_owner}` with that evidence.
 
     A check outside this list whose entry reads `next` `flip` is a request all the same, with that check as its
@@ -554,8 +557,7 @@ later record that closed either. With no such record, or where one of the reads 
   [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes), whatever
   cause step 2 read, unless the first decision holds it. This rule applies only where the request's volume id, which step 1 read in the shard
   record, is a volume that list holds in state `error`, impaired or lost: one pass of the list is one
-  observation, and on the first a volume in `error` reads impaired with a usable status value and has no health
-  without one; a `RetirementRequested` row beside some volume in state `error` does not show that the volume is
+  observation, and on the first a volume in `error` reads impaired, whatever its status reads; a `RetirementRequested` row beside some volume in state `error` does not show that the volume is
   the row's own. A request whose volume the list does not
   show in state `error` takes the rules above. While the match is unread, take neither exit and escalate to `{escalation_owner}` with the request and
   the list. With that volume alone in the list and no held receipt behind the row: exit B, since exit
@@ -718,7 +720,7 @@ later record that closed either. With no such record, or where one of the reads 
     ahead of that read. The process can stand still between its parked status and that read, so an entry that
     still stands one view period later does not show that the client is usable.
   - A cause in the host's state directory or in the store that is not retained and left the record at `E = 0`
-    (`local`, a `persist` shown to be a failed write, and a `bump` whose store class is none of `unknown`,
+    (`local`, and a `bump` whose store class is none of `unknown`,
     `log` and `regression`) does not show that the volume cannot serve and is no ground for exit B. Its
     host-local fault takes exit A. A `bump` with `log` or `regression` left the record at `E = 1` and has the
     case below.
@@ -780,7 +782,7 @@ later record that closed either. With no such record, or where one of the reads 
     reservation at its Report #1. While the own pair holds, its self preempt goes on from it. Where nobody holds
     by then, it refuses `unheld` as above. A Report that fails again holds the volume with no flip request
     (DEVICE-FAILURE-HOLD in `failover/restart.rs`): the fault remains, and a rerun follows its removal.
-  - A `persist` shown neither retained nor a failed write takes neither exit. Neither does `retention`, in
+  - A `persist` that is not shown retained takes neither exit. Neither does `retention`, in
     either form (step 2). Where it wraps `bump`, its bump can still commit after the refusal, and exit A's
     restart ends the request. While the record holds `E = 0` the next start runs the fresh path again beside
     that open bump, and where the marker landed behind its failed write (step 2) that start refuses `persist`

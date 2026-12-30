@@ -13,7 +13,7 @@ use regex::Regex;
 use super::checker::{CHECKERS, Checker, PROFILED, QUINT, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::lane::{Arch, Build, Mode};
-use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
+use super::placement::{LIBRARY_CRATE, Place, QEMU, Required, Resolved};
 use super::quint_cases::Runner;
 use super::quint_declaration::QuintDeclaration;
 use super::records::{absent, keyed, malformed, records_of};
@@ -610,8 +610,9 @@ impl<'a> Catalog<'a> {
     /// hosts the workflow runs the job on. A lane that names a build of its own is read for
     /// that build on the runner's architecture alone, since its command compiles for no other:
     /// the test build under Miri for the lanes that run one crate's library under it, the
-    /// `loom` lane's build, the build of the `kani` lane's harnesses and the `asan` lane's
-    /// build under address sanitizer. A qualified lane is read for the workspace lane's test
+    /// `loom` lane's build, the build of the `kani` lane's harnesses, the `asan` lane's
+    /// build under address sanitizer and the plain test build that the `qemu` lane's
+    /// command compiles on its runner. A qualified lane is read for the workspace lane's test
     /// build on the one architecture that its entry names as its `arch`, or, for an entry
     /// that names none, on the runner's. Each of those lanes is [`Builds::Unread`] where that
     /// architecture is not established: a job the workflow gives no runner of one known
@@ -631,6 +632,9 @@ impl<'a> Catalog<'a> {
         }
         if job == ASAN {
             return own(Mode::Asan);
+        }
+        if job == QEMU {
+            return own(Mode::Plain);
         }
         let entry = match self.inventory {
             Value::Object(inventory) => match inventory.get("qualified") {

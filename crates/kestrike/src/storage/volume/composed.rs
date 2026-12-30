@@ -114,6 +114,7 @@ pub(crate) struct Composed<'v> {
     pub(super) metadata_commands: u32,
     pub(super) metadata_retries: u32,
     pub(super) write_join: u32,
+    pub(super) write_cut: u32,
     pub(super) recovery: RecoveryLimits,
     pub(super) clock: ClockContract,
     pub(super) record: ValidRecordConfig,
@@ -138,6 +139,7 @@ impl<'v> Composed<'v> {
             metadata_commands: storage.metadata_commands,
             metadata_retries: storage.metadata_retries,
             write_join: storage.write_join,
+            write_cut: storage.write_cut,
             recovery: storage.recovery,
             clock: storage.clock,
             record: storage.record,
@@ -164,6 +166,7 @@ impl<'v> Composed<'v> {
             metadata_commands: volume.metadata_commands,
             metadata_retries: volume.metadata_retries,
             write_join: volume.write_join,
+            write_cut: volume.write_cut,
             recovery: volume.recovery,
             clock: volume.clock,
             record: config.record(),
@@ -206,6 +209,7 @@ impl<'v> Composed<'v> {
             receive_buffer: pooled.pool(PoolKind::ReceiveWrite).buffer_len,
             metadata_commands: self.metadata_commands,
             write_join: self.write_join,
+            write_cut: self.write_cut,
             chunk: self.record.chunk_len(),
         }
     }
@@ -258,6 +262,7 @@ impl Pooled {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Driven<'d> {
     pub(super) geometry: DeviceGeometry,
+    pub(super) long_write: u32,
     pub(super) reservation: Option<ReservationLimits>,
     pub(super) facts: Option<&'d AttachFacts>,
 }
@@ -266,6 +271,7 @@ impl<'d> Driven<'d> {
     pub(crate) fn of<D: Disk>(disk: &'d D) -> Self {
         Self {
             geometry: disk.geometry(),
+            long_write: disk.long_write(),
             reservation: disk.reservation_limits(),
             facts: disk.attach_facts(),
         }
@@ -281,6 +287,7 @@ impl<'d> Driven<'d> {
                 queue_depth,
                 ..serving.geometry()
             },
+            long_write: serving.long_write(),
             reservation,
             facts: serving.attach_facts(),
         }

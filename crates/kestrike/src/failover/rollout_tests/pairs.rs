@@ -45,7 +45,7 @@ fn a_wave_admits_no_restart_beside_an_unplanned_withdrawal_of_the_owner_its_rest
 
     withdrawn(&mut world, 3);
     assert_eq!(
-        pairs(host(1), &world.observation()),
+        pairs(host(1), &|_| false, &world.observation()),
         Pairs::Withdrawn(shard(3))
     );
     let beside = tick(&mut gate, &mut world, Vec::new());
@@ -102,7 +102,7 @@ const SHAPES: [Shape; 6] = [
     (
         "host 3 seals no entry of the shard",
         |world| world.unreported.push(shard(3)),
-        (State::Verifying, None),
+        (State::Held, Some(Reason::OwnerNotServing)),
     ),
     (
         "host 3's entry reads a held, refused restart",
@@ -111,7 +111,7 @@ const SHAPES: [Shape; 6] = [
             world.entry(3).recovery.outcome = Some(RecoveryOutcome::Refused);
             world.entry(3).serving = None;
         },
-        (State::Verifying, None),
+        (State::Held, Some(Reason::OwnerNotServing)),
     ),
     (
         "the shard's row reads a retirement request beside that withdrawal",
@@ -173,16 +173,25 @@ fn control_the_pairs_unread_admit_a_second_host_beside_five_of_the_six_shapes() 
 }
 
 #[test]
-fn a_planned_exit_of_the_pair_s_owner_halts_nothing_and_the_restart_is_released_once_it_serves_again()
+fn a_planned_exit_of_the_pair_s_owner_holds_the_wave_halts_nothing_and_the_restart_is_released_once_it_serves_again()
  {
     let (mut gate, mut world) = behind_host_1();
     world.entry(3).withdrawal = Some(Withdrawal::Planned);
     world.entry(3).serving = Some(Serving::Withdrawn);
+    let first = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (first.state, admitted_pairs(&first)),
+        (State::Verifying, vec![]),
+        "the tick that first reads the owner out leaves the restart beside it unreleased"
+    );
+    world.later(TICK_US);
     let during = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
-        (during.state, admitted_pairs(&during)),
-        (State::Verifying, vec![])
+        (during.state, during.reason, admitted_pairs(&during)),
+        (State::Held, Some(Reason::OwnerNotServing), vec![]),
+        "a person reads `Held` with `owner-not-serving` while shard 3's owner is out by plan"
     );
+    assert_eq!(gate.halt(), None);
     world.later(TICK_US);
     let record = world.records.get_mut(&shard(3)).unwrap();
     record.attempts += 1;
@@ -191,7 +200,8 @@ fn a_planned_exit_of_the_pair_s_owner_halts_nothing_and_the_restart_is_released_
     let after = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         (after.state, admitted_pairs(&after)),
-        (State::Admitting, vec![(2, 2)])
+        (State::Admitting, vec![(2, 2)]),
+        "the tick that reads the owner serving at its next tenure admits the next host with no command"
     );
 }
 
@@ -224,7 +234,8 @@ fn a_standby_entry_that_returns_inside_the_progress_bound_releases_the_restart_a
 }
 
 #[test]
-fn a_retirement_that_the_pair_s_owner_requested_holds_no_release_and_halts_nothing() {
+fn a_retirement_that_the_pair_s_owner_requested_holds_the_wave_until_its_owner_serves_and_halts_nothing()
+ {
     let (mut gate, mut world) = behind_host_1();
     let entry = world.entry(3);
     entry.withdrawal = Some(Withdrawal::Report);
@@ -235,17 +246,49 @@ fn a_retirement_that_the_pair_s_owner_requested_holds_no_release_and_halts_nothi
         Some(Blocker::RetirementRequested),
     );
     world.states.insert(shard(3), row);
-    assert_eq!(pairs(host(1), &world.observation()), Pairs::Whole);
+    assert_eq!(
+        pairs(host(1), &|_| false, &world.observation()),
+        Pairs::Whole
+    );
+    let first = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (first.state, admitted_pairs(&first)),
+        (State::Admitting, vec![(2, 2)])
+    );
+    world.later(TICK_US);
+    world.complete(&first.admitted[0]);
+    let (mut unheld_gate, mut unheld_world) = (gate.clone(), world.clone());
+    let unheld = with_plant(Plant::PairHoldUnread, || {
+        tick(&mut unheld_gate, &mut unheld_world, Vec::new())
+    });
+    assert!(changed());
+    assert_eq!(
+        (unheld.state, admitted_pairs(&unheld)),
+        (State::Done, vec![])
+    );
     let beside = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
-        (beside.state, admitted_pairs(&beside)),
-        (State::Admitting, vec![(2, 2)])
+        (beside.state, beside.reason, admitted_pairs(&beside)),
+        (State::Held, Some(Reason::OwnerNotServing), vec![]),
+        "a person reads `Held` with `owner-not-serving` beside the row's `RetirementRequested`"
+    );
+    assert_eq!((gate.unreleased().count(), gate.halt()), (0, None));
+    world.later(TICK_US);
+    let record = world.records.get_mut(&shard(3)).unwrap();
+    record.attempts += 1;
+    let record = *record;
+    world.entries.insert(shard(3), serving_entry(&record));
+    let after = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (after.state, admitted_pairs(&after)),
+        (State::Done, vec![]),
+        "the tick that reads an owner serving at the record's tenure goes on with no command"
     );
 }
 
 /// Color A contains the first `hosts / 2` hosts; color B contains the rest. Host `n` owns shard `n`. Its standby
 /// is `hosts / 2` positions ahead, wrapping at the end of the zone.
-fn zone(hosts: u64) -> World {
+pub(super) fn zone(hosts: u64) -> World {
     let mut world = World::new();
     let template = world.hosts[&host(1)].clone();
     world.hosts.clear();

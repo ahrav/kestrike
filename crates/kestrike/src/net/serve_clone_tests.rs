@@ -455,13 +455,32 @@ pub(super) fn node_with<C: Chunk>(config: ServeConfig, batch: u32) -> Node<C> {
     }
 }
 
-/// The state's exact canonical form: every field of the core and its
-/// namespace, the driver's view and observers, and the budgets left.
+/// `canonical` gives states that differ only in the resend rounds of their
+/// staged frames the same key. `canonical` compares states at poll
+/// boundaries.
 pub(super) fn canonical<C: std::fmt::Debug>(node: &Node<C>) -> String {
     format!(
-        "{:?}\n{:?}\n{:?}\n{:?}",
-        node.core.serve, node.core.requests, node.world, node.budgets
+        "{}\n{:?}\n{:?}\n{:?}",
+        without_rounds(format!("{:?}", node.core.serve)),
+        node.core.requests,
+        node.world,
+        node.budgets
     )
+}
+
+/// Normalization depends on `Debug` rendering a staged frame's resend round
+/// as `, rounds: ` followed by ASCII digits.
+fn without_rounds(mut text: String) -> String {
+    const NAME: &str = ", rounds: ";
+    let mut from = 0;
+    while let Some(found) = text[from..].find(NAME) {
+        let at = from + found;
+        let value = at + NAME.len();
+        let digits = text[value..].bytes().take_while(u8::is_ascii_digit).count();
+        text.replace_range(at..value + digits, "");
+        from = at;
+    }
+    text
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

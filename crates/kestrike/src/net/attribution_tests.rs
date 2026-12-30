@@ -1061,14 +1061,14 @@ fn the_first_failed_check_names_the_reason_and_each_group_fragment_counts_once()
         let (at, serial) = super::put_tests::ready_upload(&mut scene, &object);
         let (before, after) = examined(&mut scene, |scene| group(scene, at, serial));
         assert_eq!(after.received - before.received, 4);
-        // The failed body ends the upload, so the fragment behind it finds its place gone.
         assert_eq!(
             moved(&before, &after),
             [
-                (None, 2),
+                (None, 1),
                 (Some(DropReason::Body), 1),
-                (Some(DropReason::Declined), 1)
-            ]
+                (Some(DropReason::Declined), 2)
+            ],
+            "the last fragment passes, the third fails its body, and the first two find their place gone"
         );
         assert_eq!(accounted(&after), None);
     });

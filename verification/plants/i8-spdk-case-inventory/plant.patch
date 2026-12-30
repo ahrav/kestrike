@@ -1,0 +1,13 @@
+diff --git a/crates/kestrike/src/storage/device/spdk/record_tests.rs b/crates/kestrike/src/storage/device/spdk/record_tests.rs
+index 74889f626d..2857ccd380 100644
+--- a/crates/kestrike/src/storage/device/spdk/record_tests.rs
++++ b/crates/kestrike/src/storage/device/spdk/record_tests.rs
+@@ -99,7 +99,7 @@ const CASES: [Case; 32] = [
+     case("arguments/byte-range", arguments_byte_range),
+     case("arguments/preflight-refusal", arguments_preflight_refusal),
+     case("refusal/enomem", || refusal(libc::ENOMEM)),
+-    case("refusal/enxio", || refusal(libc::ENXIO)),
++    case("refusal/enomem", || refusal(libc::ENOMEM)),
+     case("refusal/einval", || refusal(libc::EINVAL)),
+     case("refusal/efault", || refusal(libc::EFAULT)),
+     case("refusal/controller-failure", refusal_controller_failure),
