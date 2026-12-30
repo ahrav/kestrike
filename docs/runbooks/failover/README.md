@@ -952,6 +952,25 @@ child's statuses are accepted. The supervisor says one line on its error
 stream for each child's first status that it refuses for its link version,
 and a stream that refuses the line drops it.
 
+**Why an owner refused gets.** `get_refusals` of an entry counts the refusals
+of gets with status 7 (`RequestPressure`) since the owner's tenure began,
+under six causes. A report of schema 16 carries the counts. Under a lower
+schema each reads null, which is an unknown count and never 0. A restart and a
+handover each start a new tenure, whose counts begin at 0, so take a
+difference only between two entries that read the same `tenure`. The owner
+writes the last counts of a tenure into the journal of its unit, in the line
+`get-refusals` ([the hosted client's guide](../../agents/hosted-client.md)).
+A client may ask a refused get again, and an owner at its limit refuses by
+design, so no alarm reads these counts.
+
+| Count | What was at its limit | What to do |
+| --- | --- | --- |
+| `deadline` | The host's network allowance: the owner sends at a rate held to it, and the get's bytes could not leave in time. | Give the host more allowance or fewer owners, or let the service wait longer. |
+| `peer` | The gets that the owner gives one client. | Lower the gets that this client keeps in flight, or give the owner more: on `ebs`, provision more operations and bytes a second on the volume and state them as the owner's `volume_iops` and `volume_bytes_per_sec`, which set its gets. |
+| `reads`, `table` | The owner's reads and read buffers, or its request table. A planned owner reaches `peer` first and should read 0 here. | Send the entry to `{escalation_owner}`. |
+| `busy` | The get's wire slot, which another request of its client still held. A get sent again while the slot is held counts again. | Nothing at the owner. |
+| `followers` | The gets that may wait for one put of a missing key. | Nothing at the owner. |
+
 ### Reading a store record
 
 The store is one DynamoDB table. An item's key `pk` is the text of its store key
