@@ -669,8 +669,9 @@ const PACE: Duration = Duration::from_millis(300);
 /// writes no record, where a seed that printed a constant version states version 1; an empty staging entry
 /// of the log stands behind each refused mapping's open and seed, which a sweep ahead of the mapping check
 /// would remove, and the recorded mapping's open sweeps it; a session opened with a pace of [`PACE`] takes
-/// that long or longer for one read of the shard's record, and a session opened with none answers sooner,
-/// so a door that dropped the pace it was handed, or paced every session, fails; and an
+/// that long or longer for one read of the shard's record, and of five reads of a session opened with none
+/// the fastest answers sooner, so a door that dropped the pace it was handed, or paced every session,
+/// fails, and one read that a loaded host stalls does not; and an
 /// open over a damaged log is refused and leaves its bytes. The case reads and damages the log by its name
 /// only where a look taken anew finds the fixture's own regular file there ([`read_own`], [`own_file`]);
 /// [`fixture_rules`] holds the fixture's helpers to their own rules first.
@@ -809,18 +810,28 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         let kept = (table.keys(), table.calls().1 - writes);
         let swept = !staged.exists();
         // STORE-PACED: a session opened with a pace of 300 ms takes that long or longer for its one read of
-        // the shard's record, and a session opened with none answers sooner.
-        let paced = |lock: &mut OwnerLock, least: Duration| {
+        // the shard's record, and of five reads of a session opened with none the fastest answers sooner:
+        // one read that a loaded host stalls past the pace fails no case, and a door that paces every
+        // session holds each of the five.
+        let paced = |lock: &mut OwnerLock, least: Duration, reads: usize| {
             let opened = lab_store(lock, &nvme, store(), least.as_micros() as u64);
             opened.map(|(_, mut client, (shard, _))| {
-                let began = Instant::now();
-                let read = client.read::<ShardRecord>(Key::Shard(shard)).is_ok();
-                (read, began.elapsed() >= PACE)
+                let timed = (0..reads).map(|_| {
+                    let began = Instant::now();
+                    let read = client.read::<ShardRecord>(Key::Shard(shard)).is_ok();
+                    (read, began.elapsed())
+                });
+                let timed: Vec<(bool, Duration)> = timed.collect();
+                let fastest = timed.iter().map(|(_, took)| *took).min();
+                (
+                    timed.iter().all(|(read, _)| *read),
+                    fastest.is_some_and(|took| took >= PACE),
+                )
             })
         };
         let pace = refusal.is_none().then(|| {
-            let held = paced(&mut lock, PACE);
-            (held, paced(&mut lock, Duration::ZERO))
+            let held = paced(&mut lock, PACE, 1);
+            (held, paced(&mut lock, Duration::ZERO, 5))
         });
         // The log is damaged only where the row's opens returned clients and a look taken anew finds the
         // fixture's own file at its name.
@@ -866,7 +877,7 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
             assert_eq!(
                 pace,
                 Some((Ok((true, true)), Ok((true, false)))),
-                "{row}: a read of a session with a pace, and of one with none"
+                "{row}: a read of a session with a pace, and the fastest of five of one with none"
             );
             let unread = damaged
                 .expect("an admitted row")
