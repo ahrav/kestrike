@@ -2316,25 +2316,25 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
     assert!(refusal.contains("under one request a second"), "{refusal}");
     assert_eq!(cell.starts(), 1);
     let late = Cell::new("measure-raw-paced-late");
-    late.write("behavior", "late=([1]=2000)\n");
+    late.write("behavior", "late=([1]=1000)\n");
     let line = format!(
         "{} {COMMON} --workload {workload} {shape} --rate 20010",
         late.drive(0)
     );
     late.run(Word::Point, &line)
-        .expect("a size whose queues ran 12 s");
+        .expect("a size whose queues ran 11 s");
     let record = late.record();
     let rung = of(&record, "rungs.0");
     assert_eq!(
         *of(rung, "bytes_per_s"),
-        Value::Integer(887_466_666),
-        "40,000 requests of each of 8,192, 16,384 and 241,664 bytes in the 12 s of the second size"
+        Value::Integer(968_145_454),
+        "40,000 requests of each of 8,192, 16,384 and 241,664 bytes in the 11 s of the second size"
     );
-    assert_eq!(*of(rung, "requests_per_s"), Value::Integer(10_000));
+    assert_eq!(*of(rung, "requests_per_s"), Value::Integer(10_909));
     assert_eq!(
         *of(rung, "payload_bytes_per_s"),
-        Value::Integer(882_959_998),
-        "27,306,666 x 8,134 / 8,192 + 54,613,333 x 15,743 / 16,384 + 805,546,666 x 241,011 / 241,664"
+        Value::Integer(963_229_088),
+        "29,789,090 x 8,134 / 8,192 + 59,578,181 x 15,743 / 16,384 + 878,778,181 x 241,011 / 241,664"
     );
 }
 
@@ -2630,17 +2630,36 @@ fn drives_that_counted_for_unlike_times_give_no_joint_rate() {
 }
 
 #[test]
-fn a_drive_whose_sizes_ran_10_and_12_s_gives_no_joint_rate_with_one_of_10_s() {
+fn a_drive_whose_longest_size_ran_11_2_s_gives_no_joint_rate_with_one_of_10_s() {
     let cell = Cell::new("measure-raw-apart-sizes");
-    cell.write("behavior", "late=([1]=2000)\n");
+    cell.write("behavior", "late=([0]=100 [1]=1200 [2]=100)\n");
     let drives = format!("{} {}", cell.drive(0), cell.drive(1));
     let shape = "--load mixed-95-5 --depth 2 --queues 1 --rate 20010";
     let line = format!("{drives} {COMMON} --workload {} {shape}", workload());
     let refusal = cell
         .run(Word::Point, &line)
-        .expect_err("rates over 12 s and over 10 s");
-    let cause = "one drive counted 10000 ms and another 12000, so no rate is of them together";
+        .expect_err("rates over 11.2 s and over 10 s");
+    let cause = "one drive counted 10000 ms and another 11200, so no rate is of them together";
     assert!(refusal.contains(cause), "{refusal}");
+}
+
+#[test]
+fn a_drive_whose_shortest_queue_ran_under_nine_tenths_of_its_longest_gives_no_rate() {
+    for (longest, taken) in [(11_110, true), (11_111, false)] {
+        let cell = Cell::new("measure-raw-apart-queues");
+        let late = format!("late=([0]=-1 [1]={})\n", longest - 10_000);
+        cell.write("behavior", &late);
+        let shape = "--load mixed-95-5 --depth 2 --queues 1 --rate 20010";
+        let line = format!(
+            "{} {COMMON} --workload {} {shape}",
+            cell.drive(0),
+            workload()
+        );
+        let ran = cell.run(Word::Point, &line);
+        assert_eq!(ran.is_ok(), taken, "9999 of {longest} ms: {ran:?}");
+        let cause = "one queue counted 9999 ms and another 11111, so no rate is of them together";
+        assert!(ran.err().is_none_or(|why| why.contains(cause)));
+    }
 }
 
 #[test]

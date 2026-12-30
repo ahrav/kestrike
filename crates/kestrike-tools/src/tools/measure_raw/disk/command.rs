@@ -849,6 +849,14 @@ impl Command<'_> {
         let (jobs, read) = (&jobs[counted..], &read[counted..]);
         let rates = parts.iter().filter_map(|part| part.rates);
         let offered = rates.flatten().sum::<u64>() * point.queues;
+        let together = |what: &str, least: u64, most: u64| match u128::from(least) * 10
+            < u128::from(most) * u128::from(TOGETHER)
+        {
+            true => Err(format!(
+                "one {what} counted {least} ms and another {most}, so no rate is of them together"
+            )),
+            false => Ok(()),
+        };
         let each = self.drives.iter().zip(read.chunks(parts.len())).enumerate();
         let split = self.split.as_ref().filter(|_| point.size.is_none());
         let each = each.map(|(at, (drive, groups))| {
@@ -862,16 +870,18 @@ impl Command<'_> {
                 device_commands: device.map(|[_, commands]| commands),
                 region_bytes: own.iter().map(Job::length).min().unwrap_or(0),
             };
-            rung(drive, point, &setting, split, &parts, groups)
+            let rung = rung(drive, point, &setting, split, &parts, groups)?;
+            let shortest = groups.iter().map(|group| group.shortest_ms).min();
+            together("queue", shortest.unwrap_or(0), rung.rates_over_ms)?;
+            Ok(rung)
         });
         let rungs = each.collect::<Result<Vec<Rung>, String>>()?;
         let over = || rungs.iter().map(|rung| rung.rates_over_ms);
-        let (least, most) = (over().min().unwrap_or(0), over().max().unwrap_or(0));
-        if u128::from(least) * 10 < u128::from(most) * u128::from(TOGETHER) {
-            return Err(format!(
-                "one drive counted {least} ms and another {most}, so no rate is of them together"
-            ));
-        }
+        together(
+            "drive",
+            over().min().unwrap_or(0),
+            over().max().unwrap_or(0),
+        )?;
         Ok(rungs)
     }
 

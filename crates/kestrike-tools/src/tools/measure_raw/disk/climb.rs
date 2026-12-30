@@ -1,6 +1,8 @@
 //! `climbed` returns `Bound::Drive` only when the doubled-depth and doubled-queue trials each measure
 //! less than 102 percent of the base rung's rate.
 
+use std::cmp::Reverse;
+
 use super::asked::DEPTH_MAX;
 
 const RISE_PERCENT: u128 = 102;
@@ -142,9 +144,10 @@ pub(in crate::tools) struct Reached {
 }
 
 /// Among `Bound::Drive` roads within 2 percent of the highest `bytes_per_s` across all roads,
-/// `better` treats a `p99_ns` of `None` as `u64::MAX` and returns the first index with the lowest
-/// resulting value. It returns `None` if the candidate set is empty or any road has `Bound::Cut` or
-/// `Bound::PAGES`: the rate of such a road can stand below the drive's and below the road's own.
+/// `better` treats a `p99_ns` of `None` as `u64::MAX` and returns the index with the lowest resulting
+/// value, of equal ones the first with the highest `bytes_per_s`. It returns `None` if the candidate
+/// set is empty or any road has `Bound::Cut` or `Bound::PAGES`: the rate of such a road can stand below
+/// the drive's and below the road's own.
 pub(in crate::tools) fn better(roads: &[Reached]) -> Option<usize> {
     let short = [Bound::Cut, Bound::PAGES];
     if roads.iter().any(|road| short.contains(&road.bound)) {
@@ -155,7 +158,7 @@ pub(in crate::tools) fn better(roads: &[Reached]) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, road)| road.bound == Bound::Drive && reaches(most, road.bytes_per_s));
-    near.min_by_key(|(_, road)| road.p99_ns.unwrap_or(u64::MAX))
+    near.min_by_key(|(_, road)| (road.p99_ns.unwrap_or(u64::MAX), Reverse(road.bytes_per_s)))
         .map(|(at, _)| at)
 }
 

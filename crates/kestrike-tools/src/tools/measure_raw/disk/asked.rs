@@ -543,7 +543,8 @@ more, back to the first that asked for less, and this one's warm-up; a point has
 A rung or a point is taken where each queue ran its 10 s and all ran at least half of them together.
 fio states a run in whole milliseconds, so a reading of 9,999 ms is taken as the 10 s. What all
 queues ran together is counted as twice the shortest queue's run less the time that the command saw
-behind the warm-up, and a run where that is under 5 s is refused.
+behind the warm-up, and a run where that is under 5 s is refused. A rung or a point is refused too where
+a drive's shortest queue ran under nine tenths of its longest, since its rates count over the longest.
 requests and ran_ms hold the requests that completed behind the warm-up and the milliseconds of the
 longest queue, and the rates are their quotient. The rates of the rung itself count its reads and
 writes together over the longest queue of either. processor_percent is one queue's mean share of its
@@ -642,11 +643,11 @@ it was read, and the ceiling does not move: it is a reason to sweep again.
                     "  both    the kernel's climbs of a load, then those through SPDK. A condition, preconditioned
           too, is made again ahead of each road's climbs of a load that writes. ceilings names the
           better road of each load and size: the higher plateau, and within 2 percent of each other the
-          one of the lower p99 at the rung that gives its plateau, or the settled one. That p99 counts
-          the rung's reads and writes together. A p99 that reads null stands above each that reads a
-          figure. An unsettled climb that is higher by more, two unsettled climbs, a road that ran no
-          rung and a climb for which the 2 MiB pages ran short leave the load without a ceiling, and
-          the sweep exits 1. Else it exits 0, beside an unsettled climb too. A road whose climb of a
+          one of the lower p99 at the rung that gives its plateau, or the settled one; of one p99 the
+          higher rate. That p99 counts the rung's reads and writes together. A p99 that reads null
+          stands above each that reads a figure. An unsettled climb that is higher by more, two
+          unsettled climbs, a road that ran no rung and a climb for which the 2 MiB pages ran short
+          leave the load without a ceiling, and the sweep exits 1. Else it exits 0, beside an unsettled climb too. A road whose climb of a
           load and size the command's end kept from its start reads cut, with no rate and no p99.
           Where PROGRAM refuses the drive, bound reads none for this road, with no rate and no p99,
           refused holds the reason, and the kernel's plateau stands; preconditioned is then made no

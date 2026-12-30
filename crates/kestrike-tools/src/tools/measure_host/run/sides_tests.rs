@@ -16,6 +16,8 @@ use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
 use crate::tools::measure_raw::made;
 
+const REBOOT_ASKED: &str = "no proof that these drives are free, so reboot the host first, by a platform reset \
+                            and no kexec, which resets no drive: DRIVE0: ";
 const PER_S: u64 = 6_825_550_000;
 const SPAN: u64 = 64 << 30;
 
@@ -809,7 +811,7 @@ fn a_drive_whose_release_is_not_proven_is_written_no_more_and_its_side_is_kept()
         let scratch = Scratch::new("measure-host-run-held");
         let host = StandIn::faulty("cache-2", fault);
         let ended = ran(&host, &scratch.0, Metric::Hit, Load::Half, 1).expect_err(fault);
-        assert!(ended.contains("reboot the host first"), "{fault}: {ended}");
+        assert!(ended.contains(REBOOT_ASKED), "{fault}: {ended}");
         assert!(ended.contains(why), "{fault}: {ended}");
         let log = host.log.borrow();
         let conditions = log.iter().filter(|line| line.starts_with("condition"));
@@ -848,7 +850,7 @@ fn a_reboot_that_a_drive_needs_is_the_first_sentence_whatever_else_failed_behind
         let host = StandIn::faulty("cache-2", fault);
         let ended = ran(&host, &scratch.0, Metric::Hit, Load::Half, 1).expect_err(fault);
         let (first, behind) = ended.split_once(". ").unwrap_or((&ended, ""));
-        assert!(first.contains("reboot the host first"), "{fault}: {ended}");
+        assert!(first.contains(REBOOT_ASKED), "{fault}: {ended}");
         assert!(first.contains("DRIVE0") && first.contains(held), "{ended}");
         assert!(behind.contains(other), "{fault}: {ended}");
         let log = host.log.borrow();

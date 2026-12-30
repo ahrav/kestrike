@@ -349,7 +349,8 @@ impl Run<'_> {
         });
         let held = held.collect::<Vec<_>>().join("; ");
         if !held.is_empty() {
-            let bound = "no proof that these drives are free, so reboot the host first";
+            let bound = "no proof that these drives are free, so reboot the host first, by a platform \
+                         reset and no kexec, which resets no drive";
             self.stop = Some(format!("{bound}: {held}"));
         }
         written?;

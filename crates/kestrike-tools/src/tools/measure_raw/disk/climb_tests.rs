@@ -421,6 +421,8 @@ fn the_ceiling_is_the_higher_plateau_and_within_two_percent_the_lower_p99() {
         ([(drive, 1020, 90), (drive, 1000, 9)], Some(1)),
         ([(drive, 1000, 90), (drive, 1020, 9)], Some(1)),
         ([(drive, 1020, 9), (drive, 1000, 90)], Some(0)),
+        ([(drive, 1000, 9), (drive, 1020, 9)], Some(1)),
+        ([(drive, 1020, 9), (drive, 1000, 9)], Some(0)),
         ([(unsettled, 1000, 9), (drive, 1020, 90)], Some(1)),
         ([(unsettled, 1020, 9), (drive, 1000, 90)], Some(1)),
         ([(unsettled, 1021, 9), (drive, 1000, 90)], None),

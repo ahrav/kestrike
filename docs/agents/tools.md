@@ -4976,7 +4976,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   percentiles of each, and the payload follows from what each moved. Figures by size stand where
   the point is split so; one job that draws the sizes has one entry in `parts`. `region_bytes` is
   the least region of the point's jobs where each size has a job of its own. The rates of a rung
-  rest on one time, the milliseconds of its longest queue.
+  rest on one time, the milliseconds of its longest queue. So a rung or a point is refused where a
+  drive's shortest queue ran under nine tenths of its longest: its rates would read too low.
 - A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
   each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
   span. `--road both` makes `preconditioned` again ahead of each road's climbs of each of the two loads
@@ -5160,7 +5161,8 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   reads `drive`, and the best rung that ran where it reads `unsettled` or `cut`. Both figures are null
   for a road that ran no rung, which reads `cut` where the command ended ahead of that road's climb,
   and the object whose `bound` reads `none` holds neither. A p99 in fio's last bin reads null, here
-  as in a rung, and loses a tie to a p99 that reads a figure. `ceiling` is
+  as in a rung, and loses a tie to a p99 that reads a figure. Of two plateaus with one p99 the higher
+  gives the ceiling. `ceiling` is
   null where the roads give none, and the sweep then exits 1. A sweep that ended well exits 0 beside an
   `unsettled` climb where the other road gives the ceiling, but not beside one that ran out of `memory`.
 - `ran_out` can also read `queues` and `queues and depth`, for the drive's own count, which more
