@@ -1544,6 +1544,7 @@ other-4-1.service loaded active running other
             "--property=LimitMEMLOCK=infinity",
             "--property=TimeoutStopSec=infinity",
             "--property=SendSIGKILL=no",
+            "--property=OOMPolicy=continue",
             "--property=NotifyAccess=main",
             "--setenv=KESTRIKE_CELL_RUN=made-run-1",
             "/opt/kestrike-test",

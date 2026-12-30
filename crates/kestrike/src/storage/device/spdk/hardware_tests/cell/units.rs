@@ -592,8 +592,11 @@ pub(crate) fn run_words(unit: &str, env: &[(String, String)], executable: &str) 
 
 /// The unit has no stop timeout, and `SendSIGKILL=no` keeps the service manager from SIGKILL behind every timeout
 /// of its stop procedure: a stop of the unit sends the owner the stop signal once, and the unit stays
-/// deactivating, with its stop job, for as long as the owner runs. `NotifyAccess=main` makes systemd accept the
-/// owner's datagrams on the unit's notify socket.
+/// deactivating, with its stop job, for as long as the owner runs. `OOMPolicy=continue` keeps the service manager
+/// from reacting where the kernel or `systemd-oomd` kills a process of the unit for memory: under the manager's
+/// default policy it would stop the unit, and behind a pending stop it would send SIGKILL to what is left,
+/// whatever `SendSIGKILL` says. The word does not keep either of the two from killing the owner itself.
+/// `NotifyAccess=main` makes systemd accept the owner's datagrams on the unit's notify socket.
 pub(crate) fn cased_words(
     unit: &str,
     (env, unset): (&[(String, String)], &[String]),
@@ -608,6 +611,7 @@ pub(crate) fn cased_words(
         "--property=LimitMEMLOCK=infinity".to_owned(),
         "--property=TimeoutStopSec=infinity".to_owned(),
         "--property=SendSIGKILL=no".to_owned(),
+        "--property=OOMPolicy=continue".to_owned(),
         "--property=NotifyAccess=main".to_owned(),
     ];
     words.extend(

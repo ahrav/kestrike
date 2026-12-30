@@ -17546,6 +17546,8 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     assert_eq!(count("--property=TimeoutStopSec=infinity"), 1, "{ahead:?}");
     assert_eq!(named("--property=SendSIGKILL="), 1, "{ahead:?}");
     assert_eq!(count("--property=SendSIGKILL=no"), 1, "{ahead:?}");
+    assert_eq!(named("--property=OOMPolicy="), 1, "{ahead:?}");
+    assert_eq!(count("--property=OOMPolicy=continue"), 1, "{ahead:?}");
     let shown = [(LAUNCHED.to_owned(), bound.state.clone(), 1)];
     assert_eq!(units.shown, shown, "shows names the submitted unit");
     assert_eq!(
