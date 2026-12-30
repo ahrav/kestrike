@@ -44,6 +44,7 @@ use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
     KeyReadError, MAX_READ_AHEAD, Noted, Places, RawRead, ReadOp, ReadRecord, ReadRefusal,
     ReadRefused, ReadSpan, ReadStatus, Row, Seconds, Sequence, Stage, Tail, ValidatedChunk,
+    windows_of,
 };
 use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
@@ -111,6 +112,7 @@ pub(super) struct Mapped {
 /// What attach's checks derived, named so no two of its counts can trade places.
 pub(super) struct Plan {
     read_windows: u32,
+    read_fine: Option<(u64, u32)>,
     write_max: u32,
     write_part: u32,
     max_chunks: u32,
@@ -202,18 +204,29 @@ pub(crate) struct ReadShape {
     pub read_ahead: u8,
     /// The most record windows one read command carries, and so the most verified window checksums one chunk has.
     pub read_windows: u32,
+    /// The read commands of the largest record where the volume cuts it finer than its buffers and holds objects of one
+    /// extent alone, and `u32::MAX` on every other volume.
+    pub record_commands: u32,
     /// `get_bytes` caps the total record bytes across the concurrent reads of an owner.
     pub get_bytes: Option<u64>,
 }
 
 impl ReadShape {
-    fn over<P: Platform>(storage: &Storage<P>, arena: &BufferArena<P>, max_transfer: u32) -> Self {
+    fn over<P: Platform>(
+        storage: &Storage<P>,
+        arena: &BufferArena<P>,
+        max_transfer: u32,
+        fine: Option<(u64, u32)>,
+    ) -> Self {
         let pool = arena.config().pool(PoolKind::ReadResponse);
         let header_max = storage.pool.image.largest.header_bytes(0);
         let chunk_len = storage.record.chunk_len();
         let read = ReadSpan::new(chunk_len, pool.buffer_len, max_transfer, header_max);
         let write_max = (arena.config().pool(PoolKind::ReceiveWrite).buffer_len).min(max_transfer);
         let (read_windows, _) = read.meeting(chunk_len, write_max);
+        let largest = storage.pool.image.largest;
+        let end = largest.units(0) * UNIT;
+        let command = u64::from(windows_of(read_windows, fine, end)) * u64::from(chunk_len);
         Self {
             chunk_len,
             response_buffer_len: pool.buffer_len,
@@ -225,6 +238,7 @@ impl ReadShape {
             read_live: 0,
             read_ahead: storage.read_ahead,
             read_windows,
+            record_commands: fine.map_or(u32::MAX, |_| end.div_ceil(command) as u32),
             get_bytes: None,
         }
     }
@@ -400,6 +414,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) tick: TickConfig,
     /// [`ReadSpan::meeting`] caps the number of whole record-aligned windows per read command.
     pub(super) read_windows: u32,
+    /// Which records leave in commands of fewer windows than `read_windows` (`KindFacts::fine_cut`).
+    pub(super) read_fine: Option<(u64, u32)>,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
     /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists).
@@ -664,6 +680,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (
             Plan {
                 read_windows,
+                read_fine,
                 write_max,
                 write_part,
                 max_chunks,
@@ -795,6 +812,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             record: storage.record,
             tick,
             read_windows,
+            read_fine,
             write_max,
             write_part,
             pass_run,
@@ -938,7 +956,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         depth: u16,
     ) -> Option<ReadShape> {
         let geometry = CommandTable::check_driver(disk, depth).ok()?;
-        Some(ReadShape::over(storage, arena, geometry.max_transfer()))
+        Some(ReadShape::over(
+            storage,
+            arena,
+            geometry.max_transfer(),
+            None,
+        ))
     }
 
     /// The bytes [`attach`](Self::attach) charges for these inputs: the
@@ -1122,6 +1145,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let run_units = (maintenance.min(long) as usize / UNIT_LEN).max(1);
         let unit_copy = run_units.min(super::checkpoint::TURN_UNITS as usize) * UNIT_LEN;
         let row = AttachShape::facts(facts.kind);
+        // A read of several extents holds commands of more than one record, and each fills its buffers.
+        let fine = row.fine_cut(composed.read_ahead, read_windows * chunk_len, read_windows);
+        let read_fine = fine.filter(|_| largest.extents() == 1);
         let lends_large = row.lends_large;
         let pages_out = row.pages_out;
         let pages_part = match (pages_out, composed.pages_out) {
@@ -1234,6 +1260,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let journal_run = (long as usize / UNIT_LEN).max(1) as u32;
         Ok(Plan {
             read_windows,
+            read_fine,
             write_max,
             write_part,
             max_chunks,
@@ -1825,7 +1852,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // SIDE-BY-SIDE: a read of several commands that finds no place for them all, or another such read whose further commands are still to come, leaves its first one to the waiting pass, which submits it with the ones the caller grants by then.
         let parts = match sequence {
             Some(_) => 1,
-            None => end.div_ceil(u64::from(self.read_windows) * u64::from(self.record.chunk_len())),
+            None => end.div_ceil(
+                u64::from(windows_of(self.read_windows, self.read_fine, end))
+                    * u64::from(self.record.chunk_len()),
+            ),
         };
         if self.side_by_side && parts > 1 {
             let parts = parts.min(1 + u64::from(self.read_ahead)) as u8;
@@ -2005,7 +2035,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
             record.ahead.lend(places);
         }
-        let (chunk_len, windows) = (self.record.chunk_len(), self.read_windows);
+        let (chunk_len, windows) = (
+            self.record.chunk_len(),
+            windows_of(self.read_windows, self.read_fine, record.end),
+        );
         // Planning inside the current extent stays inline, so the command stays in registers; only a sequence's extent boundary calls out of line.
         let mut command = if page {
             let pool = self.storage.live_pool();
@@ -2256,6 +2289,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let lost = self.is_lost();
         let (chunk_len, windows, ahead) =
             (self.record.chunk_len(), self.read_windows, self.read_ahead);
+        let fine = self.read_fine;
         let together = op.slot < self.reads.len() && self.waits_side_by_side(op.slot);
         let record = self.undecided(op)?;
         if !record.more_to_read() {
@@ -2265,6 +2299,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let kept = record.granted();
         // SIDE-BY-SIDE: a waiting read with several commands left keeps a grant for each of them, and the waiting pass submits them one behind another.
         if kept && together {
+            let windows = windows_of(windows, fine, record.end);
             let most = record.kept_most((chunk_len, windows), ahead);
             if u32::from(record.grants) < most {
                 record.grants += 1;
@@ -2672,6 +2707,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.storage,
                 self.arena,
                 self.table.geometry().max_transfer(),
+                self.read_fine,
             )
         }
     }
