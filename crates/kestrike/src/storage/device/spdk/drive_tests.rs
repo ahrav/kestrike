@@ -2353,6 +2353,10 @@ impl crate::host::owners::Holding for Counted<'_> {
         self.0.turn(now_us)
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.0.turn_beside(now_us)
+    }
+
     fn close(&mut self, now_us: u64) {
         self.0.close(now_us);
     }

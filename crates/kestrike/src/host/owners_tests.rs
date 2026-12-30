@@ -150,6 +150,10 @@ impl<'t> Holding for Held<'t> {
         }
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.turn(now_us)
+    }
+
     fn close(&mut self, _: u64) {
         if !self.stage.closing.swap(true, Ordering::AcqRel) {
             self.stage.log(Line::Closed);

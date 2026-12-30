@@ -961,6 +961,10 @@ impl crate::host::owners::Holding for Counts {
         }
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> crate::storage::Turn {
+        self.turn(now_us)
+    }
+
     fn close(&mut self, _: u64) {}
 
     fn ended_proof(&mut self, _: usize) -> Option<crate::native::DeviceStopped> {
@@ -1037,6 +1041,10 @@ impl crate::host::owners::Holding for Lends {
             true => crate::storage::Turn::Stopped,
             false => crate::storage::Turn::Lending,
         }
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> crate::storage::Turn {
+        self.turn(now_us)
     }
 
     fn close(&mut self, _: u64) {

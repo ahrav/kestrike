@@ -587,9 +587,13 @@ impl<H: Holding> Holding for Guarded<'_, H> {
                 self.named = true;
                 (self.said)(passed(self.serial.holder(), since / 1_000_000));
             }
-            self.last = self.holder.turn(now_us);
+            self.last = self.holder.turn_beside(now_us);
         }
         self.last
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.holder.turn_beside(now_us)
     }
 
     fn close(&mut self, now_us: u64) {

@@ -696,7 +696,8 @@ impl<'l, N: Native> Drive<'l, N> {
     pub fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         let kept = self.shared.leases.get(range)?;
         let word = self.shared.phases[range].load(Ordering::Acquire);
-        let ended = self.disk.state == State::Stopped || word & 7 == SeatPhase::Free as u64;
+        let ended =
+            self.shared.disabled.load(Ordering::Acquire) || word & 7 == SeatPhase::Free as u64;
         let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
         let proven = |(tenure, _): &(u64, DeviceLease)| ended || *tenure < word >> 3;
         let at = kept.iter().position(proven)?;
@@ -712,6 +713,14 @@ impl<'l, N: Native> Drive<'l, N> {
     /// passes [`DRAIN_BOUND_US`] undrained, gave up undrained, or the controller is lost. A closing drive
     /// starts the controller's disable once no range's driver can call the native layer (DISABLE-LAST).
     pub fn turn(&mut self, now: u64) -> Turn {
+        self.turned(now, true)
+    }
+
+    pub fn turn_beside(&mut self, now: u64) -> Turn {
+        self.turned(now, false)
+    }
+
+    fn turned(&mut self, now: u64, frees: bool) -> Turn {
         if self.disk.state == State::Stopped {
             return Turn::Stopped;
         }
@@ -762,11 +771,13 @@ impl<'l, N: Native> Drive<'l, N> {
             return if stuck { Turn::Kept } else { Turn::Closing };
         }
         let began = *self.disabling.get_or_insert(now);
-        match self.disk.quiesce() {
-            QuiesceStatus::Stopped => {
-                self.shared.disabled.store(true, Ordering::Release);
-                Turn::Stopped
-            }
+        let stopped = self.disk.quiesced(frees);
+        if self.disk.disable_shown() {
+            self.shared.disabled.store(true, Ordering::Release);
+        }
+        match stopped {
+            QuiesceStatus::Stopped => Turn::Stopped,
+            _ if self.disk.disable_shown() => Turn::Closing,
             _ if now.saturating_sub(began) >= DRAIN_BOUND_US => Turn::Kept,
             _ => Turn::Closing,
         }

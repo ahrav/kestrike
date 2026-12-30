@@ -52,6 +52,8 @@ pub trait Holding {
 
     fn turn(&mut self, now_us: u64) -> Turn;
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn;
+
     fn close(&mut self, now_us: u64);
 
     /// No start of `range` mapped its arena in the `waited_us` behind its turn to start, and the loop holds
@@ -534,6 +536,10 @@ impl<N: Native> Holding for Drive<'_, N> {
 
     fn turn(&mut self, now_us: u64) -> Turn {
         Drive::turn(self, now_us)
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        Drive::turn_beside(self, now_us)
     }
 
     fn close(&mut self, now_us: u64) {

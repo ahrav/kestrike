@@ -828,6 +828,10 @@ impl crate::host::owners::Holding for Losing<'_> {
         self.0.turn(now_us)
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.0.turn_beside(now_us)
+    }
+
     fn close(&mut self, now_us: u64) {
         self.0.close(now_us);
     }
@@ -980,6 +984,46 @@ fn a_planned_stop_of_all_behind_one_owner_s_own_end_closes_the_drive_and_hands_b
     }
 }
 
+#[test]
+fn a_drive_that_closes_while_an_owner_holds_the_lock_is_disabled_and_frees_its_queue_pairs_under_the_lock_alone()
+ {
+    use crate::host::owners::Holding;
+    use crate::host::several::{PASSED_US, Serial, guarded};
+    use crate::storage::Turn;
+
+    let (mut drive, registration) = leased_drive("several-heap");
+    let seat = drive.lend(0).expect("the first range is lent");
+    drop(seat);
+    let serial = Serial::default();
+    let mut holder = guarded(drive, &serial, &|_| {});
+    let held = serial.hold(Some(1));
+    holder.close(1);
+    assert_eq!(holder.turn(1), Turn::Lending, "the turn is passed over");
+    let turns: Vec<Turn> = (1..200)
+        .map(|at| holder.turn(PASSED_US + at * 100_000))
+        .collect();
+    assert_eq!(count(Call::Disconnect), 1, "the disable began: {turns:?}");
+    assert!(
+        holder.ended_proof(0).is_none() || count(Call::Free) == 0,
+        "a proof of the disable frees nothing"
+    );
+    assert_eq!(
+        count(Call::Free),
+        0,
+        "the freed pairs would change the libraries' heap beside the owner that holds the lock: {turns:?}"
+    );
+    assert_eq!(turns.last(), Some(&Turn::Closing), "{turns:?}");
+    drop(held);
+    assert_eq!(holder.turn(PASSED_US + 20_000_000), Turn::Stopped);
+    assert_eq!(
+        count(Call::Free),
+        4,
+        "the turn under the lock frees each pair"
+    );
+    let mut drive = holder.into_inner();
+    assert!(drive.stop_proof().is_some(), "the disable is proven");
+    std::mem::forget((drive, registration));
+}
 #[test]
 fn a_controller_s_loss_ends_every_owner_and_the_mark_is_handed_back_behind_a_proven_disable_alone()
 {
