@@ -180,7 +180,9 @@ impl<'a> Words<'a> {
     /// The calls of a stream whose row holds the words `calls`: each with `--no-fail-fast` and the
     /// caller's words on both sides of the cut. A call that starts test programs through Cargo, which is
     /// each but a `--doc` call, carries the runner word `runner`. Where `share` is given, each call names
-    /// its tests behind the caller's words, each by its exact ID.
+    /// its tests behind the caller's words, each by its exact ID. A share with no test leaves `--exact`
+    /// alone there, under which the program runs every test that the caller's words select, and the judge
+    /// refuses the run for the tests of the other shares.
     pub(super) fn stream(
         &self,
         calls: &[&[&str]],
