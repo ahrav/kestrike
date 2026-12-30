@@ -1239,7 +1239,7 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, RATE_NEED_US,
+    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, RATE_NEED_US, READ_NEED_US,
     REPORT_SERVICE_US, ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

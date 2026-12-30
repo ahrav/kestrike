@@ -34,7 +34,7 @@ no mutating provider call ([the reconciler guide](agents/reconciler.md)).
 lists the gates. So this page sizes a zone that no program starts. No run on a
 device stands behind a figure here, but for those that say so: the figures in
 [How a tenure ends](#how-a-tenure-ends) and the readings behind a Report's
-5 ms and behind the 6 ms of a volume's need in
+5 ms and behind the 6 ms and the 2.625 ms of a volume's need in
 [Under a stated rate](#under-a-stated-rate) among them. The page states no
 throughput and no latency of a request. The time it gives for a lost host is a
 sum of the zone loop's constants
@@ -981,7 +981,7 @@ smaller of the two counts is the most client processes that read one owner:
 | Owner | Gets | Large puts | Most clients |
 | --- | --- | --- | --- |
 | `ebs` with no stated rate | 8 | 4 | 4 |
-| `ebs` at 16,000 operations a second | 61 | 32 | 32 |
+| `ebs` at 16,000 operations a second | 42 | 32 | 32 |
 | `ebs` at 64,000 operations a second | 128 | 32 | 32 |
 | `ebs` at 64,000 operations a second, from 98,304 slots on | 128 | 48 | 48 |
 | `nvme` | 159 | 32 | 32 |
@@ -989,8 +989,9 @@ smaller of the two counts is the most client processes that read one owner:
 
 The gets and the puts of a row are those of an owner with the most clients.
 The plan keeps a write command for each client. On `ebs` at 16,000 operations
-a second an owner of up to 23 clients holds 70 gets and 23 puts. On `nvme` an
-owner of up to 23 clients holds 168 gets and 23 puts. On both, each further
+a second an owner of up to 23 clients holds 42 gets and 23 puts, and each
+further client adds a put and takes no get. On `nvme` an
+owner of up to 23 clients holds 168 gets and 23 puts, and each further
 client adds a put and takes a get.
 
 The most clients is a limit of this plan, which gives each client a get and a
@@ -1328,9 +1329,9 @@ volume keeps more than its 64 spare slots free, and the count rises with them, a
 each 2,048 slots, to the 48 of 98,304 slots. A volume's layout is the same
 under each count: every layout holds its 64 spare slots. Where the table
 leaves the writes fewer commands than that, the commands bind. The 48 puts
-take a table of 179 commands, which the need below gives a volume of 29,834
-operations a second or more. A volume of 16,000 operations a second holds a
-table of 96 commands, with 23 commands for its writes, and it holds 23 puts
+take as many write commands, which the need below leaves them on a volume of
+29,834 operations a second or more. A volume of 16,000 operations a second
+holds a table of 68 commands, with 23 commands for its writes, and it holds 23 puts
 at every count of free slots. A volume of 3,000 operations a second holds a
 table of 18 commands, 5 of them for its writes, and 5 puts.
 
@@ -1367,19 +1368,28 @@ nothing behind it until a Report certifies, and keeps its state
 
 The table is also at most what the volume needs to reach its rate: the
 commands of 6 ms of its stated operations, rounded down, and no fewer than
-the 16 commands of an owner with no stated rate. A volume of 16,000
-operations and 4,194,304,000 bytes a second takes a table of 96 commands: 70
-for reads and 23 for writes, 70 gets and 23 puts. A volume of 32,000
+the 16 commands of an owner with no stated rate. The writes keep what that
+table leaves them, and the reads then stop at the commands of 2.625 ms of the
+stated operations, rounded down, at no fewer than 16 and than one for each
+client. The table is shorter by the reads that stop. A volume of 16,000
+operations and 4,194,304,000 bytes a second takes a table of 68 commands: 42
+for reads and 23 for writes, 42 gets and 23 puts. A volume of 48,762
 operations a second or more takes the 192 commands of the driver's queue, and
-one of 2,833 or fewer the 16 of an owner with no stated rate. The need counts
-the stated operations where the bound counts the lesser of the two rates,
+one of 2,833 or fewer the 16 of an owner with no stated rate. Both counts take
+the stated operations where the bound takes the lesser of the two rates,
 since a volume ends small commands at its operation rate. The 6 ms stand on
 the runs of one night: two `io2` volumes of 16,000 operations a second reached
 that rate with some 47 commands of 241,664 bytes open, and with 16 to 32
 where writes alone stood open. That is a measurement of one volume kind at
-one rate and one command size, and the provider guarantees no such depth. A
+one rate and one command size, and the provider guarantees no such depth. The
+2.625 ms stand on runs of 60 s at the full rate of one such volume with one
+host attached: an owner whose clients asked hits of four sizes sent 1,176 MB a
+second with 70 reads and 1,193 with 34, and a hit's 99th percentile by size was
+3.9 to 6.3 ms and 1.9 to 3.2. Raw reads carried the volume's rate with 16
+commands open. The rule leaves the reads more than that, since a get holds a
+read's place until its client's receipt. A
 second reading stands beside it: on six new `io2` volumes, with a Report each
-100 ms for 60 s beside a full table of the plan's shape, sent through the
+100 ms for 60 s beside a full table, sent through the
 kernel's driver, the greatest Report took 9.2 ms at 16,000 operations a
 second and a table of 96, 14.0 ms at 32,000 and a table of 192, and at a
 table of 16 19.3 ms at 1,000 and 48.2 ms at 356, each cell at 0.977 or more
@@ -2917,7 +2927,7 @@ behind such a write:
 
   **A volume that clients drive to its full rate for minutes holds single
   commands back, and longer under a deeper table.** An `ebs` owner that states
-  16,000 operations a second keeps up to 96 commands in flight. On such a
+  16,000 operations a second keeps up to 68 commands in flight. On such a
   volume with two hosts attached, a read's 99th percentile at the full rate was
   2.1 milliseconds with 16 commands in flight, 11 with 24, 28 with 48 and 52
   with 96, and the volume carried the same rate each time. At nine tenths of

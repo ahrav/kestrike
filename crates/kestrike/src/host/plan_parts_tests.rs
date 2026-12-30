@@ -155,7 +155,7 @@ fn hits_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_rat
     let one = stated(16_000, 4_000_000_000);
     assert_eq!(
         read_pool(&one),
-        (0, 70, 70, 96, (256, 262_144)),
+        (0, 42, 42, 68, (256, 262_144)),
         "16,000 x 262,144 / 4,000,000,000 = 1.05 commands a buffer, so one"
     );
     assert_eq!(

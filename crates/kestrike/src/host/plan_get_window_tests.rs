@@ -28,7 +28,7 @@ struct Asked {
 fn plan(clients: u8) -> (Config, Plan) {
     let config = Config {
         endpoint: crate::net::owner_tests::OWNER.endpoint,
-        volume_iops: Some(32_000),
+        volume_iops: Some(64_000),
         ..configured()
     };
     let config = super::clients::crowded(config, clients);

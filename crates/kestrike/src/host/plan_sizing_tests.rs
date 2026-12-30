@@ -29,7 +29,7 @@ use crate::storage::store::{AT_ONCE, ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     AttachShape, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, RATE_NEED_US,
-    REPORT_SERVICE_US, ReservationLimits, StorageCharges, delta_room,
+    READ_NEED_US, REPORT_SERVICE_US, ReservationLimits, StorageCharges, delta_room,
 };
 
 const GIB: u64 = 1 << 30;
@@ -1417,12 +1417,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let fewer = |operations: u64| at(operations, 98_240).shaped().puts < wider.puts;
     let least = largest(fewer, 16_000, 64_000) + 1;
     let (tabled, needed, slow) = (at(least, 98_240), at(16_000, 98_240), at(3_000, 98_240));
-    assert_eq!(tabled.depth(), wide.depth());
+    assert_eq!(tabled.shaped().write_commands, wide.shaped().write_commands);
     page.states(&format!(
-        "The {} puts take a table of {} commands, which the need below gives a volume of {} operations a \
-         second or more.",
+        "The {} puts take as many write commands, which the need below leaves them on a volume of {} operations \
+         a second or more.",
         wider.puts,
-        tabled.depth(),
         grouped(least)
     ));
     assert_eq!(at(16_000, 1_024).shaped().puts, needed.shaped().puts);
@@ -1585,7 +1584,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         2 * REPORT_SERVICE_US / 1_000
     ));
     let most = rated.volume_bytes_per_sec.unwrap();
-    assert_eq!(RATE_NEED_US, 6_000);
+    assert_eq!((RATE_NEED_US, READ_NEED_US), (6_000, 2_625));
+    page.states(
+        "The writes keep what that table leaves them, and the reads then stop at the commands of 2.625 ms of the \
+         stated operations, rounded down, at no fewer than 16 and than one for each client. The table is shorter \
+         by the reads that stop.",
+    );
     let needed = Config {
         volume_iops: Some(16_000),
         ..rated.clone()
@@ -1605,7 +1609,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let (queue, floor) = (raised.depth(), AttachShape::EBS.table_depth);
     assert_eq!(
-        (stating(32_000, most), stating(31_999, most)),
+        (stating(48_762, most), stating(48_761, most)),
         (Ok(queue), Ok(queue - 1)),
         "the least operations that take the driver's queue"
     );
@@ -1617,7 +1621,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A volume of {} operations a second or more takes the {} commands of the driver's queue, and one \
          of {} or fewer the {} of an owner with no stated rate.",
-        grouped(32_000),
+        grouped(48_762),
         queue,
         grouped(2_833),
         floor
@@ -1629,8 +1633,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
          provider guarantees no such depth.",
     );
     page.states(
+        "The 2.625 ms stand on runs of 60 s at the full rate of one such volume with one host attached: an \
+         owner whose clients asked hits of four sizes sent 1,176 MB a second with 70 reads and 1,193 with \
+         34, and a hit's 99th percentile by size was 3.9 to 6.3 ms and 1.9 to 3.2. Raw reads carried the \
+         volume's rate with 16 commands open. The rule leaves the reads more than that, since a get holds a \
+         read's place until its client's receipt.",
+    );
+    page.states(
         "A second reading stands beside it: on six new `io2` volumes, with a Report each 100 ms for 60 s \
-         beside a full table of the plan's shape, sent through the kernel's driver, the greatest Report \
+         beside a full table, sent through the kernel's driver, the greatest Report \
          took 9.2 ms at 16,000 operations a second and a table of 96, 14.0 ms at 32,000 and a table of \
          192, and at a table of 16 19.3 ms at 1,000 and 48.2 ms at 356, each cell at 0.977 or more of its \
          stated rate. At 356 operations a second that reading stands 1.8 ms under the 50 ms that half the \
@@ -1754,13 +1765,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
             shaped.gets, shaped.puts
         ));
     }
-    for (name, config, kind) in [
+    for (name, config, kind, (takes, further)) in [
         (
             "On `ebs` at 16,000 operations a second",
             stating(16_000),
             None,
+            (0, "no get"),
         ),
-        ("On `nvme`", unstated.clone(), Some(DeviceKind::Nvme)),
+        (
+            "On `nvme`",
+            unstated.clone(),
+            Some(DeviceKind::Nvme),
+            (1, "a get"),
+        ),
     ] {
         let entry = kind.map(crate::host::recover_reach_tests::mapped);
         let of = |clients| {
@@ -1770,9 +1787,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         };
         let held = of(1);
         assert_eq!(of(held.1 as u8), held);
-        assert_eq!(of(held.1 as u8 + 1), (held.0 - 1, held.1 + 1));
+        assert_eq!(of(held.1 as u8 + 1), (held.0 - takes, held.1 + 1));
         page.states(&format!(
-            "{name} an owner of up to {} clients holds {} gets and {} puts.",
+            "{name} an owner of up to {} clients holds {} gets and {} puts, and each further client adds a put and \
+             takes {further}.",
             held.1, held.0, held.1
         ));
     }

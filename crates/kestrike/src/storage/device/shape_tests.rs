@@ -345,18 +345,6 @@ fn driver_queues_of_64_192_and_896_commands_give_three_tables() {
 /// The result of an `ebs` volume at each queue a driver keeps and at no stated rate, member for member and
 /// worked by hand, over a volume that keeps 96 slots free and one that keeps 64.
 ///
-/// At 256,000 and at 32,000 operations a second the table is the queue. A queue of 192 leaves 189 slots
-/// beside the metadata command and the two reservation commands. The writes keep 189 / 4 = 47 of them, the 256
-/// read buffers back 128 GETs of one command each, and 61 slots are left. With 96 slots free the 96 write
-/// buffers back 48 PUTs and leave 48 buffers, so the writes take 48 of the 61 and the table is
-/// 128 + 3 + 48 = 179. With 95 free the PUTs are 47, the writes take the 49 buffers left and the table is 180.
-/// With 64 free, and for a grant that states none, the PUTs are 32, the writes take all 61 and the table is
-/// 192. Queues of 64, 48 and 25 leave 15, 11 and 5 slots for the writes, a PUT for each, whatever slots are
-/// free. At 16,000 operations a second the table holds the 96 commands of 6 ms: 93 slots, 23 kept, 70 reads
-/// and 23 writes, a PUT for each, at 96 free slots as at 64. Each of these results funds four times the
-/// storage's least maintenance work. With no rate stated the result is the `ebs` shape with its counts and the
-/// least work at every count of free slots.
-///
 /// The small PUTs take a place for each two free slots past the 64 spare ones and past those the large PUTs
 /// take, up to 256 PUTs in all: none beside 48 PUTs at 96 and 97 free slots and beside 47 at 95, 2 at 100,
 /// the 208 that 48 leave of 256 at 2,048, and 16 at 96 free slots beside 23 PUTs or fewer.
@@ -401,11 +389,11 @@ fn an_ebs_volume_s_result_at_each_queue_and_at_no_rate_holds_48_puts_over_96_fre
         (256_000, 192, Some(95), [180, 128, 49, 47, 0]),
         (256_000, 192, Some(64), [192, 128, 61, 32, 0]),
         (256_000, 192, None, [192, 128, 61, 32, 0]),
-        (32_000, 192, Some(96), [179, 128, 48, 48, 0]),
-        (32_000, 192, Some(64), [192, 128, 61, 32, 0]),
-        (16_000, 192, Some(2_048), [96, 70, 23, 23, 233]),
-        (16_000, 192, Some(96), [96, 70, 23, 23, 16]),
-        (16_000, 192, Some(64), [96, 70, 23, 23, 0]),
+        (32_000, 192, Some(96), [135, 84, 48, 48, 0]),
+        (32_000, 192, Some(64), [148, 84, 61, 32, 0]),
+        (16_000, 192, Some(2_048), [68, 42, 23, 23, 233]),
+        (16_000, 192, Some(96), [68, 42, 23, 23, 16]),
+        (16_000, 192, Some(64), [68, 42, 23, 23, 0]),
         (256_000, 64, Some(96), [64, 46, 15, 15, 16]),
         (256_000, 64, Some(64), [64, 46, 15, 15, 0]),
         (256_000, 48, Some(96), [48, 34, 11, 11, 16]),
@@ -663,22 +651,28 @@ fn a_table_holds_6_ms_of_the_stated_operations_and_no_fewer_than_the_16_of_the_e
             full,
             "1,536 commands in the 6 ms, above the queue of 192",
         ),
-        (32_000, full, "192 commands in the 6 ms, the queue"),
+        (
+            32_000,
+            [148, 84, 61, 0, 84, 32],
+            "192 commands in the 6 ms, the queue: 61 writes beside 128 reads, of which 84 stand in the 2.625 ms",
+        ),
         (
             31_999,
-            [191, 128, 60, 0, 128, 32],
-            "191.994 commands, rounded down: 188 slots, 47 kept, 128 reads, 60 writes",
+            [146, 83, 60, 0, 83, 32],
+            "191.994 commands, rounded down: 188 slots, 47 kept, 60 writes beside 128 reads, of which 83.997, \
+             rounded down, stand in the 2.625 ms",
         ),
         (
             30_000,
-            [180, 128, 49, 0, 128, 32],
-            "180 commands: 177 slots, 44 kept, 128 reads, 49 writes",
+            [130, 78, 49, 0, 78, 32],
+            "180 commands: 177 slots, 44 kept, 49 writes beside 128 reads, of which 78 stand in the 2.625 ms",
         ),
         (
             16_000,
-            [96, 70, 23, 0, 70, 23],
-            "96 commands: 93 slots, 23 kept, 70 reads with a GET for each, 23 writes with a PUT for \
-             each; a depth by the Report's bound alone gives the 192 of the queue, under a bound of 720",
+            [68, 42, 23, 0, 42, 23],
+            "96 commands: 93 slots, 23 kept, 23 writes with a PUT for each beside 70 reads, of which 42 stand \
+             in the 2.625 ms with a GET for each; a depth by the Report's bound alone gives the 192 of the \
+             queue, under a bound of 720",
         ),
         (
             3_000,
@@ -751,13 +745,13 @@ fn a_table_holds_6_ms_of_the_stated_operations_and_no_fewer_than_the_16_of_the_e
     };
     assert_eq!(
         placed(1_000),
-        Ok(([96, 70, 23, 0, 70, 23], 23, 233)),
+        Ok(([68, 42, 23, 0, 42, 23], 23, 233)),
         "the small PUTs take the places that 23 PUTs leave of 256, 233, under the 468 that 1,000 free \
          slots hold beside the 64 of 32 PUTs; the table, the reads and the open writes stay the need's"
     );
     assert_eq!(
         placed(100),
-        Ok(([96, 70, 23, 0, 70, 23], 23, 18)),
+        Ok(([68, 42, 23, 0, 42, 23], 23, 18)),
         "100 free slots hold 18 small places beside those 64"
     );
     assert_eq!(
@@ -781,14 +775,17 @@ fn a_table_holds_6_ms_of_the_stated_operations_and_no_fewer_than_the_16_of_the_e
     );
     assert_eq!(
         by(None, Some(4_194_304_000)),
-        Ok([96, 70, 23, 0, 70, 23]),
-        "bytes alone state no operations, so their 16,000 commands a second stand in: 96; a rule with \
-         no need where no operations are stated gives the 192 of the queue"
+        Ok([68, 42, 23, 0, 42, 23]),
+        "bytes alone state no operations, so their 16,000 commands a second stand in, for the 96 of the 6 ms \
+         and for the 42 reads; a rule with no need where no operations are stated gives the 192 of the queue"
     );
-    assert_eq!(by(None, Some(32_000 * 262_144)), Ok(full));
+    assert_eq!(
+        by(None, Some(32_000 * 262_144)),
+        Ok([148, 84, 61, 0, 84, 32])
+    );
     assert_eq!(
         by(None, Some(32_000 * 262_144 - 1)),
-        Ok([191, 128, 60, 0, 128, 32]),
+        Ok([146, 83, 60, 0, 83, 32]),
         "31,999 commands a second by the bytes alone"
     );
     let unreported = driver(192, 262_144, None);
@@ -799,6 +796,86 @@ fn a_table_holds_6_ms_of_the_stated_operations_and_no_fewer_than_the_16_of_the_e
         Ok([192, 128, 63, 0, 128, 32]),
         "a device with no Reports takes no need: 191 slots beside the metadata command, 47 kept, 128 \
          reads, and of the 63 left the writes take all, under the 64 write buffers that 32 PUTs leave"
+    );
+}
+
+#[test]
+fn the_reads_stop_at_2_625_ms_of_the_stated_operations_and_the_writes_keep_the_places_of_6_ms() {
+    let of = |operations, clients, free| {
+        let host = HostGrant {
+            clients,
+            free_slots: Some(free),
+            ..host(Some(operations), None)
+        };
+        let shaped = ebs(192, &host).expect("the rate plans");
+        let [table, reads, writes, _, gets, puts] = row(&shaped);
+        [table, reads, writes, gets, puts, shaped.open_writes]
+    };
+    let rows = [
+        (
+            3_000,
+            [18, 10, 5, 10, 5, 5],
+            "the 10 reads that 5 writes leave of 15 slots, under the least of 16",
+        ),
+        (
+            4_166,
+            [24, 16, 5, 16, 5, 5],
+            "the 16 reads that 5 writes leave of 21 slots",
+        ),
+        (
+            4_167,
+            [24, 16, 5, 16, 5, 5],
+            "16 of the 17 reads that 5 writes leave of 22 slots: 10.9 in the 2.625 ms",
+        ),
+        (
+            6_000,
+            [27, 16, 8, 16, 8, 8],
+            "16 of the 25 reads that 8 writes leave of 33 slots: 15.75 in the 2.625 ms",
+        ),
+        (6_477, [28, 17, 8, 17, 8, 8], "17.002 in the 2.625 ms"),
+        (
+            16_000,
+            [68, 42, 23, 42, 23, 23],
+            "42 of the 70 reads that 23 writes leave of 93 slots",
+        ),
+        (
+            32_000,
+            [135, 84, 48, 84, 48, 48],
+            "84 of the 128 reads that the buffers back",
+        ),
+        (48_761, [178, 127, 48, 127, 48, 48], "127.998, rounded down"),
+        (
+            48_762,
+            [179, 128, 48, 128, 48, 48],
+            "128.0003, the reads that the buffers back",
+        ),
+        (
+            64_000,
+            [179, 128, 48, 128, 48, 48],
+            "168 in the 2.625 ms, above the 128",
+        ),
+        (
+            256_000,
+            [179, 128, 48, 128, 48, 48],
+            "672 in the 2.625 ms, above the 128",
+        ),
+    ];
+    for (operations, held, worked) in rows {
+        assert_eq!(
+            of(operations, 2, 96),
+            held,
+            "{operations} operations a second: {worked}"
+        );
+    }
+    assert_eq!(
+        of(16_000, 46, 96),
+        [95, 46, 46, 46, 46, 46],
+        "46 clients take 46 of the 93 slots for their writes, and each finds a GET among the 47 left"
+    );
+    assert_eq!(
+        of(16_000, 30, 96),
+        [75, 42, 30, 42, 30, 30],
+        "30 clients raise the writes to 30 and leave the reads their 42"
     );
 }
 
@@ -1598,23 +1675,19 @@ fn a_drive_of_two_queue_pairs_holds_168_gets_and_divides_7_300_000_bytes_among_i
 fn two_stated_rates_read_a_buffer_in_the_commands_their_operations_afford_up_to_four() {
     const IO2: u64 = 16_000 * 262_144;
     let full = |ahead| [192, 128, 61, ahead, 128, 32];
+    let by_the_reads = [68, 42, 23, 0, 42, 23];
     let rows = [
-        (
-            Some(16_000),
-            Some(4_000_000_000),
-            [96, 70, 23, 0, 70, 23],
-            1,
-        ),
-        (Some(15_625), Some(IO2), [93, 68, 22, 0, 68, 22], 1),
-        (Some(16_000), Some(IO2), [96, 70, 23, 0, 70, 23], 1),
-        (Some(31_999), Some(IO2), [191, 128, 60, 0, 128, 32], 1),
-        (Some(32_000), Some(IO2), full(1), 2),
-        (Some(48_000), Some(IO2), full(1), 2),
+        (Some(16_000), Some(4_000_000_000), by_the_reads, 1),
+        (Some(15_625), Some(IO2), [66, 41, 22, 0, 41, 22], 1),
+        (Some(16_000), Some(IO2), by_the_reads, 1),
+        (Some(31_999), Some(IO2), [146, 83, 60, 0, 83, 32], 1),
+        (Some(32_000), Some(IO2), [148, 84, 61, 1, 84, 32], 2),
+        (Some(48_000), Some(IO2), [190, 126, 61, 1, 126, 32], 2),
         (Some(63_999), Some(IO2), full(1), 2),
         (Some(64_000), Some(IO2), full(3), 4),
         (Some(256_000), Some(4_000_000_000), full(3), 4),
         (Some(256_000), None, full(0), 1),
-        (None, Some(64_000 * 65_536), [96, 70, 23, 0, 70, 23], 1),
+        (None, Some(64_000 * 65_536), by_the_reads, 1),
     ];
     for (operations, bytes, held, parts) in rows {
         let shaped = ebs(192, &host(operations, bytes)).expect("the rates plan");

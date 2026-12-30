@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-the-reads-stop-at-2-625-ms",
+  "kind": "contract-change",
+  "changed": "AttachShape::derive of crates/kestrike/src/storage/device/shape.rs stops the read commands of a device with Reports and a stated rate at the commands of 2,625 microseconds of the stated operations, rounded down (READ_NEED_US), at no fewer than 16 and than one for each client. The writes and the PUTs keep the counts of the table of 6,000 microseconds, and the table is shorter by the reads that stop. Under the row of ebs, its buffers and two clients a volume of 4,167 to 48,761 operations a second changes: one of 16,000 takes a table of 68 with 42 reads, 23 writes, 42 GETs and 23 PUTs where it took 96 with 70 reads and 70 GETs. Every other volume, an owner with no stated rate, nvme and hdd keep each member. The invariant of the record attach-shape-follows-the-kind-held-to-the-grant changes in its sentences on the table of an ebs volume that states a rate and in its figures of 16,000 and of 32,000 operations. No layout and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

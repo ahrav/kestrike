@@ -19,25 +19,16 @@ use crate::storage::{Operation, PoolKind, REPORT_SERVICE_US, ReservationLimits, 
 /// The keys of a volume of 98,304 slots: the layout holds 64 slots beyond its keys.
 const KEYS: u64 = 98_240;
 
-/// The lab configuration over `keys_max` keys and an `io2` volume of 32,000 operations a second, whose 6 ms
-/// are the 192 commands of the queue.
+/// At 64,000 operations per second, the 6 ms sizing window calls for 384 commands.
 fn rated_lab(keys_max: u64) -> Config {
     Config {
         keys_max,
-        volume_iops: Some(32_000),
+        volume_iops: Some(64_000),
         endpoint: OWNER.endpoint,
         ..configured()
     }
 }
 
-/// The table's depth and the small PUTs stand beside the rule, at volumes of 67,584, 98,304 and 978,469
-/// slots, which keep 66, 96 and 955 free. At 32,000 operations a second the table is the queue's: 33 PUTs in
-/// a table of 192, then 48 in 179, and a small PUT takes a place for each two free slots past those the large
-/// PUTs take, none at 66 and at 96 free slots and the 208 that 48 leave of 256 at 955. At 16,000 operations
-/// the table holds the 96 commands of 6 ms, whose 23 write commands hold 23 PUTs at every size, and the
-/// small PUTs take the free slots past the 64 spare ones: one place of 66 counts as none, 16 of 96, and the
-/// 233 that 23 leave of 256 at 955. With no rate the 4 PUTs stand beside no small one, 16 and 252.
-///
 /// A ceiling that stayed at 32 fails the first side. A rule that read no free slots gives the lab's plan 48
 /// PUTs. A receive pool, an index or marks that kept the figures of 32 fail at their members. Small PUTs
 /// counted from the spare slots alone give the plan of 98,304 slots 16 beside its 48, 64 PUTs over 96 free
@@ -134,12 +125,12 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     assert_eq!(unrated.layout(), plan.layout());
 
     let rows = [
-        (Some(32_000), 67_520, (33, 0, 192)),
-        (Some(32_000), KEYS, (48, 0, 179)),
-        (Some(32_000), 978_405, (48, 208, 179)),
-        (Some(16_000), 67_520, (23, 0, 96)),
-        (Some(16_000), KEYS, (23, 16, 96)),
-        (Some(16_000), 978_405, (23, 233, 96)),
+        (Some(32_000), 67_520, (33, 0, 148)),
+        (Some(32_000), KEYS, (48, 0, 135)),
+        (Some(32_000), 978_405, (48, 208, 135)),
+        (Some(16_000), 67_520, (23, 0, 68)),
+        (Some(16_000), KEYS, (23, 16, 68)),
+        (Some(16_000), 978_405, (23, 233, 68)),
         (None, 67_520, (4, 0, 16)),
         (None, KEYS, (4, 16, 16)),
         (None, 978_405, (4, 252, 16)),
@@ -651,15 +642,6 @@ fn reports_beside_puts(config: &Config, each: usize, pace: u64) -> Beside {
 /// A Report beside 48 open writes returns inside half its deadline, in the rounds its bound gives the table,
 /// as one beside 32 does.
 ///
-/// The driver states a Report deadline of 70,000 microseconds. Half of it less the 5,000 of a Report's own
-/// service is 30,000 microseconds, 300 rounds, in which a volume of 32,000 operations a second ends 960
-/// commands, so the queue of 192 binds the table. Over 98,304 slots the plan holds 48 PUTs in a table of 179,
-/// and over 4,160 slots 32 PUTs in a table of 192. An object of 253,888 bytes takes 63 units, so a command of 64
-/// joins no two of them. The device ends the commands it holds every 300 rounds, which hold
-/// time for the 31 fragments of each of 48 PUTs at the 16 datagrams of an owner's poll. Under each plan the
-/// device holds a write for each PUT at once but one, whose run has room for the first unit of a next one and
-/// waits. Each Report is applied 300 rounds behind its submit at the most, and each PUT that ends is published.
-///
 /// A poll that took 8 terminals would leave a Report's terminal behind the writes' and apply it polls later.
 #[test]
 fn each_report_beside_48_open_writes_returns_inside_half_its_deadline_as_beside_32() {
@@ -671,7 +653,7 @@ fn each_report_beside_48_open_writes_returns_inside_half_its_deadline_as_beside_
         keys_max,
         volume_bytes: 1 << 28,
         object_bytes: 253_888,
-        ..rated(32_000)
+        ..rated(64_000)
     };
     let rows = [(KEYS, 24, (48, 179)), (4_096, 16, (32, 192))].map(|(keys, each, shape)| {
         let config = stating(keys);

@@ -271,7 +271,7 @@ fn the_cut_s_shape_is_the_plan_s_rule_under_the_granted_queue() {
         )
     };
     assert_eq!(table(192, 64_000), (192, (128, 128), 62, 1));
-    assert_eq!(table(192, 16_000), (96, (70, 70), 23, 1));
+    assert_eq!(table(192, 16_000), (68, (42, 42), 23, 1));
     for (operations, open) in [(16_000, 11), (64_000, 12)] {
         assert_eq!(table(48, operations), (48, (34, 34), open, 1));
     }
