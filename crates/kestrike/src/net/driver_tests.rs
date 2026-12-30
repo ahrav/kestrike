@@ -4655,6 +4655,14 @@ fn a_get_beside_its_keys_put(
             open && (ended_before_release || writes > 0),
             "premise: the put has not published, and where the get stands undecided the device holds the put's writes, so its fill stands open: follow {follow:?}, same turn {same_turn}, put pending {open}, get ended {ended_before_release}, {writes} writes held"
         );
+        let owner = scene.owner.as_ref().expect("an owner stands");
+        let waits = u64::from(!ended_before_release);
+        let joined = owner.report().parked;
+        assert_eq!(
+            (u64::from(owner.parked_count()), joined.joined, joined.woke),
+            (waits, waits, 0),
+            "ahead of the writes' release a get that stands undecided is parked behind the put's open fill, with one join counted and no wake, and a get that has ended joined none: follow {follow:?}, same turn {same_turn}"
+        );
         release_writes(&scene);
         let terminal = ended.unwrap_or_else(|| scene.end(reader, 2_000));
         let published = scene.end(producer, 2_000);
@@ -4680,7 +4688,7 @@ fn a_get_beside_its_keys_put(
     shown.expect("the scene ran")
 }
 
-/// A get submitted through the request driver behind its key's put's READY joins the put's fill and reads what the put publishes: it stands undecided while the device holds the put's writes and then ends `Complete` by the owner, with the put's exact bytes, and the owner counts one join and one wake. Two controls stand beside it. Under an owner with joins off the same get ends `Missing` while the fill is open, with no join. And a get submitted in the turn of the put's submit, under the owner with joins on, ends `Missing` with no join as well: the driver's first poll hands the engine's GET frame over ahead of the put's BEGIN, so the owner's lookup finds no fill to join.
+/// A get submitted through the request driver behind its key's put's READY joins the put's fill and reads what the put publishes: it stands undecided while the device holds the put's writes, parked behind the put's open fill with its join counted and no wake, and then ends `Complete` by the owner, with the put's exact bytes, and the owner counts one join and one wake. Two controls stand beside it. Under an owner with joins off the same get ends `Missing` while the fill is open, with no join. And a get submitted in the turn of the put's submit, under the owner with joins on, ends `Missing` with no join as well: the driver's first poll hands the engine's GET frame over ahead of the put's BEGIN, so the owner's lookup finds no fill to join.
 #[test]
 fn a_get_submitted_behind_its_keys_ready_reads_the_exact_bytes_with_one_join_and_one_wake() {
     use super::parked::FollowConfig;
