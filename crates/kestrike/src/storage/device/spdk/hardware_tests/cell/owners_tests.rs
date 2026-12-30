@@ -94,6 +94,7 @@ enum Plant {
     Outside,
     /// Every owner's commands go to the first range from the phase of this number on: the range's offset is dropped.
     OffsetDropped(u32),
+    LateUntilAsked(Duration),
 }
 
 /// A simulated drive: a medium for each range, under the loop's own holder.
@@ -190,6 +191,7 @@ struct Range<'x> {
     platform: &'x TestPlatform,
     control: &'x super::shipped::Control,
     seat: Seat,
+    asked: bool,
 }
 
 impl<'a> Device<'a, TestPlatform> for Range<'_> {
@@ -232,6 +234,7 @@ impl<'a> Device<'a, TestPlatform> for Range<'_> {
 
     fn turn(&mut self, ticks_ns: u64) {
         let index = self.control.phase.load(Ordering::Acquire);
+        self.asked |= index > 0;
         match self.ranges.plant {
             Plant::Killed(at, phase) if (at, phase) == (self.at, index) => {
                 self.control.fault.store(true, Ordering::Release);
@@ -248,6 +251,9 @@ impl<'a> Device<'a, TestPlatform> for Range<'_> {
                     Check::Hit => self.ranges.hit_waits.load(Ordering::Acquire),
                 };
                 assert!(!out, "planted in a turn of the owner with a check out");
+            }
+            Plant::LateUntilAsked(by) if !self.asked && self.control.live.load(Ordering::Acquire) => {
+                std::thread::sleep(by);
             }
             _ => {}
         }
@@ -418,6 +424,7 @@ impl Ranges for Simulated {
             platform: &lease.storage.platform,
             control: &owner.control,
             seat: lease.seat,
+            asked: false,
         };
         let mut clocks = || Ok(ScriptedClock::trusted());
         let (lived, _) = lived(
@@ -518,13 +525,13 @@ fn told_of(memory: SharedMemory, simulated: Simulated) -> Told {
     }
 }
 
-fn owners_are_served(owners: u8) {
+fn owners_are_served(owners: u8, plant: Plant) {
     let Told {
         _memory,
         simulated,
         stands,
         record,
-    } = told(owners, Plant::Nothing);
+    } = told(owners, plant);
     assert!(
         stands && record["exit"] == 0 && record["closed_cleanly"] == true,
         "{record:#}"
@@ -605,12 +612,17 @@ fn owners_are_served(owners: u8) {
 
 #[test]
 fn two_owners_of_a_drive_serve_their_own_keys_and_miss_the_sibling_s_and_stop_in_order() {
-    owners_are_served(2);
+    owners_are_served(2, Plant::Nothing);
 }
 
 #[test]
 fn eight_owners_of_a_drive_serve_their_own_keys_and_miss_the_siblings_and_stop_in_order() {
-    owners_are_served(8);
+    owners_are_served(8, Plant::Nothing);
+}
+
+#[test]
+fn owners_whose_turns_each_end_40_ms_late_open_every_session_and_serve_their_own_keys() {
+    owners_are_served(2, Plant::LateUntilAsked(Duration::from_millis(40)));
 }
 
 /// A process that waited for the refused owner, or served on without it, fails here: the sibling's seat is back, and
