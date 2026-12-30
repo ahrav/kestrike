@@ -1857,6 +1857,56 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
 }
 
 #[test]
+fn an_owner_alone_on_an_nvme_drive_spreads_its_commands_over_both_pairs_from_the_first() {
+    use super::disk_tests::Kind::{Read, Write};
+    use super::pairs_tests::{pick, submit_at};
+    let bdf = "scripted:nvme-alone";
+    SCRIPT.take();
+    script_recorded(bdf, &RECORDED[1], 1 << 21);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let config = SpdkConfig {
+        queue_depth: 8,
+        queue_pairs: 2,
+        ..CONFIG
+    };
+    let mut disk = configure_binding(
+        &RECORDED[1].binding(bdf, 1 << 30),
+        &mut registration,
+        config,
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .unwrap();
+    let mut pages = vec![0u8; 8 * 4096];
+    let len = u32::try_from(pages.len()).unwrap();
+    disk.mark_verified(DmaRange::new(NonNull::from(&mut pages[..]).cast(), 0, len));
+    let pairs = SCRIPT.with_borrow(|script| script.live_pairs.clone());
+    let sent: Vec<usize> = (0..8)
+        .map(|token| {
+            let (kind, lane) = match token % 4 {
+                0 | 1 => (Read, None),
+                _ => (Write, Some((token as u32, 1))),
+            };
+            disk.write_lane(lane);
+            let taken = submit_at(&mut disk, kind, (token, 2 * token), &mut pages);
+            assert_eq!(taken, Ok(()));
+            SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 2]));
+            assert!(pick(&mut disk, 4).is_empty());
+            let sent = SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair);
+            pairs.iter().position(|&pair| pair == sent).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [0, 1, 0, 1, 0, 1, 0, 1],
+        "two reads and the first writes of two fills by turns, each beside those that are out"
+    );
+    SCRIPT.with_borrow_mut(|script| script.finished.clear());
+    assert_eq!(pick(&mut disk, 8).len(), 8);
+    stop(disk, registration);
+}
+
+#[test]
 fn an_ebs_write_cache_refuses_s1_and_s2_as_derive_and_leaves_the_driver_attached() {
     let bdf = "scripted:ebs-write-cache";
     let cached = Recorded {

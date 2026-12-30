@@ -27,7 +27,7 @@ static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
 fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_while_the_model_is_recorded()
  {
     let cases = (FAMILY.module.cases)(None).unwrap();
-    assert_eq!(cases.len(), 32);
+    assert_eq!(cases.len(), 37);
     holds_recording(&FAMILY, &cases, &RECORDED, |name| {
         name == "case.qnt" || RECORDED.held.contains(name)
     });
@@ -171,7 +171,7 @@ fn the_replay_declares_a_trace_for_each_run_of_the_unchanged_model() {
     let declared = DISPATCH.replay_traces(&replay()).unwrap().unwrap();
     let place = (declared.directory(), declared.key());
     assert_eq!(place, (FIXTURES, "prefix"));
-    let mut left = Vec::new();
+    let (mut left, mut drained) = (Vec::new(), Vec::new());
     let mut traces = declared.traces().iter();
     for case in cases(None).unwrap() {
         let f = case.fields();
@@ -180,6 +180,11 @@ fn the_replay_declares_a_trace_for_each_run_of_the_unchanged_model() {
         };
         if !f.mutations.is_empty() {
             left.push(name.to_owned());
+            continue;
+        }
+        // The replay builds its set without `drained`, so a run that opens with `drain` has no trace.
+        if f.recipe.first().is_some_and(|step| step == "drain") {
+            drained.push(name.to_owned());
             continue;
         }
         let trace = traces.next().unwrap();
@@ -195,6 +200,10 @@ fn the_replay_declares_a_trace_for_each_run_of_the_unchanged_model() {
     }
     assert!(traces.next().is_none(), "each trace is a run's");
     assert_eq!(left, ["cxA2field", "confirmField"]);
+    assert_eq!(
+        drained,
+        ["reusedBehindSuccess", "strayedKeepsTheQuarantine"]
+    );
 }
 
 #[test]

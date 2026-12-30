@@ -5,11 +5,11 @@ use crate::index::Key;
 
 use super::super::portable::recovery::absent;
 use super::super::prefetch::hint_read;
-use super::super::tail_page::Member;
+use super::super::tail_page::{Member, Shift};
 use super::checkpoint::LANDED_READS;
 use super::delta::{
-    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, PART_HEADER, Part, REMOVE_LEN, UNIT_LEN,
-    removes_a_block, room, span,
+    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, Move, PART_HEADER, Part, REMOVE_LEN,
+    UNIT_LEN, removes_a_block, room, span,
 };
 use super::delta_replay::{Bucketed, Fields, Patch, SuffixReport, fields, replayed};
 use super::load_guard::{LoadLimits, apart_in_bounds, fingerprint, key_high, sort_high};
@@ -30,6 +30,8 @@ const HELD: usize = size_of::<Held>()
 const EXTENT: usize = LOCATOR + size_of::<(u64, u64)>() + 2 * size_of::<u64>() + LOCATOR;
 const LIVE: usize = size_of::<super::checkpoint::Loaded>() + size_of::<u64>();
 const EXCLUDED: usize = size_of::<Gone>() + size_of::<Fields>() + 2 * size_of::<usize>();
+const KEPT: usize =
+    size_of::<Gone>() + size_of::<u64>() + size_of::<Shift>() + 2 * size_of::<usize>();
 const WAITING: usize = 3 * size_of::<Identity>();
 const WIDE: usize = 1 << 18;
 const A_BLOCK: usize = 192;
@@ -78,6 +80,13 @@ impl Bound {
         Some(named.min(self.payload()?.div_ceil(REMOVE_LEN)))
     }
 
+    fn node(&self) -> usize {
+        match self.tails {
+            true => EXCLUDED.max(KEPT),
+            false => EXCLUDED,
+        }
+    }
+
     /// `pool` bounds the bytes that suffix replay can retain.
     fn pool(&self) -> Option<usize> {
         let words = self.extents.checked_add(usize::from(self.tails))?;
@@ -87,7 +96,7 @@ impl Bound {
         let mut kinds = [
             (EXTENT, LOCATOR, WIDE),
             (held.checked_add(LIVE)?, insert, self.slots),
-            (EXCLUDED, REMOVE_LEN, self.entries),
+            (self.node(), REMOVE_LEN, self.entries),
             (held, insert, later),
         ];
         kinds.sort_by(|a, b| (b.0 as u128 * a.1 as u128).cmp(&(a.0 as u128 * b.1 as u128)));
@@ -109,8 +118,11 @@ impl Bound {
         let chunk = |most: usize, bytes: usize| most.min(CHUNK) * bytes;
         let nodes = self.nodes()?;
         let inserts = nodes.min(self.payload()?.div_ceil(PART_HEADER + INSERT_FIXED));
-        let fixed =
-            PARTS + waiting + chunk(inserts, size_of::<Held>()) + chunk(nodes, size_of::<Gone>());
+        let moves = if self.tails { size_of::<u64>() } else { 0 };
+        let fixed = PARTS
+            + waiting
+            + chunk(inserts, size_of::<Held>())
+            + chunk(nodes, size_of::<Gone>() + moves);
         let blocks = usize::try_from(self.blocks).ok()?;
         let landed = LANDED_READS.checked_mul(usize::try_from(read_len).ok()?)?;
         (blocks.checked_mul(A_BLOCK)?)
@@ -172,33 +184,28 @@ impl Held {
 struct Gone {
     identity: Identity,
     next: u32,
+    moved: u32,
 }
 
 #[derive(Debug)]
 struct Slab<T> {
     chunks: Vec<Vec<T>>,
     len: usize,
-    most: usize,
 }
 
 impl<T> Default for Slab<T> {
     fn default() -> Self {
-        Self::new(0)
+        Self {
+            chunks: Vec::new(),
+            len: 0,
+        }
     }
 }
 
 impl<T> Slab<T> {
-    fn new(most: usize) -> Self {
-        Self {
-            chunks: Vec::new(),
-            len: 0,
-            most,
-        }
-    }
-
-    fn push(&mut self, item: T) -> u32 {
+    fn push(&mut self, item: T, most: u32) -> u32 {
         if self.len.is_multiple_of(CHUNK) {
-            let left = self.most.saturating_sub(self.len);
+            let left = (most as usize).saturating_sub(self.len);
             self.chunks.push(Vec::with_capacity(left.clamp(1, CHUNK)));
         }
         let at = self.len;
@@ -231,6 +238,9 @@ pub enum Placed {
 pub struct Table {
     held: Slab<Held>,
     gone: Slab<Gone>,
+    moves: Option<Box<Slab<u64>>>,
+    most: u32,
+    node: u32,
     buckets: Vec<u32>,
     free: u32,
     count: usize,
@@ -259,8 +269,11 @@ impl Table {
             return None;
         }
         Some(Self {
-            held: Slab::new(nodes),
-            gone: Slab::new(nodes),
+            held: Slab::default(),
+            gone: Slab::default(),
+            moves: None,
+            most: nodes as u32,
+            node: bound.node() as u32,
             buckets: vec![0; nodes.next_power_of_two()],
             free: 0,
             count: 0,
@@ -277,7 +290,10 @@ impl Table {
 
     fn past(&self) -> bool {
         let live = self.count.min(self.slots);
-        let used = self.count * HELD + self.spans * EXTENT + self.gone.len * EXCLUDED + live * LIVE;
+        let used = self.count * HELD
+            + self.spans * EXTENT
+            + self.gone.len * self.node as usize
+            + live * LIVE;
         used > self.pool || self.held.len.max(self.gone.len) >= (GONE - 1) as usize
     }
 
@@ -303,7 +319,7 @@ impl Table {
         let (mut behind, mut node) = (0, self.buckets[bucket]);
         while node & GONE != 0 {
             let gone = self.gone.at((node & !GONE) - 1);
-            if gone.identity == new.identity {
+            if gone.identity == new.identity && gone.moved == 0 {
                 return Placed::Excluded;
             }
             (behind, node) = (node, gone.next);
@@ -334,7 +350,7 @@ impl Table {
 
     fn hang(&mut self, bucket: usize, behind: u32, entry: Held) {
         let at = match self.free {
-            0 => self.held.push(entry),
+            0 => self.held.push(entry, self.most),
             free => {
                 let place = self.held.at_mut(free - 1);
                 self.free = place.next;
@@ -343,6 +359,52 @@ impl Table {
             }
         };
         self.link(bucket, behind, at + 1);
+    }
+
+    pub fn shift(&mut self, moved: &Move) -> bool {
+        let bucket = bucket_of(&moved.identity, self.buckets.len());
+        let (mut node, mut known) = (self.buckets[bucket], false);
+        let moves = self.moves.get_or_insert_default();
+        while node & GONE != 0 {
+            let gone = self.gone.at((node & !GONE) - 1);
+            if gone.identity == moved.identity {
+                if gone.moved == 0 {
+                    return true;
+                }
+                *moves.at_mut(gone.moved - 1) = moved.to;
+                known = true;
+            }
+            node = gone.next;
+        }
+        while node != 0 {
+            let entry = self.held.at_mut(node - 1);
+            if entry.identity == moved.identity {
+                if entry.place() == Some(moved.from)
+                    && let Run::Many(words) = &mut entry.run
+                {
+                    words[1] = moved.to;
+                }
+                return true;
+            }
+            node = entry.next;
+        }
+        if known {
+            return true;
+        }
+        let at = moves.push(moved.to, self.most) + 1;
+        self.name(bucket, moved.identity, at)
+    }
+
+    fn name(&mut self, bucket: usize, identity: Identity, moved: u32) -> bool {
+        let next = self.buckets[bucket];
+        let named = Gone {
+            identity,
+            next,
+            moved,
+        };
+        let at = self.gone.push(named, self.most);
+        self.buckets[bucket] = (at + 1) | GONE;
+        !self.past()
     }
 
     fn link(&mut self, bucket: usize, behind: u32, node: u32) {
@@ -359,9 +421,12 @@ impl Table {
         let (mut behind, mut node, mut found) = (0, self.buckets[bucket], false);
         while node != 0 {
             if node & GONE != 0 {
-                let gone = self.gone.at((node & !GONE) - 1);
+                let gone = self.gone.at_mut((node & !GONE) - 1);
                 if gone.identity == *identity {
-                    return true;
+                    if gone.moved == 0 {
+                        return true;
+                    }
+                    (gone.moved, found) = (0, true);
                 }
                 (behind, node) = (node, gone.next);
                 continue;
@@ -383,25 +448,28 @@ impl Table {
         if found {
             return true;
         }
-        let head = self.buckets[bucket];
-        let at = self.gone.push(Gone {
-            identity: *identity,
-            next: head,
-        });
-        self.buckets[bucket] = (at + 1) | GONE;
-        !self.past()
+        self.name(bucket, *identity, 0)
     }
 
     pub fn settle(self, ends: &[u32], extents: usize, report: &mut SuffixReport) -> (Live, Patch) {
         let Self {
             mut held,
             gone,
+            moves,
             count,
             ..
         } = self;
-        let named = gone.iter().map(|(_, gone)| fields(gone.identity));
-        let excluded = Bucketed::new(gone.len, named, |fields| &fields.0);
-        drop(gone);
+        let nodes = || gone.iter().map(|(_, gone)| gone);
+        let removed = || nodes().filter(|gone| gone.moved == 0);
+        let named = removed().map(|gone| fields(gone.identity));
+        let excluded = Bucketed::new(removed().count(), named, |fields| &fields.0);
+        let moves = moves.unwrap_or_default();
+        let mut moved = Vec::with_capacity(gone.len - removed().count());
+        moved.extend(nodes().filter(|gone| gone.moved != 0).map(|gone| Shift {
+            identity: gone.identity,
+            to: *moves.at(gone.moved - 1),
+        }));
+        drop((gone, moves));
         let (fate, slots, spans) = fates(&held, ends);
         let entries = || held.iter().filter(|(_, entry)| entry.stands());
         let mut levels = vec![false; ends.len()];
@@ -443,7 +511,8 @@ impl Table {
             |key| key,
         );
         let patch = Patch::new(excluded, keys, slots, spans);
-        (Live { held, order }, patch)
+        let moved = moved.into_boxed_slice();
+        (Live { held, order, moved }, patch)
     }
 }
 
@@ -550,7 +619,8 @@ pub struct LiveEntry<'a> {
 #[derive(Debug, Default)]
 pub struct Live {
     held: Slab<Held>,
-    order: Vec<u32>,
+    order: Box<[u32]>,
+    moved: Box<[Shift]>,
 }
 
 impl Live {
@@ -571,6 +641,10 @@ impl Live {
         let left = self.held.iter().map(|(_, entry)| entry);
         let left = left.filter(|entry| entry.stands() && entry.next == LEFT);
         left.filter_map(Held::place)
+    }
+
+    pub fn moved(&self) -> &[Shift] {
+        &self.moved
     }
 
     pub fn iter(&self) -> impl Iterator<Item = LiveEntry<'_>> {

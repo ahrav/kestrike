@@ -68,8 +68,8 @@
   {
     "id": "volume-unjudged",
     "earlier_ticks": null,
-    "names": "no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and a shard record's `active:` line that names no listed volume names one the listing leaves out",
-    "first_act": "decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each active volume with no status value or no row"
+    "names": "no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and an `active:` or `spare:` line of a shard record, or the `phase:` line of a later receipt, that names no listed volume names one the listing leaves out",
+    "first_act": "decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each volume that a record names with no status value or no row"
   },
   {
     "id": "report-forged",

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-warm-load-opens-under-a-refused-clock-where-every-saved-pair-is-absent-dropped-inserts-are-counted",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of the obligation record warm-load-opens-under-a-refused-clock-where-every-saved-pair-is-absent in verification/obligations.json. It said that the replay names a dropped insert only from a block that passed its checks. The replay counts such an insert and names none. What the clause rests on stands: a counted insert shows a damage hole. No code and no test changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "warm-load-opens-under-a-refused-clock-where-every-saved-pair-is-absent",
+    "reason": "In crates/kestrike/src/storage/recovery/delta_replay.rs, SuffixReport::dropped is a number: Fold::apply adds one for each insert behind the first hole, and Fold::leave sets the number back to what it was at the hole where that hole is the tail. storage::recovery::delta_replay_tests::a_replay_that_names_a_dropped_insert_holds_damage_and_is_not_installable holds that a dropped insert stands beside a damage hole and that a tail reports none."
+  }
+}

@@ -1,7 +1,7 @@
 //! Invariants:
 //!
 //! - Exactly one [`Checker`] accepts the job when `push` succeeds.
-//! - `push` starts with the checker that owes the fewest body bytes, breaking ties by lowest index. After each refusal, `push` advances in cyclic index order until a checker accepts or all refuse.
+//! - `push` starts with the checker that owes the fewest body bytes, breaking ties by lowest index. It passes over each checker with no room in cyclic index order, and gives the job to the first that has room.
 //! - After a checker returns a verdict, `take` starts its next scan at the following checker, wrapping to the first.
 
 use crate::net::auth::KeyRing;
@@ -71,6 +71,14 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
         (self.set.iter()).fold(0, |sum, checker| sum.wrapping_add(checker.taken))
     }
 
+    /// The holds of the jobs out, by checker and slot.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> impl Iterator<Item = &H> {
+        self.set
+            .iter()
+            .flat_map(|checker| checker.out.iter().flatten())
+    }
+
     pub fn owes(&self) -> impl Iterator<Item = u64> + '_ {
         self.set.iter().map(Checker::owed)
     }
@@ -89,22 +97,16 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
         self.set.iter().any(Checker::failed)
     }
 
-    #[expect(
-        clippy::result_large_err,
-        reason = "a refused push hands its hold and its job back by value, with no allocation"
-    )]
+    #[inline]
     pub fn push(&mut self, hold: H, job: Job<P>) -> Result<(), Refused<H, P>> {
         let count = self.set.len();
         let least = (0..count).min_by_key(|&at| self.set[at].owed() + self.hits[at]);
-        let mut offered = Refused { hold, job };
-        for step in 0..count {
-            let at = (least.unwrap_or(0) + step) % count;
-            match self.set[at].push(offered.hold, offered.job) {
-                Ok(()) => return Ok(()),
-                Err(back) => offered = back,
-            }
+        let from = least.unwrap_or(0);
+        let mut order = (from..count).chain(0..from);
+        match order.find(|&at| self.set[at].room()) {
+            Some(at) => self.set[at].push(hold, job),
+            None => Err(Refused { hold, job }),
         }
-        Err(offered)
     }
 
     pub fn publish(&mut self) {
