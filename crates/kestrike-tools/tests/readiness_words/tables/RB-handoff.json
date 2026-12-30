@@ -1765,5 +1765,15 @@
    "region": [{"step": "4", "field": "Rollback or roll-forward"}],
    "in": ["A second handoff back requires the target to serve as owner and the former owner to be named standby. Apply steps 1 and 2 to that handoff.",
           "Read the reason in the gate's `Refused` decision for a `Handoff` back under a new id: if earlier checks pass, `busy` while the first action occupies the target, or `owner-not-serving` after release if the target's fresh report has no owner entry for this shard and active volume at the record's tenure or the first such entry is not `serving`, is withheld or has a refusal.",
-          "Until the target serves, send no handoff back: for a restart hold follow the matching signal above; for `Local::Ended` read [the ended-target section](#a-transfer-to-an-ended-target) with [the `need-fresh` conditions](RB-route-recovery.md#reading-owner-attach-ended-beside-need-fresh); for a refused load use [RB-blocker](RB-blocker.md) step 3 on its step 2 fields or [RB-route-recovery](RB-route-recovery.md) on `load-refused` or `load-refused-clock`; for host loss follow [RB-route-standby-capacity](RB-route-standby-capacity.md) on `need-fresh` or [RB-blocker](RB-blocker.md) on its entry conditions ([Q1](RB-blocker.md#step-q1-read-the-premise) on `Protected` with `QuorumUnreachable`); without a matching route escalate to `{escalation_owner}` with the shard-record read."]}
+          "Until the target serves, send no handoff back: for a restart hold follow the matching signal above; for `Local::Ended` read [the ended-target section](#a-transfer-to-an-ended-target) with [the `need-fresh` conditions](RB-route-recovery.md#reading-owner-attach-ended-beside-need-fresh); for a refused load use [RB-blocker](RB-blocker.md) step 3 on its step 2 fields or [RB-route-recovery](RB-route-recovery.md) on `load-refused` or `load-refused-clock`; for host loss follow [RB-route-standby-capacity](RB-route-standby-capacity.md) on `need-fresh` or [RB-blocker](RB-blocker.md) on its entry conditions ([Q1](RB-blocker.md#step-q1-read-the-premise) on `Protected` with `QuorumUnreachable`); without a matching route escalate to `{escalation_owner}` with the shard-record read."]},
+  {"case": "a_committed_handoff_has_its_target_state_its_limits_ahead_of_the_request",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"row": "Outcome"}],
+   "in": ["or it moved to that standby and the target's warm load ended refused, behind which the target holds with the checkpoint still named and serves nothing, under every recorded cause and under none, unless the cause is `saved` or `limit` and the cold fallback clears the shard record's checkpoint for a cold start of the target's next incarnation (step 4)"]},
+  {"case": "a_committed_handoff_has_its_target_state_its_limits_ahead_of_the_request",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"step": "4", "field": "Expected invariant"}],
+   "in": ["A cold open over the cleared record gives up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay ancestry would recover, which the refused checkpoint did not hold.",
+          "Read those nine fields with condition 4"],
+   "out": ["gives up only what the refused checkpoint held"]}
 ]}
