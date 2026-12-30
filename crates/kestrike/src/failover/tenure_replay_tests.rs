@@ -1572,8 +1572,12 @@ impl Replay {
         }
         for (id, q) in &procs {
             let attempt = &self.attempts[id];
-            let reached = at(var(st, "fb"), *id, "fb")?.map(Value::as_u64);
-            let fb = reached.is_some_and(|turn| turn.is_some_and(|turn| turn <= self.turn.get()));
+            let reached = at(var(st, "fb"), *id, "fb")?;
+            let past = |turn: &Value| turn.as_u64().is_some_and(|turn| turn <= self.turn.get());
+            if let Some(turn) = reached.filter(|turn| !past(turn)) {
+                return Err(format!("fb holds {turn} for attempt {id}"));
+            }
+            let fb = reached.is_some();
             let (stands, admitted) = (attempt.stands(), Self::phase(q, fb, attempt)?);
             if !admitted.contains(&stands.as_str()) {
                 let phase = &q.phase;
@@ -2129,7 +2133,7 @@ fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_ten
         "restartRecords at 4: attempt 1 stands at write, the model's transferred at [\"transferred\"]"
     );
     type Edit = fn(&mut Value);
-    let cases: [(Edit, &str); 8] = [
+    let cases: [(Edit, &str); 10] = [
         (
             |t| row(state(t, 2, "procs"), 1)["phase"] = "active".into(),
             "transferStart at 2: attempt 1 stands at write, the model's active at [\"fb\", \"serving\"]",
@@ -2154,6 +2158,20 @@ fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_ten
                 rows.push(rows[0].clone());
             },
             "planDrain at 1: fb holds 1 twice",
+        ),
+        (
+            |t| {
+                let rows = state(t, 13, "fb")["#map"].as_array_mut().unwrap();
+                rows.push(vec![number(2), Value::Null].into());
+            },
+            "restartLineagePreempt at 13: fb holds null for attempt 2",
+        ),
+        (
+            |t| {
+                let rows = state(t, 13, "fb")["#map"].as_array_mut().unwrap();
+                rows.push(vec![number(2), number(14)].into());
+            },
+            "restartLineagePreempt at 13: fb holds 14 for attempt 2",
         ),
         (
             |t| state(t, 3, "rec")["owner"] = "h1".into(),
