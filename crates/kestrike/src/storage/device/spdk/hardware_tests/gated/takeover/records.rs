@@ -313,8 +313,10 @@ impl Answer for Overwrite {
         &self.of
     }
 
-    /// A row's digest is the one of the verified block that its session, its extent and its sequence number give.
+    /// A row's digest is the one of the verified block that its session, its extent and its sequence number give. One
+    /// overwrite numbers its blocks one behind the other in the order of the extents.
     fn states(&self, ranges: &Ranges) -> bool {
+        let first = self.extents[0].sequence;
         let stated = |(extent, (row, range)): (u64, (&Written, &[u64; 2]))| {
             let block = Block {
                 tag: Tag::Verified,
@@ -322,7 +324,8 @@ impl Answer for Overwrite {
                 extent,
                 sequence: row.sequence,
             };
-            let named = row.sequence > 0 && row.sha256 == sha256_of(&block.bytes());
+            let numbered = first > 0 && first.checked_add(extent) == Some(row.sequence);
+            let named = numbered && row.sha256 == sha256_of(&block.bytes());
             let written = row.write.is_some_and(Raw::whole);
             named && row.read.states(*range) && (written || !row.read.equal)
         };

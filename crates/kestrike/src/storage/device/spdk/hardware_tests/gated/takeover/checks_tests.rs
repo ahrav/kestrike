@@ -1162,9 +1162,10 @@ fn rows(unequal: Option<usize>) -> [Reread; EXTENTS] {
     })
 }
 
-/// The row of the extent `at` whose verified block, of the session `session` and the sequence number 5, `read` read back.
+/// The row of the extent `at` whose verified block, of the session `session` and an overwrite whose first block has the
+/// sequence number 5, `read` read back.
 fn written(session: u64, (at, read): (usize, Reread)) -> Written {
-    let sequence = 5;
+    let sequence = 5 + at as u64;
     Written {
         sequence,
         sha256: named(session, at, sequence),
@@ -1288,8 +1289,9 @@ fn each_check_s_exit_follows_its_reads_and_the_readback_waits_behind_the_tenure_
 
 /// A record is evidence only where it states each of the four named extents once, in their order, and no row reads
 /// equal beside a transfer that failed or a byte that differs. An overwrite's row names its verified block by the digest
-/// that its session, extent and sequence number give, and no block has the number 0. Another record is no answer and no
-/// base for a further check: the command exits 1 with no line, and a standing one stays. Each row changes one valid
+/// that its session, extent and sequence number give, the four numbers stand one behind the other, and no block has the
+/// number 0: a row that an earlier overwrite of the same extent left is none of this one's. Another record is no answer
+/// and no base for a further check: the command exits 1 with no line, and a standing one stays. Each row changes one valid
 /// record's text and leaves it in its canonical form, so no row is refused for its form.
 #[test]
 fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answer_and_no_base() {
@@ -1336,13 +1338,18 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
         .map(|rows| texts(written_all(rows)))
         .collect();
     type Change<'a> = &'a dyn Fn(&mut Vec<Written>);
-    let changes: [Change<'_>; 6] = [
+    let numbered = |all: &mut Vec<Written>, at: usize, sequence: u64| {
+        (all[at].sequence, all[at].sha256) = (sequence, named(session, at, sequence));
+    };
+    let changes: [Change<'_>; 8] = [
         &|all| all[2].write = None,
         &|all| all[2].write = Some(Raw::Nvme(0x80 << 1)),
         &|all| all[2].write = Some(Raw::Kernel(512)),
         &|all| all[2].write = Some(Raw::Unsent),
         &|all| all[2].sha256 = all[1].sha256.clone(),
-        &|all| (all[2].sequence, all[2].sha256) = (0, named(session, 2, 0)),
+        &|all| (0..EXTENTS).for_each(|at| numbered(all, at, at as u64)),
+        &|all| numbered(all, 2, 3),
+        &|all| numbered(all, 0, 1),
     ];
     for change in changes {
         let mut all = written_all(&rows(None));
