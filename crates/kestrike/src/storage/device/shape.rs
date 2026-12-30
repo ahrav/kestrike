@@ -874,6 +874,8 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const SHORT_BLOCKS: u64 = 1;
+
     pub(crate) const fn second_pair_at(kind: DeviceKind) -> u32 {
         match kind {
             DeviceKind::Nvme => 72,

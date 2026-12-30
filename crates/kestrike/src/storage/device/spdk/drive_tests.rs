@@ -3002,3 +3002,103 @@ fn two_owners_of_a_drive_take_first_pairs_of_two_parities_below_the_count_and_a_
         );
     }
 }
+
+#[test]
+fn an_owner_of_a_shared_drive_keeps_what_belongs_together_on_one_pair_past_the_count_and_fills_both()
+ {
+    let at = u64::from(crate::storage::AttachShape::second_pair_at(
+        DeviceKind::Nvme,
+    ));
+    let mut drive = lender_of("shared-table", 1024, 192);
+    SCRIPT.with_borrow_mut(|script| script.entries = Some(1024));
+    let mut owner = owner(&mut drive, 0);
+    let mut token = 0;
+    let mut send = |write, unit, lane| {
+        owner.disk.write_lane(lane);
+        assert_eq!(owner.submit(write, token, unit), Ok(()));
+        stall();
+        assert_eq!(owner.pick(4), []);
+        token += 1;
+        SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair - SCRIPTED_QPAIR)
+    };
+    let (fill, later) = (Some((3, 7)), Some((4, 1)));
+    assert_eq!(send(true, 1_000, fill), 0);
+    for unit in 1..at {
+        assert_eq!(send(false, 2 * unit, None), 0, "{unit} commands are out");
+    }
+    let order = [
+        (false, 500, None, 1, "a read of another object"),
+        (
+            false,
+            3,
+            None,
+            0,
+            "the second read of an object whose first is out",
+        ),
+        (true, 1_001, fill, 0, "the next write of a fill that is out"),
+        (true, 2_000, None, 0, "a write of no fill"),
+        (true, 3_000, later, 1, "the first write of another fill"),
+    ];
+    for (write, unit, lane, pair, why) in order {
+        assert_eq!(send(write, unit, lane), pair, "{at} are out: {why}");
+    }
+    let sent: Vec<usize> = (at + 5..192)
+        .map(|unit| send(false, 4_000 + 2 * unit, None))
+        .collect();
+    assert!(sent.contains(&0) && sent.contains(&1), "{sent:?}");
+    assert_eq!(
+        owner.submit(false, 0, 9_000),
+        Err(RefusalReason::QueueFull),
+        "the table's 192 are out over both pairs"
+    );
+    finish();
+}
+
+#[test]
+fn a_read_past_one_block_and_every_write_take_the_emptier_pair_and_a_tie_goes_to_each_owner_s_first()
+ {
+    let mut drive = lender_of("long", 1024, 192);
+    let mut owners = [owner(&mut drive, 0), owner(&mut drive, 1)];
+    for (owner, (first, other)) in owners.iter_mut().zip([(0, 1), (3, 2)]) {
+        let mut token = 0;
+        let mut send = |write: bool, units: usize| {
+            let len = (units * PAGE) as u32;
+            let memory = DmaRange::new(
+                NonNull::from(&mut owner.pages[..units * PAGE]).cast(),
+                0,
+                len,
+            );
+            let device = DeviceRange::new(token * 100 * PAGE as u64, len).unwrap();
+            let named = CommandToken::from_raw(token);
+            owner.disk.write_lane(write.then_some((token as u32, 1)));
+            // SAFETY: the scripted native layer, whose medium is unset, touches no payload.
+            let taken = unsafe {
+                match write {
+                    true => owner.disk.submit_write(named, device, memory),
+                    false => owner.disk.submit_read(named, device, memory),
+                }
+            };
+            assert_eq!(taken.map_err(|refusal| refusal.reason), Ok(()));
+            stall();
+            assert_eq!(owner.pick(4), []);
+            token += 1;
+            SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair - SCRIPTED_QPAIR)
+        };
+        let order = [
+            (true, 32, first, "a long write beside none"),
+            (true, 32, other, "a long write, 1 and 0"),
+            (true, 1, first, "a write of one block, 1 and 1"),
+            (true, 1, other, "a write of one block, 2 and 1"),
+            (false, 1, first, "a read of one block, 2 and 2"),
+            (false, 1, first, "a read of one block, 3 and 2"),
+            (false, 2, other, "a read of two blocks, 4 and 2"),
+            (false, 32, other, "a long read, 4 and 3"),
+            (false, 32, first, "a long read, 4 and 4"),
+            (false, 1, first, "a read of one block, 5 and 4"),
+        ];
+        for (write, units, pair, why) in order {
+            assert_eq!(send(write, units), pair, "{why}");
+        }
+        finish();
+    }
+}

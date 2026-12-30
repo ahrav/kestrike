@@ -1799,11 +1799,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         pairs[0].0
     ));
     page.states(&format!(
-        "An owner sends its commands over the first of its two pairs, and starts a read or a fill over the other only \
-         while {0} commands stand out on the first. The first pairs of a drive's ranges are odd and even by turns, so \
-         owners that each have few commands out share both halves of the drive. An owner alone on its drive uses one \
-         half of it until {0} commands are out.",
-        crate::storage::AttachShape::second_pair_at(DeviceKind::Nvme)
+        "An owner alone on its drive starts each read and each fill over the pair with fewer commands out, so it uses \
+         both halves from the first command. An owner of one range does the same, but for a read of at most {1} \
+         bytes, which a hit of up to 4,096 bytes asks while the owner keeps the record's last bytes in memory: it goes \
+         over the first of the two pairs, and over the other only while {0} commands stand out on the first. The first \
+         pairs of a drive's ranges are odd and even by turns, and a read or a fill that finds both pairs alike takes the \
+         first, so owners that each have few commands out share both halves of the drive. A busy owner of small objects beside idle ones pays for that, since the other half stands idle until {0} \
+         commands are out: in one reading of an owner alone under this rule, its hits of one page came 4 to 6 in 100 \
+         later than over both pairs.",
+        crate::storage::AttachShape::second_pair_at(DeviceKind::Nvme),
+        grouped(crate::storage::AttachShape::SHORT_BLOCKS * IO_UNIT as u64)
     ));
     assert_eq!(local.storage.volume().pages_out, 3);
     page.states(&format!(

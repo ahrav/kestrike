@@ -25,8 +25,10 @@ use std::ptr::NonNull;
 use spdk_sys as sys;
 
 use super::super::parts::{PartEnd, Parts};
+use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::certify::{self, Record};
+use crate::storage::IO_UNIT;
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
@@ -225,7 +227,7 @@ impl Staging {
         self.accept_on(token, pair)
     }
 
-    /// `accept_write` reuses a lane's qpair while its pin matches. On a pin mismatch, it chooses the first qpair while that qpair has fewer than `second_at` outstanding commands, and otherwise a qpair with the fewest. It returns `None` if the chosen qpair has at least `commands` outstanding commands or all records are in use. For `lane == None`, it delegates to `accept`.
+    /// `accept_write` reuses a lane's qpair while its pin matches. On a pin mismatch, it chooses a qpair with the fewest outstanding commands. It returns `None` if the chosen qpair has at least `commands` outstanding commands or all records are in use. For `lane == None`, it delegates to `accept`.
     pub(crate) fn accept_write(&mut self, token: u64, lane: Option<(u32, u64)>) -> Option<u32> {
         let Some(lane) = lane else {
             return self.accept(token);
@@ -234,7 +236,7 @@ impl Staging {
         let (pinned, kept) = self.pins[at];
         let pair = match pinned == lane {
             true => kept as usize,
-            false => self.open(),
+            false => self.least(),
         };
         if self.out[pair] >= self.commands {
             return None;
@@ -248,12 +250,13 @@ impl Staging {
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
         let beside = (self.ranges.iter().zip(&self.placed))
             .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
-        let pair = beside.map_or_else(|| self.open(), |(_, &pair)| pair as usize);
+        let pair = beside.map_or_else(|| self.open(end - start), |(_, &pair)| pair as usize);
         self.accept_on(token, pair)
     }
 
-    fn open(&self) -> usize {
-        match self.out[self.first] < self.second_at {
+    fn open(&self, bytes: u64) -> usize {
+        let short = bytes <= AttachShape::SHORT_BLOCKS * IO_UNIT as u64;
+        match short && self.out[self.first] < self.second_at {
             true => self.first,
             false => self.least(),
         }
@@ -300,11 +303,9 @@ impl Staging {
         Some((address.wrapping_byte_add(within as usize), len - within))
     }
 
-    /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
-    /// `pairs * commands` commands are out, so this qpair holds fewer than `commands`.
     fn least(&self) -> usize {
-        let mut least = 0;
-        for pair in 1..self.out.len() {
+        let mut least = self.first;
+        for pair in 0..self.out.len() {
             if self.out[pair] < self.out[least] {
                 least = pair;
             }
