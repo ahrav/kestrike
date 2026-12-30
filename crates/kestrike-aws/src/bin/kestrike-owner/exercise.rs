@@ -280,8 +280,10 @@ pub(crate) struct Exercise<'a> {
 /// as a file, as the word `format-set` writes its set. The process's own handle answers a write with
 /// success where the descriptor is open for reading alone, and the duplicate's write returns that error,
 /// so the word sees its report refused (REPORTS-OR-NO-ZERO). Where the duplicate could not be made, each
-/// write is refused with that cause, and the word ends as one whose report its stream refused.
-enum Reports {
+/// write is refused with that cause's words, and the word ends as one whose report its stream refused.
+/// The refusal carries no kind of its cause: a caller that writes a whole line makes a write of the kind
+/// `Interrupted` again, and behind a duplicate that was not made every write would end that way.
+pub(crate) enum Reports {
     Own(File),
     Unmade(io::Error),
 }
@@ -290,7 +292,7 @@ impl Write for Reports {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         match self {
             Self::Own(out) => out.write(bytes),
-            Self::Unmade(cause) => Err(io::Error::new(cause.kind(), cause.to_string())),
+            Self::Unmade(cause) => Err(io::Error::other(cause.to_string())),
         }
     }
 

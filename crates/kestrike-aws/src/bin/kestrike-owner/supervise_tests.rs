@@ -2252,7 +2252,10 @@ const STREAMS_CASE: &str = "supervise_tests::the_process_s_own_word_ends_at_1_wh
 /// the kernel crate's, holds as one that runs: a child that names no process would keep the word waiting.
 /// With the process's standard output on a full device, on a pipe whose reader has gone, and on a
 /// descriptor of the null device that is open for reading alone, the word
-/// ends with status 1; with the process's own standard output it ends with status 0.
+/// ends with status 1; with the process's own standard output it ends with status 0. The stream the words
+/// get where no duplicate of standard output could be made refuses a whole line's write at once, with no
+/// kind of its cause: built over a cause of the kind `Interrupted`, a stream that kept that kind would
+/// have the line's writer write again without end, and the word would wait on with nothing printed.
 fn refused_by_its_standard_output() {
     let (files, state, config) = lab_host("exercise-streams", None);
     let record = state.join(RECORD_NAME);
@@ -2286,6 +2289,21 @@ fn refused_by_its_standard_output() {
     assert_eq!(
         [over_full, over_pipe, over_reading, over_own],
         [Some(1), Some(1), Some(1), Some(0)]
+    );
+    // The stream of a duplicate that could not be made, written on a thread of its own: a writer that
+    // never returned would fail the case here, inside five seconds, and not at the child's deadline.
+    let (told, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let mut unmade = exercise::Reports::Unmade(io::ErrorKind::Interrupted.into());
+        let written = unmade.write_all(b"a report\n");
+        let _ = told.send(written.map_err(|refused| refused.kind()));
+    });
+    let unmade = heard.recv_timeout(Duration::from_secs(5));
+    assert_eq!(
+        unmade,
+        Ok(Err(io::ErrorKind::Other)),
+        "a duplicate that was not made"
     );
     served.kill().expect("the signal");
     served.wait().expect("the process's end");
