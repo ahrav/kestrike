@@ -323,12 +323,13 @@ const WRITERS: [Writer; 32] = [
     Writer {
         tool: "settle_fixtures",
         style: Style::FormatRecord,
-        count: 8,
+        count: 9,
         recipes: &[
             "refused_order",
             "free_slot",
             "pressure",
             "replaced",
+            "superseded",
             "step_5e771e",
             "step_a11ce",
             "step_ddba11",
@@ -897,7 +898,7 @@ const WRITERS: [Writer; 32] = [
     Writer {
         tool: "coverage_fixtures",
         style: Style::Record,
-        count: 15,
+        count: 17,
         recipes: &[
             "successorRefusesAckedFill",
             "successorRefusesAckedFillsOnBothPages",
@@ -914,6 +915,8 @@ const WRITERS: [Writer; 32] = [
             "successorRefusesFillOfAckedResident",
             "successorAdmitsUncoveredKey",
             "fencedBeforeFirstFill",
+            "heldEntriesShareOneWrite",
+            "heldBesideAWriteLeavesWithTheNext",
         ],
         model: "coverage",
         fixtures: "crates/kestrike/src/storage/coverage_replay_fixtures",

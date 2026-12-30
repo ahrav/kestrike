@@ -28,13 +28,12 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
 
 use super::held_directory::HeldDirectory;
-use super::mappings::{Mappings, check_record_name};
+use super::mappings::Mappings;
 use super::record_step::RecordStep;
 
-/// The cause a create-only record write ([`Mappings::create_bytes`], [`Mappings::create_bytes_in`]) carries
+/// The cause a create-only record write ([`Mappings::create_bytes_in`]) carries
 /// where its publication found the record's name taken. The entry under the name stands as it stood, of
 /// whatever kind it is. The write unlinks its own staging file where a look finds the staging name still
 /// linking that file; a look or an unlink that fails leaves the staging file, and the refusal is `Taken`
@@ -64,11 +63,23 @@ impl std::fmt::Display for Taken {
 impl std::error::Error for Taken {}
 
 impl Mappings {
-    /// Writes `bytes` at `path` only where its name links nothing: the staging file, the write, the file
-    /// sync and the match of [`write_kept`](Self::write_kept), published with mode 0600 (PUBLISHED-PRIVATE)
-    /// by a rename that leaves a standing
-    /// entry ([`HeldDirectory::rename_noreplace`]), with the look at the record's name and the directory sync
-    /// behind it. It replaces no entry and has no replacing fallback.
+    /// The path form of [`create_bytes_in`](Self::create_bytes_in), which the cases alone hold: it writes
+    /// `bytes` at `path` in the directory that the path's parent names at the call, with that function's
+    /// refusals, and ahead of the directory's open it refuses a name reserved for a staging or a displaced
+    /// entry. No other build compiles it: a caller of the product holds its directory and creates through it.
+    #[cfg(test)]
+    pub(crate) fn create_bytes(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+        let (parent, name) = HeldDirectory::split(path)?;
+        super::mappings::check_record_name(name)?;
+        Self::create_bytes_in(HeldDirectory::open(parent)?, name, bytes)
+    }
+
+    /// Writes the entry `name` of `directory` with `bytes` only where the name links nothing: the staging
+    /// file, the write, the file sync and the match of [`write_kept`](Self::write_kept), published with mode
+    /// 0600 (PUBLISHED-PRIVATE) by a rename that leaves a standing entry
+    /// ([`HeldDirectory::rename_noreplace`]), with the look at the record's name and the directory sync behind
+    /// it. It replaces no entry and has no replacing fallback. Every step acts in the held directory,
+    /// whatever directory its path names by then.
     ///
     /// # Errors
     ///
@@ -81,24 +92,8 @@ impl Mappings {
     /// without `RENAME_NOREPLACE`), the write ends with that error, the name linking nothing and the staging
     /// file unlinked by the same cleanup.
     ///
-    /// Before writing, `create_bytes` propagates errors from setting or reading the staging file's mode. It
-    /// returns `PermissionDenied` if the mode differs from 0600.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the lab provisioning calls it, and that module compiles in tests and in a lab build"
-        )
-    )]
-    pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let (parent, name) = HeldDirectory::split(path)?;
-        check_record_name(name)?;
-        Self::create_bytes_in(HeldDirectory::open(parent)?, name, bytes)
-    }
-
-    /// Writes the entry `name` of `directory` with `bytes` only where the name links nothing, as
-    /// [`create_bytes`](Self::create_bytes) does and with its refusals: every step acts in the held directory,
-    /// whatever directory its path names by then.
+    /// Before writing, `create_bytes_in` propagates errors from setting or reading the staging file's mode.
+    /// It returns `PermissionDenied` if the mode differs from 0600.
     #[cfg_attr(
         not(test),
         allow(

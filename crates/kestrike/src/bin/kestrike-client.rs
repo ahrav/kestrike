@@ -268,7 +268,9 @@
 //! the route's move decides ends `Failed`, and a put `Unknown` where a frame
 //! of it was handed to a send call and `NotStarted` where none was; a
 //! request whose deadline comes first ends `Expired`. None is sent to the
-//! other owner, and an object that owner does not hold reads `Missing`.
+//! other owner, and an object that owner does not hold reads `Missing`; the
+//! word `put` submits the same object again as a new write, as its entry
+//! below states, which goes to the owner that then holds the route.
 //!
 //! `serve` takes the locks, reads the state directory's `end` record and is
 //! refused where it names a held release or its read fails, removes the `end` and `ready`

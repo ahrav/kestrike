@@ -12,7 +12,8 @@
 //!   a malformed held-directory record.
 //! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
-//!   An entry names one start's directory, and `names_held` returns `InvalidInput` for a second.
+//!   An entry names one start's directory, or its range's in a process of several owners, and `names_held` returns
+//!   `InvalidInput` for a second.
 //!   The owner holds the file's lock as long as its entry's. `enter` reads a locked file beside a locked
 //!   entry as one line and removes a file whose lock it takes beside a locked entry, since that file's
 //!   writer ended and the entry is a later owner's.
@@ -36,7 +37,9 @@
 //! - PROCESS-JUDGED: [`OwnerBudgets::admits`] performs a read-only admission check under [`TABLE_LOCK`] for a
 //!   process of several owners. Each owner of such a process needs [`OWNER_PROCESSORS`] processors of its share that
 //!   no running owner polls on and no check file names. [`OwnerBudgets::enter_of`] judges that need again under the
-//!   [`TABLE_LOCK`] of the owner's own entry and takes the owner's processors among them.
+//!   [`TABLE_LOCK`] of the owner's own entry and takes the owner's processors among them. `admits` counts the bytes of
+//!   each ended entry whose files stand, those of the process's own earlier start among them, and takes such an
+//!   entry's processor as free. So the process asks it behind the lift that gives its earlier start's files back.
 //! - KEPT-COUNTED: [`OwnerBudgets::grow`] adds bytes to the caller's entry under [`TABLE_LOCK`].
 
 use std::cell::RefCell;
@@ -97,6 +100,12 @@ pub const PROBE_HEAP: u64 = 1_974_208;
 
 /// Each owner's port uses this many bytes of the native environment's heap.
 pub const PORT_HEAP: u64 = 622_016;
+
+/// The thread that holds the drive of several owners maps this many 2 MiB hugepages for its own arena, on
+/// [`HOLDER_NODE`].
+const HOLDER_PAGES: u64 = 1;
+
+const HOLDER_NODE: u32 = 0;
 
 /// ENTRY-HELD: one owner's entry in the host's table. The entry's lock lasts as long as its open file.
 #[derive(Debug)]
@@ -317,18 +326,21 @@ pub enum Short {
         checks: Vec<u32>,
         standing: Vec<(String, Option<u32>)>,
     },
-    /// The arenas of the owners seated on `node` map `asked` 2 MiB hugepages. `free` is the node's free
-    /// count, or `None` when the read fails.
+    /// The arenas of the owners seated on `node`, with the `holder` pages of the thread that holds the drive,
+    /// map `asked` 2 MiB hugepages. `free` is the node's free count, or `None` when the read fails.
     Pages {
         node: u32,
         asked: u64,
+        holder: u64,
         free: Option<u64>,
     },
-    /// The owners' arenas map `arenas` 2 MiB hugepages and the native environment's heap takes `heap` bytes.
+    /// The owners' arenas map `arenas` 2 MiB hugepages, the thread that holds the drive maps `holder`, and the
+    /// native environment's heap takes `heap` bytes.
     /// `free` sums the free 2 MiB hugepages reported by nodes, or holds `None` if every node count is
     /// unavailable.
     Pool {
         arenas: u64,
+        holder: u64,
         heap: u64,
         free: Option<u64>,
     },
@@ -466,11 +478,20 @@ impl Display for BudgetsRefusal {
                     }
                     write!(f, " this owner has not started")
                 }
-                Short::Pages { node, asked, free } => {
+                Short::Pages {
+                    node,
+                    asked,
+                    holder,
+                    free,
+                } => {
+                    let beside = match holder {
+                        0 => "",
+                        _ => " and the page of the thread that holds the drive",
+                    };
                     write!(
                         f,
-                        "the arenas of this start's {owners} owners ask {asked} free 2 MiB hugepages of node \
-                         {node}, "
+                        "the arenas of this start's {owners} owners{beside} ask {asked} free 2 MiB hugepages \
+                         of node {node}, "
                     )?;
                     match free {
                         Some(free) => write!(
@@ -481,14 +502,23 @@ impl Display for BudgetsRefusal {
                         None => write!(f, "whose count of free 2 MiB hugepages does not read"),
                     }
                 }
-                Short::Pool { arenas, heap, free } => {
+                Short::Pool {
+                    arenas,
+                    holder,
+                    heap,
+                    free,
+                } => {
                     let pages = heap.div_ceil(HUGEPAGE);
-                    let asked = arenas.saturating_add(pages);
+                    let asked = arenas.saturating_add(*holder).saturating_add(pages);
+                    let beside = match holder {
+                        0 => String::new(),
+                        held => format!("{held} for the thread that holds the drive, "),
+                    };
                     write!(
                         f,
                         "this start's {owners} owners ask {asked} free 2 MiB hugepages of the host, {arenas} \
-                         for their arenas and {pages} for the {heap} bytes of the native environment's heap, \
-                         {PROBE_HEAP} for its probe and {PORT_HEAP} for each owner's port, "
+                         for their arenas, {beside}and {pages} for the {heap} bytes of the native \
+                         environment's heap, {PROBE_HEAP} for its probe and {PORT_HEAP} for each owner's port, "
                     )?;
                     match free {
                         Some(free) => write!(f, "and the host's nodes report {free}"),
@@ -558,6 +588,18 @@ impl OwnerBudgets {
         &self.seat
     }
 
+    /// Whether the table's scan takes `name` for an entry of the table or for a file beside one, by the
+    /// table's rule of names ([`scanned`]). The scan unlinks an entry of the device lock directory under
+    /// such a name once it reads its owner as ended, whatever wrote the entry, so the lab provision's
+    /// admission refuses a configuration's files under such a name there.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the lab provision's admission alone calls it")
+    )]
+    pub(crate) fn scans(name: &[u8]) -> bool {
+        scanned(name).is_some()
+    }
+
     /// Binds the calling thread to the entry's processor through `bind`.
     pub fn rebind(
         &self,
@@ -612,9 +654,9 @@ impl OwnerBudgets {
     /// - [`BudgetsRefusal::Owners`] with [`Short::Memory`] when `bytes` for each owner plus the standing byte
     ///   counts exceeds `MemTotal`.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pages`] when a node has fewer free 2 MiB hugepages than its
-    ///   owners' arenas map.
+    ///   owners' arenas and the page of the thread that holds the drive map.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pool`] when the reported total of free 2 MiB hugepages is
-    ///   unavailable or falls below `arenas + heap.div_ceil(HUGEPAGE)` (saturating addition).
+    ///   unavailable or falls below `arenas + holder + heap.div_ceil(HUGEPAGE)` (saturating addition).
     pub fn admits(
         host: &Host,
         locks: &Path,
@@ -644,7 +686,8 @@ impl OwnerBudgets {
             }
         }
         let arena = seating.arena.div_ceil(HUGEPAGE);
-        let mut asked: BTreeMap<u32, u64> = BTreeMap::new();
+        let holder = if owners > 1 { HOLDER_PAGES } else { 0 };
+        let mut asked: BTreeMap<u32, u64> = BTreeMap::from([(HOLDER_NODE, holder)]);
         for (index, own) in (0..owners).zip(&shares) {
             let (cores, free) = standing.clear(own, several);
             let left = |node: u32| {
@@ -663,6 +706,7 @@ impl OwnerBudgets {
                 return Err(short(Short::Pages {
                     node,
                     asked: sum,
+                    holder: if node == HOLDER_NODE { holder } else { 0 },
                     free,
                 }));
             }
@@ -675,10 +719,16 @@ impl OwnerBudgets {
         }
         let arenas = arena.saturating_mul(u64::from(owners));
         let heap = PROBE_HEAP + PORT_HEAP * u64::from(owners);
-        let asked = arenas.saturating_add(heap.div_ceil(HUGEPAGE));
+        let beside = holder.saturating_add(heap.div_ceil(HUGEPAGE));
+        let asked = arenas.saturating_add(beside);
         let free = NodePages::read(host).total();
         if !free.is_some_and(|free| asked <= free) {
-            return Err(short(Short::Pool { arenas, heap, free }));
+            return Err(short(Short::Pool {
+                arenas,
+                holder,
+                heap,
+                free,
+            }));
         }
         Ok(())
     }
@@ -1157,6 +1207,20 @@ fn number(name: &[u8]) -> Option<u32> {
     super::canonical_number(name.strip_prefix(ENTRY_PREFIX.as_bytes())?)
 }
 
+/// The table's rule of names: the number of the entry that `name` spells, with `None` where `name` is the
+/// entry's own, [`ENTRY_PREFIX`] and a canonical decimal `u32`, and with the suffix where `name` is that of
+/// a file beside the entry, the entry's name with [`HELD_SUFFIX`] or [`CHECKS_SUFFIX`] behind it. `None` for
+/// every other name, under which the scan lists and unlinks nothing.
+fn scanned(name: &[u8]) -> Option<(u32, Option<&'static str>)> {
+    if let Some(at) = number(name) {
+        return Some((at, None));
+    }
+    [HELD_SUFFIX, CHECKS_SUFFIX].into_iter().find_map(|suffix| {
+        let entry = name.strip_suffix(suffix.as_bytes())?;
+        Some((number(entry)?, Some(suffix)))
+    })
+}
+
 type Stated = ((String, u64), Option<u32>);
 
 type Judged = (Stated, bool, Option<Vec<u32>>);
@@ -1287,10 +1351,10 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
     let mut numbers = Vec::new();
     let mut beside = Vec::new();
     let listed = table.names_where(|name| {
-        numbers.extend(number(name));
-        for suffix in [HELD_SUFFIX, CHECKS_SUFFIX] {
-            let entry = name.strip_suffix(suffix.as_bytes());
-            beside.extend(entry.and_then(number).map(|at| (at, suffix)));
+        match scanned(name) {
+            Some((at, None)) => numbers.push(at),
+            Some((at, Some(suffix))) => beside.push((at, suffix)),
+            None => {}
         }
         false
     });

@@ -477,6 +477,11 @@ fn grouped() -> Vec<ConfigError> {
         Endpoint::MissingKind(kind),
         Endpoint::ReceiveRoom { data_room: 1 },
         Endpoint::Batch,
+        Endpoint::Ring {
+            reserve: 1,
+            ring: 1,
+            batch: 1,
+        },
         Endpoint::Overflow,
     ];
     let endpoint = endpoint.into_iter().chain(packets.map(Endpoint::Receive));
@@ -507,6 +512,7 @@ fn grouped() -> Vec<ConfigError> {
             | Endpoint::MissingKind(_)
             | Endpoint::ReceiveRoom { .. }
             | Endpoint::Batch
+            | Endpoint::Ring { .. }
             | Endpoint::Overflow
             | Endpoint::Receive(_) => {}
         }
@@ -1670,6 +1676,8 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         port_recoveries: Some(WIDE + 34),
         link: Link::Lost,
         poll_turns: WIDE + 36,
+        key_epoch: 37,
+        rekeys_decided: WIDE + 38,
     };
     // SAFETY: the record is integers alone, and zero is a value of each.
     let nothing: CountersRecord = unsafe { std::mem::zeroed() };

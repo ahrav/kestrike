@@ -8,7 +8,7 @@ use crate::host::config::Config;
 use crate::host::recover_reach_tests::mapped;
 use crate::storage::{AttachShape, HostShare, Slice};
 
-const DRIVE: &str = "vol-0123456789abcde";
+const DRIVE: &str = "vol-0123456789abcd";
 const CAPACITY: u64 = 5_625_000_000_000;
 const GIB: u64 = 1 << 30;
 
@@ -144,7 +144,7 @@ fn a_count_above_the_kind_s_most_is_refused_by_the_key_the_kind_and_both_numbers
     let shared = Plan::of_owner(&shared_by(2), cpus(), None, 0).map(drop);
     let words = "2 owners pass the 1 that share one device of kind `ebs`";
     assert_eq!(shared, Err(by_owners(words)));
-    let range = entry(DeviceKind::Nvme, "vol-0123456789abcde21");
+    let range = entry(DeviceKind::Nvme, "vol-0123456789abcd21");
     let ranged = Plan::of_range(&shared_by(9), cpus(), &range).map(drop);
     let words = "9 owners pass the 8 that share one device of kind `nvme`";
     assert_eq!(ranged, Err(by_owners(words)));
@@ -179,7 +179,7 @@ fn a_plan_of_a_whole_device_refuses_several_owners_and_a_range_refuses_another_c
         Err(by_owners(whole)),
         "a start that plans by its volume's record"
     );
-    let range = entry(DeviceKind::Nvme, "vol-0123456789abcde21");
+    let range = entry(DeviceKind::Nvme, "vol-0123456789abcd21");
     for owners in [1, 3, 4] {
         let other = Plan::of_range(&shared_by(owners), cpus(), &range).map(drop);
         let words = format!(
@@ -189,8 +189,8 @@ fn a_plan_of_a_whole_device_refuses_several_owners_and_a_range_refuses_another_c
     }
     assert_eq!(Plan::of_range(&several, cpus(), &range).map(drop), Ok(()));
     let unsplit = "the mapped entry names no drive that splits into 2 ranges: a drive of several owners is \
-                   named `vol-` and 15 digits, and its count is 2 to 8";
-    for name in ["vol-0a", "vol-0123456789abcde21", "vol-0123456789abcd"] {
+                   named `vol-` and 14 digits, and its count is 2 to 8";
+    for name in ["vol-0a", "vol-0123456789abcd21", "vol-0123456789abc"] {
         let named = entry(DeviceKind::Nvme, name);
         let refused = Plan::of_owner(&several, cpus(), Some(&named), 0).map(drop);
         assert_eq!(refused, Err(by_owners(unsplit)), "{name}");

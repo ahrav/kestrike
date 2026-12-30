@@ -395,7 +395,7 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
     assert_eq!(
         run(WAIT_US, 30_000, started, false),
         Run {
-            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            sent: vec![1_000, 2_000, 2_500, 4_500, 8_500],
             ended: spent(16_500),
             parked_answers: 0,
         }
@@ -403,7 +403,7 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
     assert_eq!(
         run(WAIT_US, 30_000, answered, false),
         Run {
-            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500, 16_500],
+            sent: vec![1_000, 2_000, 2_500, 4_500, 8_500, 16_500],
             ended: spent(24_500),
             parked_answers: 1,
         }
@@ -424,7 +424,7 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
     assert_eq!(
         run(WAIT_US, 30_000, mismatched, false),
         Run {
-            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            sent: vec![1_000, 2_000, 2_500, 4_500, 8_500],
             ended: spent(16_500),
             parked_answers: 1,
         },
@@ -448,7 +448,7 @@ fn a_start_behind_a_parked_frame_restarts_the_count() {
     assert_eq!(
         answered,
         Run {
-            sent: vec![1_000, 3_000, 7_000, 8_000, 9_000, 11_000, 15_000],
+            sent: vec![1_000, 3_000, 7_000, 8_500, 9_000, 11_000, 15_000],
             ended: spent(23_000),
             parked_answers: 1,
         }
