@@ -455,7 +455,8 @@ fn reserved(name: &OsStr) -> bool {
 
 /// What the admission holds each entry of a path to: the identities of the state directory and of the store
 /// directory, `None` where no store directory stands, the key file's staging name with the identity of
-/// the key file's directory, `None` where that directory cannot be read, which refuses the key file's path,
+/// the key file's directory as the `keys` path spells it, `None` where that directory cannot be read, in
+/// which case the admission's open of the directory by that spelling refuses the key file's path,
 /// and the path of the host's device lock directory, in which the owners' budget table stands.
 struct Places {
     state: Identity,
@@ -975,9 +976,13 @@ impl Provision {
         // here, for both commands, and a path that passes a path's limit only with the suffix written behind
         // it is admitted, since the write names no such path. The rule is the name's and not the file's: a
         // key file that stands under such a name is one no write of the provision could have staged. The
-        // directory is the one the walk judged, held by the walk's descriptor.
+        // directory is the one the walk judged, held by the walk's descriptor. Ahead of that look the key
+        // file's directory is opened once by the path as the configuration spells it, and the descriptor is
+        // dropped: a start opens the key file by that spelling, so a spelling that no path call takes, as
+        // one past the limit of a path by separators it repeats, whose components the walk still read, is
+        // refused here with the open's error. Nothing of the provision is read or written through that open.
         let unstaged = |error: io::Error| Unplaced::Unstaged(Place::Keys, error.to_string());
-        let (_, name) = HeldDirectory::split(&config.keys).map_err(unstaged)?;
+        let (_, name) = HeldDirectory::containing(&config.keys).map_err(unstaged)?;
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         match above.link_metadata(&staging) {
