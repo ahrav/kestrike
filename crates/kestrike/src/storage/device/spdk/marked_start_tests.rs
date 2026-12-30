@@ -700,7 +700,7 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
         .marked
         .expect("a look that failed ends the start");
     let opens = "cell-unstopped did not read before this start took its memory (";
-    let closes = "), and no mark of this boot stands under the owner lock: this start ends here; the next \
+    let closes = "), and no mark of this boot was read under the owner lock: this start ends here; the next \
                   start reads the mark again";
     assert!(line.starts_with(opens) && line.ends_with(closes), "{line}");
 

@@ -212,7 +212,7 @@ pub(crate) fn under_mark(
             )),
             Err(error) => Err(format!(
                 "{BOOT_MARK_NAME} did not read before this start took its memory ({error}), and no mark of \
-                 this boot stands under the owner lock: this start ends here; the next start reads the \
+                 this boot was read under the owner lock: this start ends here; the next start reads the \
                  mark again"
             )),
         };
