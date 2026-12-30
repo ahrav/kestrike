@@ -43,7 +43,7 @@ use crate::failover::records::{
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
-use crate::host::config::{Client as Peer, Config};
+use crate::host::config::{Client as Peer, ClockSource, Config};
 use crate::host::duties::{
     LISTING_DEADLINE_US, LISTING_US, Open, PassAt, Passes, Periods, STATUS_US,
 };
@@ -330,6 +330,7 @@ impl Plan {
             volume_iops: sizes.rates.map(|(operations, _)| operations),
             volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             owners,
+            clock: ClockSource::Fixture,
             attachment: instance,
         };
         if seats.prepares == Prepares::Begin && AttachShape::facts(drive.kind).put_ahead == 0 {
