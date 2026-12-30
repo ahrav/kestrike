@@ -104,7 +104,7 @@ const UNWOUND: &str = "native::hosted::runtime_tests::a_bring_up_that_unwinds_re
 const UNWOUND_SERVING: &str = "native::hosted::runtime_tests::a_serving_thread_that_unwinds_is_held_by_its_supervisor_where_its_port_s_clear_is_not_shown";
 
 /// The notice a thread writes where it parks for a start whose network function is in reach, as the bind's runbook quotes it.
-const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
+const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending";
 
 /// The release of a start that came up and handed its port back: every stage behind the burst's, in order.
 const RELEASE: [ReleaseStage; 11] = [

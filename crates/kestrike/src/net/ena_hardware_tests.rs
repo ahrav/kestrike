@@ -64,8 +64,9 @@
 //! ends otherwise at or behind its environment's native
 //! initialization with no stop of the port proven, by a refused stage, a
 //! held release or an unwind, the runner has the function's bus mastering shown
-//! off before the case fails, as a hosted start does where its bring-up
-//! returns. Where that is not shown, the case's thread parks for good in
+//! off, with no request of its own pending, before the case fails, as a
+//! hosted start does where its bring-up returns. Where that is not shown,
+//! the case's thread parks for good in
 //! place of failing, through the storage side's `hold`: the park attempts
 //! its notice on standard error at once and again 60 seconds behind the
 //! return of each attempt, for as long as the process lives, and
@@ -800,7 +801,7 @@ pub(super) fn served_under<C>(
 /// again 60 seconds behind the return of each attempt. The line is the
 /// same where no clear was made, because no port
 /// showed the start to control the function, where a clear was made
-/// and did not read back, and where bus mastering read off and a request
+/// and is not shown, and where bus mastering was shown off and a request
 /// of the function's own stayed pending or could not be read.
 const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
 
@@ -1187,7 +1188,7 @@ fn the_port_stops_with_proof_and_tears_down_in_order() {
         for _ in 0..1_000 {
             assert_eq!(port.service(), crate::native::Health::Running);
         }
-        let pending = pending_ahead_of_stop(port.bdf());
+        let pending = port.request_pending();
         let began = Instant::now();
         let stopped = port.stop();
         eprintln!(
@@ -1197,32 +1198,6 @@ fn the_port_stops_with_proof_and_tears_down_in_order() {
         stopped.expect("the started port's stop is proven");
         port
     });
-}
-
-/// What the function at `bdf` shows of its Transactions Pending bit at this
-/// instant, for the line a case prints ahead of its port's stop: `None`
-/// where the case cannot read it. The read is the case's own, of the
-/// function's `config` as the bind module judges its path, and it writes
-/// nothing: it walks the capability list to the PCI Express capability and
-/// takes the bit of value 0x20 of Device Status, 0x0A bytes into it.
-fn pending_ahead_of_stop(bdf: &str) -> Option<bool> {
-    let path = crate::bind::Host::system().function_config(bdf).ok()?;
-    let config = std::fs::read(path).ok()?;
-    if config.get(6)? & 0x10 == 0 {
-        return None;
-    }
-    let mut at = usize::from(config.get(0x34)? & !3);
-    // The 48 dwords past the header bound a well-formed list.
-    for _ in 0..48 {
-        if at < 0x40 {
-            return None;
-        }
-        if *config.get(at)? == 0x10 {
-            return Some(config.get(at + 0x0A)? & 0x20 != 0);
-        }
-        at = usize::from(config.get(at + 1)? & !3);
-    }
-    None
 }
 
 /// The stages a release of a client's start runs where the start failed
@@ -1986,7 +1961,7 @@ fn stop_with_put_data_outstanding<'e>(
     assert_eq!(contained.requests(), 0, "no containment before the stop");
     let watchdog = Watchdog::arm(Duration::from_secs(60), contained.clone()).unwrap();
     let mut port = burst.into_port();
-    let pending = pending_ahead_of_stop(port.bdf());
+    let pending = port.request_pending();
     let began = Instant::now();
     let stopped = watched(port.stop(), &watchdog);
     eprintln!(

@@ -389,7 +389,7 @@ struct Shown {
     said: Vec<String>,
     /// Whether the scripted process, and with it any mock its stages made over the start's arena, outlived the start.
     kept: bool,
-    /// How often the start asked its stages to show the scripted network function's bus mastering off.
+    /// How often the start asked its stages to show the scripted network function stopped, its bus mastering off and no request of its own pending.
     clears: usize,
     /// The release steps the scripted stages had recorded where the start first asked that; `None` where it asked nothing.
     asked: Option<usize>,
@@ -449,7 +449,7 @@ impl Scene {
             .map_or(0, |supervisor| supervisor.requests())
     }
 
-    /// How often the start asked its stages to show the scripted network function's bus mastering off.
+    /// How often the start asked its stages to show the scripted network function stopped, its bus mastering off and no request of its own pending.
     fn clears(&self) -> usize {
         self.steps.get().map_or(0, |steps| steps.clears())
     }
@@ -1463,7 +1463,7 @@ fn a_ready_record_names_its_run_only_whole_as_the_serve_published_it() {
 struct Parked {
     /// Whether its end record stood.
     stood: bool,
-    /// How often it had asked its stages to show the scripted network function's bus mastering off.
+    /// How often it had asked its stages to show the scripted network function stopped, its bus mastering off and no request of its own pending.
     clears: usize,
     /// The release steps the scripted stages had recorded.
     released: usize,
@@ -1972,7 +1972,7 @@ fn failed_and_held(state: &Path) -> [String; 3] {
     ["failed", "held", "ok"].map(|key| value(&end, key))
 }
 
-/// A start that fails at or behind its environment's native initialization with no stop of a port proven has its function's bus mastering off where it returns its refusal, and asks its stages to show that once. Where a port of the start's environment holds the function, the stages clear its bus mastering and the clear reads back: an attach refused behind the driver's configure, inside a constructed port that took no lease, and one refused at the port's qualification, each with a release that ran to its end, its undo among its steps; a start refused at registration whose environment's finish held; and an attach refused whose release ran the registration's undo, with no port to stop, and then held at the arena. An environment whose initialization failed, which leaves unknown whether its probe ran, holds no port: the start writes nothing and returns over a function that reads bus mastering off. A start refused at its registration or at its port's attach is asked inside its release, ahead of everything that release gives back: its script has recorded no release step where it asks. The start whose environment's initialization failed is asked behind its arena's release, the one release step its script records.
+/// A start that fails at or behind its environment's native initialization with no stop of a port proven has its function shown stopped, its bus mastering off and no request of its own pending, where it returns its refusal, and asks its stages to show that once. Where a port of the start's environment holds the function, the stages clear its bus mastering and the clear reads back: an attach refused behind the driver's configure, inside a constructed port that took no lease, and one refused at the port's qualification, each with a release that ran to its end, its undo among its steps; a start refused at registration whose environment's finish held; and an attach refused whose release ran the registration's undo, with no port to stop, and then held at the arena. An environment whose initialization failed, which leaves unknown whether its probe ran, holds no port: the start writes nothing and returns over a function that reads bus mastering off. A start refused at its registration or at its port's attach is asked inside its release, ahead of everything that release gives back: its script has recorded no release step where it asks. The start whose environment's initialization failed is asked behind its arena's release, the one release step its script records.
 ///
 /// The case rejects a start that returns with the function as the probe left it; a clear made in the attach's own refusal path, which the registration's and the environment's rows have none of; a rule that counts a probe only where the environment's stage completed; a rule that reads the undo of a release as a proven stop of a port; a port that takes its lease ahead of its configure, which leaves the release of a refused configure held, with a lease that no stop proof retired; a start that asks its stages for the function's stop twice, as one does whose release asks at its port's stop stage and whose reading behind the bring-up's return asks wherever no stop of a port is proven, on the row whose environment's finish holds; and a start refused at its registration or at its port's attach that asks behind a step of its release.
 #[cfg_attr(
