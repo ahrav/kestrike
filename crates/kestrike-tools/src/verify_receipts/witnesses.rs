@@ -249,8 +249,8 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
             (read, directory, source, listed)
         }
     };
-    // The root is held to the checkout, and each walk from it holds the file of a `#[path]`
-    // attribute to the same top.
+    // The root is held to the checkout, and each walk from it holds the module files it
+    // opens to the same top.
     in_checkout(&source, top)?;
     let root = Root {
         within: Some(top.to_owned()),

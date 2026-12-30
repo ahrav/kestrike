@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -286,7 +286,7 @@ pub(super) fn scopes_with(
 /// root includes, and not the root; the
 /// walk over a package's roots takes the flat file there. `InvalidData` with the file's path
 /// for a root or a module file whose interpreter line opens a comment or a literal that ends
-/// below it, for a root and for the file of a `#[path]` attribute that resolve outside the
+/// below it, for a root and for a module file that resolve outside the
 /// checkout at `top` ([`in_checkout`]), and, with the file that holds the declarations, for
 /// a module on the way that the build of `gate` declares twice. `FileTooLarge` with the
 /// file of a scope text whose read for its declarations takes the holder of `declared` past
@@ -343,8 +343,8 @@ pub(super) fn scopes_from(
             (root, body, source.clone(), source.join(root))
         }
     };
-    // The root is held to the checkout, and the walk holds each file that a `#[path]`
-    // attribute names on the way to it.
+    // The root is held to the checkout, and the walk holds each module file it opens on
+    // the way to it.
     in_checkout(&source, top)?;
     first.within = Some(top.to_owned());
     let first = Input::Root(first, directory, source);
@@ -697,8 +697,8 @@ pub(super) fn listing_walk(
 /// declaring scope for a declaration whose attributes `gate` has no meaning for and for a
 /// module on the way that the build of `gate` declares twice. It returns `InvalidData` with
 /// the file's path for a file whose interpreter line opens a comment or a literal that ends
-/// below it and, below a root that holds its checkout's top, for the file of a `#[path]`
-/// attribute that resolves outside that checkout. A fault
+/// below it and, below a root that holds its checkout's top, for a module file that
+/// resolves outside that checkout. A fault
 /// checking or reading a module file reports its path. The count of [`counted`] covers this
 /// walk's module files, its inline modules and its splices into inline modules.
 pub(crate) fn gated_listing_walk(
@@ -724,6 +724,18 @@ pub(crate) fn gated_listing_walk(
 /// One scope text a walk reaches: the text, the mark of [`Scope::opens_file`] and the file
 /// that holds the text.
 type Reached = (String, bool, PathBuf);
+
+/// The file a walk reads a module from: `file`, the regular file it opened at `target`, or,
+/// for a strict walk that holds its checkout's top as `within`, the file that
+/// [`in_checkout`] holds to that top.
+///
+/// # Errors
+///
+/// The error of [`in_checkout`] for a module file that resolves outside the checkout: one
+/// that a `#[path]` attribute names, and one at its default place that is a link.
+fn module_file(file: File, target: &Path, within: Option<&Path>) -> Result<File, PathError> {
+    within.map_or(Ok(file), |top| in_checkout(target, top))
+}
 
 /// `walk_with` reads each selected module through the descriptor that `open_source_with` returns.
 #[cfg(test)]
@@ -782,7 +794,7 @@ fn walked(
     // build compiles, which the declarations of one name in one scope share.
     let mut pending = vec![(first, names, false, true, None, 0)];
     let mut siblings = None;
-    // The checkout's top, to which a strict walk holds the file of a `#[path]` attribute.
+    // The checkout's top, to which a strict walk holds each module file it opens.
     let mut within = None;
     // How many declarations of one module the walk's build compiles, by the place a state
     // holds: one build holds one module of a name.
@@ -810,16 +822,14 @@ fn walked(
                 (root.text, dir.clone(), dir, source)
             }
             Input::Override(target) => {
-                let Some(mut file) = opened(&target)? else {
+                let Some(file) = opened(&target)? else {
                     if listing {
                         let source = declaring.as_deref().unwrap_or(target.as_path());
                         return Err(absent(source, &[&target]));
                     }
                     continue;
                 };
-                if let Some(top) = &within {
-                    file = in_checkout(&target, top)?;
-                }
+                let file = module_file(file, &target, within.as_deref())?;
                 let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
@@ -848,6 +858,7 @@ fn walked(
                     }
                     (None, None) => continue,
                 };
+                let file = module_file(file, &target, within.as_deref())?;
                 let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)

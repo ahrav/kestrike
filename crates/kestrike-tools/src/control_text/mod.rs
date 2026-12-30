@@ -28,8 +28,9 @@
 //!
 //! What a strict lookup refuses, by the two ways of the paragraph above. With the file's
 //! path: a source with a carriage return and no line feed behind it; a root or a module file
-//! whose interpreter line opens a comment or a literal that ends below it; a root, and a
-//! file that a `#[path]` attribute names, that resolves outside the checkout; a module with
+//! whose interpreter line opens a comment or a literal that ends below it; a root and a
+//! module file that resolve outside the checkout, by a `#[path]` attribute or by a link at
+//! the file's own place; a module with
 //! no path attribute for which both of its default files stand; a module on the way that the
 //! lookup's build declares twice; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of

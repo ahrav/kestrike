@@ -159,8 +159,8 @@ fn included(path: &Path, under: &Path, words: &Held, step: impl FnOnce()) -> io:
     Ok(file)
 }
 
-/// The regular file at `path`, which a strict read selects by a path of the source's own
-/// choosing, a root or the file of a `#[path]` attribute, held to the checkout at `top` by
+/// The regular file at `path`, a root or a module file that a strict read selects, held to
+/// the checkout at `top` by
 /// the containment check of [`included`]: the kernel spells the file inside the directory it
 /// spells for `top`, through whatever links either path holds.
 ///
@@ -395,7 +395,7 @@ pub(crate) struct Root {
     /// expands no sibling include.
     pub siblings: Option<Siblings>,
     /// The top of the checkout that the root is read in, to which a strict walk from the
-    /// root holds the file of each `#[path]` attribute it follows ([`in_checkout`]); `None`
+    /// root holds each module file it opens ([`in_checkout`]); `None`
     /// for a root that its reader places in no checkout, whose walk holds no file.
     pub within: Option<PathBuf>,
 }
