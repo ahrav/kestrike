@@ -1785,6 +1785,7 @@
           "with `entries.serving` `serving`, `entries.phase` neither `held` nor `parked`, nothing withheld, no refusal, no withdrawal and `entries.served` above 0;",
           "A cold open over the cleared record gives up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay ancestry would recover, which the refused checkpoint did not hold.",
           "Where it unwound behind the commit it ends `Rerun(Unwound)`, and on a lab host no next start follows by itself: the `run` ends with status 9, behind which the supervisor starts no child and the unit stays down until an operator has made the `reset`",
+          "The `reset` empties the store's records, so no start behind it reads the cleared record or the named checkpoint. Where the target's next incarnation reaches its bootstrap with no `reset` ahead of it, that bootstrap is cold: at a higher `E`, on the same volume,",
           "Read those fields with condition 4"],
-   "out": ["gives up only what the refused checkpoint held", "or as a rerun where it unwound behind the commit", "`clock` or `later`", "Read those nine fields"]}
+   "out": ["gives up only what the refused checkpoint held", "or as a rerun where it unwound behind the commit", "`clock` or `later`", "Read those nine fields", "Where the target's next incarnation reaches its bootstrap, that bootstrap is cold"]}
 ]}

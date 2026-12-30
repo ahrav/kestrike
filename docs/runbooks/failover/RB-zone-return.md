@@ -788,7 +788,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   a complete read of each named key whose bytes equal those known for it.
 - **Timeout:** `{restart_wait}`.
 - **Deviation:** the origin rate passes `{origin_load_budget}` above `{origin_baseline}`: pause the starts and
-  escalate. A rate saved with no interval or no coverage, one whose bucket does not open behind the last start of the
+  escalate. A rate saved with no interval or no coverage, one saved with no selector or no scope, one whose resolved
+  selector leaves out a host of the batch, one whose bucket does not open behind the last start of the
   batch, one whose coverage leaves out a part of its bucket, and a service-wide rate each leave the batch decision "not
   established": start no further batch from it. A baseline that lacks one of the facts that the Entry conditions ask of
   it leaves every batch so, and nobody supplies the fact behind the outage. The decision waits for a rate of the zone

@@ -554,6 +554,7 @@ that returns a standby, an unnamed or the fresh role, on a role read that fails 
 a role read that unwinds; a read of the restart role or of a retired role keeps it (`wait` and `wait_with` in
 `host/serve.rs`). The process's next start refuses again while its Report reads the same. Behind a role read that
 unwound (`Rerun(Unwound)`) a lab `run` ends with status 9, and no start follows until an operator has made the `reset`.
+The `reset` empties the store's records, so no start behind it reads the record that this restart read.
 The volume stays active
 and retained, and the shard stays unavailable until an operator acts or the
 volume is lost (`failover/restart.rs`, `Check::Unheld`).
@@ -884,8 +885,9 @@ write of the restart that the store denied, for a bump a denied write under the 
 admits the hold by that call where the bump sent no other request. A denied call shows its own request alone. A bump
 throttled first and then denied returns as unknown and can have committed, so where an earlier request of the same bump
 stands beside the denied one, or the read does not show whether one does, take the outcome as unknown and open
-[RB-unknown-write](RB-unknown-write.md). A denied read shows in the same read and is no evidence of a refused write: the
-client reads every failed read `unavailable`, denied or not (`read`). A hold with no denied write of its restart
+[RB-unknown-write](RB-unknown-write.md). Escalate to `{escalation_store}` with the denied call in either case. A
+denied read shows in the same read and is no evidence of a refused write: the client reads every failed read
+`unavailable`, denied or not (`read`). A hold with no denied write of its restart
 has no source for its class. The store route's rows do not show it: its report rows read an entry of the shard,
 and its status rows read the reconciler's own store reads (`store-unread`). For such a hold the two telemetry rows
 are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from them, and take no class on a guess.
@@ -1305,10 +1307,12 @@ three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTIO
   active volume ends. The standby took the shard over and its own entry reads
   `entries.metadata` `foreign-format` or `unsupported`, or `entries.metadata` `unloadable` with
   `entries.load_refusal` `stale-write` or `unreadable`: return to step 2 for the successor's entry, which the shard
-  record now names owner, and route it through step 3 by its own labels. Where the hold stands past the Timeout and the
-  shard record still names this host owner, at whatever attempt, escalate to `{escalation_owner}` with the record and
-  the entries read. At each `{held_owner_review}` read the shard record again and take this step's Action, with no
-  standby's entry where the record names no standby, and add each reading to that escalation.
+  record now names owner, and route it through step 3 by its own labels. Where the record names the former standby owner
+  and its entry holds under a label that this Deviation does not list, escalate to `{escalation_owner}` with the record
+  and the entry. Where the hold stands past the Timeout and the shard record still names this host owner, at whatever
+  attempt, escalate to `{escalation_owner}` with the record and the entries read. At each `{held_owner_review}` read the
+  shard record again and take this step's Action, with no standby's entry where the record names no standby, and add each
+  reading to that escalation.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the health bit, the record before and after.
@@ -1485,7 +1489,9 @@ fallback unwinds behind the commit ends `Rerun(Unwound)` in the place of the hol
 `host::incarnation`), and no next start follows by itself on a lab host: the `run` ends with status 9, an end of its
 store cycle that is not proven, behind which the supervisor starts no child and the unit stays down until an operator
 has made the `reset` ([RB-activation](RB-activation.md) states what follows status 9). An unanswered write ends a lab
-`run` with status 9 as well. After a crash or an unanswered write the next start reads either record, and where it
+`run` with status 9 as well. The `reset` empties the store's records, so no start behind it reads the cleared record or
+the named checkpoint. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients that
+go ahead of it. After a crash with no `reset` behind it the next start reads either record, and where it
 acquires its tenure its bootstrap follows the record that it read: cold over the cleared one, and over one that still
 names the checkpoint a warm load that is judged anew. A clear that commits between that read and the start's bump
 refuses the bump, and the start ends held. A store client that adopted the dropped
@@ -1519,7 +1525,9 @@ an unanswered write, a log write that failed behind the commit and a regression 
 attempt itself unwinds, `settle` (module `host::incarnation`) ends the incarnation `Rerun(Unwound)` and puts no held
 status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; the attempt
 records no drop, also where its clear committed. On a lab host that end is status 9, and no start follows it until an
-operator has made the `reset`. A next incarnation that passes its restart's own checks takes the
+operator has made the `reset`. The `reset` empties the store's records, so no start behind it reads the cleared record
+or the named checkpoint. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients
+that go ahead of it. A next incarnation with no `reset` ahead of it that passes its restart's own checks takes the
 cold bootstrap where the clear committed, and the warm load again where the record still names the checkpoint. The entry
 of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner,
 reads no `unloadable`, serves an empty index, which refills from the origin, and reads the dropped load's

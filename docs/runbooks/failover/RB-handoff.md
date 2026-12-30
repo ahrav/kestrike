@@ -1148,8 +1148,9 @@
   record shows: the refusing incarnation ends held. Where it unwound behind the commit it ends `Rerun(Unwound)`, and on
   a lab host no next start follows by itself: the `run` ends with status 9, behind which the supervisor starts no child
   and the unit stays down until an operator has made the `reset` ([RB-activation](RB-activation.md) states what follows
-  status 9). Where the target's next incarnation reaches its bootstrap, that bootstrap is cold: at
-  a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
+  status 9). The `reset` empties the store's records, so no start behind it reads the cleared record or the named
+  checkpoint. Where the target's next incarnation reaches its bootstrap with no `reset` ahead of it, that bootstrap is
+  cold: at a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
   of its bootstrap or at it: the clear does not ensure that it opens. A cold open over the cleared record gives
   up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay
   ancestry would recover, which the refused checkpoint did not hold. On this tree the crate's test build and a

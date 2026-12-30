@@ -647,8 +647,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      names, or holds no entry of the handoff's shard and volume that reads the fields the record holds as the record
      holds them, look up no report by a sequence alone: every field of the entry that the handoff record
      does not hold stays unread, `entries.tenure`, `entries.load_cause` and `entries.retention` among them. Take no
-     field of the entry sent here from a later entry, the owner's next entry that RB-blocker's step 3 reads before its
-     escalation included. Where
+     field of the entry sent here from a later entry, one of the owner that RB-blocker's step 3 adds to its escalation, which
+     waits for none, included. Where
      the `entries.load_cause` read here is `saved` or `limit`, this step's precondition does not hold for the entry:
      look for no C1 record, run none of this step's reads, record the cause with the handoff record and escalate as
      the `load-refused` row states, with the label and the cause. An entry gives that key only where its
