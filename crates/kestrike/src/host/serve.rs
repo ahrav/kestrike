@@ -53,7 +53,8 @@
 //!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
 //!   that failed on every try comes back in [`Unbrought::unpublished`]. `ended_short` also hands over the
 //!   EARLY-END status that `held_back_status` builds when the volume guard holds back the first format before
-//!   `Live`.
+//!   `Live`. A request to retire hands nothing over: `ended_short` builds its parked status from the owner in
+//!   custody and returns it in [`Unbrought::requested`], for the park to publish (REQUEST-PARK in `recover`).
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -93,8 +94,8 @@ use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
 use super::recover::{
-    Role, Tenure, hand_over, held_back_status, held_load_status, setup_fault_status, survey,
-    suspended_status, unsupported_status,
+    Role, Tenure, hand_over, held_back_status, held_load_status, setup_fault_status,
+    short_request_status, survey, suspended_status, unsupported_status,
 };
 use super::renewal::Renewal;
 use super::time_namespace;
@@ -197,6 +198,10 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// it keeps the fault it ended with here, as [`cause::Cause::Exit`], beside its exit [`Rerun::Unwound`]. A refused facade issue, registration, owner start or coverage install reaches the result
     /// as the text of its [`Exit::Fault`] alone, and an end short of `Live` is named by the exit and the custody.
     pub cause: Option<cause::Cause>,
+    /// The parked status of a bring-up that ended with a request to retire (REQUEST-PARK in
+    /// [`recover`](mod@super::recover)), built from the owner in custody and published by nothing here: the park
+    /// behind this end publishes it, where the end's settling keeps the exit. `None` for every other end.
+    pub requested: Option<Status>,
     /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
     /// [`fall_back`](super::fallback::fall_back) settles it.
     withheld: Option<Box<Status>>,
@@ -456,6 +461,7 @@ fn outside<'s, 'a, 'm, P: Platform, D: Disk, T>(
         custody: Custody::Driver { disk, transport },
         unpublished: None,
         cause: Some(cause::Cause::TimeNamespace(refused)),
+        requested: None,
         withheld: None,
         verdict: None,
     });
@@ -471,7 +477,10 @@ fn outside<'s, 'a, 'm, P: Platform, D: Disk, T>(
 /// builds its final status at `at` and hands it over the same way, under the phase the duties' publication
 /// states for the owner's authority state (EARLY-END); the fallback's verdict drops no checkpoint behind such a
 /// root. When the earlier status checks yield `None` and the authority withdrew for a detected suspend,
-/// `suspended_status` supplies the EARLY-END status, whose entry carries the withdrawal label `suspend`. If the verdict unwinds, `ended_short` returns
+/// `suspended_status` supplies the EARLY-END status, whose entry carries the withdrawal label `suspend`. A request to retire hands nothing over: `ended_short` builds its parked status, dated at `at`, from the
+/// tenure, the authority and the metadata outcome the owner in custody reads, and returns it in
+/// [`Unbrought::requested`] (REQUEST-PARK in [`recover`](mod@super::recover)). If the verdict unwinds,
+/// `ended_short` returns
 /// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
 ///
 /// [`bring_up`] calls `ended_short` after its loop. A caller that drives [`turn_up`] directly calls `ended_short`
@@ -493,6 +502,7 @@ where
         custody: Custody::Owner(Box::new(owner)),
         unpublished: None,
         cause: None,
+        requested: None,
         withheld: None,
         verdict: None,
     };
@@ -517,6 +527,8 @@ where
         // result inside `contain` keeps a panic from an error's destructor in the same scope as a panic from `write`.
         let _ = contain(|| drop(held.sink.write(line.as_bytes())));
     }
+    // Each final status of the chain below takes the hand-over's shard and volume as the caller gave them: none is
+    // held to the owner's session.
     let key = (&held.holder, held.shard, held.run);
     let last = held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
         // Where no held load's status is built, the owner in custody of a hold states its authority and its
@@ -536,6 +548,27 @@ where
             })
             .or_else(|| suspended_status(key, &unbrought.exit, withdrawn, held.recovery, at))
     });
+    // A request to retire states what the owner in custody reads of its tenure and of its authority, through
+    // readings that take no clock sample, before the caller's settling releases that owner. Its entry names the
+    // hand-over's shard and volume beside that tenure, so it is built only where the owner's session names the
+    // same two; under any other hand-over the exit and the custody stand and no request's status is built.
+    unbrought.requested = match (&unbrought.exit, &unbrought.custody) {
+        (Exit::Retire(_), Custody::Owner(owner))
+            if owner.tenure().shard() == held.shard
+                && owner.tenure().active() == held.holder.volume =>
+        {
+            let session = owner.tenure();
+            let risen = (
+                (session.generation(), session.epoch()),
+                owner.authority_state(),
+                owner.authority_flip(),
+                owner.authority_withdrawal(),
+            );
+            let observed = (risen, owner.volume_metadata_outcome());
+            short_request_status(key, &unbrought.exit, observed, held.recovery, at)
+        }
+        _ => None,
+    };
     if falls_back {
         unbrought.withheld = last.map(Box::new);
     } else {
@@ -981,6 +1014,7 @@ where
             custody,
             unpublished: None,
             cause: None,
+            requested: None,
             withheld: None,
             verdict: None,
         })
@@ -1000,6 +1034,7 @@ where
             custody: Custody::Driver { disk, transport },
             unpublished: None,
             cause: None,
+            requested: None,
             withheld: None,
             verdict: None,
         });
@@ -1580,21 +1615,6 @@ const PHASES: [(&str, RecoveryPhase); RECOVERY_PHASES] = [
     ("fill-readiness", RecoveryPhase::FillReadiness),
 ];
 
-/// The recovery record line of `owner`'s tenure once its first-safe-hit span has closed, as the report stands at
-/// this call:
-///
-/// ```text
-/// recovery g <g> a <a> <phase> <start>..<end> operations <n> rows <n> ... installed <n> omitted <n>
-/// failed-units <n> unread-units <n> suffix-damage <n> suffix-tails <n> suffix-dropped <n> suffix-unread <n>
-/// slot-superseded <n> slot-withheld <n> failed-reads <n> failed-read-units <unit>,<unit>...
-/// ```
-///
-/// on one line. `(g, a)` is the tenure. The phases follow in the order initialization, adoption, replay,
-/// first-safe-hit, retained-readiness, fill-readiness, each with its span and its own counts. A span's ticks are
-/// the `now()` values the owner's polls took, on the caller's timeline, and `-` stands for a tick the report does
-/// not hold at this call: a phase still open then, such as a fill readiness that follows the first hit, prints
-/// `-`.
-///
 /// `recovery_line` inlines into its caller as the read of the span's end; the line is formatted out of line.
 #[inline(always)]
 pub fn recovery_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
@@ -1617,7 +1637,6 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ) -> String {
     let report = owner.recovery_report();
     let (generation, epoch) = owner.authority_report().tenure;
-    // One allocation holds the line: its labels take about 370 bytes, and its 37 numbers the rest.
     let mut line = String::with_capacity(1024);
     let _ = write!(line, "recovery g {} a {}", generation.get(), epoch.get());
     let at = |tick: Option<u64>| tick.map_or_else(|| "-".to_owned(), |tick| tick.to_string());
@@ -1636,7 +1655,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let _ = write!(
         line,
         " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
-         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} failed-reads {} \
+         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} omitted-places {} failed-reads {} \
          failed-read-units {}",
         warm.installed,
         warm.omitted,
@@ -1649,6 +1668,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.suffix_unread,
         warm.slot_superseded,
         warm.slot_withheld,
+        warm.omitted_places,
         warm.failed_reads.count(),
         warm.failed_reads
     );

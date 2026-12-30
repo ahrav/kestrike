@@ -128,6 +128,10 @@ impl Store for Proxy {
     fn namespace(&self) -> Namespace {
         NAMESPACE
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl Provider for Proxy {

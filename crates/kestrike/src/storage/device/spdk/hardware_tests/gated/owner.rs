@@ -2117,7 +2117,6 @@ where
                     run_units: 1,
                     walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
                     defer_blocks: 0,
-                    stated_blocks: 0,
                     spread_unit_ns: 0,
                 },
             )),
@@ -2384,7 +2383,9 @@ where
             started
         };
         let gates = (&gate, StandbyGate::qualified());
-        let starts = (vet, lane, opened);
+        // The gated owner runs under no supervisor that keeps a restart's request to retire: its intake refuses,
+        // and the request comes back in the incarnation's end.
+        let starts = (vet, lane, opened, |_: incarnation::Retiring| false);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let open_writes = super::cut::armed_here().map(|armed| armed.open_writes);
         let incarnated = incarnate(
@@ -2522,6 +2523,7 @@ where
         stopped: released,
         client,
         refusal: class,
+        unreceived: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),

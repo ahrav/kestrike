@@ -128,6 +128,11 @@ fn cut_of(region: u64, passes: u64) -> u64 {
     passes * (region - region / 2)
 }
 
+fn cut_of_the_least_region(passes: u64) -> u64 {
+    const LEAD: u64 = 32 + 1;
+    259 - 259 / 2 + (passes - 1) * (259 - LEAD)
+}
+
 #[test]
 fn a_tenure_of_single_reach_takes_200_changes_a_second_through_eight_regions_of_64_keys() {
     let left = turned(64, 8 * 259);
@@ -139,8 +144,8 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_through_eight_regions_of_
     );
     assert_eq!(
         (left.cut, left.capture),
-        (cut_of(259, 15), 16),
-        "fifteen passes, more than the four slots, one for each 130 blocks, the last at block 1,950: {left:?}"
+        (cut_of_the_least_region(9), 10),
+        "nine passes, more than the four slots, the last at block 1,938, inside the eighth region: {left:?}"
     );
     assert_ne!(left.exit, Exit::Rerun(Rerun::Planned));
 }
@@ -190,8 +195,8 @@ fn a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capaci
         "{left:?}"
     );
     assert!(
-        (15..=16).contains(&left.capture),
-        "fourteen or fifteen passes behind the open's: {left:?}"
+        (10..=11).contains(&left.capture),
+        "nine or ten passes behind the open's: {left:?}"
     );
 }
 
@@ -373,6 +378,14 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
         record.cut > 3 * region,
         "the settled cut stands above the blocks of three tenures that each take their delta blocks once: {left:?}"
     );
+    let passes = u64::from(record.checkpoint.expect("a settled cut").capture);
+    let by_halves = passes * (region / 2) * 100 / record.cut;
+    assert_eq!(
+        by_halves >= 95,
+        region >= 1_024,
+        "{by_halves} of 100 blocks came a half of the region to a pass: each begins at that half in a region of 1,024 \
+         blocks or more, and later in a smaller one: {left:?}"
+    );
 }
 
 #[test]
@@ -406,7 +419,7 @@ fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_stops_its_grants_and_
         "{left:?}"
     );
     assert!(
-        left.taken == 259 - 259 / 2 + 2 * (259 - 33) + 259 - 32
+        left.taken == cut_of_the_least_region(3) + 259 - 32
             && (2 * 259 + 100..=left.taken).contains(&left.cut),
         "the third pass cut at 582, so the stray finds the tenure with room to block 841: it takes changes to \
          32 blocks ahead of that and rolls, and the roll's cut lies behind the stray: {left:?}"
@@ -572,14 +585,16 @@ fn evicting_through(regions: u64, recorded: Option<u64>, region: u64) {
          of one part in 16 of the payload for removals that wait for their certified end: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
+    // A publication that the suffix log refuses while the log is required and not yet open reads `Contended`. A
+    // history here holds at most one such publication, so a second `Contended` would be another cause.
+    let unopened = kept.refused.get("Failed(Contended)").copied().unwrap_or(0);
     assert!(
         refused * 1_000 <= kept.published
-            && kept
-                .refused
-                .keys()
-                .all(|kind| kind == "Failed(ObjectPressure)"),
+            && unopened <= 1
+            && (kept.refused.keys())
+                .all(|kind| kind == "Failed(ObjectPressure)" || kind == "Failed(Contended)"),
         "a pass starts ahead of the capacity by the blocks it lets in, so the log refuses fewer than one PUT \
-         in a thousand: {kept:?}"
+         in a thousand, each `Failed(ObjectPressure)` or, at most once, `Failed(Contended)`: {kept:?}"
     );
     assert_eq!(
         kept.complete, kept.members,
@@ -1969,6 +1984,10 @@ impl Store for LostPublish {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -2481,11 +2500,11 @@ fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followe
         (1, &Exit::Rerun(Rerun::Planned)),
         "{left:?}"
     );
-    let room = cut_of(259, 92) + 259 - 32 - 12_000;
+    let room = cut_of_the_least_region(53) + 259 - 32 - 12_000;
     assert_eq!(
         (left.taken, left.refused),
         (12_000 + room, 0),
-        "the 92nd pass cuts at block 11,960 and the region ends at block 12,219, so the tenure takes the 187 \
+        "the 53rd pass cuts at block 11,882 and the region ends at block 12,141, so the tenure takes the 109 \
          changes its room holds ahead of the roll's margin of 32 blocks and refuses none: {left:?}"
     );
     assert!(
@@ -2532,6 +2551,10 @@ impl Store for Away {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -3127,9 +3150,9 @@ const EBS_REGION: u64 = 16_387;
 #[test]
 fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_second_where_it_has_doubled()
  {
-    // At the plan's two milliseconds 65,536 fills take fewer blocks than half the region, so no pass would start.
+    let _memory = super::holding_mib(480);
     // An age of one nanosecond seals a block a turn, and the case counts blocks.
-    let filled = filled_fresh(65_536, 8, Some(1));
+    let filled = filled_fresh(81_920, 8, Some(1));
     assert_eq!(delta_blocks(&filled.plan.layout()), EBS_REGION, "premise");
     let half = EBS_REGION - EBS_REGION / 2;
     let first = filled.cuts.first().copied().unwrap_or(u64::MAX);
@@ -3161,10 +3184,10 @@ fn a_restarted_tenure_whose_unit_commands_answer_4_7_ms_late_from_its_first_fill
     );
     assert_eq!(
         left.cuts,
-        [left.opened_cut + EBS_REGION - EBS_REGION / 2],
-        "the open's pass ran ahead of every fill, so the first pass beside the fills starts with half the \
-         region left, 8,194 blocks above the open's cut, and its 400 commands of 4.7 ms end with room left: \
-         {left:?}"
+        [1, 2].map(|passes| left.opened_cut + cut_of(EBS_REGION, passes)),
+        "the open's pass ran ahead of every fill, so the two passes beside the 18,000 fills start with half the \
+         region left, 8,194 and 16,388 blocks above the open's cut, and the 400 commands of 4.7 ms of each end \
+         with room left: {left:?}"
     );
     assert!(
         left.refused == 0 && left.stop_us <= 60_000,

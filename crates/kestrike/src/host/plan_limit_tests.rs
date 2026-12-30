@@ -4,9 +4,9 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    DeviceKind, LAB, LIMITS, PUTS, Role, Round, SLOTS, SOURCES, Stepping, TURNS, Upload,
-    UploadOutcome, Volume, WINDOW, configured, numbered, planned, planned_on, put, recorded_on,
-    tenure_under, turning_key,
+    DeviceKind, LAB, LIMITS, LISTED, LISTING_US, PUTS, Role, Round, SLOTS, SOURCES, Stepping,
+    TURNS, Upload, UploadOutcome, Volume, WINDOW, configured, numbered, planned, planned_on, put,
+    recorded_on, tenure_under, turning_key,
 };
 use crate::failover::records::{Layout, delta_blocks};
 use crate::host::Exit;
@@ -44,6 +44,7 @@ impl Drop for Set {
         SOURCES.set(None);
         WINDOW.set(None);
         LIMITS.set(None);
+        LISTING_US.set(None);
         TURNS.set(1);
     }
 }
@@ -58,9 +59,9 @@ impl Drop for Set {
 #[test]
 fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds_keeps_a_slot_free()
 {
-    let _memory = super::holding_mib(1_070);
+    let _memory = super::holding_mib(1_380);
     const RATE: u64 = 100_000;
-    const SPAN_US: u64 = 1_200_000;
+    const SPAN_US: u64 = 2_000_000;
     let config = rated(256_000, 4_194_304_000);
     let plan = planned(&config).expect("the configuration plans");
     let small = plan.shaped().small_puts as usize;
@@ -72,6 +73,7 @@ fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds
     WINDOW.set(Some(16));
     TURNS.set(8);
     LIMITS.set(Some(config.limits));
+    LISTING_US.set(Some(300_000));
     let object = [0x5A_u8; 1_000];
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let mut lanes: Vec<(Upload, Option<u32>)> = vec![(None, None); 2 * EACH];
@@ -97,7 +99,11 @@ fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds
             return;
         }
         let now = round.now;
-        let elapsed = now - *began.get_or_insert(now);
+        let elapsed = now
+            - *began.get_or_insert_with(|| {
+                LISTED.set(0);
+                now
+            });
         let domain = round.storage.domain_report().expect("the domain reads");
         least_free = least_free.min(domain.free_slots);
         let due = elapsed.min(SPAN_US) * RATE / 1_000_000;
@@ -140,10 +146,12 @@ fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds
         u64::from(offered) == load && evicted >= load,
         "premise: the whole load was offered to a full table: {offered} offered, {evicted} evicted"
     );
+    assert!(LISTED.get() >= 1, "premise: a listing ends in the load");
     assert_eq!(
         (published, puts.room_waits),
         (load, 0),
-        "each PUT is published and none waits for a slot: {least_free} free at the least, {puts:?}"
+        "each PUT is published and none waits for a slot, beside a listing of 300 ms: {least_free} free at the least, \
+         {puts:?}"
     );
     assert!(least_free > 0, "{puts:?}");
 }

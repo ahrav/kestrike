@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use super::super::extent::tests::source;
-use super::super::{DISPATCH, Depth, Expected, Refused, SessionModel, judge};
+use super::super::{DISPATCH, Depth, Expected, Refused, SessionModel, judge, model_actions};
 use super::*;
 use crate::json::{Integer, Value};
 
@@ -28,27 +29,6 @@ fn conjuncts(model: &str) -> Vec<String> {
     let text = &text[..text.find("\n  ///").expect("a doc comment follows safety")];
     let words: Vec<&str> = text.split_whitespace().collect();
     words.join(" ").split(" and ").map(str::to_owned).collect()
-}
-
-/// `step_actions` returns the bare action names in `step`'s `any` block.
-fn step_actions(model: &str) -> Vec<String> {
-    let from = model
-        .find("    any {")
-        .expect("the model's step picks one action");
-    let text = &model[from + "    any {".len()..];
-    let text = &text[..text.find('}').expect("the pick closes")];
-    let mut names = vec![String::new()];
-    let mut depth = 0usize;
-    for letter in text.chars() {
-        match letter {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => names.push(String::new()),
-            _ if depth == 0 && !letter.is_whitespace() => names.last_mut().unwrap().push(letter),
-            _ => {}
-        }
-    }
-    names
 }
 
 #[test]
@@ -87,8 +67,9 @@ fn each_conjunct_of_safety_has_a_mutant_and_each_mutant_replaces_one_place_of_th
 #[test]
 fn each_recipe_stays_within_the_bound_on_actions_of_the_models_step_and_together_they_take_each_one()
  {
-    let actions = step_actions(&model());
-    assert_eq!(actions.len(), 14, "{actions:?}");
+    let mut actions = model_actions(&model(), Path::new("siblings.qnt")).unwrap();
+    assert_eq!(actions.remove(0), "init");
+    assert_eq!(actions.len(), 16, "{actions:?}");
     let bound: usize = BOUND.parse().unwrap();
     let mut taken = BTreeSet::new();
     let cases = listed();

@@ -164,8 +164,6 @@ fn a_served_tenure_of_the_present_owner_ends_the_bound() {
     cell.clean();
 }
 
-/// A fresh report from the record's owner ends the move bound when its entry for the record's tenure has phase
-/// `Serving`, even with `withheld = true` or `refusal = Some(Refusal::ReportTimeout)`.
 #[test]
 fn a_tenure_in_phase_serving_ends_the_bound_where_its_entry_withholds_hits_or_states_a_refusal() {
     let denials: [fn(&mut VolumeEntry); 2] = [

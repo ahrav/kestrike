@@ -38,11 +38,6 @@
 //!   below the slot count it records no insert until then. So the set a replay rebuilds after every recorded
 //!   publication stays within the entry cap of a checkpoint slot and of the warm load, and a layout whose entry cap
 //!   covers the pool's slots refuses no publication of members of one extent under this rule.
-//! - ONE-SLOT-COUNT, the deployment's obligation, on which the bound of an inheriting tenure rests: Every tenure that
-//!   can write or read a volume's retained history runs one effective pool slot count, and that count is at most the
-//!   volume layout's entry cap. No code enforces either half. With pools of different counts a successor can
-//!   acknowledge a fill that makes a later load refuse `Entries`, and a smaller successor can refuse a larger writer's
-//!   history.
 //! - HOLD-UNTIL-DURABLE, the caller's obligation: an append returns the position of its record's last block, and the
 //!   caller holds a retired slot until [`reusable`](super::reusable) admits that position against
 //!   [`durable`](SuffixLog::durable). A refused removal removes nothing, so its entry stays live.
@@ -120,9 +115,15 @@ pub struct SuffixBacklog {
     pub age_ns: Option<u64>,
 }
 
+/// How a tenure's suffix log stands behind a record it does not take, as the journal's room reads a shortage at a
+/// PUT's reservation and as a publication the log refuses reads it ([`SuffixLog::shortage`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuffixShort {
+    /// The fallback for every refusal that is not the unopened log's: an open log short of room for the record, an
+    /// open log with room that refuses for a full queue, a stalled block or the record's body, and a log closed
+    /// behind its open. It is no reading that the journal lacked space.
     Room,
+    /// The tenure requires the log and it never opened; its open clears the state.
     Unopened,
 }
 
@@ -368,6 +369,18 @@ impl SuffixLog {
     /// Whether every logical membership change must be recorded or refused: the log was required, opened or held.
     pub fn required(&self) -> bool {
         self.required
+    }
+
+    /// How the log is short for a record it does not take: `Unopened` while it is required and never opened, when it
+    /// holds no layout, and `Room` otherwise, a log closed behind its open among them. The one reading of that state:
+    /// the journal's room at a PUT's reservation and a publication the log refuses both take it here, so the two
+    /// name one cause for one log.
+    pub fn shortage(&self) -> SuffixShort {
+        if self.required && self.layout.is_none() {
+            SuffixShort::Unopened
+        } else {
+            SuffixShort::Room
+        }
     }
 
     /// Records whether the store's record names a checkpoint or a suffix of another tenure, `inherited`. The
@@ -676,15 +689,26 @@ impl SuffixLog {
         short
     }
 
+    fn holds_widest(&self, limits: SuffixLimits) -> bool {
+        self.widest_left() >= 1 && self.queue_holds_widest(limits)
+    }
+
     fn short(&self) -> bool {
         let Some((limits, j)) = self.open else {
             return false;
         };
-        if self.widest_left() >= 1 && self.queue_holds_widest(limits) {
+        if self.holds_widest(limits) {
             return false;
         }
         let below = self.reserved.saturating_sub(self.head).saturating_sub(1);
         self.reserved < self.exhausted(j) || below >= widest_span()
+    }
+
+    fn spent(&self) -> bool {
+        match self.open {
+            Some((limits, _)) => !self.short() && !self.holds_widest(limits),
+            None => self.session != 0,
+        }
     }
 
     /// `room_stamp` changes when a completed write frees queue blocks and raises the durable end, when the
@@ -694,8 +718,11 @@ impl SuffixLog {
         let ends = (self.durable)
             .wrapping_add(self.certified)
             .wrapping_add(self.reserved);
-        let word =
-            ends.wrapping_mul(4) | u64::from(self.open.is_none()) << 1 | u64::from(self.short());
+        let word = ends.wrapping_mul(16)
+            | u64::from(self.required) << 3
+            | u64::from(self.spent()) << 2
+            | u64::from(self.open.is_none()) << 1
+            | u64::from(self.short());
         word as u16
     }
 
@@ -995,7 +1022,7 @@ impl SuffixLog {
         let whole = self.sent as usize;
         if whole > 0 {
             // RESEND-WHOLE: one charge admits the failed command's blocks together.
-            let bytes = whole as u64 * UNIT_LEN as u64;
+            let bytes = share.journal_charge(whole as u64 * UNIT_LEN as u64);
             let held = whole <= units.len().min(self.sealed.len());
             if !held || !share.admit(now, bytes, super::IoClass::Suffix) {
                 return None;
@@ -1005,6 +1032,7 @@ impl SuffixLog {
             0 => self.run.0.clamp(1, COMMAND_BLOCKS as usize),
             failed => failed,
         };
+        let block = share.journal_charge(UNIT_LEN as u64);
         let mut taken = 0;
         for unit in units.iter_mut().take(most) {
             let opens = taken == self.sealed.len();
@@ -1013,7 +1041,7 @@ impl SuffixLog {
             }
             let turns = taken > 0 && j > 0 && (first + taken as u64).is_multiple_of(j);
             let behind = taken >= whole;
-            if behind && (turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix)) {
+            if behind && (turns || !share.admit(now, block, super::IoClass::Suffix)) {
                 break;
             }
             if opens {

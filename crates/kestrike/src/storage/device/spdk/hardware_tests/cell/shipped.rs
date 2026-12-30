@@ -158,6 +158,10 @@ impl Store for Behind {
     fn namespace(&self) -> Namespace {
         (self.store.lock().unwrap_or_else(PoisonError::into_inner)).namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        (self.store.lock().unwrap_or_else(PoisonError::into_inner)).request_us()
+    }
 }
 
 #[derive(Clone)]
@@ -1552,7 +1556,10 @@ where
             (&gate, standby),
             composition,
             now_us,
-            (vet, lane, opened),
+            // This owner runs under no supervisor that keeps a restart's request to retire: its intake
+            // refuses, and the request comes back in the incarnation's end, which this caller does not
+            // read.
+            (vet, lane, opened, |_: crate::host::incarnation::Retiring| false),
             |owner: &mut Owner<'_, '_, '_, P, V::Disk, T>,
              duties: &Duties<'_, Behind, FileLog, P>,
              now: u64| {
