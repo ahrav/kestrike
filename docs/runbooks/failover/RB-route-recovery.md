@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 125 |
+| Revision | 126 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `record-uncompletable`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -376,11 +376,14 @@ the volume without formatting it. The shard counts in `shard-blocked` while the 
 [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard (index id
 `RB-unsupported-volume`); its steps 2 and 3 read the owner the shard record names and send the entry to
 [the section on a refused stored format](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses). An
-entry that reads `unsupported` in phase `recovering` or `withdrawn` classes the shard `recovering` or `withdrawn`
-where the owner's entry decides the class, and `shard-blocked` does not count it there; `metadata-unsupported`
+entry that reads `unsupported` in phase `recovering` or `withdrawn` at the shard record's tenure classes the shard
+`recovering` or `withdrawn` where the owner's entry decides the class, and `shard-blocked` does not count it there.
+An entry that names no tenure, as the one the host code builds for a hold over a root of an unsupported version,
+joins no shard and sets no class: the shard's class is then what its record, its survey state and the entries that
+join it give. `metadata-unsupported`
 tickets the entry whatever class the shard reads, a class `blocked` that a hold or a survey state gives included;
 open RB-blocker at step 1 the same way. An entry that reads `unsupported` in phase `starting` or `standby`
-classes the shard the same way, and only `shard-recovering` can count it; in phase `closing` it fires no row.
+classes the shard the same way only at the record's tenure, and only `shard-recovering` can count it; in phase `closing` it fires no row.
 Both open RB-blocker at step 1.
 
 An entry that reads `entries.metadata` `foreign-format` holds a volume whose whole root another root encoding
@@ -392,7 +395,8 @@ unit on a sealed area that the paragraph above names: a cold attach reads it who
 shard of shared reach reads it as invalid, and a warm attach on a shard of single reach whose two nominal slots read
 invalid reads it whole and refuses as the cold attach does. On a shard of single reach (`Instance` or `Attached`) a bring-up whose authority stands ends as a fault
 with no retirement request, since the record names no spare. Which entry of that bring-up reaches the host report is the supervisor's, which
-stands in a lab build alone and ships on no tree, as RB-blocker's section states for every bring-up that parked, held or faulted: where its end is
+stands in a lab build alone and ships on no tree, as RB-blocker's section states for every bring-up that held or faulted at an end its item on the
+report does not list: where its end is
 published the entry reads `entries.ended` `fault` beside the label with `entries.flip` false, and a report with no
 such entry shows nothing either way. Open RB-blocker at step 1 the same way. On a shard of
 shared reach a bring-up whose serving machine stands parks with a retirement request:
