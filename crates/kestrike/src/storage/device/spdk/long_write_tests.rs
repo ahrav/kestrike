@@ -103,12 +103,13 @@ fn ended(status: DeviceStatus) -> [Completion; 1] {
 
 /// An `st1` volume counts a write under 32 KiB as an operation of its own, beside the run that it adjoins.
 #[test]
-fn an_hdd_write_leaves_in_parts_of_32_kib_or_more_and_a_read_in_even_ones_of_28_kib_or_more_that_hold_it_in_order()
+fn an_hdd_write_leaves_in_parts_of_32_kib_or_more_and_a_read_of_any_length_in_ones_of_28_kib_or_more_that_hold_it()
  {
     let mut bytes = backing();
     let mut disk = hdd("shares", 48, &mut bytes);
-    for len in (4096..=TRANSFER).step_by(4096) {
-        for writes in [false, true] {
+    for len in (512..=TRANSFER).step_by(512) {
+        for writes in [Some(false), (len % 4096 == 0).then_some(true)] {
+            let Some(writes) = writes else { continue };
             let (before, command) = (sent(0).len(), range(0, len, &mut bytes));
             let taken = match writes {
                 true => write(&mut disk, command),
@@ -127,7 +128,9 @@ fn an_hdd_write_leaves_in_parts_of_32_kib_or_more_and_a_read_in_even_ones_of_28_
             if writes {
                 assert_eq!(parts.len() as u32, len.div_ceil(PART), "{len}");
             } else {
-                assert!(most - least <= 8, "{len}: {parts:?}");
+                let ahead = parts[..parts.len() - 1].iter();
+                assert!(ahead.clone().all(|part| part.2 % 8 == 0), "{len}: pages");
+                assert!(most - least < 16, "{len}: {parts:?}");
             }
             let floor = if writes { 64 } else { 56 };
             assert!(parts.len() == 1 || least >= floor, "{len}: {parts:?}");
@@ -148,7 +151,7 @@ fn a_read_of_241_664_bytes_goes_out_as_eight_reads_and_ends_once_behind_the_last
     let mut disk = hdd("read", 48, &mut bytes);
     let command = range(8 * u64::from(TRANSFER), BODY, &mut bytes);
     assert_eq!(read(&mut disk, command), Ok(()));
-    let lengths = [64, 64, 64, 56, 56, 56, 56, 56];
+    let lengths = [56, 56, 56, 56, 56, 64, 64, 64];
     let mut at = 0;
     let expected = lengths.map(|sectors| {
         let part = (false, 4096 + at, sectors, base + at as usize * 512, 0);
@@ -381,8 +384,8 @@ fn on_hdd_65_536_bytes_are_one_write_or_two_reads_and_69_632_two_of_either_and_o
     assert_eq!(pick(&mut disk, 2).len(), 1);
     assert_eq!(write(&mut disk, two), Ok(()));
     let halves = [
-        (false, 0, 72, base, 0),
-        (false, 72, 64, base + 36_864, 0),
+        (false, 0, 64, base, 0),
+        (false, 64, 72, base + 32_768, 0),
         (true, 0, 72, base, 0),
         (true, 72, 64, base + 36_864, 0),
     ];
@@ -535,7 +538,8 @@ fn eight_reads_and_a_pass_s_read_back_in_eight_parts_fill_a_queue_of_256_entries
     let mut whole = vec![parts(&[64; 8]); 9];
     whole.extend(vec![parts(&[128; 4]); 29]);
     whole.push(parts(&[512; 4]));
-    let of = |order: &str, entries| laid(&format!("whole-{}-{entries}", order.len()), entries, order);
+    let of =
+        |order: &str, entries| laid(&format!("whole-{}-{entries}", order.len()), entries, order);
     for entries in [256, 1024] {
         assert_eq!(of(&table, entries), whole, "{entries} entries");
         let commands = entries - super::limits::completion_cap(entries);
