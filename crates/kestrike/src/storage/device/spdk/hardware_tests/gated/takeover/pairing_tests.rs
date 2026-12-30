@@ -591,6 +591,7 @@ fn the_former_is_judged_by_its_replies_or_by_an_end_that_the_loss_of_its_registr
             crossing.probes_as(Some(crossing.form), Some([Replied::Refused, Replied::Miss]));
         let record = crossing.boundary().unwrap();
         assert_eq!((exit, record.get("silent")), (0, None));
+        assert_eq!(record["former_end"]["cause"], json!(DEPOSED));
         let judged = crossing.checks(|_| {});
         assert_eq!(told(&judged), "pass");
         let replies = json!([["fill", "refused"], ["get", "miss"]]);
