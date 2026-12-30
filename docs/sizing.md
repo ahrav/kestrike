@@ -240,6 +240,21 @@ turn of 10 microseconds 4 times the least refused none. Gets of the newest
 25,600 keys beside those puts found none gone at 1, 4, 6, 8 and 16 times
 the least. One run each; no device ran for these figures.
 
+A lookup costs more the more objects the owner holds, since its tables outgrow
+the processor's caches. On one host with no device, a full owner's lookup that
+hit took these times:
+
+| Objects | Tables in pages of 4 KiB | In pages of 2 MiB |
+| --- | --- | --- |
+| 600,000 | 0.40 us | 0.38 us |
+| 9,600,000 | 0.55 us | not read |
+| 38,400,000 | 0.63 us | 0.49 us |
+| 85,721,088 | 0.66 us | 0.51 us |
+
+The start's line `bytes in 2 MiB pages:` says which of the two an owner has. The
+maintenance call that gives an evicted object's slot back took 0.9 to 1.0 us at
+each of these sizes.
+
 An owner on `hdd` that starts on an empty disk can stay in a worse state than
 one whose volume was filled in the order its keys were first written. The
 case is a list of the newest keys that holds more than half as many objects
@@ -841,7 +856,14 @@ and to 268,438,816 bytes, by 8 and by 16 bytes, and a third
 took the 16 bytes off again, and a fourth, which paces the journal's seals,
 added 24, to 268,438,824. An owner whose file states
 the least value of the build before such a move is refused at its next
-start, which ends with status 2, and its supervisor starts it no more. Leave
+start, which ends with status 2, and its supervisor starts it no more. The
+charge that an admitted plan prints is that of the layout it chose, and under
+a smaller `engine_bytes` the plan can choose a layout of fewer entries: the
+`requested` of a refusal is the least value that holds. `plan` plans a new
+volume and reads no record. Where the `layout:` line of the volume's record
+states more `entries` than the `layout` line that `plan` prints under the
+file's values, the budget does not hold the recorded layout, and the exit
+says nothing of that volume; fewer `entries` in the record are no stop. Leave
 1,048,576 bytes above the printed count: that holds 65,536 moves of 16
 bytes, and the host holds that much more for the owner. A build that changes
 what it charges for an entry moves the charge by that change for each entry,
@@ -968,7 +990,12 @@ warm start asks its read commands sixteen at a time. The counts are those of
 the commands as the storage issues them, and no device ran them. No program
 of this tree checks a host's owners against its instance's limits:
 `crates/kestrike/src/net/envelope.rs` holds a host budget of `ebs_iops` and
-`ebs_bytes_per_s` that test code alone builds.
+`ebs_bytes_per_s` that test code alone builds. An owner on an EBS volume
+reports behind the fact what was held back: `entries.exceeded` of its host
+report holds four times in microseconds, two for the volume's limits and two
+for the instance's, each counted from the volume's attachment. The
+difference between two reports of one tenure is the time that I/O was held
+back between them. No alarm row reads it.
 
 By that rule an owner of the session store's 28
 ([How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes))
@@ -1621,6 +1648,17 @@ one that finds no bytes does. The 32 read buffers above the 256 of the earlier
 plan add 4,194,304 bytes to an owner's arena, and 12,582,912 to those of three
 owners of one drive.
 
+A drive that stops or slows costs the owner hits by that same count.
+While it answers no command, 168 hits wait for it and each further one is
+refused at once (status 7), so no queue stands behind the stop. In runs
+on a simulated drive the 99th percentile of the hits was back 10 to 20 ms behind
+a stop of 0.1 to 2 s. While it answers each command in a time `t`, the owner
+serves at most 168 hits in each `t`: 98,800 a second at 1.7 ms and 70,000 at 2.4.
+In those runs, at half of the drive's rate no hit was refused at either time, and
+at nine tenths 3 and 25 in 100 were. A drive under a stated load of a half keeps
+room for such a time. INVALIDATEs wait for no drive: each of 115,274 sent inside
+a stop was answered inside it.
+
 Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs`.
 
@@ -1766,7 +1804,10 @@ rate, and the hits of the others wait behind those commands: their count over
 the rate. In runs on a simulated device that takes 16,000 commands a second,
 a hit of another client took 2.0 ms at the median with 2 clients, 1.5 with 8
 and 0.8 with 32, for 0.36 with no such client. The plan's commands bound that
-wait at 4.3 ms. No request of another client was refused. On `nvme` the
+wait at 4.3 ms. No request of another client was refused. While all loads
+together stayed under that rate, up to 96 in 100 of it, the others' hits took
+6 to 24 in 100 longer at the median and no longer at the 99th percentile. On
+`nvme` the
 others wait for the owner's turn instead: with 8 clients 0.25 ms at the 99th
 percentile beside one such client and 0.4 beside two, for 0.13 with none.
 
@@ -2251,8 +2292,11 @@ the volume, so 65,536 blocks ask 16 GiB and 262,144 ask 64 GiB. And the volume
 carries the whole of it in 6 s, which is more than a planned restart leaves
 its next start to read: at the stated bytes, at 83,886,080 a second on `ebs`
 where none are stated, and at the pressed share on the other kinds. So 65,536
-blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971. On a
-volume of 64 GiB:
+blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971. An
+`ebs` volume under 16 GiB keeps the least region whatever rate it states. On a
+simulated volume of 16.1 GB that stated 16,000 operations, the passes filled
+that region: in a third of the tenths of a second no PUT was published, and the
+longest waited 1.4 s. Make such a volume 16 GiB or more. On a volume of 64 GiB:
 
 | A new volume | Blocks a second | 65,536 blocks from | 262,144 blocks from |
 | --- | --- | --- | --- |
@@ -3743,7 +3787,11 @@ the plan's simulated device the session store's owners of 28 and of 56
 below, each with a standby named, ran one tenure to the run's stop, 678 s
 and 738 s, with no roll, and published each 60.0 s. Such an owner restarts
 where a restart is asked of it, where a write of its metadata area ends
-without a success that the device posted, and where its process ends.
+without a success that the device posted, and where its process ends. Its
+host report shows changes that wait: `entries.fills_waiting` is the count of
+admitted PUTs that wait, as the entry is built, for room in the journal, for
+an object slot, for free units or for room for their record. It is a level
+and no count of a tenure.
 
 The rule below counts what such writes can cost. It is of an owner whose
 every tenure meets one at its open and so takes each block once, on a shard
