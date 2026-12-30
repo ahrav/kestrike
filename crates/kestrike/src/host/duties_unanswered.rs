@@ -21,11 +21,11 @@
 //!
 //! The count misses an admin command, which the driver sends outside the table, and a command whose driver call
 //! never returned, which [`CommandTable::owed`](crate::storage::CommandTable::owed) leaves out. It comes behind a
-//! command's thirtieth second by no bound: the first sighting stands up to one status period behind the submit,
-//! and a held command stays uncounted while each status turn's pick delivers a completion or has no room, and at
-//! the tenure's end. It never comes ahead of that second. A counted command may still be answered. The duties
-//! take a sighting at each status they build: the first, each periodic one, one at a change of phase, the one
-//! that ends the tenure, and the one built again behind a status the held cell refused.
+//! command's thirtieth second by no bound: the first sighting comes with the first status built behind the
+//! submit, and a held command stays uncounted while each status turn's pick delivers a completion or has no
+//! room, and at the tenure's end. It never comes ahead of that second. A counted command may still be answered.
+//! The duties take a sighting at each status they build: the first, each periodic one, one at a change of phase,
+//! the one that ends the tenure, and the one built again behind a status the held cell refused.
 
 use crate::storage::{BOOTSTRAP_COMMAND_BOUND_US, CommandToken};
 
