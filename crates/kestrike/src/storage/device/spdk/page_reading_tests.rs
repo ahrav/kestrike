@@ -394,22 +394,28 @@ fn a_request_past_its_deadline_too_far_ahead_or_with_no_clock_reading_is_refused
 /// seconds. A page that the driver publishes at a read 2,999,999 microseconds behind the request is
 /// answered with both stamps. One it publishes at 3,000,000 is `unanswered`, with the ask's bound in its
 /// line, and the answer leaves only once the command has ended and its list read is
-/// taken. A command that stays out gets no answer: at a read more than two seconds behind the deadline the
-/// ask ends, and the step behind that end calls nothing. The next request makes one service call and is
-/// refused while the command stands; once it has ended, the request behind it is asked anew. An ask that
-/// answered `unanswered` at the bound would return with its page command outstanding, and one that held
-/// its reading to the raw volume case's second would write `unanswered` for a page that the volume held
-/// back behind a page of the owner's own.
+/// taken. A page of the ask's own that stands published ahead of the poll whose clock reads 3,000,000 is
+/// `unanswered` in the same sentence: a service call of the case's own, as the owner's turn makes one
+/// ahead of the hook, takes the page and ends the ask's receipt, and the ask's poll behind it takes the
+/// list read and reads the bound. A command that stays out gets no answer: at a read more than two
+/// seconds behind the deadline the ask ends, and the step behind that end calls nothing. The next request
+/// makes one service call and is refused while the command stands; once it has ended, the request behind
+/// it is asked anew. An ask that answered `unanswered` at the bound would return with its page command
+/// outstanding, one that preferred an ended page to the bound at that reading would answer a page it did
+/// not read inside the bound, and one that held its reading to the raw volume case's second would write
+/// `unanswered` for a page that the volume held back behind a page of the owner's own.
 #[test]
 fn a_late_reading_is_unanswered_once_its_command_ended_and_a_command_that_stays_out_gets_no_answer()
 {
     assert_eq!(ASK_BOUND_US, 3_000_000);
     let open = request(Edge::Open, 5_000_000);
-    let late = stated(
-        "open",
-        "unanswered",
-        "the reading asked at 2000 did not return inside 3000000 microseconds",
-    );
+    let late = || {
+        stated(
+            "open",
+            "unanswered",
+            "the reading asked at 2000 did not return inside 3000000 microseconds",
+        )
+    };
     let mut rig = Rig::new("inside-the-bound");
     hold(true);
     assert_eq!(rig.step(Some(&open)), Step::Open);
@@ -426,7 +432,24 @@ fn a_late_reading_is_unanswered_once_its_command_ended_and_a_command_that_stays_
     assert_eq!(rig.step(None), Step::Open, "the command has not ended");
     hold(false);
     assert_eq!(rig.step(None), Step::Open, "its list read is outstanding");
-    assert_eq!((rig.step(None), taken()), (late, [1, 1, 3]));
+    assert_eq!((rig.step(None), taken()), (late(), [1, 1, 3]));
+
+    let mut rig = Rig::new("published-at-the-bound");
+    assert_eq!(rig.step(Some(&open)), Step::Open);
+    rig.disk.service();
+    let own = rig.ask.open.as_ref().map(|asked| asked.own);
+    let published = (
+        rig.handle.latest().map(|reading| reading.sequence),
+        own.map(|own| rig.handle.ended(own)),
+        taken(),
+    );
+    assert_eq!(
+        published,
+        (Some(1), Some(true), [1, 1, 1]),
+        "the ask's own page stands published ahead of its poll"
+    );
+    rig.now_us.set(3_002_000);
+    assert_eq!((rig.step(None), taken()), (late(), [1, 1, 2]));
 
     let mut rig = Rig::new("stays-out");
     hold(true);
@@ -538,17 +561,23 @@ fn a_publication_of_the_number_0_is_none_and_each_later_one_is_judged_by_the_ask
 /// poll that publishes that page as number 1 leaves the ask's receipt open, so the ask reads none and goes
 /// on; the driver takes its list read, submits the ask's own command and publishes its page as number 2
 /// with the ask's receipt, and the answer is that page's three lines under the number 2 and the stamp of
-/// the step that read it, behind the poll of its list read. The driver took two page commands and two list
-/// reads. In the second row the other holder's reading is published ahead of the ask's request with no
-/// command of the driver's, and the ask's own page is again number 2. An ask that answered the first
-/// page as its own would hand the measuring program a reading that began ahead of the span's edge, and one
-/// that held its reading to the next number would answer `out-of-sequence` whenever the serving owner's
-/// own page command was out at the request.
+/// the step that read it, behind the poll of its list read. The two pages differ: the other holder's
+/// holds the counters of the base 3 and one bin of the count 9, the ask's own the counters of the base 10
+/// and the two bins of the other cases, and the answer is held to the second page's lines written out
+/// here. The driver took two page commands and two list reads. In the second row the other holder's
+/// reading is published ahead of the ask's request with no command of the driver's, and the ask's own
+/// page is again number 2. An ask that answered the first page as its own would hand the measuring
+/// program a reading that began ahead of the span's edge, one that kept the first newer page's counters
+/// and stamped them with the second number would print the base 3 under the number 2, and one that held
+/// its reading to the next number would answer `out-of-sequence` whenever the serving owner's own page
+/// command was out at the request.
 #[test]
 fn a_page_of_a_command_that_was_out_at_the_request_is_none_and_the_ask_s_own_page_behind_it_is_answered()
  {
     let open = request(Edge::Open, 5_000_000);
     let mut rig = Rig::new("out-at-the-request");
+    let others = page(3, &[(0, 128, 9)]);
+    SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(others)));
     let other = rig.handle.request();
     hold(true);
     rig.disk.service();
@@ -566,10 +595,29 @@ fn a_page_of_a_command_that_was_out_at_the_request_is_none_and_the_ask_s_own_pag
         (Step::Open, [1, 1, 2], Some(1), true),
         "the other holder's page is published as number 1 and is not the ask's"
     );
+    let first = rig.handle.latest().and_then(|reading| reading.outcome.ok());
+    assert_eq!(
+        first.map(|page| (page.read_ops, page.read_latency.bins().len())),
+        Some((3, 1)),
+        "number 1 holds the other holder's counters"
+    );
+    let owns = page(10, &[(0, 128, 5), (128, 256, 7)]);
+    SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(owns)));
     assert_eq!((rig.step(None), taken()), (Step::Open, [1, 1, 3]));
     assert_eq!((rig.step(None), taken()), (Step::Open, [2, 1, 3]));
     assert_eq!((rig.step(None), taken()), (Step::Open, [2, 2, 4]));
-    let own = Step::Answered(page_lines("open", (2_000, 7_000, 2)));
+    let own = concat!(
+        r#"{"page":"open","asked_us":2000,"returned_us":7000,"sequence":2,"#,
+        r#""read":{"ops":10,"bytes":30,"time_us":50},"write":{"ops":20,"bytes":40,"time_us":60},"#,
+        r#""exceeded":{"volume_iops_us":70,"volume_throughput_us":80,"instance_iops_us":90,"#,
+        r#""instance_throughput_us":100}}"#,
+        "\n",
+        r#"{"page_read_latency":[[0,128,5],[128,256,7]]}"#,
+        "\n",
+        r#"{"page_write_latency":[[0,128,5],[128,256,7]]}"#,
+        "\n",
+    );
+    let own = Step::Answered(own.to_owned());
     assert_eq!((rig.step(None), taken()), (own, [2, 2, 5]));
     assert_eq!((rig.step(None), taken()), (Step::Idle, [2, 2, 5]));
 
