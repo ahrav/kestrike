@@ -3229,7 +3229,7 @@ every earlier attempt.
 A capture places into a quarantined slot while `reuses` stands. `drain` sets
 the flag ahead of the tenure's first write: the host builds every tenure's
 set to take a quarantined slot again (`PossiblyNamed::drained`), and a set
-built without it, as eight of the replay's traces build theirs, publishes at
+built without it, as nine of the replay's traces build theirs, publishes at
 most `SLOTS` captures. A
 unit command of a capture that ends in another way than a posted success
 clears the flag (`placed` with `strays`, which `capture` draws while the flag
