@@ -6188,12 +6188,13 @@ fn cut_units(cut: &Cut, tenure: (crate::net::ownership::Shard, u64)) -> Vec<Box<
 }
 
 #[test]
-fn a_walk_over_a_pool_that_shares_tail_pages_ends_with_a_cut_of_form_2_and_over_any_other_of_form_0()
+fn a_walk_over_a_pool_that_writes_shared_tail_pages_ends_with_a_cut_of_form_2_and_over_any_other_of_form_0()
  {
     use super::capture::{Walked, walk_turn};
     use crate::storage::device::BlockWrite;
-    for (shared, form) in [(false, 0), (true, 2)] {
-        let units = crate::storage::capture_pass_sharing(shared, |storage, counter| {
+    let pools = [((false, false), 0), ((true, false), 0), ((true, true), 2)];
+    for (tables_and_right, form) in pools {
+        let units = crate::storage::capture_pass_sharing(tables_and_right, |storage, counter| {
             let mut cut = Cut::new();
             loop {
                 match walk_turn(storage, EngineBudget::unlimited(), (counter, 3), cut) {
