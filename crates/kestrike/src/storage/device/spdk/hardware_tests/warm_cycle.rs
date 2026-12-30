@@ -21,6 +21,8 @@
 //! Each case prints its `observe: retained`, `observe: residual` and `observe: persisted` lines once its judge passed,
 //! so a cycle that breaks a rule fails its case and prints none of them.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,7 +39,8 @@ use crate::storage::warm_cycle::{
     kill_witness, persisted, reset_witness, residuals, witness,
 };
 use crate::storage::{
-    BufferArena, EngineBudget, Quiesced, ReadEvent, ServingAuthority, Storage, Volume,
+    BufferArena, EngineBudget, MetadataOutcome, Quiesced, ReadEvent, Readiness, ServingAuthority,
+    Storage, Volume,
 };
 
 mod bootstrap_deadline;
@@ -285,7 +288,78 @@ fn told_end() -> End {
     End::named(&word).expect("an end of the shared page's cycle")
 }
 
-fn tail_tenure(body: impl FnOnce(&mut Spdk<'_, '_>, ServingAuthority)) {
+/// [`Spdk`] on a drive that only its own host reaches. The tenure's window opens on a read of its shard record, so
+/// `records` reads that record ahead of each poll. A cold attach formats the drive and begins its replay under the
+/// record's label, and returns the volume `Live`.
+struct Local<'a, 'l> {
+    spdk: Spdk<'a, 'l>,
+    records: crate::soak::Records,
+    /// The published members of pages still open, as the last step left them.
+    published: Rc<Cell<usize>>,
+}
+
+impl<'a> Local<'a, '_> {
+    fn opened(&mut self, volume: &mut RigVolume<'_, 'a, <Self as Rig<'a>>::Disk>, wait: Duration) {
+        let (started, mut out) = (Instant::now(), Vec::with_capacity(8));
+        while volume.readiness() != Readiness::Live {
+            match volume.metadata_outcome() {
+                MetadataOutcome::Unformatted => {
+                    crate::soak::format(volume, Some(&mut self.records)).expect("the format");
+                }
+                MetadataOutcome::Open => {
+                    crate::soak::begin_replay(volume, Some(&mut self.records)).expect("the replay");
+                }
+                MetadataOutcome::Bootstrapping => {}
+                outcome => panic!("the bootstrap ended {outcome:?}"),
+            }
+            assert!(
+                started.elapsed() < wait + PATIENCE,
+                "the cold open stayed {:?} and {:?}",
+                volume.metadata_outcome(),
+                volume.readiness()
+            );
+            self.step(volume, &mut out);
+            out.clear();
+        }
+    }
+}
+
+impl<'a, 'l> Rig<'a> for Local<'a, 'l> {
+    type Disk = SpdkDisk<'l>;
+
+    const PATIENCE: Patience = Patience::Wall(PATIENCE);
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        let cold = authority.warm().is_none();
+        let wait = Duration::from_micros(authority.generation_wait_us());
+        let mut volume = self.spdk.attach(storage, authority);
+        if cold {
+            self.opened(&mut volume, wait);
+        }
+        volume
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        crate::soak::read_step(volume, &mut self.records).expect("the shard record's read");
+        self.spdk.step(volume, out);
+        self.published.set(volume.answered());
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.spdk.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        exact_child::report(&format!("came up: {:?}", volume.recovery_report().warm));
+        self.spdk.close(volume);
+    }
+}
+
+fn tail_tenure(body: impl FnOnce(&mut Local<'_, '_>, ServingAuthority)) {
     let (mut lock, env) = bound();
     let mapped = lock.mappings().expect("the locked mappings").nvme;
     let kind = mapped.expect("an NVMe entry").kind;
@@ -295,23 +369,32 @@ fn tail_tenure(body: impl FnOnce(&mut Spdk<'_, '_>, ServingAuthority)) {
         "a local NVMe drive alone"
     );
     let _label = crate::storage::device::assume_label(kind);
-    let authority = crate::soak::tenure_authority(&mut lock);
+    let tenancy = crate::soak::tenancy(&mut lock, crate::storage::gate_fixture::own());
     let arena = arena_on(TestPlatform::linux());
-    let mut rig = Spdk {
-        lock: &lock,
-        env: &env,
-        arena: &arena,
-        registration: None,
-        fault: Fault::ProcessDeath,
+    let mut rig = Local {
+        spdk: Spdk {
+            lock: &lock,
+            env: &env,
+            arena: &arena,
+            registration: None,
+            fault: Fault::ProcessDeath,
+        },
+        records: tenancy.records.expect("a drive of its own host's reach"),
+        published: Rc::default(),
     };
-    body(&mut rig, authority);
+    body(&mut rig, tenancy.authority);
     drop(rig);
     finish(env, arena);
 }
 
 fn tail_reports(child: ExactChild, until: Instant) -> Vec<String> {
     match child.finish(until) {
-        Outcome::Completed { reports } => reports,
+        Outcome::Completed { reports } => {
+            reports
+                .iter()
+                .for_each(|line| eprintln!("tail-round: {line}"));
+            reports
+        }
         other => panic!("a child of the shared page's cycle failed: {other:?}"),
     }
 }
@@ -325,8 +408,9 @@ fn tail_cycle(end: End) -> Ends {
             .iter()
             .find_map(|line| Left::parse(line))
     } else {
-        let left =
-            std::iter::from_fn(|| child.next_report(until)).find_map(|line| Left::parse(&line));
+        let left = std::iter::from_fn(|| child.next_report(until))
+            .inspect(|line| eprintln!("tail-round: {line}"))
+            .find_map(|line| Left::parse(&line));
         let outcome = child.kill();
         let killed = matches!(
             outcome,
@@ -382,7 +466,10 @@ fn the_shared_page_s_writer_ends_as_told() {
     }
     let end = told_end();
     tail_tenure(|rig, authority| {
+        let published = rig.published.clone();
         first(rig, authority, end, |left| {
+            let (open, ended) = (published.get(), crate::storage::take_tail_tally());
+            exact_child::report(&format!("{}: open {open}, ended {ended:?}", end.word()));
             exact_child::report(&left.line())
         });
     });

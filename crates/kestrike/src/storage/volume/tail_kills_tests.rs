@@ -1,9 +1,10 @@
 use super::super::super::super::allocation::AllocationId;
 use super::super::super::super::claim_exit_tests::judged;
+use super::super::super::super::device::BlockWrite;
 use super::super::super::super::layout::IO_UNIT;
 use super::super::super::super::publication_tests::drain as serve;
 use super::super::super::super::seeded::SplitMix64;
-use super::super::super::super::volume_fixture::OfKind;
+use super::super::super::super::volume_fixture::{OfKind, OneBlock};
 use super::super::super::super::writable_tests::reserve_at;
 use super::super::super::super::{CacheVersion, WritableFill};
 use super::super::super::removed_slot_tests::invalidate;
@@ -251,7 +252,7 @@ pub(crate) fn first<'a, R: Rig<'a>>(
         session,
         capture: CAPTURE,
     };
-    let write = crate::storage::device::BlockWrite::Atomic;
+    let write = volume.metadata.area.block_write();
     let mut stage = StagedCheckpoint::new(
         (Crc32c::detect(), write),
         &mut possible,
@@ -480,7 +481,11 @@ pub(crate) fn second<'a, R: Rig<'a>>(
 fn each_kill_and_a_stop_with_a_page_open_leave_whole_objects_or_misses_over_the_simulated_device() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let mut all = Ends::default();
-    for end in End::ALL {
+    for (form, end) in [BlockWrite::Sealed, BlockWrite::Atomic]
+        .into_iter()
+        .flat_map(|form| End::ALL.map(|end| (form, end)))
+    {
+        let _one_block = (form == BlockWrite::Sealed).then(|| OneBlock::hold(form));
         let [arena, later] = [(); 2].map(|()| arena_on(TestPlatform::heap(4096)));
         let fault = match end {
             End::Stop => Fault::ControllerReset,
@@ -494,18 +499,18 @@ fn each_kill_and_a_stop_with_a_page_open_leave_whole_objects_or_misses_over_the_
         again.media = rig.media.clone();
         let ends = second(&mut again, session(3, 3), left, end);
         assert_eq!(Ends::parse(&ends.line()), Some(ends));
-        assert!(ends.held(), "{end:?}: {}", ends.line());
+        assert!(ends.held(), "{form:?} {end:?}: {}", ends.line());
         let read = (ends.own, ends.before + ends.missed);
         assert_eq!(
             read,
             if end == End::Stop { (19, 2) } else { (12, 9) },
-            "{end:?}"
+            "{form:?} {end:?}"
         );
         let newest_remove_is_open = end == End::Answered;
         assert_eq!(ends.before > 0, newest_remove_is_open, "{end:?}: {ends:?}");
         all.add(ends);
     }
-    assert_eq!((all.ends, all.keys), (4, 84));
+    assert_eq!((all.ends, all.keys), (8, 168));
 }
 
 fn session(generation: u64, attempt: u32) -> ServingAuthority {
