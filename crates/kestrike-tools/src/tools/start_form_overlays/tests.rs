@@ -1022,7 +1022,13 @@ fn the_install_s_digest_by_head_s_rule_is_taken_again_behind_the_raw_one_and_ahe
         fs::write(&rule, lines(rules)).unwrap();
         fs::write(&raw, lines(raws)).unwrap();
         fs::write(&log, "").unwrap();
-        let found = stated(&install, [&top, &tree], &children, &answers);
+        let found = stated(
+            &install,
+            [&top, &tree],
+            &children,
+            &answers,
+            &Interrupt::new(),
+        );
         (found, fs::read_to_string(&log).unwrap())
     };
     let changed = |first: &str, second: &str| {
@@ -1834,13 +1840,18 @@ const RUNNING: &str = "#!/bin/sh\n\
 /// The role of a process that runs the tool's core over the fixture another process made, with
 /// the tool's own signal handlers, and exits with the core's exit. It writes the tool's standard
 /// error on its own, and takes the bound of the tool's wait behind a SIGTERM from the case's
-/// variable, in milliseconds, where the case sets one.
+/// variable, in milliseconds, where the case sets one. Its row takes `HEAD`'s lock where the
+/// case's variable of the lock is set.
 fn signal_role() -> ! {
     let root = PathBuf::from(std::env::var_os(SIGNAL_ROOT).expect("the role is given its root"));
     let fixture = Fixture::over(root);
     install_handlers().expect("the role installs the tool's handlers");
     let image = fixture.root.join("bin/tools");
-    let rows = [fixture.row("one")];
+    let mut row = fixture.row("one");
+    if std::env::var_os(SIGNAL_LOCK).is_some() {
+        row.lock = Lock::Head;
+    }
+    let rows = [row];
     let stop = std::env::var(SIGNAL_STOP).map_or(STOP, |bound| {
         std::time::Duration::from_millis(bound.parse().expect("the bound is a count"))
     });
@@ -1869,6 +1880,7 @@ fn stands_within(path: &Path, limit: std::time::Duration) -> bool {
 }
 
 const SIGNAL_STOP: &str = "KESTRIKE_START_FORM_SIGNAL_STOP_MS";
+const SIGNAL_LOCK: &str = "KESTRIKE_START_FORM_SIGNAL_LOCK";
 
 /// The stand-in for a supervisor that takes no SIGTERM: it ignores the signal, records its
 /// working directory, which is the start tree, and its process id, and ends once the file
@@ -2027,6 +2039,96 @@ fn a_supervisor_that_does_not_end_at_the_tool_s_sigterm_keeps_the_tree() {
         "\nstart-form-overlays: signal 2\n"
     );
     assert_eq!(fixture.left(), (Vec::new(), 1), "nothing is left");
+}
+
+/// A signal recorded ahead of the build ends the step in hand and starts no further one. In the
+/// first row the stand-in for `cargo metadata` does not end by itself inside the case's bound:
+/// SIGTERM to the tool alone ends the tool's wait for it, the tool ends that child and reaps it,
+/// removes the tree and exits 143 with no build; a wait for the child with no look at the record
+/// fails at the case's bound. In the second row the signal is recorded while the read of the
+/// Cargo configuration runs, the first step behind the lay: the lock's step behind it does not
+/// start, where one look behind the last step would still run `cargo metadata`.
+#[test]
+fn a_signal_ahead_of_the_build_ends_the_step_in_hand_and_starts_no_further_one() {
+    const NAME: &str =
+        "a_signal_ahead_of_the_build_ends_the_step_in_hand_and_starts_no_further_one";
+    if started_again(SIGNAL_START).is_some() {
+        signal_role();
+    }
+    let limit = std::time::Duration::from_secs(60);
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    fixture.plan(
+        "metadata",
+        "echo $$ > \"$0.metadata.pid\"\nn=0\n\
+         while [ \"$n\" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done\n",
+    );
+    let said = fixture.root.join("role.stderr");
+    let defaults = ["--default-signal=INT,HUP,TERM"];
+    let (mut role, start) = role_of(NAME, &fixture, &defaults, &[(SIGNAL_LOCK, "head")], &said);
+    let started = stands_within(&fixture.root.join("bin/cargo.metadata.pid"), limit);
+    let sent = Command::new("kill")
+        .args(["-s", "TERM", &role.id().to_string()])
+        .status();
+    let ended = ended_within(&mut role, limit / 3);
+    assert!(started, "the role started cargo metadata");
+    assert!(sent.is_ok_and(|sent| sent.success()), "SIGTERM is sent");
+    start.expect_taken();
+    let ended = ended.expect("a recorded signal ends the wait for cargo metadata");
+    assert_eq!(ended.code(), Some(143), "128 plus SIGTERM's number");
+    assert_eq!(
+        fixture.recorded("cargo.args"),
+        "metadata --format-version 1\n",
+        "no build starts"
+    );
+    let pid = fixture.recorded("cargo.metadata.pid");
+    let process = Path::new("/proc").join(pid.trim_end());
+    assert!(!process.exists(), "the tool ended the step's child");
+    assert_eq!(
+        fs::read_to_string(&said).unwrap(),
+        "start-form-overlays: signal 15\n"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1), "nothing is left");
+
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let mut row = fixture.row("one");
+    row.lock = Lock::Head;
+    // The read of the configuration marks its start and runs until the case has recorded the
+    // signal, or for a minute.
+    fixture.plan(
+        "config",
+        ": > \"$0.reading\"\nn=0\n\
+         while [ ! -f \"$0.signalled\" ] && [ \"$n\" -lt 3000 ]; do sleep 0.02; n=$((n + 1)); done\n\
+         printf '{}\\n'\n",
+    );
+    let [reading, signalled] =
+        ["cargo.reading", "cargo.signalled"].map(|name| fixture.root.join("bin").join(name));
+    let interrupt = Interrupt::new();
+    let found = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            if stands_within(&reading, limit) {
+                interrupt.record(libc::SIGTERM);
+            }
+            fs::write(&signalled, "").unwrap();
+        });
+        fixture.run_in(&[row], &fixture.caller, &interrupt)
+    });
+    let signal = "start-form-overlays: signal 15\n".to_owned();
+    assert_eq!(found, (143, String::new(), signal));
+    assert_eq!(
+        fixture.recorded("cargo.probes").lines().count(),
+        1,
+        "the one read of the configuration"
+    );
+    assert_eq!(
+        fixture.recorded("cargo.args"),
+        "",
+        "no further step starts behind the signal"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
 /// SIGINT, SIGHUP and SIGTERM, each sent while the build runs, end the build through its

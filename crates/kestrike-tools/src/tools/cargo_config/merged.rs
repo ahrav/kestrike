@@ -28,18 +28,35 @@ pub(crate) const CEILING: u64 = 1 << 20;
 
 /// `merged` returns the JSON table that `cargo [+TOOLCHAIN] -Zunstable-options config get --format
 /// json` prints on standard output when started in `directory` under `environ` with
-/// `RUSTC_BOOTSTRAP=1`, which makes a stable Cargo accept the `-Z` option.
+/// `RUSTC_BOOTSTRAP=1`, which makes a stable Cargo accept the `-Z` option. It is [`merged_under`]
+/// with a record of signals of its own, which no handler writes to.
 ///
 /// # Errors
 ///
-/// `merged` returns a sentence for an ignored SIGCHLD, a Cargo that fails to start and each error
-/// of [`printed`], a recorded signal included. Each error names `directory` and reports the
-/// failure reason.
+/// The errors of [`merged_under`] but for a recorded signal.
 pub(crate) fn merged(
     environ: &Environ,
     directory: &OsStr,
     toolchain: Option<&OsStr>,
     limit: Duration,
+) -> Result<Object, String> {
+    merged_under(environ, directory, toolchain, limit, &Interrupt::new())
+}
+
+/// `merged_under` is the read of [`merged`] under the caller's record of signals: a signal
+/// recorded in `interrupt` ends the read as [`printed`] states, with Cargo reaped.
+///
+/// # Errors
+///
+/// `merged_under` returns a sentence for an ignored SIGCHLD, a Cargo that fails to start and each error
+/// of [`printed`], a recorded signal included. Each error names `directory` and reports the
+/// failure reason.
+pub(crate) fn merged_under(
+    environ: &Environ,
+    directory: &OsStr,
+    toolchain: Option<&OsStr>,
+    limit: Duration,
+    interrupt: &Interrupt,
 ) -> Result<Object, String> {
     let shown = Text::from_os(directory).repr();
     let refused = |words: String| format!("cargo config get in {shown} {words}");
@@ -60,7 +77,7 @@ pub(crate) fn merged(
         Ok(())
     })
     .map_err(|error: io::Error| refused(format!("did not start: {error}")))?;
-    match printed(child, limit, &Interrupt::new()) {
+    match printed(child, limit, interrupt) {
         Ok(read) => read.map_err(refused),
         Err(stop) => Err(refused(format!("was interrupted by signal {}", stop.0))),
     }

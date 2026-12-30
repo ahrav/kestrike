@@ -28,11 +28,16 @@
 //! The kernel sends the supervisor SIGTERM when the tool's process
 //! ends, so a SIGKILL of the tool while the build runs reaches the supervisor as that signal, and
 //! the directory then stays. The delivery confirms no stop: a supervisor that did not end the
-//! build at the tool's own SIGTERM is sent the same signal again. The steps ahead of the build,
-//! the lay, the reads of the Cargo configuration and of the host, the install's reads and `cargo
-//! metadata`, run to their end with no read of the record of signals between them: a signal
-//! recorded during them takes effect behind the last of them, ahead of the build, which then does
-//! not start.
+//! build at the tool's own SIGTERM is sent the same signal again. The tool reads the record of
+//! signals behind the lay and behind each step ahead of the build, the reads of the Cargo
+//! configuration and of the host, the install's reads and the lock, and starts nothing further
+//! behind a signal. A child of such a step, a read of Cargo's, a digest script or `cargo
+//! metadata`, is waited for under the record: a signal ends it by SIGKILL, and the tool reaps it
+//! ahead of the removal; a process that child started is not waited for. The lay's Git calls,
+//! and the Git read of `HEAD`'s lock, run to their end. Ahead of the build a SIGKILL of the tool
+//! leaves the directory and the worktree, a Git of the lay, which runs to its end, and the child
+//! of the step in hand, which nothing stops: `cargo metadata` can wait on a registry for minutes
+//! and write `Cargo.lock` in the tree that stays.
 //!
 //! The check takes no refusal of a Cargo configuration file outside the start tree: it publishes
 //! no executable, so it holds no flag of one, and it reads the operator's own configuration as it
@@ -54,7 +59,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use super::NAME;
@@ -66,7 +71,7 @@ use crate::environ::{Environ, get, set};
 use crate::json::Value;
 use crate::ownership::foreign_toolchain_paths;
 use crate::process::{
-    Interrupt, Overlong, captured_within, exit_code, exited_within, spawned_hooked,
+    Interrupt, Interrupted, Overlong, captured_within, exit_code, exited_within, spawned_hooked,
 };
 use crate::temp_dir::make_temp_dir;
 use crate::text::escaped;
@@ -541,16 +546,36 @@ fn pinned(children: &Environ, tree: &Path) -> Environ {
 /// The text that names the host's own platform in a Cargo configuration, beside the host's triple.
 const HOST_TUPLE: &str = "host-tuple";
 
+/// `ended` waits for `child`, a child of a step ahead of the build whose output goes by pipes,
+/// with the tool's record of signals and no limit of time. At a signal recorded in `interrupt`
+/// the wait ends the child by SIGKILL and reaps it ahead of its return, so the tool removes the
+/// row's directory behind the child's end; a process that the child started is not waited for.
+///
+/// # Errors
+///
+/// A read or a wait that failed, and an error of the kind `Interrupted` behind a recorded signal.
+pub(super) fn ended(child: Child, interrupt: &Interrupt) -> io::Result<Output> {
+    match captured_within(child, Duration::MAX, interrupt) {
+        Ok(Ok(Some(output))) => Ok(output),
+        // A capture with no limit gives up on no child.
+        Ok(Ok(None)) => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        Ok(Err(error)) => Err(error),
+        Err(Interrupted(_)) => Err(io::Error::from(io::ErrorKind::Interrupted)),
+    }
+}
+
 /// `host` returns the host's own platform as the Cargo of the environment `cargo` names it in the
 /// start tree at `tree`: the text behind `host: ` on the one line of `cargo -vV` that opens so,
-/// read within [`cargo_config::LIMIT`]. A line that is no UTF-8 is none.
+/// read within [`cargo_config::LIMIT`] and under the tool's record of signals. A line that is no
+/// UTF-8 is none.
 ///
 /// # Errors
 ///
 /// `the host's platform is not read: cargo -vV CAUSE`, with `CAUSE` one of `did not start: ERROR`,
-/// `was not captured: ERROR`, `did not end within 60 seconds`, `exited N`, `died with signal N`,
+/// `was not captured: ERROR`, `did not end within 60 seconds`, `was interrupted by signal N`,
+/// `exited N`, `died with signal N`,
 /// and `printed N lines that open with "host: "` for none or several.
-fn host(cargo: &Environ, tree: &Path) -> Result<String, String> {
+fn host(cargo: &Environ, tree: &Path, interrupt: &Interrupt) -> Result<String, String> {
     let unread = |cause: String| format!("the host's platform is not read: cargo -vV {cause}");
     let started = crate::git::spawned(cargo, "cargo", |command| {
         command.arg("-vV").current_dir(tree).stdin(Stdio::null());
@@ -559,8 +584,7 @@ fn host(cargo: &Environ, tree: &Path) -> Result<String, String> {
     });
     let child = started.map_err(|error| unread(format!("did not start: {error}")))?;
     let limit = cargo_config::LIMIT;
-    // The record of signals is a new one, so the capture meets no recorded signal.
-    let output = match captured_within(child, limit, &Interrupt::new()) {
+    let output = match captured_within(child, limit, interrupt) {
         Ok(Ok(Some(output))) => output,
         Ok(Ok(None)) => {
             let late = format!("did not end within {} seconds", limit.as_secs());
@@ -599,18 +623,20 @@ fn host(cargo: &Environ, tree: &Path) -> Result<String, String> {
 /// list no unit at all, and the row would pass unread. The JSON form of the configuration leaves
 /// out the environment; the tool refuses a `CARGO_BUILD_TARGET` of its caller ahead of every row
 /// and sets none. The host is asked for only where a target is configured, and the tool reads no
-/// target file: a path is another text than the host's triple.
+/// target file: a path is another text than the host's triple. Both reads stand under the tool's
+/// record of signals, `interrupt`: a signal recorded while one runs ends it.
 ///
 /// # Errors
 ///
-/// The sentence of `cargo_config::merged` for a configuration that does not read; the refusal of
+/// The sentence of `cargo_config::merged_under` for a configuration that does not read; the refusal of
 /// [`host`]; `the Cargo configuration in effect for the start tree sets build.target to an empty
 /// list, which names no platform, so Cargo compiles no unit`; and, for each other value that is
 /// not the host's own, `the Cargo configuration in effect for the start tree sets build.target to
 /// another platform than this host's, HOST`.
-fn hosted(cargo: &Environ, tree: &Path) -> Result<(), String> {
+fn hosted(cargo: &Environ, tree: &Path, interrupt: &Interrupt) -> Result<(), String> {
     const SETS: &str = "the Cargo configuration in effect for the start tree sets build.target to";
-    let config = cargo_config::merged(cargo, tree.as_os_str(), None, cargo_config::LIMIT)?;
+    let limit = cargo_config::LIMIT;
+    let config = cargo_config::merged_under(cargo, tree.as_os_str(), None, limit, interrupt)?;
     let target = match config.get("build") {
         Some(Value::Object(build)) => build.get("target"),
         _ => None,
@@ -629,7 +655,7 @@ fn hosted(cargo: &Environ, tree: &Path) -> Result<(), String> {
             "{SETS} an empty list, which names no platform, so Cargo compiles no unit"
         ));
     }
-    let host = host(cargo, tree)?;
+    let host = host(cargo, tree, interrupt)?;
     let own = |name: &Option<String>| {
         name.as_deref()
             .is_some_and(|name| name == host || name == HOST_TUPLE)
@@ -642,8 +668,10 @@ fn hosted(cargo: &Environ, tree: &Path) -> Result<(), String> {
 
 /// `built` lays the row's overlay of `head` into the row's directory, refuses a configured build
 /// target that is not the host's own ([`hosted`]), readies the install's record and the lock, and
-/// compiles. It reads the record of signals once, behind those steps and ahead of the build: a
-/// signal recorded by then ends the row with no build. `stop` is the one [`compiled`] takes.
+/// compiles. It reads the record of signals behind the lay and behind each of those steps, and
+/// starts nothing further behind a recorded signal: the row ends with no build. The lay's Git
+/// calls run to their end; each child of a later step is waited for under the record, by
+/// [`hosted`] and by [`ended`]. `stop` is the one [`compiled`] takes.
 fn built(
     run: &Run<'_>,
     row: &Row<'_>,
@@ -653,15 +681,23 @@ fn built(
     said: &mut dyn Write,
     stop: &mut Option<Unstopped>,
 ) -> Outcome {
+    let signalled = || run.interrupt.recorded().is_some();
+    let ends = || no_verdict("a signal ended the row");
     if let Err(words) = laid(row.overlay, run.top, head, &place.tree, children) {
         return no_verdict(format!("the lay failed: {words}"));
     }
+    if signalled() {
+        return ends();
+    }
     let cargo = pinned(children, &place.tree);
-    if let Err(cause) = hosted(&cargo, &place.tree) {
+    if let Err(cause) = hosted(&cargo, &place.tree, run.interrupt) {
         return no_verdict(cause);
     }
+    if signalled() {
+        return ends();
+    }
     if let Some(install) = &row.install {
-        match install::taken(install, [run.top, &place.tree], children) {
+        match install::taken(install, [run.top, &place.tree], children, run.interrupt) {
             Err(cause) => return no_verdict(cause),
             Ok(notices) => {
                 for notice in notices {
@@ -671,13 +707,16 @@ fn built(
             }
         }
     }
+    if signalled() {
+        return ends();
+    }
     if row.lock == Lock::Head
-        && let Err(cause) = lock::adapted(run.top, head, &place.tree, &cargo)
+        && let Err(cause) = lock::adapted(run.top, head, &place.tree, &cargo, run.interrupt)
     {
         return no_verdict(cause);
     }
-    if run.interrupt.recorded().is_some() {
-        return no_verdict("a signal ended the row");
+    if signalled() {
+        return ends();
     }
     compiled(run, row, place, &cargo, said, stop)
 }

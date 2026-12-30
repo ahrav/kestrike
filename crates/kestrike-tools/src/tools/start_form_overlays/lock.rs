@@ -14,8 +14,10 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
+use super::check::ended;
 use crate::environ::Environ;
 use crate::git::{failed, output, spawned};
+use crate::process::Interrupt;
 
 /// A package of a lock: its name, version, source and checksum, each as the lock quotes it, and
 /// empty where the lock states none.
@@ -83,14 +85,18 @@ pub(super) fn packages(lock: &str) -> Result<Vec<Package>, String> {
 
 /// `adapted` writes `head`'s `Cargo.lock` into the start tree at `tree`, which holds none, runs
 /// `cargo metadata` there once in `children`, which rewrites the lock for the start tree's
-/// manifests, and holds the rewritten lock to `head`'s packages.
+/// manifests, and holds the rewritten lock to `head`'s packages. The Git read of `head`'s lock
+/// runs to its end. Behind it the record of signals, `interrupt`, is read, and Cargo, which can
+/// wait on a registry, is waited for under that record ([`ended`]): a signal recorded by then
+/// starts no Cargo, and one recorded while Cargo runs ends it.
 ///
 /// # Errors
 ///
 /// Git's refusal where `head` tracks no `Cargo.lock`; the path and the error's kind for a lock
-/// that cannot be written or read, an entry that stands at the lock's name among them; `Cargo does
+/// that cannot be written or read, an entry that stands at the lock's name among them; `a signal
+/// ended the row` for a signal recorded ahead of Cargo's start; `Cargo does
 /// not adapt HEAD's lock: LINE`, with the last line of Cargo's standard error, for a Cargo that
-/// does not start or fails; the refusal of [`packages`] for either lock, behind `HEAD's Cargo.lock`
+/// does not start or fails, and with `cargo: Interrupted` for one that a recorded signal ended; the refusal of [`packages`] for either lock, behind `HEAD's Cargo.lock`
 /// for the tracked one and `the lock Cargo adapts from HEAD's` for the adapted one; and `Cargo adds
 /// or moves the package NAME VERSION in the lock it
 /// adapts from HEAD's` for the first package of the adapted lock that `head`'s lock does not hold
@@ -100,6 +106,7 @@ pub(super) fn adapted(
     head: &str,
     tree: &Path,
     children: &Environ,
+    interrupt: &Interrupt,
 ) -> Result<(), String> {
     let blob = format!("{head}:Cargo.lock");
     let read = [
@@ -125,13 +132,16 @@ pub(super) fn adapted(
         Ok(Err(error)) => return Err(unwritten(error)),
         Err(kind) => return Err(format!("{}: {kind:?}", path.display())),
     }
+    if interrupt.recorded().is_some() {
+        return Err("a signal ended the row".to_owned());
+    }
     let started = spawned(children, "cargo", |cargo| {
         cargo.args(["metadata", "--format-version", "1"]);
         cargo.current_dir(tree).stdin(Stdio::null());
         cargo.stdout(Stdio::null()).stderr(Stdio::piped());
         Ok(())
     });
-    let ran = started.and_then(|cargo| cargo.wait_with_output());
+    let ran = started.and_then(|cargo| ended(cargo, interrupt));
     let said = match &ran {
         Ok(ran) if ran.status.success() => None,
         Ok(ran) => Some(String::from_utf8_lossy(&ran.stderr).into_owned()),

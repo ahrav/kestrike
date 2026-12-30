@@ -4709,7 +4709,7 @@ and ahead of its first write: a laid path, which a file at it or below it meets 
 the path, either name of the exchanged file, and a patch. It refuses as well a link among the
 directories above a file it rewrites where it stands, the file of test modules and each file a
 patch changes, as `PATH is a link in the start tree`: its read of such a file by the file's own
-name would follow that link. It then reads the Cargo configuration in effect in the start tree, through `merged` of
+name would follow that link. It then reads the Cargo configuration in effect in the start tree, through `merged_under` of
 [the tool cargo-config](#the-tool-cargo-config), and gives the row no verdict where `build.target`
 names another platform than the host's own: such a build compiles neither overlay. The host's own
 platform is the `host: ` line of `cargo -vV`, which the tool asks for only where a target is
@@ -4837,16 +4837,21 @@ or, for a signal that was not sent, the same line with `its supervisor, process 
 SIGTERM: KIND` between the brackets, and then exits with 128 plus the signal's number. The
 supervisor starts with SIGTERM at its default action, so a tool that was started with SIGTERM
 ignored still stops its build at SIGINT and SIGHUP, and its supervisor takes the SIGTERM the kernel
-sends it when the tool's process ends. The steps ahead of
-the build, the lay, the reads of the Cargo configuration and of the host, the install's reads and `cargo metadata`, run to their end with no read of the
-record of signals between them: a signal recorded during them takes effect behind the last of them,
-ahead of the build, which then does not start. A SIGKILL of the tool takes none of this way out: the
+sends it when the tool's process ends. The tool reads the record of signals behind the lay and behind
+each step ahead of the build, the reads of the Cargo configuration and of the host, the install's
+reads and the lock, and starts nothing further behind a signal. A child of such a step, a read of
+Cargo's, a digest script or `cargo metadata`, is ended by SIGKILL at a recorded signal and reaped
+ahead of the removal; a process that an ended child started is not waited for. The lay's Git calls,
+and the Git read of `HEAD`'s lock, run to their end. A SIGKILL of the tool takes none of this way out: the
 directory stays, and the kernel sends the supervisor SIGTERM when the tool's process ends. That
 signal's delivery is no confirmed stop. A supervisor that answers it stops the build's process group,
 as at a recorded signal. One that did not answer the tool's own SIGTERM, which is the case of a tool
 that hangs behind a recorded signal, is sent the same signal again, and Cargo and the compiler can run
-on and write in the tree. So behind a SIGKILL of the tool, first end each process of the build that
-still runs, the supervisor, Cargo, the compiler and a build script among them, then remove the tree with
+on and write in the tree. Ahead of the build a SIGKILL of the tool leaves the directory and the
+worktree, a Git of the lay, which runs to its end, and the child of the step in hand, which nothing
+stops: `cargo metadata` can wait on a registry for minutes and write `Cargo.lock` in the tree that
+stays. So behind a SIGKILL of the tool, first end each process of the build that
+still runs, the supervisor, Cargo, the compiler, a build script and a child of a step ahead of the build among them, then remove the tree with
 `git worktree remove --force --force <TMPDIR>/kestrike-start-form-<letters>/tree` in the checkout, and
 then the directory `<TMPDIR>/kestrike-start-form-<letters>` itself.
 
@@ -4895,7 +4900,8 @@ recorded signal and a refused line of a passing run, a stop of the build that th
 not confirm, by its exit 125, by a signal that ended it and behind a recorded signal, with a directory
 that stays beside it, and what each end of the supervisor confirms, a supervisor that takes no SIGTERM,
 which the tool leaves at its bound with the tree, and a tool started with SIGTERM ignored, whose
-supervisor still takes the tool's SIGTERM, the table against the cell's recipe, the walk
+supervisor still takes the tool's SIGTERM, a signal ahead of the build, during `cargo metadata` and
+during the read of the configuration, behind which no further step starts, the table against the cell's recipe, the walk
 for start forms, and SIGINT, SIGHUP, SIGTERM and SIGKILL sent to a second process of the test
 executable while its stand-in supervisor runs. The stand-in answers SIGTERM by ending, so behind
 SIGKILL the case holds the signal's delivery and no stop of a build. The fixtures stand beside the test executable, in the

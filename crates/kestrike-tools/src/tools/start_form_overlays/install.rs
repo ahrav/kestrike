@@ -23,10 +23,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Stdio;
 
+use super::check::ended;
 use super::table::Install;
 use crate::environ::{Environ, get};
 use crate::git::spawned;
 use crate::measure::sha256::is_hex;
+use crate::process::Interrupt;
 use crate::tools::native_install;
 use crate::tools::native_install::digest::record_prefix;
 
@@ -50,15 +52,21 @@ fn answered(directory: &OsStr, query: &[&str]) -> Result<Vec<String>, String> {
 }
 
 /// `digest` runs the digest script at `script` with `words` in `children` and returns the digest
-/// it prints, 64 lowercase hexadecimal digits.
-fn digest(script: &Path, words: &[&OsStr], children: &Environ) -> Result<String, String> {
+/// it prints, 64 lowercase hexadecimal digits. It waits for the script under the tool's record of
+/// signals, `interrupt` ([`ended`]).
+fn digest(
+    script: &Path,
+    words: &[&OsStr],
+    children: &Environ,
+    interrupt: &Interrupt,
+) -> Result<String, String> {
     let started = spawned(children, "bash", |bash| {
         bash.arg(script).args(words).stdin(Stdio::null());
         bash.stdout(Stdio::piped()).stderr(Stdio::piped());
         Ok(())
     });
     let ran = started
-        .and_then(|bash| bash.wait_with_output())
+        .and_then(|bash| ended(bash, interrupt))
         .map_err(|error| format!("{}: {:?}", script.display(), error.kind()))?;
     let printed = String::from_utf8_lossy(&ran.stdout);
     let printed = printed.trim_end();
@@ -73,7 +81,8 @@ fn digest(script: &Path, words: &[&OsStr], children: &Environ) -> Result<String,
 /// `taken` holds the install that `children` names to `HEAD`'s rule for the records of the start
 /// tree at `tree`, and states the install's raw header digest in each record the rule takes it
 /// for. It reads the three answers of `pkg-config` for the install and hands them to [`stated`],
-/// whose notices it returns.
+/// whose notices it returns. Each child it starts is waited for under the tool's record of
+/// signals, `interrupt`.
 ///
 /// # Errors
 ///
@@ -83,6 +92,7 @@ pub(super) fn taken(
     install: &Install<'_>,
     [top, tree]: [&Path; 2],
     children: &Environ,
+    interrupt: &Interrupt,
 ) -> Result<Vec<String>, String> {
     let directory = get(children, METADATA.0).cloned();
     let directory = directory.unwrap_or_else(|| METADATA.1.into());
@@ -98,7 +108,7 @@ pub(super) fn taken(
             includedir: &includedir,
             prefix: &prefix,
         };
-        stated(install, [top, tree], children, &answers)
+        stated(install, [top, tree], children, &answers, interrupt)
     };
     read().map_err(|reason| {
         format!(
@@ -124,12 +134,14 @@ pub(super) struct Answers<'a> {
 /// take does it write: each matched record whose stated digest is not the raw one gets the raw
 /// one, with the notice `the scratch tree's record RECORD states this install's raw header digest
 /// RAW in the place of DIGEST`. An install that is replaced and put back between the two takes
-/// is not seen.
+/// is not seen. Each digest script is waited for under the tool's record of signals, `interrupt`,
+/// and behind a recorded signal no further one starts.
 ///
 /// # Errors
 ///
 /// The digest script's last line; the path and the error's kind for a record or the records'
-/// directory that cannot be read or written; `no install record of the start tree holds its
+/// directory that cannot be read or written, and for a digest script that does not start or
+/// that a recorded signal ended; `no install record of the start tree holds its
 /// header digest DIGEST` where no record is matched, with no raw digest taken; `the install's
 /// header digest by HEAD's rule read A and then B, so the install changed while the tool read it`
 /// for two takes that differ, with no record written; and `RECORD is no regular file of one name
@@ -140,6 +152,7 @@ pub(super) fn stated(
     [top, tree]: [&Path; 2],
     children: &Environ,
     answers: &Answers<'_>,
+    interrupt: &Interrupt,
 ) -> Result<Vec<String>, String> {
     let Answers {
         flags,
@@ -163,7 +176,7 @@ pub(super) fn stated(
             words.extend(["--prefixes", prefix, record].map(OsStr::new));
         }
         words.extend(&raw);
-        digest(&top.join(install.script), &words, children)
+        digest(&top.join(install.script), &words, children, interrupt)
     };
     // The first takes, each with its record prefix, and the matched records: a record's name, its
     // text and the place of its prefix's take.
@@ -200,7 +213,7 @@ pub(super) fn stated(
             digests.join(" or ")
         ));
     }
-    let own = digest(&tree.join(install.script), &raw, children)?;
+    let own = digest(&tree.join(install.script), &raw, children, interrupt)?;
     let mut again: Vec<usize> = matched.iter().map(|(_, _, at)| *at).collect();
     again.sort_unstable();
     again.dedup();
