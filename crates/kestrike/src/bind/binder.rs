@@ -76,6 +76,7 @@ use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepR
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, Marks, NvmeBinding};
 use super::metadata::Metadata;
 use super::names;
+use super::owners_root::{self, RootRule};
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
 
@@ -173,20 +174,20 @@ impl VfioPosture {
             false => "carries no",
         };
         let cause = format!(
-            "one of these holds: the IOMMU class /sys/class/iommu, the mount table or \
-             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host \
-             has no guest IOMMU, and that parameter is not Y or the command gives no {word}; the \
-             host has a guest IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. \
-             The command {carried} {word}"
+            "one of these holds: the mount table cannot be read or fails its check; the IOMMU \
+             class /sys/class/iommu or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
+             could not be read; the host has no guest IOMMU, and that parameter is not Y or the \
+             command gives no {word}; the host has a guest IOMMU and the parameter reads Y; the \
+             vfio-pci driver is not loaded. The command {carried} {word}"
         );
         let remedy = format!(
-            "where a mount covers one of those entries or the mount table cannot be read, run \
-             {program} in the host's own mount namespace; otherwise load vfio-pci where it is not \
-             loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
-             until every binding of this host is released: on a host with a guest IOMMU whose \
-             parameter reads Y, set it to N; on a host without one, set it to Y and give {word} \
-             only where the host stands on the no-IOMMU allowlist, and bind nothing on any other \
-             such host"
+            "where a mount covers one of those entries or the mount table cannot be read or fails \
+             its check, run {program} in the host's own mount namespace; otherwise load vfio-pci \
+             where it is not loaded; a change of \
+             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits until every binding of \
+             this host is released: on a host with a guest IOMMU whose parameter reads Y, set it \
+             to N; on a host without one, set it to Y and give {word} only where the host stands \
+             on the no-IOMMU allowlist, and bind nothing on any other such host"
         );
         (cause, remedy)
     }
@@ -349,6 +350,11 @@ pub enum BindError {
         state_dir: PathBuf,
     },
     Marked(BootMarkRefusal),
+    /// The binder rejects a request that violates `rule` before checking devices.
+    Root {
+        state_dir: PathBuf,
+        rule: RootRule,
+    },
     /// The state directory holds an entry under the mappings record's name
     /// that is no symbolic link, and the requested bind was not performed:
     /// the refusal comes ahead of every check of a device and of every
@@ -380,7 +386,10 @@ pub enum BindError {
     /// on a driver outside the set that release may unbind, or when the
     /// driver read fails.
     Changed,
-    /// `vfio-pci` is not loaded, or the VFIO mode contradicts the guest IOMMU or the allowlist.
+    /// The mount table cannot be read or fails its check; the IOMMU class or
+    /// the parameter `enable_unsafe_noiommu_mode` cannot be read or stands
+    /// under a mount; `vfio-pci` is not loaded; or the VFIO mode contradicts
+    /// the guest IOMMU or the allowlist.
     Posture,
     /// The device's IOMMU group holds anything but the device, its member
     /// listing cannot be read, or it is missing under a guest IOMMU. Only a
@@ -497,6 +506,10 @@ impl fmt::Display for BindError {
                 write!(f, "RecordChanged {{ state_dir: \"{state_dir}\" }}")
             }
             Self::Marked(refusal) => write!(f, "Marked: {refusal}"),
+            Self::Root { state_dir, rule } => {
+                let state_dir = escaped_path(state_dir);
+                write!(f, "Root({rule:?}) {{ state_dir: \"{state_dir}\" }}")
+            }
             Self::AlreadyBound {
                 state_dir,
                 requested_volume,
@@ -1964,6 +1977,7 @@ impl<K: Kernel> Binder<K> {
             {
                 return Err(BindError::Request);
             }
+            owners_root::check(&self.host, lock, request)?;
             let checks = || -> Result<_, BindError> {
                 let controller = request
                     .device

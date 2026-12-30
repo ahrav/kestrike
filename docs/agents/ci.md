@@ -2960,6 +2960,15 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
 
+One case reads nothing in the step for a reason that is none of the four:
+the runtime's allocator stands in the C library's place, so `mallinfo2`
+counts none of a thread's blocks. Under `cfg(kestrike_tsan)` the case
+`a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle`
+of `storage::device::spdk::connect_tests`, which compares two readings of
+`mallinfo2`, prints `not run` and returns ahead of its child. The test
+harness keeps the output of a passing case, so the step's `run.txt` shows
+the case as `ok` with no line of its skip.
+
 A clean run judges only the schedules that ran. The sanitizer derives no edge
 from a fence and sees no access made by inline assembly, by the uninstrumented
 native library, by a device, or by the kernel outside an intercepted call. It
@@ -3158,6 +3167,14 @@ campaign file's fields and the schedule, statistics, pacing, recovery and
 campaign safety rules. `bash scripts/tool.sh hit-gate check` lists what keeps
 the committed protocol from passing. A campaign on an unsupported row is
 research evidence and credits no obligation.
+
+A row of the product's own owner on one device is measured by hand, with the
+binary `kestrike-measure` under `KESTRIKE_CELL_OWNER=product`.
+[The cell's guide](../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shipped-guide.md)
+states the build, the two steps, the words, what a failed phase says and what
+the record leaves out. The build carries the feature `measure` and the lab cfg
+together, and no lane or script makes it. The run's record credits no
+obligation.
 
 The manifest's `packages` object defines the controller-reset package (CR-1)
 and the process-kill control of the reboot package (PK-1) over the

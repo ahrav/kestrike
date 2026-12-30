@@ -117,6 +117,7 @@ pub use super::config::LabListing;
 pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::lab_client;
+pub use crate::storage::device::held::LabHeldDrive;
 pub use crate::storage::device::withheld::LabHanded;
 pub use crate::storage::device::withheld::LabPending;
 pub use crate::storage::device::withheld::LabStopped;
