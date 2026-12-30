@@ -1901,8 +1901,9 @@ fn an_owner_that_closes_behind_a_hand_over_takes_the_verdict_and_frees_the_packe
 fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
     let source = include_str!("owner.rs");
     let method = |name: &str| {
-        let opening = format!("\n    fn {name}(");
-        let from = source.find(&opening).expect("the method");
+        let opening = ['(', '<'].map(|behind| format!("\n    fn {name}{behind}"));
+        let from = opening.iter().find_map(|opening| source.find(opening));
+        let from = from.expect("the method");
         let to = source[from..].find("\n    }\n").expect("the method's end");
         &source[from..from + to]
     };
