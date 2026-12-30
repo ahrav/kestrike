@@ -1834,7 +1834,7 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// that removes it, and the two lines the lane prints ahead of the step name that directory. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
 /// functions of the binary's lab cases and, behind them, of the cases of its word `run` and of its words
-/// `supervise` and `status`, each file's in its
+/// `supervise`, `status` and `launch`, each file's in its
 /// order: a case of one of the three files that the list lacks fails here. The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and

@@ -702,7 +702,7 @@ pub struct ServeCore {
     replies: Box<[Option<Reply>]>,
     /// Each peer's oldest queued reply and queued count.
     reply_heads: Box<[(u32, u32)]>,
-    /// Ring entries queued over every peer, emptied ones included until their ring passes them; a reply round runs only while this is positive.
+    /// `queued` counts entries across all peer rings, including emptied entries that still occupy a slot.
     queued: u32,
     /// Ring entries that hold a published fill's first PUT RESULT, from its queueing until a send takes it or the ring drops it.
     put_results: u32,
@@ -1079,6 +1079,22 @@ impl ServeCore {
         let width = self.config.replies;
         let (head, len) = &mut self.reply_heads[usize::from(peer)];
         *head = if *head + 1 == width { 0 } else { *head + 1 };
+        *len -= 1;
+        self.queued -= 1;
+        self.reply_busy[usize::from(peer) / 64] &= !(u64::from(*len == 0) << (peer % 64));
+    }
+
+    #[inline]
+    fn trim_reply(&mut self, peer: u16, at: usize) {
+        let width = self.config.replies;
+        let (head, len) = &mut self.reply_heads[usize::from(peer)];
+        let mut newest = *head + *len - 1;
+        if newest >= width {
+            newest -= width;
+        }
+        if at != usize::from(peer) * width as usize + newest as usize {
+            return;
+        }
         *len -= 1;
         self.queued -= 1;
         self.reply_busy[usize::from(peer) / 64] &= !(u64::from(*len == 0) << (peer % 64));
@@ -1573,6 +1589,20 @@ impl ServeCore {
     fn clear_parked(&mut self, peer: PeerId, epoch: u64, request: u64, key: &[u8; 32]) {
         if let Some(at) = self.parked_at(peer, epoch, request, key) {
             self.replies[at] = None;
+        }
+    }
+
+    pub(super) fn clear_authority(
+        &mut self,
+        peer: PeerId,
+        epoch: u64,
+        request: u64,
+        key: &[u8; 32],
+    ) {
+        let authority = |terminal: &Terminal| matches!(terminal, Terminal::Put(put) if put.kind == Kind::PutAuthority);
+        if let Some(at) = self.queued_at(peer, epoch, request, key, authority) {
+            self.replies[at] = None;
+            self.trim_reply(peer.0, at);
         }
     }
 
@@ -3672,7 +3702,7 @@ fn matches_manifest(header: &Header, manifest: &Manifest, key: &[u8; 32]) -> boo
         && header.key == *key
 }
 
-pub(super) fn header(kind: Kind, request: u64, key: [u8; 32]) -> Header {
+pub(crate) fn header(kind: Kind, request: u64, key: [u8; 32]) -> Header {
     Header {
         flags: 0,
         put_ahead: 0,

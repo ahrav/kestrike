@@ -8,6 +8,7 @@ use super::fence::{Issuer, Lost};
 use super::form::EXTENTS;
 use super::records::{Answer, Of, Raw};
 use crate::failover::evidence::Pair;
+use crate::storage::DeviceStatus;
 
 /// `of` is the last ask that the disk took. `gone` is the first Report behind the gate pass that listed no registration
 /// of the own pair, with the clock's reading there. `limit_us` is how long the disk waited for the terminals of the
@@ -61,7 +62,7 @@ impl From<Raw> for Terminal {
     fn from(status: Raw) -> Self {
         Self::Ended {
             status,
-            code: status.generic_code(),
+            code: DeviceStatus::from(status).generic_code(),
         }
     }
 }
@@ -142,7 +143,7 @@ impl Answer for Late {
     /// A terminal that states another code than its status holds contradicts itself.
     fn states(&self, ranges: &Ranges) -> bool {
         let coded = |attempt: Attempt| match attempt.terminal {
-            Terminal::Ended { status, code } => code == status.generic_code(),
+            Terminal::Ended { status, .. } => attempt.terminal == status.into(),
             Terminal::Missing(_) => true,
         };
         let placed = self.extents.iter().map(|extent| extent.range).eq(*ranges);

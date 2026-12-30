@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use super::super::Periods;
-use super::super::cover_tests::{entry, key_on, pages};
+use super::super::cover_tests::{key_on, pages};
 use super::*;
 use crate::host::serve::loop_tests::ROUND_CAP;
 use crate::storage::gate_fixture::{bounds_of, limits};
@@ -13,6 +13,9 @@ const WORK: u64 = 30;
 const VIEW_PERIOD_US: u64 = 50_000;
 const BRISK_US: u64 = 4_000;
 const SECOND_US: u64 = 1_000_000;
+/// The keys of a page that the INVALIDATEs of `span` take in turn, each time under a wider interval. A page that took
+/// a new key each time would saturate, and a saturated page refuses every FILL of its keys.
+const REWRITTEN: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -29,6 +32,7 @@ struct Lengths {
     period_us: u64,
     span_us: u64,
     waiting: bool,
+    rests: bool,
 }
 
 impl Lengths {
@@ -132,8 +136,10 @@ fn tally(asks: &[Asked]) -> Vec<((Ask, Pace), u64)> {
 
 fn span(lengths: Lengths) -> Seen {
     let _reserve = plan_reserve_in_small();
+    let marks = lengths.rests.then_some((22, 4, 16));
+    crate::storage::warm_sim::MARKS.with(|cell| cell.set(marks));
     ROUND_CAP.with(|cap| cap.set(u64::MAX));
-    staged_over(warm_volume_certified(0), |mut stage| {
+    let seen = staged_over(warm_volume_certified(0), |mut stage| {
         let plane = Listing::new(&Events::default());
         let asking = Asking::over(&stage.store);
         let mut duties = timed_duties(&stage, asking.clone(), plane.clone(), lengths.period_us);
@@ -233,7 +239,11 @@ fn span(lengths: Lengths) -> Seen {
                         let count = pages(owner);
                         let each = usize::from(count.get());
                         let page = u16::try_from(keys % each).unwrap();
-                        let (key, interval) = entry(key_on(page, count, keys / each));
+                        let (nth, high) = (keys / each % REWRITTEN, keys / each / REWRITTEN);
+                        let key = key_on(page, count, nth);
+                        let interval =
+                            Interval::new(CacheVersion(3), CacheVersion(5 + high as u64));
+                        let interval = interval.unwrap();
                         let mut budget = WorkBudget::new(1024);
                         if (owner.invalidate_interval(&key, interval, 2, &mut budget)).is_ok() {
                             keys += 1;
@@ -245,6 +255,12 @@ fn span(lengths: Lengths) -> Seen {
                     slow = true;
                     switched = now;
                     storage.fills_wait(lengths.waiting);
+                    if lengths.rests {
+                        let rest = crate::storage::Rest { units: 0, slots: 2 };
+                        storage
+                            .rest_until_certified(rest)
+                            .expect("the marks hold the rest");
+                    }
                     asking.every.set(Some(Arm::Takes {
                         us: lengths.store_us,
                     }));
@@ -265,7 +281,9 @@ fn span(lengths: Lengths) -> Seen {
         seen.asks = tally(&asking.asks.borrow()[base.4..]);
         seen.exit = Some(served.exit);
         seen
-    })
+    });
+    crate::storage::warm_sim::MARKS.with(|cell| cell.set(None));
+    seen
 }
 
 fn each_duty_ran(lengths: Lengths) -> Seen {
@@ -304,6 +322,7 @@ fn cell(listing_us: u64, store_us: u64, span_us: u64, waiting: bool) -> Lengths 
         period_us: SECOND_US,
         span_us,
         waiting,
+        rests: false,
     }
 }
 
@@ -323,12 +342,19 @@ fn each_duty_of_the_lane_has_its_turn_beside_a_listing_that_lasts_its_period_or_
 #[test]
 fn a_listing_goes_ahead_of_a_step_due_by_need_once_and_the_step_has_the_next_turn() {
     for store_us in [BRISK_US, 900_000] {
-        let lengths = cell(SECOND_US, store_us, TEN_MINUTES_US, true);
-        let seen = each_duty_ran(lengths);
-        assert!(
-            seen.needs >= lengths.rounds(),
-            "the storage asks for a certified end in each round: {lengths:?} {seen:?}"
-        );
+        let waiting = cell(SECOND_US, store_us, TEN_MINUTES_US, true);
+        let rests = Lengths {
+            waiting: false,
+            rests: true,
+            ..waiting
+        };
+        for lengths in [waiting, rests] {
+            let seen = each_duty_ran(lengths);
+            assert!(
+                seen.needs >= lengths.rounds(),
+                "the storage asks for a certified end in each round: {lengths:?} {seen:?}"
+            );
+        }
     }
 }
 

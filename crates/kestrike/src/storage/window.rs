@@ -115,6 +115,7 @@ pub(super) struct Window {
     begun: bool,
     barren: u64,
     goes: bool,
+    names: bool,
     pub(super) ahead: Ahead,
 }
 
@@ -150,6 +151,7 @@ impl Window {
             begun: false,
             barren: 0,
             goes: false,
+            names: false,
             ahead: Ahead::none(),
         }
     }
@@ -160,6 +162,10 @@ impl Window {
 
     pub(super) fn chosen(&self) -> bool {
         matches!(self.phase, Phase::Commit | Phase::Wait)
+    }
+
+    pub(super) fn names_runs(&mut self, names: bool) {
+        self.names = names;
     }
 
     pub(super) fn resting(&self) -> bool {
@@ -627,7 +633,7 @@ impl Window {
                 }
                 Phase::Wait => {
                     let tail = live.suffix_tail.load(Ordering::Acquire);
-                    if (self.goes || self.ahead.lacks() > 0) && tail > 0 {
+                    if (self.goes || self.names || self.ahead.lacks() > 0) && tail > 0 {
                         self.ahead.named(tail);
                         self.end();
                         if self.ahead.lacks() == 0 {

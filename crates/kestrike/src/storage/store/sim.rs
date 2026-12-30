@@ -563,6 +563,12 @@ pub(crate) struct Asking {
     /// The next nonempty `write_asked` call with [`Ask::Rest`] takes and runs the callback before the batch's
     /// final write.
     pub(crate) rest: Rc<RefCell<Option<Before>>>,
+    /// `clock` holds the time [`Store::pause`] returns, in microseconds, or `None` for a store with no clock.
+    pub(crate) clock: Rc<Cell<Option<u64>>>,
+    /// A throttled [`Ask::Short`] or [`Ask::Full`] starts the `FULL_US` deadline at `clock`; a throttled
+    /// [`Ask::Rest`] preserves that start time.
+    throttled: Rc<Cell<Option<u64>>>,
+    pub(crate) leads: Rc<RefCell<Vec<Write>>>,
 }
 
 #[cfg(test)]
@@ -580,7 +586,16 @@ impl Asking {
             every: Rc::default(),
             asks: Rc::default(),
             rest: Rc::default(),
+            clock: Rc::default(),
+            throttled: Rc::default(),
+            leads: Rc::default(),
         }
+    }
+
+    /// `clocked` starts the clock at zero, so [`Store::pause`] returns a time.
+    pub(crate) fn clocked(self) -> Self {
+        self.clock.set(Some(0));
+        self
     }
 
     fn arm(&self, key: &Key) {
@@ -616,13 +631,42 @@ impl Store for Asking {
         if let Some(before) = before.flatten() {
             before();
         }
+        let keys: Vec<Key> = writes.iter().map(|(key, _)| *key).collect();
+        self.leads.borrow_mut().push(lead.1.clone());
+        let first = match ask {
+            Ask::Rest => self.throttled.get(),
+            Ask::Short | Ask::Full => None,
+        };
+        let spent = (first.zip(self.clock.get()))
+            .is_some_and(|(first, now)| now.saturating_sub(first) >= FULL_US);
+        if spent {
+            self.throttled.set(None);
+            written.push(Outcome::NotCommitted(Refusal::Unsent));
+            self.asks.borrow_mut().push((keys, ask, Pace::Slow));
+            return (written, Pace::Slow);
+        }
         self.arm(&lead.0);
         let asked = std::slice::from_ref(lead);
         let (outcomes, pace) = self.inner.0.borrow_mut().write_asked(asked, ask);
+        let throttled = matches!(outcomes.last(), Some(Outcome::Throttled));
+        self.throttled
+            .set(first.or(self.clock.get()).filter(|_| throttled));
         written.extend(outcomes);
-        let keys = writes.iter().map(|(key, _)| *key).collect();
         self.asks.borrow_mut().push((keys, ask, pace));
         (written, pace)
+    }
+
+    /// If a nonzero pause would end `FULL_US` or more after the first throttled ask began, `pause` returns `None`
+    /// and preserves the clock reading.
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        let now = self.clock.get()?.saturating_add(us);
+        let spent =
+            (self.throttled.get()).is_some_and(|first| now.saturating_sub(first) >= FULL_US);
+        if us > 0 && spent {
+            return None;
+        }
+        self.clock.set(Some(now));
+        Some(now)
     }
 
     fn namespace(&self) -> Namespace {

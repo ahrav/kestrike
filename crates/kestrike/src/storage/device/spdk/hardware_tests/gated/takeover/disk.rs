@@ -18,14 +18,16 @@
 //! - OWN-RANGE: each command of the disk covers one named extent whole. The extents are the units directly below the cap
 //!   of the driver the disk stands on, which refuses a range that ends past it.
 //! - ONE-STREAM: the first status that deposes the owner, on a command of the disk or of the cache, ends the stream for
-//!   the rest of the tenure, and so does the driver's loss, a pick of the driver that unwinds, or the first request for
-//!   its stop, whatever the driver answers it. Behind each of these the disk submits no further command of its own and
-//!   takes no ask for a stream, an overwrite or a readback. An ask for an overwrite ends the stream that runs, and a
-//!   later ask can begin another behind it. An ask for a readback beside a stream begins nothing.
-//! - CUT-SHORT: a check that is under way as the owner is deposed or the driver is lost ends behind the terminals of its
-//!   commands that are out, and its record states each extent it did not read as unequal. A lost driver can give no such
-//!   terminal: the check then stays under way to the hand-back and states no record. Behind a request for the driver's
-//!   stop or an unwound pick it states none either.
+//!   the rest of the tenure, and so does the driver's loss, a pick of the driver that unwinds, the first request for
+//!   its stop, whatever the driver answers it, or a record of the disk that its worker could not confirm, from the
+//!   owner's turn that takes the worker's answer. Behind each of these the disk submits no further command of its own
+//!   and takes no ask for a stream, an overwrite or a readback. An ask for an overwrite ends the stream that runs, and
+//!   a later ask can begin another behind it. An ask for a readback beside a stream begins nothing.
+//! - CUT-SHORT: a check that is under way as the owner is deposed, the driver is lost or a record is not confirmed ends
+//!   behind the terminals of its commands that are out, and its record states each extent it did not read as unequal. A
+//!   lost driver can give no such terminal: the check then stays under way to the hand-back and states no record. Behind
+//!   a record that was not confirmed the worker has ended, so the check's record is not published. Behind a request for
+//!   the driver's stop or an unwound pick the check states none either.
 //! - FAILED-STAYS: the first check of a tenure that finds an extent unequal is its last. The disk notes that ahead of
 //!   the record's publication, so it takes no ask for another check either where that ask stood before the record did.
 //! - NAMED-OVERWRITE: a readback begins only where its ask names the overwrite whose blocks the disk holds, by the number
@@ -46,8 +48,9 @@
 //! - LATE-LAST: the disk of a start armed `refused` submits one write and behind its terminal one read of each named
 //!   extent as the tenure hands its driver back, the one exception to ONE-STREAM. It does so only where a Report behind
 //!   the gate pass listed no registration of the own pair, so each comes behind that Report. A driver that was asked for
-//!   its stop, that is lost or that still has a command of the stream gets none, and the record states none. The rig's
-//!   stop comes behind them.
+//!   its stop, that is lost or that still has a command of the stream gets none, and the record states none. A disk with
+//!   a record that its worker could not confirm sends none either, since nothing could state them. The rig's stop comes
+//!   behind them.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -318,9 +321,10 @@ impl<'a, D: Disk> Recorder<'a, D> {
         }
     }
 
-    /// `ceased` is whether the disk submits no further command of its own in this tenure (ONE-STREAM).
+    /// `ceased` is whether the disk submits no further command of its own in this tenure (ONE-STREAM), of a stream or
+    /// of a check. It reads the desk, which no caller holds borrowed across the call.
     fn ceased(&self) -> bool {
-        self.deposed || self.halted || self.disk.lost()
+        self.deposed || self.halted || self.desk.borrow().unconfirmed || self.disk.lost()
     }
 
     /// `ending` is whether the stream that runs takes no further write: it ceased, or an ask for a check ended it.
@@ -779,12 +783,13 @@ impl<'a, D: Disk> Recorder<'a, D> {
     /// `returned` gives the driver up for the rig's stop, behind the tenure's last pick and last turn. It has the
     /// worker publish the stream's end, submits nothing more, takes the terminals of the disk's own commands that come
     /// inside the armed patience, and has the worker publish the closing record. It waits for the worker's answer to each
-    /// record it handed over, a wait that their count bounds and no clock. A write that the disk's last turn submitted can
-    /// still wait in the driver: the first pick here then rings its doorbell, so it reaches the device behind the
-    /// tenure's last turn. The cache's table released the driver idle or stopped, so no completion it picks here is one
-    /// the cache waits for. A pick of the driver that unwinds here is the last: its payload comes back beside the driver,
-    /// which the rig still has to stop. A stream that ended ahead of the hand-back states here what it counted since. In
-    /// a start armed `refused` the late commands follow ([`last_tried`](Self::last_tried)).
+    /// record it hands over and to the one look that can be out, a wait that their count bounds and no clock. A write
+    /// that the disk's last turn submitted can still wait in the driver: the first pick here then rings its doorbell, so
+    /// it reaches the device behind the tenure's last turn. The cache's table released the driver idle or stopped, so no
+    /// completion it picks here is one the cache waits for. A pick of the driver that unwinds here is the last: its
+    /// payload comes back beside the driver, which the rig still has to stop. A stream that ended ahead of the hand-back
+    /// states here what it counted since. In a start armed `refused` the late commands follow
+    /// ([`last_tried`](Self::last_tried)).
     pub(super) fn returned(mut self) -> (D, thread::Result<()>) {
         self.ceasing();
         self.desk.borrow_mut().settled();
@@ -830,9 +835,9 @@ impl<'a, D: Disk> Recorder<'a, D> {
     ///
     /// The payload of a pick or a submit that unwound, behind which it makes no other: the driver goes back all the same.
     fn last_tried(&mut self, idle: bool) -> thread::Result<()> {
-        let (form, limit_us) = {
+        let (form, limit_us, confirms) = {
             let desk = self.desk.borrow();
-            (desk.form, desk.patience_us)
+            (desk.form, desk.patience_us, !desk.unconfirmed)
         };
         let gone = self.noted.get_mut().gone.take();
         let (Form::Refused, Some(gone), Some(of)) = (form, gone, self.last.take()) else {
@@ -846,7 +851,8 @@ impl<'a, D: Disk> Recorder<'a, D> {
             write: None,
             read: None,
         }));
-        let sends = idle && !self.halted && !self.disk.lost() && self.lent();
+        let ends = self.halted || self.disk.lost();
+        let sends = idle && confirms && !ends && self.lent();
         let tried = match sends {
             true => catch_unwind(AssertUnwindSafe(|| self.tried(of.session))).unwrap_or_else(Err),
             false => Ok(()),

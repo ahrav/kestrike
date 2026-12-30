@@ -71,8 +71,6 @@ pub(crate) struct Staging {
     pub(crate) failed_write: bool,
     /// `polled` identifies the active completion poll's qpair.
     polled: Option<usize>,
-    /// `crossed` counts terminals staged during an active completion poll whose qpair differs from the terminal
-    /// record's qpair in `placed`.
     pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
@@ -82,7 +80,6 @@ pub(crate) struct Staging {
     pub(crate) last_timeout: Option<(usize, u16)>,
     /// `event` retains the first controller event reported by a staged status.
     pub(crate) event: Option<ControllerEvent>,
-    /// The long writes whose parts hold records (PARTS-ONE-TERMINAL of `parts`).
     pub(crate) parts: Parts,
 }
 
@@ -136,7 +133,7 @@ impl Slots {
             timeouts: 0,
             last_timeout: None,
             event: None,
-            parts: Parts::holding(depth as usize / 2),
+            parts: Parts::holding(depth as usize),
         };
         let cell = NonNull::from(Box::leak(Box::new(UnsafeCell::new(staging))));
         let contexts: Box<[Context]> = (0..depth)
@@ -367,7 +364,7 @@ impl Staging {
         }
         self.ranges[index as usize] = NO_READ;
         let pair = self.placed[index as usize] as usize;
-        self.crossed += u64::from(self.polled.is_some_and(|polled| polled != pair));
+        self.crossed += u64::from(self.polled != Some(pair));
         self.out[pair] = self.out[pair].saturating_sub(1);
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {

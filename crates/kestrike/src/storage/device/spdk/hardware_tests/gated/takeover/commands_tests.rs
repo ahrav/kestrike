@@ -201,7 +201,7 @@ fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
         let stood = state::read(dir, "cell-pending.1").unwrap();
         if matches!(at, 1..=5) {
             let asks = || {
-                ["cell-takeover-ask.1", "cell-asked.1"].map(|name| state::read(dir, name).unwrap())
+                ["cell-takeover-ask.1", "cell-ask.1"].map(|name| state::read(dir, name).unwrap())
             };
             let before = asks();
             let (exit, out, _) = run(&Some);

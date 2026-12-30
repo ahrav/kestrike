@@ -76,6 +76,7 @@ use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepR
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, Marks, NvmeBinding};
 use super::metadata::Metadata;
 use super::names;
+use super::owners_root::{self, RootRule};
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
 
@@ -349,6 +350,11 @@ pub enum BindError {
         state_dir: PathBuf,
     },
     Marked(BootMarkRefusal),
+    /// The binder rejects a request that violates `rule` before checking devices.
+    Root {
+        state_dir: PathBuf,
+        rule: RootRule,
+    },
     /// The state directory holds an entry under the mappings record's name
     /// that is no symbolic link, and the requested bind was not performed:
     /// the refusal comes ahead of every check of a device and of every
@@ -497,6 +503,10 @@ impl fmt::Display for BindError {
                 write!(f, "RecordChanged {{ state_dir: \"{state_dir}\" }}")
             }
             Self::Marked(refusal) => write!(f, "Marked: {refusal}"),
+            Self::Root { state_dir, rule } => {
+                let state_dir = escaped_path(state_dir);
+                write!(f, "Root({rule:?}) {{ state_dir: \"{state_dir}\" }}")
+            }
             Self::AlreadyBound {
                 state_dir,
                 requested_volume,
@@ -1555,7 +1565,7 @@ impl<K: Kernel> Binder<K> {
     /// finishes with the work before that read. A failed start leaves the
     /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
-        IpShows::start(&self.kernel).ok()
+        IpShows::start(&self.kernel, &self.host).ok()
     }
 
     fn function(&self, bdf: &str) -> io::Result<HeldDirectory> {
@@ -1964,6 +1974,7 @@ impl<K: Kernel> Binder<K> {
             {
                 return Err(BindError::Request);
             }
+            owners_root::check(&self.host, lock, request)?;
             let checks = || -> Result<_, BindError> {
                 let controller = request
                     .device
@@ -2226,13 +2237,20 @@ impl<K: Kernel> Binder<K> {
     /// fails its `network` step with its record kept. The lock orders the
     /// replays and the binds that take it and is no snapshot of the host's
     /// routes. The capture reads its listings of routes and rules again until
-    /// two runs in a row
-    /// agree and hold each line of the runs before them
+    /// two runs that count agree, with no run that counts between them,
+    /// and hold each line of the runs before them
     /// ([`Kernel::start_settled_listing`]), so no one change of the
     /// route table between two of the kernel's replies hides a route from
-    /// both, and a route that leaves the table during the read refuses the
-    /// bind with `"ip"`: a route that every run of the read leaves out, and a route
-    /// that another program writes, pass the capture. An acquisition that
+    /// both. Two runs that agree and lack a route that a run of the read
+    /// before them printed, as a route that leaves the table between two
+    /// runs is, do not settle the read, which
+    /// refuses the bind with `"ip"` where no two later runs agree and hold
+    /// that route: a route that every run of the read
+    /// leaves out, one that left ahead of every run's listing of it among
+    /// them, and a route
+    /// that another program writes, pass the capture; on IPv6 the deletion
+    /// of a route that left so can still move the census and keep a run
+    /// from counting. An acquisition that
     /// fails, behind a wait of 180 seconds among others, fails the bind's
     /// `network` step ahead of the capture: the ENI is noted in no `moved`
     /// and gets no driver write.
@@ -2886,7 +2904,7 @@ impl<K: Kernel> Binder<K> {
         // The kernel flags no route listing whose table changed between two of its replies, so the
         // read is a settled one: `ip` runs again until two runs in a row agree and hold each line of
         // the runs before them.
-        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW))
+        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW, None))
             .and_then(|read| read.feed(&shows).finish())
             .map_err(failed)?;
         // The link listing behind the route listings shows the device at the index again, behind the

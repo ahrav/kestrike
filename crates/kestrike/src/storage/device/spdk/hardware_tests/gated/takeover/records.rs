@@ -74,6 +74,16 @@ impl From<DeviceStatus> for Raw {
     }
 }
 
+impl From<Raw> for DeviceStatus {
+    fn from(raw: Raw) -> Self {
+        match raw {
+            Raw::Nvme(raw) => Self::Nvme(raw),
+            Raw::Kernel(result) => Self::Kernel(result),
+            Raw::Unsent => Self::Unsent,
+        }
+    }
+}
+
 impl Raw {
     /// Whether a reservation command succeeded with this status. Only an NVMe driver takes one, so a kernel's result is
     /// no answer to one: it counts bytes, and the command moves its keys or its Report.
@@ -82,27 +92,14 @@ impl Raw {
         matches!(self, Self::Nvme(raw) if succeeded(raw))
     }
 
-    fn device(self) -> DeviceStatus {
-        match self {
-            Self::Nvme(raw) => DeviceStatus::Nvme(raw),
-            Self::Kernel(result) => DeviceStatus::Kernel(result),
-            Self::Unsent => DeviceStatus::Unsent,
-        }
-    }
-
     /// Whether a transfer of one whole unit succeeded with this status.
     fn whole(self) -> bool {
-        self.device().classify(UNIT as u32) == Classification::Success
+        DeviceStatus::from(self).classify(UNIT as u32) == Classification::Success
     }
 
     /// Whether the device took a transfer of one unit with this status, whole or in part: anything but a failure.
     pub(super) fn accepted(self) -> bool {
-        self.device().classify(UNIT as u32) != Classification::Failed
-    }
-
-    /// The status code of an NVMe status whose type is generic, and `None` for every other status.
-    pub(super) fn generic_code(self) -> Option<u16> {
-        self.device().generic_code()
+        DeviceStatus::from(self).classify(UNIT as u32) != Classification::Failed
     }
 }
 
@@ -150,6 +147,19 @@ impl Pending {
         };
         let name = record_name(Self::KIND, self.of.ordinal);
         Err(format!("{name} states {what}"))
+    }
+}
+
+impl Pending {
+    /// Whether the record shows a write of the stream on its way at the stream's end. One that states no end counts as
+    /// such: the stream could still submit where the disk last stated it. One that states an end does only where that
+    /// end found a write with no terminal, or where a write ended with a status that deposes the owner
+    /// ([`DeviceStatus::deposes`]), as a successor's preempt ends one. A stream whose every write landed, or failed
+    /// with another status, had none on its way.
+    pub(super) fn in_flight(&self) -> bool {
+        let deposed = |terminal: &Terminals| DeviceStatus::from(terminal.status).deposes();
+        let open = |ended: &Ended| ended.outstanding > 0 || ended.terminals.iter().any(deposed);
+        self.ended.as_ref().is_none_or(open)
     }
 }
 

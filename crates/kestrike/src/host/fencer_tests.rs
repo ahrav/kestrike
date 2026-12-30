@@ -1944,7 +1944,9 @@ fn stood_step(
             assert!(table.release_idle().is_ok(), "{wait:?}");
             Some(kept)
         }
-        Release::Unconnected => panic!("{wait:?}: the step ran on a connected driver"),
+        Release::Unconnected | Release::Refused => {
+            panic!("{wait:?}: the step ran on a connected driver")
+        }
     };
     (result, kept)
 }
@@ -2207,7 +2209,7 @@ fn a_second_table_over_a_released_driver_sees_no_terminal_of_the_first() {
         let disk = match fencer.release() {
             Release::Driver(disk) => disk,
             Release::Outstanding(table) => stop(table, &control),
-            Release::Unconnected => panic!("the {sequence} connected"),
+            Release::Unconnected | Release::Refused => panic!("the {sequence} connected"),
         };
         registry.borrow_mut().budget = None;
         let next = reserving_arena();
@@ -2225,8 +2227,9 @@ fn a_second_table_over_a_released_driver_sees_no_terminal_of_the_first() {
     }
 }
 
-/// A connect that fails with a kernel binding, with a held device lock and with a transport error, a controller
-/// connected under another host ID, and a refused submission: each holds with the step-1 target as its recovery and
+/// A connect that fails with a kernel binding, with a held device lock, with a size other than the recorded one and
+/// with a transport error, a controller connected under another host ID, and a refused submission: each holds with
+/// the step-1 target as its recovery and
 /// no flip, and issues no reservation command. A driver condition refuses every later start too, and the connect
 /// closure runs once. `release` returns no driver where the connect produced none, and the driver otherwise.
 #[test]
@@ -2239,7 +2242,7 @@ fn connect_and_submit_failures_hold() {
         })
     };
     let timeout = SpdkAttachError::HostIdUnconfirmed(crate::storage::HostIdFailure::Timeout);
-    let cases: [(&str, Connect, Check, bool); 7] = [
+    let cases: [(&str, Connect, Check, bool); 8] = [
         (
             "kernel binding",
             Box::new(|_| Err(ConnectError::Attach(SpdkAttachError::KernelBinding))),
@@ -2254,6 +2257,12 @@ fn connect_and_submit_failures_hold() {
                 )))
             }),
             Check::Driver(Driver::LiveQueues),
+            false,
+        ),
+        (
+            "size",
+            Box::new(|_| Err(ConnectError::Attach(SpdkAttachError::Geometry))),
+            Check::Driver(Driver::GeometryMismatch),
             false,
         ),
         (
@@ -2329,7 +2338,7 @@ fn connect_and_submit_failures_hold() {
         assert!(commands(&registry).is_empty(), "{case}");
         let released = fencer.release();
         assert_eq!(matches!(released, Release::Driver(_)), driver, "{case}");
-        assert!(driver || matches!(released, Release::Unconnected), "{case}");
+        assert!(driver || matches!(released, Release::Refused), "{case}");
     }
 
     let store = records(shard_record(4), with_c());
@@ -2839,7 +2848,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                 if row == "host id" {
                     assert!(matches!(released, Release::Driver(_)), "{row}");
                 } else {
-                    assert!(matches!(released, Release::Unconnected), "{row}");
+                    assert!(matches!(released, Release::Refused), "{row}");
                 }
             }
             "alias" => {

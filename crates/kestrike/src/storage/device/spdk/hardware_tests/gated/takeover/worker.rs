@@ -160,7 +160,7 @@ impl Worker {
         };
         if self.started.as_ref() != Some(&ask.of.started) {
             return Err(format!(
-                "{name} states another start record than its tenure entered by"
+                "{name} states another start record than its tenure entered by, or that record did not read at the entry"
             ));
         }
         let Some((open, _)) = opening(&self.dir, self.ordinal, &self.base)? else {

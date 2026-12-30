@@ -150,6 +150,7 @@ pub(crate) fn pools_on<P: super::os::Platform>(
 #[cfg(test)]
 thread_local! {
     pub(crate) static MAINTENANCE_LEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static MAINTENANCE_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
     /// A nonzero `LONG_WRITE` is the long-write limit in bytes of each device `attach_granted` builds.
     pub(crate) static LONG_WRITE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(crate) static RECOVERY_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
@@ -196,7 +197,8 @@ pub(crate) fn specs_with(
     reservation: u32,
 ) -> Vec<PoolSpec> {
     let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
-    pool_specs(read, receive, (1, maintenance_len), reservation)
+    let maintenance = (MAINTENANCE_COUNT.get(), maintenance_len);
+    pool_specs(read, receive, maintenance, reservation)
 }
 
 #[cfg(test)]

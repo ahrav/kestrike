@@ -1530,11 +1530,11 @@ fn a_covered_or_expired_entry_is_omitted_and_its_units_stay_free() {
     );
 }
 
-/// The load leaves out keys 1, 3 and 5, whose units stand apart: three runs of one unit. With one run a hold, the
-/// first Publish returns one and each of the two ticks behind it one more. The cause and the count stand until the
-/// last one, and each hold that returned a unit says that room came back, which a PUT that waits for room is woken by.
+/// Keys 1, 3, and 5 leave three one-unit runs. With `RETURNS` set to 1 and clock looks 20 µs apart, each hold that
+/// starts with a run left returns one run, and a storage tick preserves the held runs. Each hold that returns a unit
+/// signals room to a waiting PUT.
 #[test]
-fn units_a_load_left_out_return_one_hold_a_turn_behind_the_first_publish_and_each_hold_wakes_a_waiting_put()
+fn units_a_load_left_out_return_hold_by_hold_behind_the_first_publish_and_each_hold_wakes_a_waiting_put()
  {
     use crate::storage::{FillHold, HeldCause};
     let (store, entries, _) = written(5);
@@ -1562,17 +1562,25 @@ fn units_a_load_left_out_return_one_hold_a_turn_behind_the_first_publish_and_eac
                 (Some(3), 0, false),
                 "ahead of the first Publish no tick returns a unit"
             );
+            storage.platform.ticks(&[Some(0), Some(20_000)]);
             volume.replaced();
             assert_eq!(seen(storage, volume), (Some(2), 1, true));
             tick(volume, control);
+            assert_eq!(
+                seen(storage, volume),
+                (Some(2), 1, false),
+                "a tick of the storage returns no run"
+            );
+            storage.platform.ticks(&[Some(0), Some(20_000)]);
+            volume.return_left();
             assert_eq!(seen(storage, volume), (Some(1), 2, true));
-            tick(volume, control);
+            volume.return_left();
             assert_eq!(seen(storage, volume), (None, 3, true));
-            tick(volume, control);
+            volume.return_left();
             assert_eq!(
                 seen(storage, volume),
                 (None, 3, false),
-                "a tick with no run left returns nothing and wakes no PUT"
+                "a hold with no run left returns nothing and wakes no PUT"
             );
         },
     );
@@ -1643,6 +1651,98 @@ fn a_kept_place_stays_taken_and_apart_from_the_units_a_load_left_out_which_the_f
             );
         },
     );
+}
+
+fn held_left(storage: &Storage<TestPlatform>, (free, looks): (u64, usize)) -> (usize, u64, usize) {
+    let runs = (storage.left.lock().unwrap().runs.iter())
+        .map(Vec::len)
+        .sum();
+    let looked = storage.platform.samples_taken() - looks;
+    (runs, units(storage).0 - free, looked)
+}
+
+/// Of 200 one-unit runs, the first hold returns 128: its third clock look is 20,000 ns after its first. A hold
+/// whose clock yields `None` returns one batch of 64 runs. The last hold returns the remaining 8 runs.
+#[test]
+fn a_hold_returns_64_left_runs_between_two_looks_at_the_clock_and_ends_20_us_behind_its_first_look()
+{
+    let storage = many();
+    let buffers = arena_with(4, receive_buffers(&storage));
+    let (mut volume, _control) = attach_over(&storage, &buffers, &media(MEDIA)).unwrap();
+    let free = units(&storage).0;
+    volume.lay_left(200, 200);
+    let free = free - 200;
+    assert_eq!(units(&storage).0, free, "premise: the list holds its units");
+    storage
+        .platform
+        .ticks(&[Some(1_000), Some(20_999), Some(21_000)]);
+    let looks = storage.platform.samples_taken();
+    volume.return_left();
+    assert_eq!(
+        held_left(&storage, (free, looks)),
+        (72, 128, 3),
+        "the hold ends at its first look 20,000 ns behind the one it began with"
+    );
+    assert!(volume.returning);
+    storage.platform.ticks(&[None]);
+    let looks = storage.platform.samples_taken();
+    volume.return_left();
+    assert_eq!(
+        held_left(&storage, (free, looks)),
+        (8, 192, 1),
+        "a hold whose clock gives no sample returns one batch"
+    );
+    assert!(volume.returning);
+    let looks = storage.platform.samples_taken();
+    volume.return_left();
+    assert_eq!(
+        held_left(&storage, (free, looks)),
+        (0, 200, 0),
+        "a list of fewer runs than a batch returns without a look at the clock"
+    );
+    assert!(!volume.returning);
+    assert_eq!(volume.fills_held(), None);
+}
+
+#[test]
+fn a_left_list_starts_a_new_piece_behind_4096_runs_and_joins_a_neighbour_into_the_last_run() {
+    let locator = |start: u64| super::ExtentLocator::new(start, 1).unwrap().bits();
+    let apart = (0..4097).map(|n| locator(2 * n));
+    let extents: Vec<u64> = apart.chain([locator(2 * 4096 + 1)]).collect();
+    let mut held = vec![0; 129];
+    let (pieces, units) = super::hold_left(&mut held, extents.iter());
+    let lens: Vec<usize> = pieces.iter().map(Vec::len).collect();
+    assert_eq!(
+        (units, lens),
+        (4098, vec![4096, 1]),
+        "4,097 runs apart and one unit that joins the last"
+    );
+    assert_eq!(
+        (pieces[0][4095], pieces[1][0]),
+        ((8190, 8191), (8192, 8194)),
+        "the first piece ends at its 4,096th run and the neighbour lengthens the run behind it"
+    );
+}
+
+#[test]
+fn a_hold_that_empties_a_piece_of_the_left_list_leaves_the_list_the_bytes_of_its_other_pieces() {
+    let storage = many();
+    let buffers = arena_with(4, receive_buffers(&storage));
+    let (mut volume, _control) = attach_over(&storage, &buffers, &media(MEDIA)).unwrap();
+    volume.lay_left(200, 50);
+    super::RETURNS.set(50);
+    storage.platform.ticks(&[None]);
+    for pieces in (0..4).rev() {
+        volume.return_left();
+        let left = storage.left.lock().unwrap();
+        let held: usize = left.runs.iter().map(Vec::capacity).sum();
+        let bytes = held * size_of::<(u64, u64)>();
+        assert_eq!(
+            (left.units, bytes),
+            (pieces * 50, pieces as usize * 50 * 16),
+            "behind the hold the list holds {pieces} pieces of 50 runs, 16 bytes a run"
+        );
+    }
 }
 
 /// A chunk that dropped its first entry, as a seal drops a superseded one, names each entry it holds by the entry's

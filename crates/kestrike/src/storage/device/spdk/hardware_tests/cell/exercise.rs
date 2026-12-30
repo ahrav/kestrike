@@ -917,6 +917,44 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
+/// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
+/// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
+/// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
+/// return; the endings record, which a gated owner whose start's words arm it creates behind its open
+/// record, at the first fill or invalidation it ends; the pending, fence, overwrite and readback records
+/// ([`DISK`]), which a gated owner's recording disk writes when a command asks, behind an accepted open; the
+/// instant record, which a serving gated owner writes at its hold or at a command's ask; the successor record,
+/// which an owner that takes a volume over or restarts behind that takeover writes ahead of its open record; the
+/// returned record of an owner whose volume another host took over, behind its tenure's return; the gated record,
+/// which a gated owner first writes ahead of its open record; the status record, a gated owner's record of its
+/// last status, which a thread of that owner writes inside its tenure from the status that a turn takes ahead of
+/// its look for an accepted open, and which the owner writes once more at its tenure's end, behind a refused open
+/// too, so it shows an entered tenure and no more; and the hold record, which the fixture owner alone writes, at
+/// the state of a fill that its start's words name, behind an accepted open. An entry at such a name counts by its
+/// presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the
+/// same fifteen beside the tenure record.
+pub(crate) const OWNED: [&str; 15] = [
+    "open",
+    "ready",
+    "took",
+    "end",
+    "endings",
+    "pending",
+    "fence",
+    "overwrite",
+    "readback",
+    "instant",
+    "successor",
+    "returned",
+    "gated",
+    "status",
+    "hold",
+];
+
+/// The kinds of the recording disk's records, four of [`OWNED`]. Only a tenure that was given a takeover's form
+/// can leave one.
+pub(crate) const DISK: [&str; 4] = ["pending", "fence", "overwrite", "readback"];
+
 /// `ordinals` counts every directory entry toward `SCAN_ENTRIES`, including staging entries and entries with
 /// unrelated names.
 pub(crate) const SCAN_ENTRIES: usize = 16_384;
@@ -1244,7 +1282,12 @@ pub(crate) fn held(
         .and_then(|line| serde_json::from_str(line).ok())
         .filter(|value: &Value| format!("{value}\n") == text)
         .ok_or(format!("{name} is no record"))?;
-    let own = value["form"].as_u64() == Some(FORM)
+    let form = value["form"].as_u64();
+    let formed = match kind {
+        "gated" => GATED_MEMBERS.iter().any(|&(of, _)| form == Some(of)),
+        _ => form == Some(FORM),
+    };
+    let own = formed
         && value["ordinal"].as_u64() == Some(ordinal)
         && value["run"].as_str() == Some(&base.run)
         && value["cycle"].as_u64() == Some(base.cycle);
@@ -1341,9 +1384,10 @@ pub(crate) fn opening(
     Ok(Some((opening, line)))
 }
 
-/// A gated start's record holds thirteen members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
-/// `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed`, `keys` and `queue`.
-const GATED_MEMBERS: usize = 13;
+/// Each pair is a form of a gated start's record and its count of members. Form 2 holds thirteen: `form`, `run`,
+/// `cycle`, `ordinal`, `owner`, `why`, `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed`, `keys` and
+/// `queue`. Form 1 holds the first twelve.
+const GATED_MEMBERS: [(u64, usize); 2] = [(1, 12), (2, 13)];
 
 /// A start record's `queue` object holds exactly these keys, each with a `u64` value.
 const QUEUE_MEMBERS: [&str; 4] = ["pairs_requested", "pairs", "entries", "commands"];
@@ -1370,7 +1414,8 @@ struct Gated {
 /// `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a record whose
 /// `owner` is another word than the cache's own.
 ///
-/// `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value for each key.
+/// In form 2, `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value for each
+/// key. Only form 2 defines `queue`.
 fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
     let name = record_name("gated", ordinal);
     let Some(value) = held(dir, "gated", ordinal, base)? else {
@@ -1396,15 +1441,22 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         }
         _ => None,
     };
+    let form = value["form"].as_u64();
     let queue = match value.get("queue") {
-        Some(Value::Null) => true,
+        None => form == Some(1),
+        Some(Value::Null) => form == Some(2),
         Some(Value::Object(queue)) => {
             let stated = |member: &&str| queue.get(*member).is_some_and(Value::is_u64);
-            queue.len() == QUEUE_MEMBERS.len() && QUEUE_MEMBERS.iter().all(stated)
+            form == Some(2)
+                && queue.len() == QUEUE_MEMBERS.len()
+                && QUEUE_MEMBERS.iter().all(stated)
         }
         _ => false,
     };
-    let whole = (value.as_object()).is_some_and(|members| members.len() == GATED_MEMBERS)
+    let members = value.as_object().map_or(0, serde_json::Map::len);
+    let whole = GATED_MEMBERS
+        .iter()
+        .any(|&(of, count)| form == Some(of) && members == count)
         && queue
         && value["why"].as_str().is_some_and(|why| !why.is_empty())
         && strings("seeded")
@@ -1662,25 +1714,7 @@ type Named = std::collections::BTreeMap<u64, Option<&'static str>>;
 
 pub(super) fn named_below(dir: &Path, ordinal: u64) -> Result<Named, String> {
     let mut named = Named::new();
-    for kind in [
-        "start",
-        "open",
-        "ready",
-        "took",
-        "end",
-        "endings",
-        "pending",
-        "fence",
-        "overwrite",
-        "readback",
-        "instant",
-        "successor",
-        "returned",
-        "gated",
-        "status",
-        "hold",
-        "tenure",
-    ] {
+    for kind in ["start"].into_iter().chain(OWNED).chain(["tenure"]) {
         let listed = ordinals(dir, kind);
         let listed = listed.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
         for start in listed.into_iter().filter(|&start| start < ordinal) {
@@ -2143,7 +2177,7 @@ pub(crate) fn judged_under(
                     version,
                     bytes,
                     at_us,
-                    ..
+                    judged_error,
                 } => {
                     let at_us = at_us.filter(|at| {
                         exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
@@ -2152,7 +2186,7 @@ pub(crate) fn judged_under(
                         (Some(issued), 0) => resolved(pattern, &issued[key as usize], key, &bytes)?,
                         _ => version,
                     };
-                    Answer::hit(pattern, key, version, &bytes, at_us)
+                    Answer::hit(pattern, key, version, &bytes, at_us).judged(judged_error)
                 }
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),

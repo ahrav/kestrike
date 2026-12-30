@@ -3,23 +3,30 @@
 //!
 //! In the arm `event` no verdict that holds is given unless the judged start's fence record shows an own
 //! Preempt-and-Abort that succeeded between two Reports of the own hold, that start stands behind an interrupted one,
-//! and that interrupted one left a pending record of four writes that were out together. The failures `check:1` and
-//! `check:2` are told without them: each is a finding of wrong bytes. Behind the three, a record of any start of the
-//! cycle with a named extent that is not equal to its verified block, by a failed command or by another byte, fails a
-//! verdict that holds, as `check:overwrite` or `check:readback`. Where none does, a readback that began ahead of its
-//! asked wait withholds it: that record is no evidence of the time it was asked to let pass. So does a readback with no
-//! standing overwrite record of its start under the number that it names: a further overwrite took the record's place, or
-//! none stands, and nothing shows then which blocks the readback was held to.
+//! and that interrupted one left a pending record of four writes that were out together, with one still on its way at
+//! the stream's end ([`Pending::in_flight`]): a stream that ended with every write landed shows no write that the
+//! takeover met. The failures `check:1` and `check:2` are told without them: each is a finding of wrong bytes. Behind
+//! the three, a record of any start of the cycle with a named extent that is not equal to its verified block, by a
+//! failed command or by another byte, fails a verdict that holds, as `check:overwrite` or `check:readback`. Where none
+//! does, the judged start must have left a readback record of its own, or the verdict is withheld by that record's
+//! name: the standing rules judge the keys, and with no readback nothing shows that the named extents were read again.
+//! That record names its overwrite, so the one rule asks for both steps. A readback that began ahead of its asked wait
+//! withholds the verdict too: that record is no evidence of the time it was asked to let pass. So does a readback with
+//! no standing overwrite record of its start under the number that it names: a further overwrite took the record's
+//! place, or none stands, and nothing shows then which blocks the readback was held to.
 //!
-//! The arm `control` is one tenure with no successor, and takes one of these rules: a record with an unequal extent fails a
-//! verdict that holds, by the same two names and with no prerequisite ahead of it. The check asks no fence record, no
-//! pending record, no asked wait and no named overwrite there, and a record that is refused withholds nothing. The arm is
-//! the word that the check was given, and no rule holds it to the starts of the cycle.
+//! The arm `control` is one tenure with no successor, and takes one of these rules: a record with an unequal extent
+//! fails a verdict that holds, by the same two names and with no prerequisite ahead of it. The check asks no fence
+//! record, no pending record, no readback record, no asked wait and no named overwrite there, and a record that is
+//! refused withholds nothing. The arm is the word that the check was given, and no rule holds it to the starts of the
+//! cycle.
 //!
-//! A record is evidence for the start at whose name it stands only where it is of the session that this start's accepted
-//! open states, states the digest of this start's own record and states the four named extents. A record that is none, or
-//! that left its name behind the listing, is refused by name: it proves no extent equal, and it hides no other record's
-//! finding.
+//! A record is evidence for the start at whose name it stands only where it is of the session that this start's
+//! accepted open states, states the digest of this start's own record and states the four named extents. A record that
+//! is none, or that left its name behind the listing, is refused by name: it proves no extent equal. It hides no
+//! unequal extent that another record of the kinds `overwrite` and `readback` proves. In the arm `event` that holds
+//! behind the three prerequisites alone ([`Taken::placed`]): ahead of them the verdict is withheld whatever a record
+//! proves.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -125,6 +132,12 @@ fn refusal<T>(records: &Listed<T>) -> Option<&String> {
     }
 }
 
+/// The refusal of a record of `kind` that the start `ordinal` did not leave, with the step that asks for it.
+fn absent(kind: &str, ordinal: u64, step: &str) -> String {
+    let name = record_name(kind, ordinal);
+    format!("{name} does not stand: the step {step} asks for it")
+}
+
 impl Taken {
     pub(crate) fn of(exercise: &Exercise, ordinal: u64, taking: Taking) -> Self {
         let (base, bound) = (&exercise.base, taking.bound);
@@ -162,7 +175,8 @@ impl Taken {
     /// `ruled` applies the takeover's rules behind the crash's, whose report and verdict it takes. An unequal extent fails
     /// a verdict that holds, also beside a record that was refused: in the arm `event` behind the takeover's own
     /// prerequisites ([`Taken::placed`]), and in the arm `control` behind none. `control` takes no other rule. In `event` a
-    /// missing prerequisite, and elsewhere a refused record, an early readback ([`Taken::early`]) or one with no overwrite of
+    /// missing prerequisite, and elsewhere a refused record, a judged start with no readback ([`Taken::unread`]), an
+    /// early readback ([`Taken::early`]) or one with no overwrite of
     /// its own ([`Taken::unpaired`]), withholds the verdict, but for a standing failure of rule 1 or 2, which stands ahead
     /// of a refusal here as it does ahead of the crash's own. The report states the refusal beside a verdict under
     /// `refused`, where the crash's rules stated none. A
@@ -181,14 +195,15 @@ impl Taken {
             failed_as(&mut result, rule);
             report["result"] = result.clone();
         }
-        let unread = || {
+        let unshown = || {
             refusal(&self.overwrite)
                 .or(refusal(&self.readback))
                 .cloned()
+                .or_else(|| self.unread())
                 .or_else(|| self.early())
                 .or_else(|| self.unpaired())
         };
-        let Some(why) = unplaced.or_else(unread).filter(|_| event) else {
+        let Some(why) = unplaced.or_else(unshown).filter(|_| event) else {
             return (report, Ok((result, clock)));
         };
         if failed.is_none() && stood(&result).is_none() {
@@ -206,8 +221,9 @@ impl Taken {
     }
 
     /// Whether the records show the takeover that the exercise is about. A pending record of the former counts only where
-    /// its stream had an accepted write out on each named extent together at one pick: the disk leaves a closing record
-    /// for a stream that never had as well.
+    /// its stream had an accepted write out on each named extent together at one pick, and a write on its way at its
+    /// end ([`Pending::in_flight`]): the disk leaves a closing record for a stream that never had the first as well, and
+    /// one for a stream that its own tenure's `overwrite` ended with every write landed.
     ///
     /// # Errors
     ///
@@ -216,13 +232,9 @@ impl Taken {
     fn placed(&self) -> Result<(), String> {
         let ordinal = self.ordinal;
         let fence = self.fence.as_ref().map_err(String::clone)?;
-        let absent = || {
-            let name = record_name(Fence::KIND, ordinal);
-            format!("{name} does not stand: the step successor asks for it")
-        };
         fence
             .as_ref()
-            .ok_or_else(absent)?
+            .ok_or_else(|| absent(Fence::KIND, ordinal, "successor"))?
             .preempted(self.taking.own)?;
         let former = *self.former.as_ref().map_err(String::clone)?;
         if let Some(why) = refusal(&self.pending) {
@@ -234,13 +246,24 @@ impl Taken {
                 "start {former}, which start {ordinal} took over, left no pending record"
             ));
         };
-        match record.together {
-            true => Ok(()),
-            false => Err(format!(
-                "{} states no pick with a write out on each of the four named extents together",
-                record_name(Pending::KIND, former)
+        let name = record_name(Pending::KIND, former);
+        match (record.together, record.in_flight()) {
+            (true, true) => Ok(()),
+            (false, _) => Err(format!(
+                "{name} states no pick with a write out on each of the four named extents together"
+            )),
+            (true, false) => Err(format!(
+                "{name} states a stream that ended with no write out and none that a status deposed"
             )),
         }
+    }
+
+    /// The refusal where the judged start left no readback record: nothing then shows that its named extents were read
+    /// again. A readback that stands is held to its overwrite by [`Taken::unpaired`].
+    fn unread(&self) -> Option<String> {
+        let mut readbacks = self.readback.iter().flatten().flatten();
+        let own = readbacks.any(|readback| readback.of.ordinal == self.ordinal);
+        (!own).then(|| absent(Readback::KIND, self.ordinal, "readback"))
     }
 
     /// The refusal of the first readback, of any start, that began ahead of its asked wait ([`Readback::early`]).

@@ -658,16 +658,50 @@ pub(super) fn settled(
     }
 }
 
+pub(crate) enum StateDir {
+    /// The command opens the exercise's state path once and requires this user as the directory's owner.
+    Of(u32),
+    /// The command uses the caller's open directory descriptor.
+    Held(std::fs::File),
+}
+
+impl From<u32> for StateDir {
+    fn from(owner: u32) -> Self {
+        Self::Of(owner)
+    }
+}
+
+impl StateDir {
+    /// For `Of`, [`outside_state`] checks `inputs` against `dir` before [`commands::state_held`] opens the
+    /// directory. For `Held`, [`outside_state`] checks `inputs` against the caller's directory, which `held`
+    /// returns for any `dir`.
+    fn held(self, dir: &Path, inputs: &[(&str, &Path)]) -> Result<std::fs::File, String> {
+        match self {
+            Self::Of(owner) => {
+                outside_state(dir, inputs).and_then(|()| commands::state_held(dir, owner))
+            }
+            Self::Held(held) => outside_state(&commands::pinned(&held), inputs).map(|()| held),
+        }
+    }
+}
+
 pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     if let Err(why) = Form::read(var) {
         return usage(&why);
     }
     let caller = (0, (own_euid(), &Host::system()));
-    let read = stated_as(var, caller).and_then(|exercise| Ok((exercise, Given::read(var)?)));
-    match read {
-        Ok((exercise, given)) => {
+    match stated_as(var, caller) {
+        Ok(exercise) => fill_in(var, exercise, StateDir::Of(0)),
+        Err(why) => usage(&why),
+    }
+}
+
+pub(crate) fn fill_in(var: Var<'_>, exercise: Exercise, state: StateDir) -> i32 {
+    match Given::read(var) {
+        Ok(given) => {
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            filling(&exercise, 0, &given, commands::remote, timing, &mut Printed)
+            let out = &mut Printed;
+            filling(&exercise, state, &given, commands::remote, timing, out)
         }
         Err(why) => usage(&why),
     }
@@ -723,7 +757,7 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// limit where no record answers the ask inside it or the acts are not owed.
 pub(crate) fn filling<C: Call>(
     exercise: &Exercise,
-    owner: u32,
+    state: impl Into<StateDir>,
     given: &Given,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (clock, pause): Timing<'_>,
@@ -731,7 +765,7 @@ pub(crate) fn filling<C: Call>(
 ) -> i32 {
     filling_with(
         exercise,
-        owner,
+        state,
         given,
         connect,
         (clock, pause),
@@ -779,7 +813,7 @@ pub(super) fn armed_as(given: &Given, armed: Option<&Armed>) -> Result<(), Strin
 /// refusal.
 pub(super) fn filling_with<C: Call>(
     exercise: &Exercise,
-    owner: u32,
+    state: impl Into<StateDir>,
     given: &Given,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (clock, pause): Timing<'_>,
@@ -799,8 +833,7 @@ pub(super) fn filling_with<C: Call>(
             inputs.push(("PEER_OPEN", open.as_path()));
             inputs.push(("PEER_LEDGER", ledger.as_path()));
         }
-        outside_state(&exercise.base.state, &inputs)
-            .and_then(|()| commands::state_held(&exercise.base.state, owner))
+        state.into().held(&exercise.base.state, &inputs)
     };
     let hold = match hold {
         Ok(hold) => hold,
@@ -1357,14 +1390,18 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
     }
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
-        Ok(exercise) => reusing(&exercise, 0, commands::remote, &mut clock_us),
+        Ok(exercise) => reuse_in(exercise, StateDir::Of(0)),
         Err(why) => usage(&why),
     }
 }
 
-/// `reusing` runs `reuse` behind the cycle's last start and publishes `cell-reuse.<ordinal>`, under its own hold
-/// of the state directory, which `owner` owns: it reads the cycle's records, asks and publishes in the directory
-/// that hold pins, whatever the configured path names later. The record lists the keys the pass read, in the
+pub(crate) fn reuse_in(exercise: Exercise, state: StateDir) -> i32 {
+    reusing(&exercise, state, commands::remote, &mut clock_us)
+}
+
+/// `reusing` runs `reuse` behind the cycle's last start and publishes `cell-reuse.<ordinal>`. It holds the same
+/// state directory for its record reads, asks and publication, whatever the configured path names later. The
+/// record lists the keys the pass read, in the
 /// order it read them, beside its counts: `check` holds a reuse record to one pass over the ledger's filled
 /// keys by that list, wherever its judgment's lookup of the ledger's name finds it.
 ///
@@ -1403,14 +1440,13 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// a publication of the record that fails.
 pub(crate) fn reusing<C: Call>(
     exercise: &Exercise,
-    owner: u32,
+    state: impl Into<StateDir>,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> i32 {
     let _said = super::super::cell::said::Deferred::begin();
     let input = [("WORKLOAD", exercise.workload.as_path())];
-    let hold = outside_state(&exercise.base.state, &input)
-        .and_then(|()| commands::state_held(&exercise.base.state, owner));
+    let hold = state.into().held(&exercise.base.state, &input);
     let hold = match hold {
         Ok(hold) => hold,
         Err(why) => return usage(&why),
@@ -3229,26 +3265,34 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
         Ok(taking) => taking,
         Err(why) => return usage(&why),
     };
-    let host = Host::system();
-    match stated_as(var, (0, (own_euid(), &host))) {
+    match stated_as(var, (0, (own_euid(), &Host::system()))) {
         Ok(exercise) => {
-            let seen = Seen {
-                boot: host.instance_and_boot().map(|(_, boot)| boot),
-                host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
-            };
-            let seams = (commands::answering, commands::remote);
-            let by = (
-                0,
-                taking.map(|form| Taking {
-                    form,
-                    bound: exercise.base.bytes,
-                    own: demanded(),
-                }),
-            );
-            checking(exercise, by, &seen, seams, &mut clock_us, &mut Printed)
+            let taking = taking.map(|form| Taking {
+                form,
+                bound: exercise.base.bytes,
+                own: demanded(),
+            });
+            check_under(exercise, StateDir::Of(0), taking)
         }
         Err(why) => usage(&why),
     }
+}
+
+/// `check_in` is the check of a caller that reads no takeover's word, as the check of a kind that one host alone
+/// reaches does: it judges with no form.
+pub(crate) fn check_in(exercise: Exercise, state: StateDir) -> i32 {
+    check_under(exercise, state, None)
+}
+
+/// `check_under` runs the check in `state` with what the form of the word takes, or with none.
+fn check_under(exercise: Exercise, state: StateDir, taking: Option<Taking>) -> i32 {
+    let seen = Seen {
+        boot: Host::system().instance_and_boot().map(|(_, boot)| boot),
+        host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
+    };
+    let seams = (commands::answering, commands::remote);
+    let given = (state, taking);
+    checking(exercise, given, &seen, seams, &mut clock_us, &mut Printed)
 }
 
 /// What a case hands [`JUDGED`]: a reader of the ledger that the crash's rules judge.
@@ -3335,7 +3379,7 @@ thread_local! {
 /// `failed(&why)` for it.
 pub(crate) fn checking<C: Call>(
     mut exercise: Exercise,
-    (owner, taking): (u32, Option<Taking>),
+    (state, taking): (impl Into<StateDir>, Option<Taking>),
     seen: &Seen,
     (listening, connect): (
         impl FnOnce(&Path) -> Result<bool, String>,
@@ -3357,8 +3401,7 @@ pub(crate) fn checking<C: Call>(
             inputs.push(("PEER_OPEN", open.as_path()));
             inputs.push(("PEER_LEDGER", ledger.as_path()));
         }
-        outside_state(&exercise.base.state, &inputs)
-            .and_then(|()| commands::state_held(&exercise.base.state, owner))
+        state.into().held(&exercise.base.state, &inputs)
     };
     let held = match held {
         Ok(held) => held,
