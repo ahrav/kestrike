@@ -884,6 +884,7 @@ fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_it
         "a start that refuses an entry with no processor, or that passes it over, says nothing of it"
     );
     let running = OwnerBudgets::counted(&locks).expect("the table reads");
+    let running = running.expect("a directory stands");
     let listed = |name: &str, bytes, processor| Counted {
         name: name.to_owned(),
         bytes,
@@ -896,7 +897,10 @@ fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_it
     assert_eq!(refused.to_string(), unseated(1, 0, &held, C));
     drop(earlier);
     let absent = OwnerBudgets::counted(&locks.join("absent")).expect("no directory");
-    assert_eq!(absent, []);
+    assert_eq!(
+        absent, None,
+        "a reading that gives an empty list for no directory shows a caller a table with no owner"
+    );
     assert!(!locks.join("absent").exists());
 }
 
@@ -1068,7 +1072,7 @@ fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_pr
         matches!(over, BudgetsRefusal::Over { .. }) && said.contains(&counted),
         "{said}"
     );
-    let running = OwnerBudgets::counted(&locks).unwrap();
+    let running = OwnerBudgets::counted(&locks).unwrap().unwrap();
     let listed: Vec<(&str, bool)> = running
         .iter()
         .map(|counted| (counted.name.as_str(), counted.ended))
@@ -1184,7 +1188,7 @@ fn a_running_owner_s_entry_reads_as_one_line_to_a_build_whose_entries_stand_alon
         "beside a running owner of each build, the second with one line and no file beside it",
     );
     assert_eq!(c.seat().processor(), 1, "processors 3 and 2 are taken");
-    let running = OwnerBudgets::counted(&locks).unwrap();
+    let running = OwnerBudgets::counted(&locks).unwrap().unwrap();
     let stated = |name: &str, bytes: u64, processor: u32| Counted {
         name: name.to_owned(),
         bytes,

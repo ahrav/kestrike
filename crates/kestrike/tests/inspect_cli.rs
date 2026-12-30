@@ -4644,14 +4644,36 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         (status(&output), text(&output.stdout), text(&output.stderr))
     };
+    let closing = |table: &str| format!("table={table} locks={}\n", locks.display());
     let absent = (
         Some(0),
-        "owners count=0 sum_bytes=0 ended=0 ended_bytes=0\n".to_owned(),
+        format!(
+            "owners count=0 sum_bytes=0 ended=0 ended_bytes=0 {}",
+            closing("absent")
+        ),
         String::new(),
     );
-    assert_eq!(owners(&[]), absent);
+    assert_eq!(
+        owners(&[]),
+        absent,
+        "a reading that prints no directory as a table it read answers a slip in --locks, or a command in \
+         another mount namespace than the owners', as a host with no owner"
+    );
     assert!(!locks.exists(), "a reading makes no directory");
     fs::DirBuilder::new().mode(0o700).create(&locks).unwrap();
+    let empty = (
+        Some(0),
+        format!(
+            "owners count=0 sum_bytes=0 ended=0 ended_bytes=0 {}",
+            closing("read")
+        ),
+        String::new(),
+    );
+    assert_eq!(
+        owners(&[]),
+        empty,
+        "a directory that stands and holds no entry"
+    );
     let held = |name: &str, line: &str| {
         let path = locks.join(name);
         fs::write(&path, line).unwrap();
@@ -4680,8 +4702,9 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
          owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
          ended bytes=11 processor=5 name=/etc/kestrike-owner/e.conf (ended, its files stand under {})\n\
-         owners count=2 sum_bytes=5007 ended=1 ended_bytes=11\n",
-        stands.display()
+         owners count=2 sum_bytes=5007 ended=1 ended_bytes=11 {}",
+        stands.display(),
+        closing("read")
     );
     assert_eq!(
         owners(&[]),
