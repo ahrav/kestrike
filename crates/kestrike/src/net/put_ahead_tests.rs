@@ -45,7 +45,7 @@ pub(super) fn set(
     set_of(scene, (PEER, NAME), at, object)
 }
 
-fn set_of(
+pub(super) fn set_of(
     scene: &mut Scene<'_, '_>,
     (peer, name): (usize, u8),
     at: u64,
