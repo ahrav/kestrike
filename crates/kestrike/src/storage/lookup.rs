@@ -145,7 +145,9 @@
 //!   with nothing reserved, on the charge already made; a refusal of any
 //!   kind leaves that charge spent.
 //! - With no equal fingerprint, two comparisons for the bracket that
-//!   confirms absence.
+//!   confirms absence. A lookup that ends `Missing` then reads the key's
+//!   refault mark, one load outside the allowance, and counts an ask
+//!   where the mark holds the key's eviction (the `refault` module).
 //!
 //! `retries` counts observation attempts including the first; zero makes
 //! none. A torn copy, a moved sequence at any bracket and a busy or terminal
@@ -507,7 +509,10 @@ impl<'s, P: Platform> Protected<'_, 's, P> {
             };
             match examine(storage, &observation, stable, budget)? {
                 Examined::Lease(reserved, id) => return Ok((reserved, id)),
-                Examined::Missing => return Err(LookupError::Missing),
+                Examined::Missing => {
+                    storage.maintain.refaults.asked(observation.fingerprint());
+                    return Err(LookupError::Missing);
+                }
                 Examined::Closed => return Err(LookupError::Closed),
                 Examined::Moved => {}
             }

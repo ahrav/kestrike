@@ -3289,6 +3289,9 @@ fn every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order() {
     );
     let (mut seen, mut count) = ([None; 4], 0);
     let mut removed = [(0, 0); 2];
+    // A volume's attach allocates the refault table. This storage has none, so the table is allocated here,
+    // ahead of the calls that are held to no allocation.
+    assert!(storage.maintain.refaults.allocate(SLOTS));
     let before = crate::instrument::allocations();
     for removed in &mut removed {
         let mut report = MaintainReport::default();
@@ -4761,10 +4764,13 @@ fn drawn_history(seed: u64, turns: u64) -> Vec<Drawn> {
 }
 
 /// The storage of the both-arms case: 24 units and 40 slots under marks of six units and four slots, admitting
-/// objects of three units.
+/// objects of three units. Its keys hash through the generated histories' seam, so the two storages of a case
+/// give a key one fingerprint and their refault marks stand alike.
 fn drawn_storage() -> Storage<TestPlatform> {
     let body_cap = 3 * crate::storage::IO_UNIT - 300;
-    storage_arena(24, Some(watermarks(6, 4)), body_cap, 1, 0, SLOTS)
+    let mut storage = storage_arena(24, Some(watermarks(6, 4)), body_cap, 1, 0, SLOTS);
+    super::publish_tests::install_seam(&mut storage, super::publish_tests::spread);
+    storage
 }
 
 #[test]

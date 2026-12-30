@@ -973,6 +973,12 @@ pub(crate) mod record;
 mod recovery;
 #[cfg(all(any(test, fuzzing), target_os = "linux", target_pointer_width = "64"))]
 mod recovery_judge;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod refault;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod refault_sweep_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod refault_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refund_bound_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

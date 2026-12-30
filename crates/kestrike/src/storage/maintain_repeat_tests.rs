@@ -589,6 +589,9 @@ fn a_call_at_4096_steps_takes_its_most_victims_within_the_budget_bound_and_alloc
     let mut budget = WorkBudget::new(WORK);
     let mut report = MaintainReport::default();
     let mut sunk = 0;
+    // A volume's attach allocates the refault table. This storage has none, so the table is allocated here,
+    // ahead of the call that is held to no allocation.
+    assert!(storage.maintain.refaults.allocate(slots));
     let before = crate::instrument::allocations();
     let maintained = storage.maintain_into(&mut budget, &mut report, |_| sunk += 1);
     let allocated = crate::instrument::allocations() - before;

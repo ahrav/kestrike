@@ -255,6 +255,9 @@ pub(super) struct MaintainCursor {
     pub(super) hand_back: AtomicU64,
     pub(super) refused: AtomicU64,
     pub(super) hand_backs: AtomicU64,
+    /// The marks of the keys that eviction took last and the count of the requests that asked for them, which
+    /// the hand reads where a counted sweep would return to the tail.
+    pub(super) refaults: super::refault::Refaults,
     /// The expiry sweep's hand: the slot, in the high half, and the incarnation of the member that stood behind
     /// the sweep's last victim, or [`NO_HAND`].
     pub(super) expiry_hand: AtomicU64,
@@ -292,6 +295,7 @@ impl MaintainCursor {
             hand_back: AtomicU64::new(super::evict::NO_HAND_BACK),
             refused: AtomicU64::new(0),
             hand_backs: AtomicU64::new(0),
+            refaults: super::refault::Refaults::none(),
             expiry_hand: AtomicU64::new(NO_HAND),
             runs: RunWords::none(),
             window: std::sync::Mutex::new(Window::idle()),
@@ -333,6 +337,8 @@ struct Seen {
     certified: AtomicU64,
     /// Marks that dropped owners parked for the slot service.
     marks: AtomicUsize,
+    /// The asks, which let a counted sweep return to the tail.
+    asks: AtomicU64,
     /// Slots the expiry sweep owes the index.
     owed: AtomicUsize,
     settled: std::sync::atomic::AtomicBool,
@@ -348,6 +354,7 @@ impl Seen {
             era: AtomicU64::new(0),
             certified: AtomicU64::new(0),
             marks: AtomicUsize::new(0),
+            asks: AtomicU64::new(0),
             owed: AtomicUsize::new(0),
             settled: std::sync::atomic::AtomicBool::new(false),
             more_work: std::sync::atomic::AtomicBool::new(false),
@@ -1007,6 +1014,8 @@ impl<P: Platform> Storage<P> {
             .store(eras.certified.load(Ordering::Relaxed), Ordering::Relaxed);
         let marks = pool.telemetry().pending_marks.load(Ordering::Relaxed);
         seen.marks.store(marks, Ordering::Relaxed);
+        seen.asks
+            .store(self.maintain.refaults.asks(), Ordering::Relaxed);
         seen.owed
             .store(pool.sweep_owed.load(Ordering::Relaxed), Ordering::Relaxed);
     }
@@ -1072,7 +1081,8 @@ impl<P: Platform> Storage<P> {
             || eras.certified.load(Ordering::Relaxed) != seen.certified.load(Ordering::Relaxed)
             || pool.telemetry().pending_marks.load(Ordering::Relaxed)
                 != seen.marks.load(Ordering::Relaxed)
-            || pool.sweep_owed.load(Ordering::Relaxed) != seen.owed.load(Ordering::Relaxed);
+            || pool.sweep_owed.load(Ordering::Relaxed) != seen.owed.load(Ordering::Relaxed)
+            || self.maintain.refaults.asks() != seen.asks.load(Ordering::Relaxed);
         match moved {
             true => MaintainDue::Now,
             // An eviction that an upload refused is tried again behind a timed rest, which follows `more_work: false`.

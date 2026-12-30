@@ -687,6 +687,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((AttachError::AlreadyAttached, disk));
         };
         let _ = storage.pool().place.allocate();
+        let _ = (storage.maintain.refaults).allocate(storage.pool().records().len());
         let mut authority = lent.take().expect("the checks read the lent authority");
         if let Some(limits) = limits {
             let pair = crate::failover::evidence::Pair {

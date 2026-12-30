@@ -133,6 +133,8 @@ fn hit(storage: &Storage<TestPlatform>, n: u8) {
 }
 
 /// Sieve models retention-aware SIEVE in one domain with switchable faults.
+/// No step of a history asks for an evicted key, so no sweep here returns to the tail behind its counted
+/// victims; `refault_sweep_tests` holds that return.
 #[derive(Clone)]
 struct Sieve {
     list: Vec<usize>,
@@ -151,7 +153,6 @@ struct Sieve {
     counts: (usize, usize, usize),
     steps: BTreeMap<usize, u64>,
     clock: u64,
-    sweep: (u64, usize),
 }
 
 impl Sieve {
@@ -167,7 +168,6 @@ impl Sieve {
             counts: (0, 0, 0),
             steps: BTreeMap::new(),
             clock: 0,
-            sweep: (0, 0),
         }
     }
 
@@ -221,9 +221,6 @@ impl Sieve {
     fn evict(&mut self, retained: &BTreeSet<usize>) -> Option<usize> {
         self.counts = (0, 0, 0);
         let tail = *self.list.last()?;
-        if self.hand.is_none() {
-            self.sweep = (self.clock, 0);
-        }
         let mut at = self.hand.unwrap_or(tail);
         let newest = (self.list.len() as u64 / 10).max(1);
         let (mut whole, mut wholes, mut moved) = (at == tail, 0, false);
@@ -244,12 +241,9 @@ impl Sieve {
                 let kept = at != tail
                     && (at == self.list[0] || step > self.clock.saturating_sub(newest))
                     && !self.take_newest;
-                let spent = self.sweep.1 >= 4 * self.list.len();
-                if kept || (spent && at != tail && step > self.sweep.0) {
-                    moved |= !kept;
+                if kept {
                     turned = true;
                 } else {
-                    self.sweep.1 += usize::from(at != tail && step > self.sweep.0);
                     self.hand = next;
                     self.list.retain(|&s| s != at);
                     self.steps.remove(&at);
@@ -260,7 +254,6 @@ impl Sieve {
                 Some(next) => at = next,
                 None => {
                     wholes += usize::from(whole);
-                    self.sweep = (self.clock, 0);
                     at = tail;
                     if whole && (!moved || wholes == 2) {
                         self.hand = Some(at);

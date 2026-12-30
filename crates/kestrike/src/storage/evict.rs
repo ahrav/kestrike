@@ -39,6 +39,8 @@
 //! returns to a candidate that ended `Contended` or `History`, whose commit
 //! can succeed at the next step, and rests past one that ended otherwise;
 //! `Corrupt` poisons the shard gate.
+//! A found commit of an eviction, and none of an expiry, first stores its
+//! victim's refault mark (the `refault` module).
 //! A found commit records the retirement through the ordinary path with
 //! `record_evicted`. When that path takes the pool gate, the same hold
 //! calls `mark_evicted_with`, which detaches the member;
@@ -106,6 +108,7 @@ use super::prefetch::{hint, hint_read};
 use super::probe::{self, Event, Primitive};
 use super::recovery::delta::Identity;
 use super::recovery::{epoch_of, reusable};
+use super::refault::Refaults;
 use super::remove::RemoveError;
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
@@ -420,7 +423,12 @@ impl<P: Platform> Storage<P> {
             let round = &self.maintain.allowance;
             let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
             let kept = tables.domain.bound_since.clamp(1, limit.max(1));
-            let newest = Newest::of(live, tables.domain, kept, &self.maintain.sweep);
+            let newest = Newest::of(
+                live,
+                tables.domain,
+                kept,
+                (&self.maintain.sweep, &self.maintain.refaults),
+            );
             let chosen = select_within_allowance(
                 tables,
                 live,
@@ -709,6 +717,8 @@ impl<P: Platform> Storage<P> {
             Ok(retirement) => {
                 // `expire_step` passes `false` for `refuse_replacing`, and its commit records `Departure::Expired`.
                 let retirement = if refuse_replacing {
+                    let slots = live.records().len();
+                    self.maintain.refaults.evicted(slots, fingerprint);
                     retirement.record_evicted()
                 } else {
                     retirement.record_expired()
@@ -1191,7 +1201,9 @@ pub(super) fn room_beside(limit: u64, retired: u64) -> Option<u64> {
 const NEWEST_SHARE: u32 = 10;
 
 /// A sweep that took `VICTIMS_A_MEMBER` victims for each member, from members inserted since it began, returns
-/// to the tail at the next such candidate.
+/// to the tail at the next such candidate, once requests have asked for one in
+/// [`VICTIMS_AN_ASK`](super::refault::VICTIMS_AN_ASK) of those victims' keys. A sweep whose victims no request
+/// asks for keeps SIEVE's order.
 const VICTIMS_A_MEMBER: u64 = 4;
 
 const PREVIEW_LINKS: usize = 64;
@@ -1262,19 +1274,26 @@ fn makes_room(
 struct Newest<'a> {
     steps: &'a [AtomicU64],
     sweep: &'a SweepWords,
+    refaults: &'a Refaults,
     kept: u64,
     spared: u64,
     clock: u64,
 }
 
 impl<'a> Newest<'a> {
-    fn of(live: &'a Pool, domain: &Domain, kept: u32, sweep: &'a SweepWords) -> Self {
+    fn of(
+        live: &'a Pool,
+        domain: &Domain,
+        kept: u32,
+        (sweep, refaults): (&'a SweepWords, &'a Refaults),
+    ) -> Self {
         let clock = live.insert_step.load(Ordering::Relaxed);
         let spared = kept.max(domain.members / NEWEST_SHARE);
         let loaded = sweep.loaded.load(Ordering::Relaxed);
         Self {
             steps: live.steps(),
             sweep,
+            refaults,
             kept: clock.saturating_sub(u64::from(kept)),
             spared: clock.saturating_sub(u64::from(spared)).max(loaded),
             clock,
@@ -1305,7 +1324,9 @@ impl<'a> Newest<'a> {
     #[inline(always)]
     fn turns(self, domain: &Domain, member: u32) -> bool {
         let sweep = self.sweep.read();
-        let spent = u64::from(sweep.victims) >= VICTIMS_A_MEMBER * u64::from(domain.members);
+        let victims = u64::from(sweep.victims);
+        let spent = victims >= VICTIMS_A_MEMBER * u64::from(domain.members)
+            && self.refaults.asked_for(victims);
         self.spares(domain, member)
             || (spent && member != domain.tail && self.step(member) > sweep.start)
     }
@@ -1322,6 +1343,7 @@ impl<'a> Newest<'a> {
             victims: 0,
         };
         self.sweep.write(begun);
+        self.refaults.returned();
         queue.return_to_tail()
     }
 }
@@ -1649,7 +1671,12 @@ impl<P: Platform> Storage<P> {
         };
         let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
         let kept = tables.domain.bound_since.clamp(1, limit.max(1));
-        let newest = Newest::of(live, tables.domain, kept, &self.maintain.sweep);
+        let newest = Newest::of(
+            live,
+            tables.domain,
+            kept,
+            (&self.maintain.sweep, &self.maintain.refaults),
+        );
         let records = live.records();
         let domain = *tables.domain;
         let resumed = standing(records, from);
