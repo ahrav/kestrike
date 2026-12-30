@@ -1692,8 +1692,8 @@ fn laned<'b, const N: usize>(
 }
 
 fn header_tag_of(key: &PeerKey, input: &HeaderTagInput<'_>) -> [u8; TAG_LEN] {
-    let (first, suffix) = input.blocks();
-    let mut inner = header_first_state(key, &first);
+    let mut inner = header_first_state(key, input);
+    let (_, suffix) = input.blocks();
     ended(key, &mut inner, &[], &header_last(&suffix))
 }
 
@@ -1707,8 +1707,8 @@ fn header_tags_of<const N: usize>(
     let mut states: [State; N] = [[0; 8]; N];
     let mut lasts: [Block; N] = [[0; BLOCK_LEN]; N];
     for at in 0..N {
-        let (first, suffix) = inputs[at].blocks();
-        states[at] = header_first_state(keys[at], &first);
+        states[at] = header_first_state(keys[at], inputs[at]);
+        let (_, suffix) = inputs[at].blocks();
         lasts[at] = header_last(&suffix);
     }
     #[cfg(target_arch = "aarch64")]
@@ -1739,13 +1739,18 @@ fn header_last(suffix: &[u8; HEADER_SUFFIX_LEN]) -> Block {
 }
 
 #[inline(always)]
-fn header_first_state(key: &PeerKey, first: &Block) -> State {
-    if let Some(memo) = key.header_first.get().filter(|memo| memo.block == *first) {
+fn header_first_state(key: &PeerKey, input: &HeaderTagInput<'_>) -> State {
+    if let Some(memo) = key
+        .header_first
+        .get()
+        .filter(|memo| input.starts_as(&memo.block))
+    {
         return memo.state;
     }
+    let (first, _) = input.blocks();
     #[cfg(test)]
     FRESH_FIRST_BLOCKS.with(|count| count.set(count.get() + 1));
-    let fresh = Midstate::of(&key.keyed, *first);
+    let fresh = Midstate::of(&key.keyed, first);
     key.header_first.set(Some(fresh));
     fresh.state
 }
