@@ -2259,6 +2259,68 @@ fn each_repository_variable_alone_is_absent_from_every_git_child_of_the_frame() 
     }
 }
 
+/// A commit that only a further object store holds is no commit of the checkout, whatever
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` names. Two repositories each hold one commit that the other
+/// lacks. The fixture's own Git, started at the first's root with the variable naming the
+/// second's object store, resolves the second's commit. With the variable in the environment of
+/// the first's `Sources`, `own_commit` and `held_show` refuse the second's commit as naming no
+/// commit of this repository, as a `Sources` without the variable refuses it, and the root's own
+/// commit and file read. The reads run through a stand-in that records the variable as its own
+/// environment holds it and then runs Git: each of its eight starts records it unset. That
+/// rejects a Git child that keeps the variable, under which a baseline's commit that the
+/// checkout lacks passes as the checkout's own and draws no reason.
+#[test]
+fn a_commit_that_only_a_further_object_store_holds_is_no_commit_of_the_checkout() {
+    let one = repository("alternate-one", &[("one.rs", b"one\n")]);
+    let other = repository("alternate-other", &[("other.rs", b"other\n")]);
+    let own = Text::from(commit(&one.0, "Hold one file"));
+    let foreign = Text::from(commit(&other.0, "Hold another file"));
+    let store = other.0.join(".git/objects");
+    let variable = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
+    let mut added = environ();
+    crate::environ::set(&mut added, variable, store.clone().into());
+    let lookup = format!("{foreign}^{{commit}}");
+    let looked = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        lookup.as_str(),
+    ];
+    let found = output(&one.0, &added, &looked);
+    assert_eq!(
+        String::from_utf8_lossy(&found.stdout).trim(),
+        foreign.to_string(),
+        "a Git that keeps the variable resolves the other store's commit: {found:?}"
+    );
+    let unnamed = (
+        Kind::Refused,
+        format!("revision '{foreign}' names no commit of this repository"),
+    );
+    assert_eq!(refused(own_commit(&sources(&one.0), &foreign)), unnamed);
+    let bin = Scratch::new("alternate-bin");
+    let (log, seen) = (bin.0.join("git.log"), bin.0.join("seen"));
+    let answers = format!(
+        "*) printf '%s\\n' \"${{{variable}-unset}}\" >> {};;",
+        shell_word(&seen)
+    );
+    let mut environ = git_stand_in(&bin.0, &log, &answers);
+    crate::environ::set(&mut environ, variable, store.into());
+    let mut reader = Sources::new(one.0.clone(), one.0.clone(), environ);
+    assert_eq!(refused(own_commit(&reader, &foreign)), unnamed);
+    assert_eq!(
+        refused(held_show(&reader, &foreign, &Text::from("other.rs"))),
+        unnamed
+    );
+    assert_eq!(
+        held_show(&reader, &own, &Text::from("one.rs")),
+        Ok(Some(b"one\n".to_vec()))
+    );
+    let listed = tracked(&mut reader).expect("the root's index is listed");
+    assert_eq!(names(&listed, ""), BTreeSet::from([Text::from("one.rs")]));
+    assert_eq!(starts(&seen), ["unset"; 8]);
+}
+
 /// The reads of a blob give the stored object where a replace ref stands and the repository's own
 /// configuration sets `core.useReplaceRefs=true`. The second commit of the repository is replaced
 /// by the first, whose file holds other bytes: a Git that follows the replace ref reads the first's

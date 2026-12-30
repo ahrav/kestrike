@@ -25,6 +25,7 @@ use crate::python::{int, returncode};
 use crate::red_green::tree::blob_id;
 use crate::text::{Text, text};
 use crate::tools::no_python::{STORED, canonical, reported};
+use crate::tools::record_places::top::ALTERNATES;
 
 /// `Tracked` groups tracked file names by directory.
 pub type Tracked = BTreeMap<Text, BTreeSet<Text>>;
@@ -740,13 +741,16 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
 }
 
 /// `unredirected` is the environment that each Git child of the frame starts from: that of
-/// `sources` without the variables of [`git::REPOSITORY_VARIABLES`] and without each variable whose
-/// name opens with `GIT_TRACE`, with the three targets of [`UNTRACED`] set to `0`, with
+/// `sources` without the variables of [`git::REPOSITORY_VARIABLES`], without [`ALTERNATES`] and
+/// without each variable whose name opens with `GIT_TRACE`, with the three targets of
+/// [`UNTRACED`] set to `0`, with
 /// `LC_ALL=C`, and with the directory above the resolved root ahead of the entries of
 /// `GIT_CEILING_DIRECTORIES`, as `bounded` of [`crate::kani::top`] puts it. A Git child that
 /// keeps a variable of the first list reads the repository, work tree, index or object store it
-/// names in place of the one at its `-C` directory. A
-/// trace that the caller set writes on the child's standard error, where the name of a directory
+/// names in place of the one at its `-C` directory, and one that keeps [`ALTERNATES`] reads the
+/// object stores it lists beside the repository's own, so a commit that only such a store holds
+/// would pass as the checkout's. A trace that the caller set writes on the child's standard
+/// error, where the name of a directory
 /// can put a line that opens with `error:`, and the frame reads that stream for Git's errors.
 /// Under `LC_ALL=C` Git writes the words `error:` and `fatal:` in English, which each read of
 /// that stream takes. The ceiling ends Git's search for a repository at the root, so a root with
@@ -765,6 +769,7 @@ fn unredirected(sources: &Sources) -> Result<Environ, String> {
     for name in git::REPOSITORY_VARIABLES {
         environ::remove(&mut own, name);
     }
+    environ::remove(&mut own, ALTERNATES);
     own.retain(|(name, _)| !name.as_bytes().starts_with(b"GIT_TRACE"));
     for target in UNTRACED {
         environ::set(&mut own, target, "0".into());
