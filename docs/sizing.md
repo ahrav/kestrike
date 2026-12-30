@@ -1909,13 +1909,44 @@ count alone:
 Hits that stay without it count into their stretch all the same, and they
 carry their neighbours past the count. So for a volume of one-page hits,
 plan its reads at 0.89 of the drive's rate past 118 million blocks touched a
-stretch and at 0.71 past 2.2 times that, and lay the volume anew when a
-window allows. At the drive's full rate of one-page hits a stretch comes to
+stretch and at 0.71 past 2.2 times that. At the drive's full rate of one-page hits a stretch comes to
 the first count in about 74 s if the hits fall on it alone, and a drive of
 5.6 TB in about seven hours. State a hit rate of a local drive with its
 blocks touched a stretch since the laying, or say that the count is not
 known. A rate of small hits holds for objects read under some 60 million
 blocks a stretch since their laying.
+
+An owner starts with the rewrites off, and then its stretches come to the
+count by what is read. Four things to plan by. They rest on the readings of
+the two drive types above and on counts over recorded requests: 21 days of a
+media cache at 1,464 requests a second and nine days of a photo store. No
+drive ran for them.
+
+- **A load under some eight tenths of the drive's read rate loses no rate.**
+  On the media cache's requests a volume reads at 0.94 of the drive's rate on
+  the third day, 0.81 on the seventh and 0.78 on the twenty-first. Whether
+  the stops of 0.4 to 4.5 s come at a low load has not been read.
+- **No rate of fills keeps a read stretch under its count.** The eviction of
+  `nvme` leaves an object that is read where its fill wrote it
+  (`crates/kestrike/src/storage/evict.rs`), so the fills write anew what
+  nobody reads. At six sizes of the volume from 64 GiB to 1.7 TB three hits
+  in four fell in a stretch past the count behind the second week.
+- **The hour of the first stretch** follows from two figures: the blocks that
+  the volume's reads touch in a day, and the share of them that falls on the
+  16 GiB read most. A stream that asks its popular objects first has them
+  written side by side, so that share is high: a half on the media cache,
+  whose first stretch came to the count at hour 37, and at hours 7 and 2 with
+  4 and 16 times the requests. On the photo store, whose objects fade, it was
+  an eighth on the first day and a hundredth on the eighth, and no stretch
+  came to the count. An owner whose rewrites are off states neither figure.
+- **What a service can do.** A lifetime at each fill keeps every stretch under
+  the count where it is shorter than that hour: 30 hours on the media cache,
+  for seven times the bytes filled and 0.93 of the requests hit in place of
+  0.99. A put of its million most read keys each day did the same; a put of its
+  hundred most read keys moved the hour by under four. A volume laid
+  anew holds about as long as its first filling did, 45 hours there, for
+  12 million reads of the origin, since the popular objects are asked first
+  again.
 
 The rewrites cost writes: 3.8 in 100 of the bytes read for objects of two
 pages, 2.1 at 16 KiB and under 1 from 64 KiB on. The volume counts the bytes
