@@ -1237,7 +1237,7 @@ and
 at `399ab7e0`, replay skipped such a REPLACE if its new entry failed the reader's limits or session check;
 under the decision it excludes the old identity first. Both orders leave the damaged history unfit to install.
 In citations
-to places outside the three records, the quoted words stand at that commit except for twenty-five groups, which
+to places outside the three records, the quoted words stand at that commit except for twenty-six groups, which
 the base branch took later. The open qualification and close clause of EXCLUSION-BEFORE-REUSE in
 `crates/kestrike/src/storage/recovery/mod.rs` stand at `399ab7e0`. The
 cold fallback row's documentation of `fall_back` on a drop that reaches the clear, but for its line on a load's
@@ -1281,7 +1281,7 @@ mutation across a crash, the two lines of the documentation of `WarmSource`; and
 three lines of `Reconciler::flip_to`'s documentation on FLIP-FENCE in
 `crates/kestrike/src/failover/reconcile.rs` and the line LEFTOVER-DETACH of
 `crates/kestrike/src/failover/zone_loop/reclaim.rs`.
-Ten groups stand at the commit this record cites and not at `d81861065cc02f5f9662d1d5e73a7bd9537af1cf`: the words of
+Eleven groups stand at the commit this record cites and not at `d81861065cc02f5f9662d1d5e73a7bd9537af1cf`: the words of
 FRONTIER and NO-SKIP of `crates/kestrike/src/storage/recovery/delta_replay.rs`, but for "hole is the tail.";
 the words of the replay that folds its suffixes, from `Fold`, the last condition of `SuffixReport::installable` and the
 field `wide` of that file, from `crates/kestrike/src/storage/recovery/held.rs` and the case of
@@ -1295,9 +1295,10 @@ field `wide` of that file, from `crates/kestrike/src/storage/recovery/held.rs` a
 line of SOURCE-LICENSES of `crates/kestrike/src/storage/volume/warm.rs` in the section on words; in the point on an acknowledged invalidation, the words of `NoAckBeforeAuthoritative` in `crates/kestrike/src/net/owner.rs` on a saturated page; the words of
 row `slot-contradiction` of `crates/kestrike/src/storage/recovery/mod.rs` on a second form; in the loss row of a refused warm load, the documentation of `LoadCause::Later` in `crates/kestrike/src/storage/recovery/load_guard.rs`; in the cold fallback
 row, the line of `fall_back`'s documentation on a load's refusal and the two lines of `fall_back_owner`'s body
-that pair the refusal with its cause; and, in the section on the limit of a tenure's captures, the words of
+that pair the refusal with its cause; in the section on the limit of a tenure's captures, the words of
 `Storage::cut_intact`'s documentation in `crates/kestrike/src/storage/capture.rs` on a storage with no attached
-volume.
+volume; and, where this record gives the eligible membership, the line of `eligibleIn` in `quint/preserve.qnt` on
+the covered, the expired and the lost payloads.
 The guarantees keep that date unless amended by
 decision; the later wording of the close clause does not move it. At the end of 2026-12-15 (UTC), the date the
 decisions give for the guarantees and the recovery behavior retained by the 2026-12-16 decision in
