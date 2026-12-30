@@ -1632,7 +1632,7 @@ fn a_window_waits_for_its_prepare_where_the_watcher_stands_still_behind_the_begi
         )
         .expect("a session");
         let clock = || loads::clock().expect("the scene's clock reads");
-        let kinds = |ground: &Ground<'_, '_, '_>| -> Vec<Kind> {
+        let received = |ground: &Ground<'_, '_, '_>| -> Vec<Kind> {
             let seen = ground.seen.borrow();
             seen.iter().map(|(frame, _)| frame.kind).collect()
         };
@@ -1665,7 +1665,7 @@ fn a_window_waits_for_its_prepare_where_the_watcher_stands_still_behind_the_begi
             session.data().expect("the session stands");
         }
         assert_eq!(
-            kinds(&ground),
+            received(&ground),
             [Kind::PutBegin],
             "premise: the PREPARE waits"
         );
@@ -1675,7 +1675,7 @@ fn a_window_waits_for_its_prepare_where_the_watcher_stands_still_behind_the_begi
             session.receive().expect("the session stands");
             session.data().expect("the session stands");
         }
-        let seen = kinds(&ground);
+        let seen = received(&ground);
         let first = [
             Kind::PutBegin,
             Kind::PutPrepare,
