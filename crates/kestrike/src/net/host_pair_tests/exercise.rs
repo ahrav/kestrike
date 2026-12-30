@@ -2385,22 +2385,38 @@ fn bound(out: &str) -> Option<&str> {
     (out.lines().next()).filter(|line| line.starts_with("bind status=0 line="))
 }
 
-/// Whether the kill's witnesses name the child that the readiness line named: `serving`, the line
-/// `start volume=V incarnation=N ...`, gives the volume and the incarnation. The volume stands in the
-/// kill's note `note` and in the restart's line `restart` as the word `volume=V`, and the incarnation as
-/// the word `incarnation=N` in the note and `killed=N` in the restart's line, each whole: an incarnation
-/// counts inside one volume, so a line of another volume with that number names another child.
-fn one_child(serving: &str, note: &str, restart: &str) -> bool {
-    let holds = |line: &str, word: &str| line.split_whitespace().any(|held| held == word);
+/// The one line of `out`, a command's standard output, that opens with `word` and a space; `None` where
+/// no line of it does, or more than one.
+fn opening_with<'o>(out: &'o str, word: &str) -> Option<&'o str> {
+    let opens = |line: &&str| (line.strip_prefix(word)).is_some_and(|rest| rest.starts_with(' '));
+    let mut lines = out.lines().filter(opens);
+    let line = lines.next()?;
+    lines.next().is_none().then_some(line)
+}
+
+/// The kill's two witnesses where they name the child that the readiness line named: the kill's note
+/// and the restart's line, each without its line feed. `serving`, the line
+/// `start volume=V incarnation=N ...`, gives the volume and the incarnation. The note is the one line of
+/// `note`, the standard output of `kill`, that opens with the word `kill`, and the restart's line the
+/// one line of `restart`, that of `supervised-restart`, that opens with that word. Each of the two lines
+/// holds the volume as the word `volume=V` and the incarnation beside it, as the word `incarnation=N` in
+/// the note and `killed=N` in the restart's line, each whole: an incarnation counts inside one volume,
+/// so a line of another volume with that number names another child, whatever a further line of the
+/// output holds.
+fn one_child<'o>(serving: &str, note: &'o str, restart: &'o str) -> Option<(&'o str, &'o str)> {
+    let holds = |line: &str, word: &str| line.split(' ').any(|held| held == word);
     let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
-    let (Some(volume), Some(incarnation)) = (named("volume="), named("incarnation=")) else {
-        return false;
-    };
+    let (volume, incarnation) = (named("volume=")?, named("incarnation=")?);
     let volume = format!("volume={volume}");
-    holds(note, &volume)
+    let (note, restart) = (
+        opening_with(note, "kill")?,
+        opening_with(restart, "supervised-restart")?,
+    );
+    let one = holds(note, &volume)
         && holds(note, &format!("incarnation={incarnation}"))
         && holds(restart, &volume)
-        && holds(restart, &format!("killed={incarnation}"))
+        && holds(restart, &format!("killed={incarnation}"));
+    one.then_some((note, restart))
 }
 
 /// Whether `out`, the standard output of the bind tool's release, holds the tool's verdict `released` as
@@ -2516,12 +2532,13 @@ fn supervised(beside: Beside) {
         );
         // A signal was sent: a failure here releases nothing, and the host is restored as the profile's
         // text says.
-        assert!(
-            one_child(serving, &note, &restart),
-            "the kill's note and the restart's line name the child of the readiness line: {note}{restart}"
-        );
-        eprintln!("observe: {}", note.trim_end());
-        eprintln!("observe: {}", restart.trim_end());
+        let Some((note, restart)) = one_child(serving, &note, &restart) else {
+            panic!(
+                "the kill's note and the restart's line name the child of the readiness line: {note}{restart}"
+            );
+        };
+        eprintln!("observe: {note}");
+        eprintln!("observe: {restart}");
     }
     std::thread::sleep(serve.saturating_sub(since.elapsed()));
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
@@ -2574,13 +2591,17 @@ fn the_bind_s_witness_is_the_first_line_of_start_for_a_bind_that_ended_at_0() {
 /// later child, an incarnation that only begins with the served one's digits, in the note or in the
 /// restart's line, a restart's line with no kill, a note of another volume, a restart's line of another
 /// volume, and a readiness line that names no incarnation give no witness: a reading that held the
-/// incarnation alone would take a line of another volume's child of that number.
+/// incarnation alone would take a line of another volume's child of that number. A note, and a restart's
+/// line, of another volume's child of that number gives none either where a second line of the same
+/// output names the served volume: a reading that joined the words of every line would take the volume
+/// from one line and the incarnation from the other. Two notes in one output give none.
 #[test]
 fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
     let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
     let note = "kill volume=vol-0a incarnation=2 pid=41 start_us=9 before_us=20 after_us=21\n";
     let restart = "supervised-restart volume=vol-0a killed=2 successor=3 signal_sent_us=20..21\n";
-    assert!(one_child(serving, note, restart));
+    let lines = (note.trim_end(), restart.trim_end());
+    assert_eq!(one_child(serving, note, restart), Some(lines));
     let later = note.replace("incarnation=2", "incarnation=3");
     let longer = note.replace("incarnation=2", "incarnation=21");
     let other = restart.replace("killed=2", "killed=3");
@@ -2588,7 +2609,13 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
     let unkilled = "supervised-restart volume=vol-0a serving=2\n";
     let elsewhere = note.replace("volume=vol-0a", "volume=vol-0b");
     let moved = restart.replace("volume=vol-0a", "volume=vol-0b");
+    let beside = format!("{elsewhere}status volume=vol-0a at_us=22\n");
+    let joined = format!("{moved}status volume=vol-0a at_us=22\n");
+    let twice = format!("{note}{note}");
     for (serving, note, restart) in [
+        (serving, beside.as_str(), restart),
+        (serving, note, joined.as_str()),
+        (serving, twice.as_str(), restart),
         (serving, later.as_str(), restart),
         (serving, longer.as_str(), restart),
         (serving, note, other.as_str()),
@@ -2598,7 +2625,7 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
         (serving, note, moved.as_str()),
         ("start volume=vol-0a", note, restart),
     ] {
-        assert!(!one_child(serving, note, restart), "{note}{restart}");
+        assert_eq!(one_child(serving, note, restart), None, "{note}{restart}");
     }
 }
 
