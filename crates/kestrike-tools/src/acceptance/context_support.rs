@@ -288,11 +288,10 @@ pub(crate) fn starts(lines: &[Text], prefix: &str) -> bool {
         .any(|line| line.starts_with(&Text::from(prefix)))
 }
 
-/// `Listed` holds lines that `check` lists for the committed acceptance record: fourteen gates by
-/// their whole text, two gates by their opening words, the words of a line that the unrun domains
-/// take from the owners' open items, seventeen unrun domains by their opening words, and the cold
-/// class's retention line, which the unrun domains omit. The recorded context of
-/// `context_recorded.json` and the twin's copies of the committed documents each give these lines.
+/// `Listed` checks the output of `check` for the recorded context in `context_recorded.json`
+/// and for the twin's copies of the committed documents. It requires fourteen whole gate lines,
+/// two gate prefixes and seventeen unrun prefixes. It rejects owner-item lines matched by `owned`
+/// in `gates` and the cold class's retention line in `unrun`.
 /// Keep in `Listed` the whole-line, prefix and exclusion checks shared by both contexts.
 pub(crate) struct Listed;
 
