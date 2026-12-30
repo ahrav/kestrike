@@ -7187,7 +7187,7 @@ fn stop_tells_a_unit_whose_end_was_not_seen_beside_another_unit_s_failed_request
     assert_eq!(released.get(), 0, "stop called the release");
 }
 
-/// Stop tells each row of the listing that names no unit, where the wait kept the first alone. Two units whose
+/// Stop tells each row of the listing that names no unit, the second as the first. Two units whose
 /// stop requests fail inside the limit stand beside two such rows: the line names each unit, then says that the
 /// end was not read with both rows, and nothing is released.
 #[test]

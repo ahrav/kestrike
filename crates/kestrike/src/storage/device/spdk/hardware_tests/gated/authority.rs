@@ -531,9 +531,9 @@ pub(crate) fn held_synced(
 
 /// `unlocked` words an owner lock the command did not take. `WouldBlock` shows a command or an owner that holds
 /// the lock, so the words name that holder, send the cell to wait for a command and to ask an owner to end with
-/// the cell's `stop`, which asks and does not end an owner that stays, and send it to no wipe: a wipe beside a
-/// held lock removes the lock's name under its holder, and the next command locks a new file that does not
-/// exclude it.
+/// the cell's `stop`, which asks and does not end an owner that stays, and send it to no wipe: the command `wipe`
+/// refuses beside a held lock, and a deletion of the entries by hand beside one takes the lock's name from
+/// under its holder, so that the next command locks a new file that does not exclude it.
 pub(crate) fn unlocked(kind: std::io::ErrorKind) -> String {
     let holder = match kind {
         std::io::ErrorKind::WouldBlock => {

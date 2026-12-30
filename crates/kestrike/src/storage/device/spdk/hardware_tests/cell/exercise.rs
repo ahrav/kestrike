@@ -47,7 +47,8 @@ Run each ignored case as root in the host's PID namespace:
 where <binary> is the measure binary, whose subcommands owner, start, fill, stop and check run the cases of
 cell::commands.
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
-pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
+pattern and the ledger; stop asks the unit to stop and, where no unit of the state directory may still run,
+makes its release and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. Behind a warm
@@ -562,8 +563,11 @@ entries; the mark and the entry stay until the operator on the rig at rest remov
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
-Behind a failed launch or wait, start asks its unit to stop once and releases the device only
-where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1. Where
+Behind a failed launch or wait, start asks the unit to stop once where the unit's environment shows it as this
+start's own, and releases the device only
+where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1. A unit
+that start could not show as its own takes no stop request from start, and start's line says that the unit is
+not shown as this start's. Where
 the unit's owner has not ended at the limit of that stop, start's line says that the owner did not end and
 that start sent it no kill; the owner runs on, and a later stop releases once the owner has ended.
 start refuses a state directory that does not exist with exit 2
@@ -669,10 +673,19 @@ launch's, as a launch of an earlier build or a drop-in leaves it, or the policy 
 stop at its limit adds that policy and that the service manager may kill the owner.
 Where a unit's owner has not ended at stop's limit, stop exits 1 and its
 line names the unit and says that the owner did not end inside stop's limit, that stop sent it no kill, asked
-no second stop and released nothing. The owner then runs on and keeps its device, and start and every other
-command that reads the cycle's units take it as running. Leave the state directory and the device as
-they are, watch the owner, and run stop again once it has ended. Where it never ends, hold the host and boot
-it. stop releases nothing either where the end of a unit was not read, behind a listing of the units that
+no second stop and released nothing. The owner then runs on. stop released nothing and does not read whether
+the owner still holds its device, and start and every other
+command that reads the cycle's units take the owner as running. Leave the state directory and the device as
+they are, and run stop again once the owner has ended: it has ended once systemctl list-jobs shows no job of
+the unit that stop's line names and systemctl list-units --all shows no row of it. A row of the unit that
+stays, in any state, is no end, and a listing that fails shows nothing. A stop run while the owner still runs
+reaches its limit again, exits 1 and releases nothing. An owner parked at a hold, or behind a read or a
+connect that never completes, does not end; for every other owner the cycle's order says how long to wait,
+and this text names no figure. Where the owner does not end, it ends by a kill that the cycle's order names,
+the gated case kill, or by a boot of the held host, on a host with no IOMMU by a platform reset and no kexec;
+a stop at its limit orders no kill, and a reboot beside the unit's pending stop waits as the gated guide's
+passage on the limits of the reading says.
+stop releases nothing either where the end of a unit was not read, behind a listing of the units that
 fails or a row of it that names no unit, and its line then says that the end was not read.
 stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
 a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed

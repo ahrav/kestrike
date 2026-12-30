@@ -58,18 +58,30 @@ the cache's own owner.
   so that `stop` ends with 1, releases nothing, and names the unit in a line that says that the owner did not
   end and that `stop` sent it no kill. `stop` reads each unit's stop policy ahead of its one request and asks
   whatever the policy: where the service manager holds the unit under another one, as a launch of an earlier
-  build or a drop-in leaves it, the line adds that policy and that the service manager may kill the owner. The owner runs on with its device, and `start`, `replace`, the loop's
-  steps and `wipe` read its unit as active. The cell leaves the state directory and the device as they are,
-  watches the owner, and runs `stop` again once the owner has ended. `stop`'s handback
+  build or a drop-in leaves it, the line adds that policy and that the service manager may kill the owner.
+  `stop` released nothing; the owner runs on, and `stop` does not read whether it still holds its device.
+  `start`, `replace`, the loop's steps and `wipe` read its unit as active where they are given that unit's run
+  and cycle: each lists the units of its own run and cycle alone. A `wipe` that is given a later cycle does not
+  list the unit, and neither the owner lock nor the mappings record stands at every moment of a live owner, so
+  the cell begins no later cycle over the state directory, its `wipe` included, until that owner has ended.
+  The cell leaves the state directory and the device as they are and runs `stop` again once the owner has
+  ended: it has ended once `systemctl list-jobs` shows no job of the unit that `stop`'s line names and
+  `systemctl list-units --all` shows no row of it. A row of the unit that stays, in any state, is no end.
+  `stop`'s handback
   of the device is another act than `release`, the cycle's last step, which gives up the reservation that the
-  cache's owner left on the volume; the end of a `release` says nothing of the handback. A wipe beside a held
-  owner lock removes the lock's name, `bind.lock`, under its holder, and the next command then locks a new
+  cache's owner left on the volume; the end of a `release` says nothing of the handback. A `stop` that ends
+  above 0, or that the cell ends at the cell's own limit, cuts the cycle, so the cycle's last step is not
+  dispatched behind it. The command `wipe` takes the lifecycle lock and then the owner lock ahead of its
+  listing of the units: where either is held it exits 1 and removes nothing, and it removes none of the three
+  lock files in any case. A deletion of the directory's entries by hand has none of these checks. Beside a held
+  owner lock it removes the lock's name, `bind.lock`, under its holder, and the next command then locks a new
   file that does not exclude that holder; beside an owner that records, it removes the record that owner
   still writes; and beside a `start` at its bind step, which holds neither and holds the directory's
   lifecycle lock, `cell-lifecycle.lock`, it removes that lock's name under its holder, so that another
   command locks a new file beside it, and the records that start reads and the report `cell-reading` it
   writes; it removes the name of that start's admission to the node and to the bind, `cell-node.lock`,
-  under its holder in the same way. No command of
+  under its holder in the same way. No person clears the directory by hand to get past a refusal of `wipe`.
+  No command of
   the cell is started while a wipe runs. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
   directory stands on the host's system disk.
 
@@ -215,7 +227,10 @@ the cache's own owner.
   the next `start`. [The step replace](#the-step-replace) states its words, its requirements and its record,
   and the step that `check` runs under this event.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
-  reservation on the volume that no gated case releases.
+  reservation on the volume that no gated case releases. The cell dispatches it only behind the steps ahead
+  of it, a `stop` that ended with 0 among them. That order is the cell's sequence and no interlock: a
+  `release` that a person sends by hand is held back by nothing in this repository, and no gated case
+  releases the reservation or holds that order.
 - A clean stop of the cell's own owner that is cut with `owner-authorization AlreadyExists`,
   `owner-scope AlreadyExists` or `owner-file AlreadyExists` was refused by an entry at the name or at the
   staging name of one of that owner's three custody records. Behind a refusal at the staging name the line
@@ -924,7 +939,8 @@ write from the device. A `-landed` state passes it on behind its `write` line, p
 withholds it from the cache where it states a whole transfer. Once the hold stands the wrapper appends the
 `held` line, publishes `cell-trip` as a record whose publish is confirmed, and parks: the owner's
 unit stays at the hold until the interruption ends it. A `stop` does not end it: the parked owner takes the
-stop signal and stays, the service manager sends no kill, and the `stop` reaches its limit, ends with 1 and
+stop signal and stays, under the launch's words the service manager sends no kill, and the `stop` reaches its
+limit, ends with 1 and
 releases nothing. The publish is three steps in their
 order. The wrapper makes the entry `cell-trip-pending` durable, its file and its directory's entry: one
 line that states the tenure as the trip record does, installed only where no entry stands at its name. It
@@ -992,8 +1008,9 @@ counts among the writes ahead of the hold's once the driver took its submit: a w
 counts for nothing, and a first slot's write that the cache submits again at its start, behind a refusal or
 a failed completion, is not the second slot's. While the driver runs, the read at the hold waits on it under no
 bound of its own: with no completion the owner stays there, with no line of a hold. The cell's limit ends the
-command that waits and not the owner's unit: the owner stays until a `kill` that an order sends or a boot of
-its host. The first look that finds the driver lost ahead of the read's completion ends the wait, as where the
+command that waits and not the owner's unit: the owner stays until a `kill` that the cycle's order names or a
+boot of its host, and a reboot beside the unit's pending stop waits as "Further limits of the reading" says.
+The first look that finds the driver lost ahead of the read's completion ends the wait, as where the
 kernel asks for the device: the owner says so in a line, the held write's submit unwinds, the device takes no
 write, no trip record is published and the owner ends 1. Under `activation-write` the fencer's table keeps the
 command, so the driver ends contained with an unproven stop. Under the other states the tenure's end stops the
@@ -1445,14 +1462,23 @@ road reads. A road that reads behind the gate pass and ahead of the cache's firs
 
 Further limits of the reading. Where the attached driver takes a read and never reports its completion, the
 read holds the owner, and nothing in the owner ends it. The start that launched the owner waits
-`KESTRIKE_CELL_LIMIT_S` for the owner's open record and then asks the owner's unit to stop. The unit has no
+`KESTRIKE_CELL_LIMIT_S` for the owner's open record and then asks the owner's unit to stop, where the unit
+shows as this start's own. Under the launch's words the unit has no
 stop timeout and the service manager sends the owner no kill, so that stop reaches its limit over such an
 owner: the start says that the owner did not end and that it sent no kill, and releases nothing. So the
 start's limit bounds the start's wait and its stop, and nothing of the cell ends the read: the owner stays
-until a `kill` that an order sends, or until the operator holds the host and boots it. A plain reboot waits
-on the unit's stop, by the reboot target's own job timeout. `systemctl reboot --force` does not wait and
+until a `kill` that the cycle's order names, or until a boot of its host. A `stop` at its limit, and a failed
+start's stop, order no kill. A plain reboot waits on the unit's pending stop until the unit ends or until the
+reboot target's job timeout triggers the action that target states;
+`systemctl show reboot.target --property=JobTimeoutUSec --property=JobTimeoutAction` reads both for a host.
+The `reboot.target` that Amazon Linux 2023 ships with systemd 252 states a job timeout of 30 minutes and the
+action `reboot-force`, which kills every process left as a forced reboot does; a host can state other values,
+which that command reads. No run has shown a reboot over this unit's pending stop.
+`systemctl reboot --force` does not wait and
 kills every process on its way down; on a host with no IOMMU that kill is the event that the boot which
-follows covers. How a held host is booted is the deployment's own procedure. The reader holds a record of up to 256 MiB
+follows covers, where that boot is a platform reset and no kexec: a kexec changes the boot's id and resets no
+device. A recovery by platform reset gives an order no leave to kill on a host with no IOMMU. How a held host
+is booted is otherwise the deployment's own procedure. The reader holds a record of up to 256 MiB
 as its decoded lines, inside the replay's budget of write lines, of their pieces and of attaches. The record, the report and the start
 and tenure records are the cell's own files in a state directory of mode 0700 that the command's user owns:
 the reading and the check hold them to each other, and claim nothing against an actor who writes that
@@ -1696,7 +1722,9 @@ here detaches, attaches or reboots.
 `returned_start` takes the place of a further `start` of the cycle, in the first host's own state directory as
 its last gated start left it: no `wipe` and no `prepare` stand ahead of it. A mark of an unproven stop of this
 boot, or a mappings record of this boot that still stands, wants a reboot of the host ahead of this start, as
-ahead of any gated start. The start reads the cell's variables and two more: `KESTRIKE_CELL_RETURNED_AT`, the
+ahead of any gated start; where that record stands beside an owner whose stop is pending, the reboot waits as
+"Further limits of the reading" says. The start reads the cell's variables and two more:
+`KESTRIKE_CELL_RETURNED_AT`, the
 byte of the one write, which is the device's byte count less 4096, and `KESTRIKE_CELL_PEER_SUCCESSOR`, the path
 of the carried successor's record. The carried record stands outside this host's state directory: a copy there
 under the record's own name, `cell-successor.<ordinal>`, counts as the entry of an owner of this host's start of
@@ -1811,7 +1839,8 @@ a record whose one registrant is another pair than `successor.pair`, whose `own`
 
 This host reads its own old copy of the store. In the product its restart would refuse at the records, ahead
 of any device command. No former owner stayed attached through the takeover. The caller resets this host from
-inside right behind the probe in every cycle, so this host's restart always stands behind a boot. The cases
+inside right behind the probe in every cycle, so this host's restart always stands behind a boot; where a unit's
+stop is pending at that reset, a reboot waits as "Further limits of the reading" says. The cases
 claim nothing for a stop and start of the instance, for a loss of the volume's servers, or for the reservation
 of an owner across its own reboot, which this host no longer holds here. The record shows the
 holder at Report #1 and a reservation conflict at the write; it shows no holder at the write itself. The
@@ -2167,9 +2196,12 @@ readiness step that failed.
 A connect that leaves a controller attached parks its thread inside the cache's connect and does not
 return. The owner then writes no open record. The start waits `KESTRIKE_CELL_LIMIT_S`, seconds of
 `CLOCK_MONOTONIC` that it counts from its launch of the owner's unit, ends as a failed start and asks the
-unit to stop. The parked owner takes the stop signal and stays, and the service manager sends no kill, so
+unit to stop, where the unit shows as this start's own. The parked owner takes the stop signal and stays, and
+under the launch's words the service manager sends no kill, so
 that stop reaches its limit and the start releases nothing, with an IOMMU and with none. The owner stays
-until a `kill` or a boot of its host. Behind a `kill`, with no IOMMU the device stays bound under the stop
+until a `kill` that the cycle's order names or a boot of its host; the start's stop orders no kill, and a
+reboot beside the unit's pending stop waits as "Further limits of the reading" says. Behind a `kill`, with no IOMMU
+the device stays bound under the stop
 mark of its boot; with one, the `kill` releases it behind the unit's end.
 
 **The shape's check.** The rig keeps the fixture gate, which the test build alone compiles, and runs the

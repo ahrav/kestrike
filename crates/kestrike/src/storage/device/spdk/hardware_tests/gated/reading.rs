@@ -3791,8 +3791,9 @@ impl<D: Disk> Medium for Driven<'_, D> {
     /// A read returns once the driver refused it or its completion is picked, so no command of the reading is
     /// outstanding when the driver passes on. A driver that never reports the completion holds the call, and
     /// nothing in the owner ends it: the start that launched the owner asks the owner's unit to stop once its
-    /// wait for the open record has ended, and that stop does not end the call, since the service manager sends
-    /// the stop signal and no kill. The owner stays until a `kill` or a boot of its host. A call that unwinds with the read
+    /// wait for the open record has ended, where the unit shows as its own, and that stop does not end the call,
+    /// since under the launch's words the service manager sends the stop signal and no kill. The owner stays
+    /// until a `kill` that the cycle's order names or a boot of its host. A call that unwinds with the read
     /// outstanding leaves the
     /// read's buffer out of its pool.
     ///
