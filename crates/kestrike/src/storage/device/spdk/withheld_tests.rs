@@ -20,7 +20,7 @@ use super::disk::{
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, device_handle, ready_masks};
 use super::withheld::{Handed, Pending, StopCause};
 use crate::bind::authority_tests::{Placement, Setup};
-use crate::bind::{DEVICE_LOCKS, DeviceLock, INSTANCE_MARK, InstanceMark};
+use crate::bind::{DEVICE_LOCKS, INSTANCE_MARK, InstanceMark};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
@@ -290,7 +290,7 @@ fn an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect
         assert!(!attached().contains(bdf), "{bdf}");
         assert_eq!(registration.devices(), 0, "{bdf}: no controller lease");
         assert!(
-            DeviceLock::acquire(&locks, bdf).is_ok(),
+            crate::bind::fixture::device_acquired_once_free(&locks, bdf).is_ok(),
             "{bdf}: the refusal released the device lock"
         );
     }

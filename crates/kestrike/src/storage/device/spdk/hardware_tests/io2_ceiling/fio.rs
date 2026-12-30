@@ -1,6 +1,6 @@
 //! fio's program: the form of its path, its digest, and its place apart from the names that the cell's own check reserves in the state directory and the two of the kind's capture samples. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
 //!
-//! - SUPPLIED-AT-THE-READ: the owner, the mode and the digest of the program are those of the file that the admission read. No descriptor of it is kept, and a run is handed the path, which `fio-run` resolves again. So they say nothing of a file put at the name behind that read, and no link and no directory on the path is held to an owner. The operator keeps the path and the file's bytes unchanged until the run's writers have ended.
+//! - SUPPLIED-AT-THE-READ: the owner, the mode and the digest of the program are those of the file that the admission read, and each directory on its path was root's or the command's user's alone to change then. No descriptor of it is kept, and a run is handed the path, which `fio-run` resolves again. So they say nothing of a file that one of the two puts at the name behind that read. The operator keeps the path and the file's bytes unchanged until the run's writers have ended.
 
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::cell::measure::{collides, inside, regular};
 use super::super::cell::tools::{Clock, Hashed, sha256_within};
+use super::alone::held_alone;
 use super::cell_form::{self, path_of, refused};
 use super::pinned::regular_opened;
 use super::reserved::reserved;
@@ -16,7 +17,7 @@ use super::reserved::reserved;
 const FIO_BYTES: u64 = 1 << 28;
 
 /// The digest of the regular file with an execute bit at `path`, opened by [`regular_opened`] with a link followed at the name, and read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. [`Hashed::Longer`] is a file that gave a byte past that length, which enters no digest, and [`Hashed::Late`] a read that `timely` ended. `None` for another entry, for a file that [`cell_form::supplied`] does not take of its owner and mode, for a file above [`FIO_BYTES`] and for one that cannot be read.
-fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<Hashed> {
+pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<Hashed> {
     let file = regular_opened(path, 0, |_| true)?;
     let meta = file.metadata().ok()?;
     // SAFETY: `geteuid` has no precondition.
@@ -28,7 +29,7 @@ fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<Ha
     sha256_within(&file, meta.len(), timely).ok()
 }
 
-/// fio's program as the variable names it, with its digest: the path in the form [`fio_named`] takes, held by [`fio_placed`] apart from the names it reserves in the state directory `state`, and the file read under the clock and its limit, as [SUPPLIED-AT-THE-READ](self) states. A read that the limit ends is refused by the limit's variable.
+/// fio's program as the variable names it, with its digest: the path in the form [`fio_named`] takes, held by [`fio_placed`] apart from the names it reserves in the state directory `state` and by [`held_alone`] to the accounts that can change it, and the file read under the clock and its limit, as [SUPPLIED-AT-THE-READ](self) states. A read that the limit ends is refused by the limit's variable.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
@@ -36,6 +37,7 @@ pub(super) fn fio_of(
 ) -> Result<(PathBuf, String), String> {
     let path = fio_named(var)?;
     fio_placed(state, &path)?;
+    held_alone("FIO", &path)?;
     let refused = |rule: &str| refused("FIO", &path.display().to_string(), rule);
     match executable_sha256(&path, &mut || inside(clock(), limit_us)) {
         Some(Hashed::Whole(sha256)) => Ok((path, sha256)),
@@ -69,7 +71,7 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-const MOUNTS: &str = "/proc/self/mountinfo";
+pub(super) const MOUNTS: &str = "/proc/self/mountinfo";
 
 /// The device number of each mount of type `proc` in `list`, the text of a mount list. A row in another form gives none, so a device that is absent here is not shown to be outside procfs.
 fn procfs_devices(list: &[u8]) -> Vec<u64> {

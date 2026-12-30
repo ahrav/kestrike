@@ -330,11 +330,12 @@ fn mixed_candidates_name_their_producers_meaning() {
 }
 
 /// One candidate code names a different operation in each world: code 5
-/// is the mixed world's script step, the cluster world's PREPARE and the
-/// recovery world's hold, and a world this decoder does not list leaves
-/// the workload bytes spare. A cluster disk candidate carries its cell in
-/// its ordinal's top byte, which the mixed world reads as its second
-/// owner's device and an unlisted world leaves spare with the ordinal.
+/// is the mixed world's script step, the PREPARE of a cluster bundle
+/// recorded before generator version 5 and the recovery world's hold, and
+/// a world this decoder does not list leaves the workload bytes spare. A
+/// cluster disk candidate carries its cell in its ordinal's top byte,
+/// which the mixed world reads as its second owner's device and an
+/// unlisted world leaves spare with the ordinal.
 /// Each world's own test module checks every code its producer writes.
 #[test]
 fn colliding_codes_take_their_worlds_meaning() {
