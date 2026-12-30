@@ -1,4 +1,6 @@
-use super::super::device::sim::Fault;
+use std::cell::Cell;
+
+use super::super::device::sim::{Fault, SimControl};
 use super::super::device::{CommandToken, DeviceRange, Operation};
 use super::super::failed_read_leaves_tests::{UNRECOVERED, held};
 use super::super::lease::ExtentLease;
@@ -8,6 +10,7 @@ use super::super::owner_fixture::{held_units, units_free, write_holds};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{Device, arena_with, settle};
 use super::super::writable_tests::{bytes, wide_config, wide_from};
+use super::authority::ServingClock;
 use super::read_count_tests::{count, first_byte, publish, turn_on};
 use super::rewrite::REWRITE_WAIT;
 use super::rewrite_tests::{Ends, missing, poll, ranges, report, steps, tokens, writes};
@@ -377,4 +380,57 @@ fn a_rewrite_of_two_commands_begins_only_with_a_third_write_slot_free() {
     assert_eq!((report(&dev).rewrites, writes(&dev)), (2, sent + 2));
     drop(lease);
     settle(&mut dev.volume, &dev.control);
+}
+
+struct BetweenTwo {
+    control: SimControl,
+    sent: usize,
+    then: fn(&SimControl) -> Option<u64>,
+    reading: Cell<Option<u64>>,
+    ran: Cell<bool>,
+}
+
+impl BetweenTwo {
+    fn install(dev: &mut Device<'_, '_>, then: fn(&SimControl) -> Option<u64>) {
+        dev.volume.authority.clock = Box::new(Self {
+            control: dev.control.clone(),
+            sent: writes(dev),
+            then,
+            reading: Cell::new(Some(0)),
+            ran: Cell::new(false),
+        });
+    }
+}
+
+impl ServingClock for BetweenTwo {
+    fn now_us(&self) -> Option<u64> {
+        if self.control.accepted(Operation::Write) > self.sent && !self.ran.replace(true) {
+            self.reading.set((self.then)(&self.control));
+        }
+        self.reading.get()
+    }
+}
+
+#[test]
+fn the_second_command_is_not_sent_where_the_serving_clock_fails_behind_the_first() {
+    let storage = storage();
+    let buffers = arena_with(8, 4);
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, LEN);
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    BetweenTwo::install(&mut dev, |_| None);
+    let hit = ask(&mut dev, &lease, u64::MAX);
+    let mut ends = Ends::default();
+    for _ in 0..8 {
+        steps(&mut dev, 1, &mut ends);
+    }
+    assert_eq!(writes(&dev), sent + 1, "one reading admits one command");
+    assert_eq!(ends.status(hit), Some(ReadStatus::Quiesced));
+    assert_eq!(ends.bytes.get(&hit), None);
+    assert_eq!(dev.volume.write_held, 0, "both write slots came back");
+    drop(lease);
+    dev.volume.close();
 }

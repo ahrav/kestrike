@@ -15,6 +15,7 @@ use super::attach::{Owner, Volume, map_token};
 use super::read::{Place, ReadOp, ReadRecord, ReadStatus, Stage, Tail};
 use super::tick::{WithdrawOnUnwind, lost};
 use super::touches::Touches;
+use crate::failover::serving::Token;
 
 pub(super) const REWRITES: usize = 2;
 
@@ -310,13 +311,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return Step::Gone;
         }
         let authority = record.authority;
-        if self.lost || self.closed {
+        if !self.rewrite_sends(entry, authority) {
             return Step::GiveUp { waited: false };
         }
         let object = entry.object;
-        if !listed(self.storage, object) || self.ending_before_submit(authority).is_some() {
-            return Step::GiveUp { waited: false };
-        }
         let open = (0..self.reads.high_water())
             .filter(|other| *other != slot)
             .filter_map(|other| self.reads.slot(other))
@@ -337,6 +335,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         Step::Submit
     }
 
+    fn rewrite_sends(&mut self, entry: &Rewrite, authority: Option<Token>) -> bool {
+        !self.lost
+            && !self.closed
+            && listed(self.storage, entry.object)
+            && self.ending_before_submit(authority).is_none()
+    }
+
     fn rewrite_submit(&mut self, index: usize, entry: Rewrite) -> u32 {
         let slot = entry.read.slot;
         let Some(record) = self.reads.get_mut(slot, entry.read.generation) else {
@@ -345,6 +350,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let Some(last) = record.rewrite_buffer() else {
             return 0;
         };
+        let authority = record.authority;
         record.unmapped = true;
         self.rewrites.buffers[index][LAST] = Some(last);
         if let Some(held) = self.rewrites.held[index].as_mut() {
@@ -352,11 +358,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         debug_assert!(self.scratch.is_empty(), "terminals apply before submits");
         let mut submitted = 0;
-        let mut refused = None;
+        let (mut unsent, mut refused) = (false, None);
         for part in 0..PARTS {
             let Some(range) = entry.ranges[part] else {
                 continue;
             };
+            if submitted > 0 && !self.rewrite_sends(&entry, authority) {
+                unsent = true;
+                break;
+            }
             let Some(buffer) = self.rewrites.buffers[index][part].take() else {
                 break;
             };
@@ -378,19 +388,19 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 Err(Rejected { buffer, refusal }) => {
                     self.rewrites.buffers[index][part] = Some(buffer);
                     self.report.writes_refused += 1;
-                    refused = Some(refusal);
+                    (unsent, refused) = (true, Some(refusal));
                     break;
                 }
             }
         }
         if let Some(held) = self.rewrites.held[index].as_mut() {
             held.submitting = false;
-            held.unwritten = refused.is_some();
+            held.unwritten = unsent;
         }
         if let Some(record) = self.reads.get_mut(slot, entry.read.generation) {
             record.unmapped = false;
         }
-        if refused.is_some() && submitted == 0 {
+        if unsent && submitted == 0 {
             let [first, last] = self.rewrite_unsent(index);
             self.rewrite_answers(&entry, first, last);
             if let Some(touches) = self.touches.as_mut() {
