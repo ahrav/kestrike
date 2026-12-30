@@ -830,6 +830,20 @@ impl FloorTerms {
             .checked_add(u64::from(small).checked_mul(small_units)?)
     }
 
+    /// The slots and the units that an owner of `large` and `small` PUT caps can claim between two maintenance calls
+    /// when `passed` PREPAREs come in the turns that pass without one: the uploads under way at the next call, which
+    /// the caps bound, and those of the `passed` that ended before it.
+    pub(crate) fn claimed_in_passes(
+        self,
+        large: u32,
+        small: u32,
+        passed: u32,
+    ) -> Option<(u64, u64)> {
+        let ended = u64::from(passed).checked_mul(self.record_units)?;
+        let slots = u64::from(large) + u64::from(small) + u64::from(passed);
+        Some((slots, self.promised(large, small)?.checked_add(ended)?))
+    }
+
     /// `floor_classed` implements [`ValidatedConfig::structural_floor_classed`].
     ///
     /// # Errors

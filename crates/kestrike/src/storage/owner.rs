@@ -332,6 +332,8 @@ pub struct Storage<P: Platform> {
     pub(super) unlent: AtomicU64,
     /// The words of the return rule, read without the gate, outside every mapping.
     pub(super) returns: super::recovery::ReturnWords,
+    /// The slots that service returned last. Read and written under the pool gate.
+    pub(super) returned: super::reserve::ReturnedSlots,
     pub(super) left: std::sync::Mutex<LeftOut>,
     /// The finalization cursor, outside every mapping.
     pub(super) finalize: FinalizeCursor,
@@ -1491,7 +1493,7 @@ impl Pool {
     /// The first `count` free slots a claim placed by `fingerprint`, or by
     /// the claim cursor for `None`, would take in turn if each one it took
     /// were exhausted and quarantined: the claim's search order over the
-    /// current free set.
+    /// current free set, where service returned no slot yet.
     pub(super) fn claim_order(&self, fingerprint: Option<u64>, count: usize) -> Vec<usize> {
         use super::free::{FreeSlots, window_of, words};
         let slot_count = self.descriptor().slot_count;
