@@ -3894,7 +3894,8 @@ case "${1:-}" in
   preflight) preflight ;;
   workspace) workspace ;;
   long-run)
-    # The lane records its commit ahead of its first tool, and `qualified` records it again.
+    # The lane records its commit ahead of its first tool. `qualified` records it again, so the arm first
+    # checks that the checkout still stands at the recorded one.
     commit_record
     QUINT_PREFIX=$(quint_prefix)
     QUINT_APALACHE=$(quint_apalache)
@@ -3902,6 +3903,7 @@ case "${1:-}" in
     export PATH="$QUINT_PREFIX/npm/node_modules/.bin:$QUINT_PREFIX/node/bin:$PATH"
     # `command` starts the pinned program; the bare word names this script's function `quint`.
     step quintversion command quint --version
+    commit_check
     qualified "$1" ;;
   campaigns | search | search-nightly) qualified "$1" ;;
   isa-x86-64 | isa-aarch64) isa "$1" ;;

@@ -30,9 +30,12 @@ fi
 exec /bin/bash "$@"
 "#;
 
-/// Fails where the lane starts it from a tree it did not compare first.
-const QUINT: &str = r#"#!/bin/bash
-[ -e "${0%/*}/compared" ] || { echo "the lane did not compare this tree" >&2; exit 1; }
+/// Starts through `env`, as the installed Quint does, so the lane's search path must find [`NODE`].
+const QUINT: &str = "#!/usr/bin/env node\n";
+
+/// Fails where the lane starts a `quint` from a tree it did not compare first.
+const NODE: &str = r#"#!/bin/bash
+[ -e "${1%/*}/compared" ] || { echo "the lane did not compare this tree" >&2; exit 1; }
 echo stand-in
 "#;
 
@@ -74,7 +77,9 @@ impl<'a> Fixture<'a> {
         new_file(&lane.path("Cargo.lock"), &lock);
         let home = lane.path("home");
         new_dir(&home);
-        cached_quint(&lane, &home);
+        if job == "long-run" {
+            cached_quint(&lane, &home);
+        }
         install_unsanitized(&lane);
         let inventory = parsed(&read("scripts/test-inventory.json"));
         let spec = member(member(&inventory, "qualified"), job);
@@ -251,16 +256,19 @@ impl<'a> Fixture<'a> {
 }
 
 /// `cached_quint` lays a stand-in for the installed Quint tools under the cache entry that the
-/// checkout's declaration names, so a lane that puts Quint on its search path starts no install.
+/// checkout's declaration names, so the lane that puts Quint on its search path starts no install.
 fn cached_quint(lane: &Lane, home: &Path) {
     let declaration = top().join("verification/quint/expected.json");
-    let entry = quint_prefix(declaration.as_os_str()).expect("the Quint tools' cache entry");
-    let tools = home
-        .join(".cache/kestrike-quint")
-        .join(entry.trim_end())
-        .join("npm/node_modules/.bin");
-    directory(&tools, 0o700);
-    executable(&tools.join("quint"), QUINT);
+    let key =
+        quint_prefix(declaration.as_os_str()).expect("the key of the Quint tools' cache entry");
+    let tree = home.join(".cache/kestrike-quint").join(key.trim_end());
+    for (at, name, text) in [
+        ("npm/node_modules/.bin", "quint", QUINT),
+        ("node/bin", "node", NODE),
+    ] {
+        directory(&tree.join(at), 0o700);
+        executable(&tree.join(at).join(name), text);
+    }
     executable(&lane.bin().join("bash"), BASH);
 }
 
