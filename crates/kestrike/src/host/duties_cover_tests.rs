@@ -2203,7 +2203,7 @@ fn one_page_throttled_without_end_leaves_the_invalidates_of_the_other_429_pages_
     let (paced, _) = offered(Answers::Below { page: 1 }, 15, 60);
     let pages = NonZeroU16::new(430).unwrap();
     let on_page_0 = (0..paced.arrivals)
-        .filter(|&arrival| page_of(&numbered(arrival).0, pages) == 0)
+        .filter(|&arrival| page_of(&numbered_on(arrival, pages).0, pages) == 0)
         .count();
     let acknowledged = paced.waits.len();
     assert_eq!(paced.arrivals, 901);
