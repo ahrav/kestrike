@@ -4926,6 +4926,11 @@ section lists the commands and states how to read their lines.
 | `measure-judge fio-shape` | judges the output of a shape run, which a receipt of form 2 binds to its run |
 | `measure-raw` | runs `fio-run` and `fio` as one raw measure of a cell and writes the cell's record |
 
+One refusal of `measure-judge fio-run` removes nothing, where its usage text says that a refusal behind the creates
+removes the `.part` name. A staged file that holds a byte or stands past offset 0 when the receipt is written, or
+whose offset or attributes are unread, is refused ahead of the write: the `.part` name and the name of `--receipt`
+are left as they are, and `--receipt` is not looked up.
+
 A `MEASURE` line holds `value`, `low` and `high` in one unit, which follows from the target's name:
 
 - milliseconds with three decimals: `hit-latency-p50`, `hit-latency-p90`, `hit-latency-p99`,
