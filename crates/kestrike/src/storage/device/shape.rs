@@ -1152,6 +1152,19 @@ impl AttachShape {
         }
     }
 
+    /// Returns the maximum number of journal blocks one owner can seal per second.
+    pub(crate) const fn sealed_blocks(
+        kind: DeviceKind,
+        (operations, bytes): (Option<u64>, Option<u64>),
+    ) -> u64 {
+        let blocks = Self::journal_blocks(kind, operations, bytes);
+        if blocks < Self::OWNER_BLOCKS {
+            blocks
+        } else {
+            Self::OWNER_BLOCKS
+        }
+    }
+
     const fn start_bytes(kind: DeviceKind, bytes: Option<u64>) -> u64 {
         match (kind, bytes) {
             (DeviceKind::Ebs, Some(bytes)) => bytes,
@@ -1217,6 +1230,9 @@ impl AttachShape {
     pub(crate) const JOURNAL_COMMANDS: u64 = 3_300;
 
     pub(crate) const DRIVE_BLOCKS: u64 = 4_800;
+
+    /// One owner can seal at most `OWNER_BLOCKS` journal blocks per second.
+    pub(crate) const OWNER_BLOCKS: u64 = 7_300;
 
     pub(crate) const REGION_SHARE: u64 = 64;
 

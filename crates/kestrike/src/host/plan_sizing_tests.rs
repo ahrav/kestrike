@@ -4517,6 +4517,62 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ] {
         page.states(row);
     }
+    let carried = |keys: u64, most: u64| {
+        let config = Config {
+            volume_iops: Some(256_000),
+            volume_bytes_per_sec: Some(4_194_304_000),
+            ..configured(64 * GIB, keys, 1_000, 8 * GIB).unwrap()
+        };
+        let form = super::super::Form { most, top: true };
+        let plan = Plan::regioned(&config, CpuSet::empty(), None, form);
+        plan.expect("the sizing plans").region_blocks_a_second()
+    };
+    // By hand: a pass writes one unit of 15,625 ns for each 41 keys and one more, and takes 840 ns a key beside them.
+    for (keys, long, longest) in [
+        (1_000_000, 26_835, 107_338),
+        (4_000_000, 6_709, 26_835),
+        (12_000_000, 2_236, 8_945),
+        (14_500_000, 1_850, 7_402),
+        (15_000_000, 1_789, 7_156),
+    ] {
+        let found = [65_536, 262_144].map(|most| carried(keys, most));
+        assert_eq!(found, [long, longest], "{keys} keys");
+        page.states(&format!(
+            "| {} | {} | {} |",
+            grouped(keys),
+            grouped(long),
+            grouped(longest)
+        ));
+    }
+    for (last, most) in [(3_676_157, 65_536), (14_704_195, 262_144)] {
+        let found = [last, last + 1].map(|keys| carried(keys, most) >= 7_300);
+        assert_eq!(found, [true, false], "{most} blocks end at {last} keys");
+    }
+    let sealed = |kind, rates| crate::storage::AttachShape::sealed_blocks(kind, rates);
+    assert_eq!(
+        [
+            sealed(ebs, (Some(256_000), Some(4_194_304_000))),
+            sealed(ebs, (None, None)),
+            sealed(nvme, (None, None)),
+            sealed(hdd, (None, None)),
+        ],
+        [7_300, 3_300, 4_800, 1_190]
+    );
+    page.states(
+        "One owner's thread seals up to 7,300 blocks a second. The plan holds a region to that rate, or to the \
+         journal's rate of the volume where that is less: 3,300 on `ebs` with no rate stated, 4,800 on `nvme` and \
+         1,190 on `hdd`. So 262,147 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and \
+         65,539 blocks up to 3,676,157.",
+    );
+    page.states(
+        "On an `io2` volume of 256,000 operations a second one owner took 170,952 PUTs of 1,000 bytes a second over \
+         4,000,000 objects, 7,300 blocks. Over 12,000,000 objects it took 74,803, and a PUT waited for up to 5.5 s.",
+    );
+    page.states(
+        "Simulated owners of 12,000,000 objects were offered 6,570 blocks a second for ten minutes, nine tenths of \
+         7,300. A unit command took 0.5 ms, a store call 20 ms. Over 262,147 blocks no fill was refused, with 46,433 \
+         blocks free at the least.",
+    );
     let (pressed, slot_ns) = (
         super::super::unit_ns(crate::storage::AttachShape::pass_share(ebs).1),
         crate::storage::AttachShape::pass_slot_ns(ebs),
@@ -4531,7 +4587,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(
         "A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000 bytes was offered 108,000 \
-         fills a second for a minute, what one owner's thread takes.",
+         fills a second for a minute, what one owner's thread takes of 4,096 bytes each.",
     );
     page.states(
         "| 1,000,000 | 16,387 | 108,000 | none | 1,374 | 1.5 s | | 1,000,000 | 262,147 | 108,000 | none | 121,824 | \

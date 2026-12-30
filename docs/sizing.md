@@ -1971,8 +1971,10 @@ stated bytes, and at 83,886,080 a second on `ebs` where none are stated. So
 | `nvme` | 4,800 | 16,384 keys |
 | `hdd` | 1,190 | 16,384 keys |
 
-The start prints a line with the region, its blocks a second and the region
-that the rule asks, where that is more than the kind's least. Every other
+The start prints a line with the region and the blocks a second at which two
+passes over `keys_max` objects fill it. It prints the line where the rule asks
+more than the kind's least, and where the owner can seal more blocks than that
+([What a region carries](#what-a-region-carries)). Every other
 table and figure of this page for an EBS volume is of a volume of 16,387
 blocks. On 64 GiB of `ebs` with objects of 1,024 bytes and no rate stated the
 two regions and that of a standing volume compare so:
@@ -1995,7 +1997,7 @@ blocks a second.
 
 A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000
 bytes was offered 108,000 fills a second for a minute, what one owner's thread
-takes. One run each, with 0.5 ms a unit command and 20 ms a store call, over
+takes of 4,096 bytes each. One run each, with 0.5 ms a unit command and 20 ms a store call, over
 the region that a new volume took by one block a command and over one of
 262,147 blocks, which no new volume takes:
 
@@ -2110,6 +2112,44 @@ record, so a return to that build takes a new volume, which starts cold.
   build that plans no 262,144 delta blocks refuses a volume that holds
   262,147 in the same way, on every kind, and a return to it takes a new
   volume.
+
+### What a region carries
+
+Two passes have to fit the region. Where an owner seals more blocks a second
+than two passes leave room for, the region runs full inside a pass, and each
+new PUT waits until that pass ends. On an `ebs` volume that states 256,000
+operations and 4,194,304,000 bytes a second the plan counts:
+
+| `keys_max` | Blocks a second over 65,539 blocks | Over 262,147 |
+| --- | --- | --- |
+| 1,000,000 | 26,835 | 107,338 |
+| 4,000,000 | 6,709 | 26,835 |
+| 12,000,000 | 2,236 | 8,945 |
+| 14,500,000 | 1,850 | 7,402 |
+| 15,000,000 | 1,789 | 7,156 |
+
+One owner's thread seals up to 7,300 blocks a second. The plan holds a region
+to that rate, or to the journal's rate of the volume where that is less: 3,300
+on `ebs` with no rate stated, 4,800 on `nvme` and 1,190 on `hdd`. So 262,147
+blocks carry the thread's limit up to 14,704,195 keys on the volume above, and
+65,539 blocks up to 3,676,157. Past the count the start's line names both rates
+and says that a PUT can wait until a pass ends.
+
+A larger table gets no longer region: a new volume holds 65,539 blocks at the
+most, and 262,147 stand on volumes of an earlier build alone. Divide the keys of
+such an owner between two owners, or keep its PUTs under the count.
+
+On an `io2` volume of 256,000 operations a second one owner took 170,952 PUTs of
+1,000 bytes a second over 4,000,000 objects, 7,300 blocks. Over 12,000,000
+objects it took 74,803, and a PUT waited for up to 5.5 s. Its passes took 10.2
+s, 42 ms apart, over 65,539 blocks. The first figure is the higher of two runs,
+and the others are of one.
+
+Simulated owners of 12,000,000 objects were offered 6,570 blocks a second for
+ten minutes, nine tenths of 7,300. A unit command took 0.5 ms, a store call 20
+ms. Over 262,147 blocks no fill was refused, with 46,433 blocks free at the
+least. Over 65,539 a pass took 12.6 s, and the journal stood full for 7.7 s of
+each. One run each, and no device ran.
 
 ## How a tenure ends
 
@@ -2723,8 +2763,8 @@ behind such a write:
   run each; no device has run it.
   These figures, the simulated ones among them, are of builds whose journal on
   `ebs` sent one block a command, and no run of them on a
-  device took more than 3,400 blocks a second. No run on a device stands here
-  for a journal that sends up to 16.
+  device took more than 3,400 blocks a second. A run on a device of a journal
+  that sends up to 16 stands under [What a region carries](#what-a-region-carries).
 
   At a moderate rate a block carries one to five records, and a fill that evicts
   writes two: 8,000 large PUTs a second over a full table asked for 3,500 blocks
