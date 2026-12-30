@@ -655,8 +655,9 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     assert!(calls.contains(&selected), "{calls}");
     let run_reports = utf8(&evidence.join("tsan-run/report")).to_owned();
     let control_reports = utf8(&evidence.join("tsan-control/report")).to_owned();
-    let run_options =
-        format!("TSAN_OPTIONS=halt_on_error=0 allocator_may_return_null=1 log_path={run_reports}");
+    let run_options = format!(
+        "TSAN_OPTIONS=halt_on_error=0 allocator_may_return_null=1 report_thread_leaks=0 log_path={run_reports}"
+    );
     assert!(calls.contains(&run_options), "{calls}");
     let sanitized =
         format!("{selected} RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse | {run_options} |");
@@ -738,7 +739,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     let control = vec![
         "env".to_owned(),
         format!(
-            "TSAN_OPTIONS=halt_on_error=1 allocator_may_return_null=1 log_path={control_reports}"
+            "TSAN_OPTIONS=halt_on_error=1 allocator_may_return_null=1 report_thread_leaks=0 log_path={control_reports}"
         ),
         utf8(&exe).to_owned(),
         "--exact".to_owned(),
@@ -747,7 +748,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     assert_eq!(replay(&ran), [selection, control]);
     assert_eq!(executions.matches('\n').count(), 1, "{executions}");
     let alone = Regex::new(&format!(
-        r"kestrike-0000000000000003 --exact {} \| halt_on_error=1 allocator_may_return_null=1 log_path={}\n",
+        r"kestrike-0000000000000003 --exact {} \| halt_on_error=1 allocator_may_return_null=1 report_thread_leaks=0 log_path={}\n",
         regex::escape(TSAN_CONTROL),
         regex::escape(&control_reports)
     ))

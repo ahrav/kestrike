@@ -15,7 +15,8 @@ use super::sim_tests::LEN;
 use super::{
     AttachFacts, BufferArena, BufferConfig, CommandTable, CommandToken, CompletionSink,
     DeviceGeometry, DeviceRange, Disk, DmaRange, LossWord, PoolKind, PoolSpec, QuiesceStatus,
-    ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+    ReportError, ReservationCommand, ReservationLimits, SingleReach, StatisticsHandle,
+    SubmitRefusal,
 };
 use crate::instrument;
 use std::cell::Cell;
@@ -369,6 +370,14 @@ unsafe impl<D: Disk> Disk for Spent<D> {
     fn service(&mut self) {
         self.live("service");
         self.0.service();
+    }
+    fn service_waits(&self) -> bool {
+        self.live("service_waits");
+        self.0.service_waits()
+    }
+    fn statistics_handle(&self) -> Option<StatisticsHandle> {
+        self.live("statistics_handle");
+        self.0.statistics_handle()
     }
     fn ring(&mut self) -> u32 {
         self.live("ring");

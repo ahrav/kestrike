@@ -528,7 +528,12 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
             (least..=most).contains(&folded),
             "the owner folded {folded} bytes with the thread's fold {threads_fold}"
         );
-        assert_eq!(owner.staged_digests(), (0b1101, 0b0010));
+        let joined = if threads_fold { 0b1101 } else { 0b1111 };
+        assert_eq!(
+            owner.staged_digests(),
+            (joined, 0b0010),
+            "each count gathers over both hits"
+        );
         charged.push(ring);
     }
     assert_eq!(
@@ -607,7 +612,6 @@ fn the_owner_counts_each_hit_s_bytes_under_the_keyed_hash_and_under_the_crc() {
 const PEER: usize = 1;
 const OTHER: usize = 0;
 
-/// An upload's own 30 s end it after 300,000 rounds of the scene's clock.
 const ROUNDS: u64 = 400_000;
 
 fn rest() {
@@ -913,8 +917,6 @@ fn a_start_of_the_checks_that_the_budget_refuses_part_way_keeps_each_charge_and_
     assert_eq!(started(Some(whole - 1)), whole);
 }
 
-/// Each checking thread has job and verdict queues of its own. The expected charges are equal steps: the
-/// second and the third thread add the same bytes, and a thread the owner charged before adds none.
 #[test]
 fn an_owner_charges_its_budget_for_the_queues_of_each_checking_thread_beyond_the_first() {
     let storage = storage(8);

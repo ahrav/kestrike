@@ -6,12 +6,12 @@
 //!   Every buffer lies inside one backing page and its pool's span, and overlaps no other buffer; padding and tail hold none.
 //!   Buffer `i` of a pool starts `i * buffer_len` bytes into the pool's span.
 //! - Each buffer carries an obligation set: empty when free, `{APPLICATION}` behind a live [`Buffer`] handle, `{STORAGE}` inside a command table record, `{STORAGE, DETACHED}` once its command was cancelled, `{RECEIVE}` while posted to a device for receive, `{NIC}` once its handle dropped while a device still reads it, and `{RETIRED}` once its incarnations ran out.
-//!   Every transition is O(1) and writes the buffer's record, plus the free stack and `free_low` on an acquire or post, the free stack on a free, and the retired count on a retirement; every transition but a posting run's end panics in every build when the custody core makes it illegal, so a second release panics before it pushes a buffer on the free stack twice and an acquire of a retired buffer panics before it reuses an exhausted incarnation. [`Pool::unpost_run`] reaches only buffers carrying the by-index mark and checks legality with a debug assertion.
+//!   Every transition is O(1) and writes the buffer's record, plus the free stack and `free_low` on an acquire or post, the free stack on a free, and the retired count on a retirement; every transition but a posting run's end and [`Postings::complete`] panics in every build when the custody core makes it illegal, so a second release panics before it pushes a buffer on the free stack twice and an acquire of a retired buffer panics before it reuses an exhausted incarnation. [`Pool::unpost_run`] and [`Postings::complete`] reach only buffers carrying the by-index mark and check legality with a debug assertion.
 //!   Each record keeps its buffer's set, which a returning device reference reads to learn whether the handle already dropped; a report counts the records.
 //! - Per pool, `free + application + storage + quarantined + posted + nic_held + retired = count` after every call; a handle with device references counts once, as application.
 //! - Each buffer has a device reference count and an incarnation number. A [`NicHold`] names the buffer and incarnation it holds, which stays current while the hold lives, so dropping it returns its reference; a raw return through [`BufferArena::nic_return`](super::BufferArena::nic_return) decrements only a matching incarnation, and a mismatched one is counted and changes nothing. A buffer whose count is positive never reaches the free stack: its handle's drop leaves it `{NIC}` until the last reference returns. Each return to the free stack starts a new incarnation; a buffer whose incarnation would wrap retires instead.
-//! - A buffer posted for receive has no CPU byte view until the device finished writing it and [`RxPosted::complete`] hands it over as a handle.
-//!   A posting by index, through [`Pool::post_run`] for the device mempool serving the kind, has no [`RxPosted`]; its record marks it until [`Pool::unpost_run`] ends it or [`Pool::take_posted`] turns it into an [`RxPosted`].
+//! - After the device finishes writing a posted receive buffer, [`RxPosted::complete`] or [`Postings::complete`] returns a handle that grants CPU access to its bytes.
+//!   [`Pool::post_run`] marks each buffer posted by index for its kind's device mempool. The mark persists until [`Pool::unpost_run`] or [`Postings::complete`] ends the posting or [`Pool::take_posted`] transfers it to an [`RxPosted`].
 //! - A buffer enters `STORAGE` only when a driver accepted its command, or when the driver's submit call unwound, and leaves it only through the command table: back to a handle at its terminal event, or, when detached, straight to the free stack through a path distinct from handle drop.
 //! - Acquire pops the most recently freed buffer of a kind (LIFO) and dropping the handle pushes it back.
 //!   Acquire, drop and every custody transition are O(1), touch only this pool's records, stack and counts, and use only storage allocated once, at initialization.
@@ -87,7 +87,7 @@ const fn nic_of(word: u32) -> u16 {
 /// The state word's change for one device reference. The count sits above the set's byte, so adding this to a count below `u16::MAX`, or subtracting it from a positive count, moves the count alone.
 const ONE_REFERENCE: u32 = state(0, 1);
 
-/// The state word's mark of a buffer [`Pool::post_run`] posted by index; [`Pool::unpost_run`] and [`Pool::take_posted`] require and clear it.
+/// The state word's mark of a buffer [`Pool::post_run`] posted by index; [`Pool::unpost_run`], [`Pool::take_posted`] and [`Postings::complete`] require and clear it.
 /// A marked word holds obligation set `{RECEIVE}` and no device references; [`set_of`] and [`nic_of`] read only the bits below the mark.
 const BY_INDEX: u32 = 1 << 24;
 
@@ -749,12 +749,23 @@ impl Pool {
         })
     }
 
+    #[inline(always)]
+    pub(crate) fn postings(&self) -> Postings<'_> {
+        Postings {
+            pool: self,
+            records: &self.records,
+            first: self.addr,
+            stride: self.spec.buffer_len as usize,
+        }
+    }
+
     /// Rebuilds the handle a caller relinquished with [`RxPosted::into_index`].
     ///
     /// # Safety
     ///
     /// No other [`RxPosted`] for the buffer exists: the one its post returned
     /// was relinquished with [`RxPosted::into_index`] and nothing rebuilt it since.
+    #[cfg(test)]
     #[inline]
     pub(crate) unsafe fn posting(&self, index: u32) -> Option<RxPosted<'_>> {
         let record = self.records.get(index as usize)?;
@@ -1177,10 +1188,52 @@ impl Pool {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Postings<'a> {
+    pool: &'a Pool,
+    records: &'a [Record],
+    first: NonNull<u8>,
+    stride: usize,
+}
+
+impl<'a> Postings<'a> {
+    #[inline(always)]
+    pub(crate) fn at(self, index: u32) -> Option<NonNull<u8>> {
+        let record = self.records.get(index as usize)?;
+        // SAFETY: `index` names a record, so the buffer lies inside the pool's span of the live backing.
+        (record.state.get() == state(RECEIVE, 0) | BY_INDEX)
+            .then(|| unsafe { self.first.add(index as usize * self.stride) })
+    }
+
+    /// # Safety
+    ///
+    /// [`at`](Self::at) found buffer `index` posted, that posting still stands, and the device finished writing the buffer.
+    #[inline(always)]
+    pub(crate) unsafe fn complete(self, index: u32) -> Buffer<'a> {
+        // SAFETY: `at` found the record of `index`.
+        let record = unsafe { self.records.get_unchecked(index as usize) };
+        let (set, nic) = (set_of(record.state.get()), nic_of(record.state.get()));
+        debug_assert!(
+            custody::legal(set, nic, Event::Complete),
+            "illegal obligation transition"
+        );
+        debug_assert_eq!(
+            custody::after(set, nic, Event::Complete),
+            Next::Set(APPLICATION)
+        );
+        record.state.set(state(APPLICATION, 0));
+        Buffer {
+            pool: self.pool,
+            index: index as usize,
+        }
+    }
+}
+
 impl<'a> RxPosted<'a> {
     /// Relinquishes the handle while the buffer stays posted, for a device
     /// that identifies buffers by index; [`Pool::posting`] rebuilds it once
     /// the device returns the buffer.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn into_index(self) -> u32 {
         let posted = ManuallyDrop::new(self);

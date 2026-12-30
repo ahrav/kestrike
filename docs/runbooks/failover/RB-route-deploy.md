@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 76 |
+| Revision | 79 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
@@ -22,7 +22,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 A `wave-halted` page behind a restart of a wave, a `Done` whose restarted owners keep ending, and a wave that stands
 `Verifying` with `busy` over a roll flag that stays on, go first to
-[the kinds of a bad build](#the-kinds-of-a-bad-build): its table tells the six kinds apart and names the first act
+[the kinds of a bad build](#the-kinds-of-a-bad-build): its table tells the seven kinds apart and names the first act
 of each.
 
 ## Decision table
@@ -163,7 +163,7 @@ This tree's reconciler service never opens the deploy phase, so `zones.gate.stat
 
 ## The kinds of a bad build
 
-A build that fails behind a wave's restart shows in one of six ways. Read this table where the gate holds a restart
+A build that fails behind a wave's restart shows in one of seven ways. Read this table where the gate holds a restart
 of a wave, and behind each `Done` ahead of the next color. Each act is a step of the procedure that its row links,
 under that step's approvals. Each reading is a candidate, and the read named with it settles it: where the proof of the
 linked step is not shown, send no `Abandon`, retire no host, and escalate to `{escalation_owner}`. The times and the counts are of 656 runs of the zone loop, a probe that this tree does
@@ -178,4 +178,5 @@ let the wave take the whole first color, 191 of 384 shards at 96 hosts, at a cap
 | Opens cold | `gate.reason` reads `load-damage` beside `Halted`, 20 s behind the restart, and 70 s behind it where the restart was dark for 60 s. The reason stands as well for a warm load that left entries out or met damage and for a read defect ([RB-wave](RB-wave.md#what-the-code-does)): the owner's entry settles which, a cold open by `entries.metadata` `open` with no `entries.retention` | The operator's zone hold, by [RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag) step 1 | The restart's `Abandon` under proof 5 of [RB-wave](RB-wave.md#step-7-abandon-an-action-that-will-not-produce-evidence) step 7, then the `Rollback` at once, by [RB-rollback](RB-rollback.md) |
 | Reports wrong counts: `entries.served` reads 0, or `entries.read_defects` reads unavailable, on an owner that serves | `gate.reason` reads `progress-unverified` beside `Halted` at `{wave_progress_us}`, while the owner's entry reads `entries.serving` `serving`. A shard that nobody reads shows `entries.served` 0 as well, and [RB-wave](RB-wave.md#step-5-a-halted-wave) step 5 reads that shard first | As for a cold open | As for a cold open |
 | Reports nothing: an owner with no entry in its host's report, or an agent that seals no report | The tickets `shard-silent`, for one owner, and `host-silent`, for an agent ([RB-route-telemetry](RB-route-telemetry.md)), minutes ahead of the halt, which reads `takeover` or `progress-unverified`. The silence shows neither that the owner serves nor that a takeover follows | The operator's zone hold, by [RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag) step 1. A standby's takeover goes on under it: in the runs the loop ended a serving owner's attach for it, and the shard was dark for that fence, 615 s at the longest | Behind a takeover that the shard's record and the new owner's report show, the restart's `Abandon` under proof 3 of [RB-wave](RB-wave.md#step-7-abandon-an-action-that-will-not-produce-evidence) step 7, then [RB-rollback](RB-rollback.md). Retire no host on silence alone: a retirement is [RB-host-replacement](RB-host-replacement.md)'s, under its own proofs and behind the clear of the hold |
-| Its roll flag stays on: `entries.roll_active` reads true on every report | The ticket `wave-held` beside `Verifying` with `busy` or `host-cap`, once `{wave_hold_alarm_us}` has passed with no step of the wave. No halt says it: the wave stood so for the hour of a run | Leave `{wave_hosts}` where it is, and read `entries.tenure` beside `entries.roll_active` in two reports ([RB-wave](RB-wave.md#step-3-watch-the-wave) step 3) | One `entries.tenure` beside the flag in two reports sealed more than a roll's deadline apart, 10 s in the host's plan (`ROLL_US` in `host/plan.rs`), shows the host busy at both samples and can be two rolls: stop no serving owner for it, and escalate with the host, the shard and both reports |
+| Its roll flag stays on: `entries.roll_active` reads true on every report | The ticket `wave-held` beside `Verifying` with `busy` or `host-cap`, once `{wave_hold_alarm_us}` has passed with no step of the wave. The wave stands so, or halts `progress-unverified` at `{wave_progress_us}` for a restart on another host of which no copy left | Leave `{wave_hosts}` where it is, and read `entries.tenure` beside `entries.roll_active` in two reports ([RB-wave](RB-wave.md#step-3-watch-the-wave) step 3) | One `entries.tenure` beside the flag in two reports sealed more than a roll's deadline apart, 10 s in the host's plan (`ROLL_US` in `host/plan.rs`), shows the host busy at both samples and can be two rolls: stop no serving owner for it, and escalate with the host, the shard and both reports. A `Rollback` restarts an owner that takes the request ([RB-rollback](RB-rollback.md#an-owner-whose-roll-stands-past-its-time)) |
+| Serves without what the shard held: its load ended the kept objects, or its lookup misses them | `gate.reason` reads `hits-lost` beside `Halted` once one restarted owner has answered 1,000 GETs. `HitsUnread` beside `Done` says that no owner came so far. `entries.retention` tells the two apart: `expired` above `installed`, or `expired` at 0 beside a rising `entries.missed` ([RB-wave](RB-wave.md#step-5-a-halted-wave) step 5). An owner that misses every GET reads this halt, and a shard that nobody asks reads `progress-unverified` | Send no `Resume`: it counts the release as read and carries the build to every host. Rule out a scan of keys that nobody stored, by the read of that step | The `Rollback`, by [RB-rollback](RB-rollback.md). It returns the build and not the contents |

@@ -291,3 +291,46 @@ fn a_file_that_is_no_format_14_document_of_this_zone_and_directory_file_is_refus
         "{shared}"
     );
 }
+
+#[test]
+fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
+    let scratch = Scratch::new("base-left");
+    let target = target(&scratch);
+    let left = |read: &Value, loop_holds: &Value| {
+        published(
+            &scratch,
+            &document(&scratch, read, loop_holds, 1).to_string(),
+        );
+        super::left(&target)
+    };
+    let taken = super::Left {
+        sha256: STANDS.to_owned(),
+        succession: "Unretired(Host(12))".to_owned(),
+        held: crate::status::Held {
+            version: 5,
+            sha256: HELD.to_owned(),
+        },
+        counts: super::Counts::default(),
+    };
+    assert_eq!(left(&refused(Some(STANDS)), &held(HELD)), Some(taken));
+    let word = |succession: &str| json!({ "outcome": "refused", "succession": succession, "sha256": STANDS });
+    for (read, loop_holds) in [
+        (json!({ "outcome": "admitted", "version": 5 }), held(HELD)),
+        (
+            json!({ "outcome": "unread", "kind": "NotFound" }),
+            held(HELD),
+        ),
+        (
+            json!({ "outcome": "refused", "check": "Syntax", "sha256": STANDS }),
+            held(HELD),
+        ),
+        (refused(None), held(HELD)),
+        (refused(Some(STANDS)), Value::Null),
+        (word(""), held(HELD)),
+        (word("Version\n"), held(HELD)),
+        (word(&"V".repeat(65)), held(HELD)),
+        (Value::Null, held(HELD)),
+    ] {
+        assert_eq!(left(&read, &loop_holds), None, "{read} {loop_holds}");
+    }
+}

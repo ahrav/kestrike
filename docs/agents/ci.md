@@ -21,7 +21,7 @@ Pull requests and pushes to `main` run, in dependency order:
    preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight, on a build runner whose service
-   has a memory maximum of 18 GiB, as
+   has a memory maximum of 20 GiB, as
    [Runner capacity and isolation](#runner-capacity-and-isolation) states.
    The workflow that holds the lane's job, `agent-checks`, is switched off
    in the repository's settings, so no runner runs the lane today and
@@ -84,7 +84,7 @@ Pull requests and pushes to `main` run, in dependency order:
    write in a subshell, or through `declare` or `unset`, leaves the lane
    running where the script handles its failure.
    The two bounds sum to
-   12288 MiB, 6144 MiB less than the 18432 MiB at which the service of this
+   12288 MiB, 8192 MiB less than the 20480 MiB at which the service of this
    lane's runner ends a step. The bounds read two figures of one test
    binary and the maximum counts every process of the step, so that
    difference is no measured reserve. The tree's figure also holds each
@@ -277,12 +277,12 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 43 ignored commands a cell starts
+   `command_unit_test!`: they hold the 52 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
-   `batch::judged::judged` and `batch::measure::measure`. The trees `io2`
-   and `io2_journal` beside them stay in the library's target and define no
+   `batch::judged::judged` and `batch::measure::measure`. The trees `io2`,
+   `io2_ceiling` and `io2_journal` beside them stay in the library's target and define no
    `unit_test!`. The baseline executor lays the files of `io2` alone over
    the start tree of the kind `io2`. A module that a command module declares above its own
    `unit_test!` takes the tree's macro, so its tests build in `cell_unit`
@@ -331,8 +331,13 @@ Pull requests and pushes to `main` run, in dependency order:
    `storage_unit` reads `storage_unit::storage::` and a test of `cell_unit`
    reads `cell_unit::storage::`, so a search of a log for a frame of such a
    test takes `net_unit::`, `failover_unit::`, `storage_unit::` or
-   `cell_unit::`. Those five
-   and the simulation worker's target each compile the whole tree, so the
+   `cell_unit::`.
+   A test module's declaration can be [wrapped](#test-wraps): the
+   target that keeps its tests and the simulation worker's then compile the
+   module, and every other target drops it with its fixtures.
+   The five unit test targets
+   and the simulation worker's target each compile the whole tree less
+   the modules that they drop, so the
    lane builds the worker's in `build-worker`, `net_unit` in `build-net`,
    `failover_unit` in `build-failover`, `storage_unit` in `build-storage`,
    `cell_unit` in `build-cell`,
@@ -376,7 +381,7 @@ Pull requests and pushes to `main` run, in dependency order:
    own step. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
-   in `scripts/rust-lane.sh` (17408 MiB) or whose record holds no row, at
+   in `scripts/rust-lane.sh` (19456 MiB) or whose record holds no row, at
    that step and ahead of the next one, and the line of a figure above
    the bound names the remedy; on
    another count it states the figure and goes on. A build step whose
@@ -504,7 +509,7 @@ Pull requests and pushes to `main` run, in dependency order:
    MiB in a cgroup of that size, which the kernel then killed, and 13,066
    MiB outside one. One such check read 7,278 MiB on 2026-12-19 and 10,674
    MiB on 2026-12-28, in the records below, so two at once would pass the
-   18,432 MiB that this lane's runner has. A check
+   20,480 MiB that this lane's runner has. A check
    generates no code, so one job costs the step the seconds of checking
    units in turn. Each listing
    still compiles the workspace's doctests: rustdoc builds them every
@@ -1008,6 +1013,60 @@ full fault matrix runs on schedule and manual events and on changes to its
 scripts, inputs, or workflow. An unavailable or uncertain change comparison
 selects the full suite.
 
+### Test wraps
+
+Read this before you wrap or unwrap the declaration of a test module.
+`test_module! { mod x_tests; }` under its `cfg` hands the declaration to the
+`unit_test!` in scope at the call, by the macro of `crates/kestrike/src/mod.rs`.
+A plain declaration stays lawful. Wrap one only where all of this holds:
+
+- `net_unit`, `failover_unit` or `storage_unit` keeps the module's tests, and
+  the call stands below the `unit_test!` of its own file where that file
+  defines one.
+- The module compiles under `cfg(test)` alone, and no target that drops it
+  uses an item of it or of a module below it, a method it adds to a type
+  among them.
+- Neither it nor a module below it defines a `unit_test!`, imports one or names
+  a root macro, which each name that ends in `_unit_test` counts for. A module
+  that a `#[path]` mounts there a second time counts too.
+- The declaration has no doc comment and one attribute, `#[cfg(test)]` or
+  `#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]`, which
+  the call keeps. One without an attribute, in a test-only file, gains
+  `#[cfg(test)]` on its call.
+- No list of `frozen_paths`, in the `project.yaml` of `chaos/`,
+  `verification/invariants/` and `verification/checkpoint-recovery/`, covers
+  the declaring file or a file at or below the module.
+- No JSON record under `scripts/`, `verification/` or `chaos/` holds, as a whole
+  string, the path by which the test listings name the module or a module or
+  test below it. Neither check below judges this; search as with
+  `git grep -E '"(kestrike::)?storage::x_tests(::|")' -- scripts verification chaos`.
+- Its file stands outside `net/world_tests/`, and the declaring file is none
+  of `host/gate.rs`, `failover/reconcile.rs` and `failover/assignment.rs`,
+  where the closed-gates rule refuses the call.
+- Until the other work open there has landed, the declaring file stands outside
+  `bind/supervise/`, `failover/rollout_tests/`, each `hardware_tests/` and
+  `net/takeover_history_tests/fleet.rs` with `fleet/`.
+
+A call holds the visibility and the one `mod` item on one line, as above. No
+formatter reads the tokens between its braces: `weaken-orderings check` stops
+at every other layout, and `select-tests check` takes none for a declaration.
+Both read the macro's one definition and take no call by its name, so run both
+before you push a change of a wrap or of the definition. Neither lets the crate
+load a source that is no `.rs` file below its `src`, by a `#[path]`, an
+`include!` or a link: a second definition could stand there unread. Both refuse
+every other macro whose tokens hold a `mod`, in its definition or in a call.
+`select-tests check` reads a `mod` at a file's top level, in an inline module
+and in such a call, and refuses each other one, in a function's body or a block as
+well, a use of the name `test_module` for anything else, a `#[path]` that leads
+into `net` from outside it or into `src` itself, and a root macro in another
+form than the three that the crate's roots hold. It also holds the `unit_test!` of
+`crates/kestrike/src/mod.rs`: the file has one, which passes every token to
+`library_unit_test!`, ahead of each module and call of the file, and no root names
+`unit_test`. In `src` itself, declare a
+module by its name or put its file into a directory. Take a wrap out where the
+compiler or a reader refuses the module, and in the change by which a record
+comes to hold such a path.
+
 ### The litmus sets of the rc11 lane
 
 `bash scripts/rust-lane.sh rc11` runs two declared sets of litmus tests under
@@ -1165,6 +1224,10 @@ runner of the lane is measured.
 
 ### A landing gate outside the workflow
 
+Before landing, follow [Source pushes](#source-pushes) even if the branch
+has stayed at its reviewed commit. The current base can require checks
+that the gate omits.
+
 A gate that lands branches on `main` from outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
 the script commands of the `comment-policy` job. The `lane-script`,
@@ -1176,9 +1239,24 @@ the workflow's pins in its environment; a whole run of the lane on `main`'s
 tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
+Before starting a full gate, reserve the batch and its base in the shared
+queue under [Landing](../DECISIONS.md#landing). Keep the batch order,
+base commit, pull request heads, merged tree and gate profile with the result.
+Check them again before publishing to `main`.
+
+For each merge in the batch, check out that merge and run
+`bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
+`bash scripts/ci-scan-weakened-tests.sh --base HEAD^1` and
+`bash scripts/tool.sh measurement-frame check --base HEAD^1`.
+The first parent isolates each pull request and its acknowledgements.
+A failure holds the batch. At the last merge run
+`bash scripts/tool.sh no-python --commit HEAD --since "$base"` with
+`base` set to the reserved batch base. It walks the first-parent chain.
+Run the full suite and the remaining commands there once.
+
 | Job | Judgment | Cover |
 | --- | --- | --- |
-| `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
+| `workspace` | the atomic-site census check | At each landing run `bash scripts/tool.sh classify-atomics check`. The suite runs `classify_atomics::` in the `kestrike-tools` library. A split suite must include `cargo test --locked -p kestrike-tools --lib` or shards that together cover that target. Do not repeat the census cases in a second command. |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
@@ -1451,7 +1529,10 @@ two judgments ask the same of a host of either architecture, as
 rule for such a declaration. The
 workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
 alone, so the `rust-format` entry is the one cover of the Rust sources outside
-them. The peak bound is stated for four test threads, the workflow's
+them. That check follows no declaration inside a macro's call, so the entry
+is also the one cover of a file that a wrapped declaration loads and of each
+file below it: a green `workspace` shows nothing of such a file's format.
+The peak bound is stated for four test threads, the workflow's
 `RUST_TEST_THREADS`, so a suite run on more threads is no input for
 it. The gate's suite runs outside the lane's hold, and
 its output shows the `ok` line of each case of `MOUNT_CASE`, which the
@@ -1872,7 +1953,8 @@ when the step's test selection or the nightly pin changes.
   of `kestrike`, the library's, `net_unit`, `failover_unit`,
   `storage_unit` and `cell_unit`, and builds them in a step each, `build`,
   `build-net`, `build-failover`, `build-storage` and `build-cell`, since each
-  compiles Kestrike's whole module tree and two of the sanitized
+  compiles Kestrike's whole module tree, less the wrapped modules it drops,
+  and two of the sanitized
   compilers at once pass a runner's
   memory. `select-tests check` holds the lane's targets to the
   crate's `unit_tests`. The check also holds the modules of
@@ -2267,14 +2349,15 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,672 cases comes to 38,452 case-seconds in shard 0, with
-  1,828 cases, and to 34,860 in shard 1, with 1,844, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,685 of the cases ran there. The
-  other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
-  seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
+  The registry of 3,717 cases comes to 39,729 case-seconds in shard 0, with
+  1,855 cases, and to 35,853 in shard 1, with 1,862, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,728 of the cases ran there, and
+  two cases and the longer `siblings-safety` in a run of their own. The other
+  987 are reckoned, at 12,858 seconds in all, by the medians of 6.8 seconds a
+  case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 535 and 485 minutes on it. The longer one ends at 89
+  shards come to about 553 and 498 minutes on it. The longer one ends at 92
   percent of the deadline. No shard of this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
@@ -2389,8 +2472,9 @@ when the step's test selection or the nightly pin changes.
   case-seconds at eight workers, in a run of the family's 541 TLC cases
   four at a time that took 19,521, on a 32-vCPU Graviton4
   (Neoverse V2) host under those builds, beside builds and tests, and with
-  which the restart schedule's six searches stand at 9,827,428 distinct
-  states,
+  which the restart schedule's six searches stood at 9,827,428 distinct
+  states, where the step of a further ask of a throttled bump leaves them at
+  9,841,869,
   the two tenure cases that read the takeover fence from the attach entries,
   which took 389 case-seconds one case at a time at eight workers on that
   host under those builds, beside a build: 383 in the search and 6 in its
@@ -2426,6 +2510,9 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
+  the 12 cases of `quint/overtaken.qnt` that the loss family lists, which
+  took 47 case-seconds at eight workers one case at a time on a host of that
+  kind under the same versions,
   the 234 TLC and typecheck cases of the suffix family over the model that holds a
   closed end to what each load took, a refused load to the record it read and a
   journal command to two blocks, which took 8,681 case-seconds at eight
@@ -2449,20 +2536,26 @@ when the step's test selection or the nightly pin changes.
   614 case-seconds at eight workers one case at a time on that host under the
   same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
   distinct states,
-  the 112 payload cases, which took 2,727 case-seconds at eight workers, three
+  the 121 payload cases, of which 112 took 2,727 case-seconds at eight workers, three
   cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
   same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
   `payload-beside-safety` 520 for 10,684,597,
-  the 74 rewrite cases, which took 1,513 case-seconds at eight workers on eight
+  the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
+  workers, two cases at a time beside builds, on that host, each of the seven
+  safety searches 152 to 185 seconds for 11,093,232 distinct states,
+  the 114 rewrite cases, of which 74 took 1,513 case-seconds at eight workers on eight
   CPUs, one case at a time beside three such runs on the other CPUs of a 32-vCPU
   share of a Graviton4 host under the same versions,
   `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
-  and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
-  the 75 tail cases, which took 1,898 case-seconds at eight workers on eight CPUs,
+  and `rewrite-broad-both-keys-safety` 220 for 13,295,532, and the 40 of a record in
+  two commands and of the hit that asked took 631 there, four cases at a time,
+  `rewrite-two-commands-fill-safety` 130 for 6,232,836,
+  the 118 tail cases, which took 4,116 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
-  `tail-broad-any-role-two-fills-safety` 285 seconds for 6,566,507 distinct states
-  and `tail-broad-later-version-third-tenure-safety` 270 for 6,780,217,
+  `tail-broad-any-role-two-fills-safety` 429 seconds for 8,304,519 distinct states
+  and `tail-broad-answered-first-later-version-third-tenure-safety`
+  379 for 7,555,557,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -2476,6 +2569,13 @@ when the step's test selection or the nightly pin changes.
   the 96 put, identity and settle cases, which took 726 seconds at eight
   workers on a shared 128-core development host, the two `put-beside-`
   cases, which took 5 seconds each there,
+  the six settle cases of `supersede`, which took 26 case-seconds at eight
+  workers one case at a time on a 32-vCPU share of a Graviton4 host under the
+  same versions,
+  the twelve window cases of a caller that lends its memory, which took 176
+  case-seconds at eight workers one case at a time beside builds on that host
+  under the same versions, `window-safety-lent` 108 seconds for 4,428,726
+  distinct states,
   and the 207 gate, grace, visit, extent, lookup and escrow cases, which took
   707 seconds at eight workers on an 18-core Apple silicon workstation, under
   macOS builds of Node.js v24.22.0 and the pinned JDK version. The runner has
@@ -2539,21 +2639,25 @@ when the step's test selection or the nightly pin changes.
   non-exempt aarch64 compilation of kestrike has the feature; it says
   nothing about the flags of a deployed binary built outside the repository.
 - The `fuzz` and `fuzz-smoke` lanes build the instrumented worker, a release
-  build of the `sim_worker` test target, at 16 codegen units
-  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane sets on that
-  build and names in `pins.txt`), while the release profile builds one unit.
+  build of the `sim_worker` test target, at 16 codegen units and with
+  link-time optimization off (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`, which the lane sets on that build and
+  names in `pins.txt`), while the release profile builds one unit and sets
+  `lto = "fat"`.
   The target holds Kestrike's module tree, the worker ships nowhere,
   and `fuzz-smoke` builds it on a runner whose step ends at 12288 MiB, so the
-  build keeps the count it had before the profile named one.
+  build keeps the form it had before the profile named either.
 - The tag comparison inspection lanes, `tag-compare-x86-64` and
   `tag-compare-aarch64` (`bash scripts/tool.sh scan-tag-compare`), stay pending
   (`if: false && ...` and `PENDING_JOBS`) until the security and build owner
   confirms the inspected artifact and procedure on the pull request. The
   inspected artifact is the library test executable of a release build at
-  16 codegen units (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane
+  16 codegen units and with link-time optimization off
+  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`, which the lane
   sets and its build identity records), while the release profile that ships
-  builds one unit: at one unit the compiler of the library test target does
-  not fit a build runner's memory.
+  builds one unit and sets `lto = "fat"`: at one unit the compiler of the
+  library test target does not fit a build runner's memory.
   Activation replaces each `if:` with the heavy jobs' condition and moves both
   to `HEAVY_JOBS`; their summaries also report no coverage credit while pending.
 - Quarantine runs after preflight, independent of the workspace, as a
@@ -2929,10 +3033,12 @@ output, so the step reads the run's reports under `evidence/tsan/tsan-run/`
 and the control's under `evidence/tsan/tsan-control/`.
 
 Four things the runtime does at a process's start, at a thread's start and
-at a process's exit change what a test reads, and the tests carry their fit
-to it, with no skip added beside the filters. The entry of 2026-12-24 on
-the cases that ThreadSanitizer's runtime ended, failed or reported on, under
-"Tests" in `docs/DECISIONS.md` gives each reason.
+at a process's exit, and two calls it answers itself, change what a test
+reads, and the tests carry their fit to it, with no skip added beside the
+filters. The entry of 2026-12-24 on
+the cases that ThreadSanitizer's runtime ended, failed or reported on, and
+the entry of 2026-12-30 on the two calls, under
+"Tests" in `docs/DECISIONS.md` give each reason.
 
 - At each thread's start the runtime reads the thread's attributes with
   `pthread_getattr_np` and ends the process where that read fails. A test
@@ -2954,11 +3060,34 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   cases prints `not run` and starts no such thread, so its three cases of
   `cell::commands_tests` and one of `cell::channel_tests` read nothing
   there; the cases that run such a thread alone in a child keep it.
-- At a process's exit the runtime reports each thread that has ended and
-  is neither joined nor detached, as a thread leak, and exits 66. A
+- At a process's exit the runtime can report each thread that has ended and
+  is neither joined nor detached, as a thread leak, and exit 66. The run and
+  the control set `report_thread_leaks=0`, since a contained hosted client
+  gives up its polling thread's handle on purpose, `unjoined` of
+  `crates/kestrike/src/native/hosted/runtime.rs`; the option leaves every
+  report of a race. A
   one-case child started through `crate::exact_child::run` waits up to two
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
+- The runtime's allocator serves `realloc`, and it moves an allocation that
+  shrinks. Under `cfg(kestrike_tsan)`, as under `cfg(kestrike_asan)`,
+  `a_move_releases_the_draining_slots_where_they_stand` of
+  `crates/kestrike/src/storage/cache/coverage/tests.rs` takes the slots'
+  address again behind their release.
+- The runtime answers `mlock` with 0 and locks nothing. Under that cfg
+  `the_linux_platform_locks_this_program_or_names_the_limit_it_read` of
+  `crates/kestrike/src/storage/os/program_tests.rs` requires that the
+  program's own range reads unlocked, and leaves the count of locked bytes
+  unread.
+
+One case reads nothing in the step for a reason that is none of the four:
+the runtime's allocator stands in the C library's place, so `mallinfo2`
+counts none of a thread's blocks. Under `cfg(kestrike_tsan)` the case
+`a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle`
+of `storage::device::spdk::connect_tests`, which compares two readings of
+`mallinfo2`, prints `not run` and returns ahead of its child. The test
+harness keeps the output of a passing case, so the step's `run.txt` shows
+the case as `ok` with no line of its skip.
 
 A clean run judges only the schedules that ran. The sanitizer derives no edge
 from a fence and sees no access made by inline assembly, by the uninstrumented
@@ -3554,7 +3683,11 @@ starts `judge-genmc` from the shared binary
 under `target/tools`, which no fresh build binds. The plain form below serves a look at
 the record.
 
-`bash scripts/tool.sh readiness judge --inputs F [--output F]` runs `check`,
+`bash scripts/tool.sh readiness judge --inputs F [--output F]` runs in a full
+checkout of the revision it judges. It refuses a tracked file that differs from
+that commit, or that an index flag hides from Git's comparison, by name. The
+files that a sparse clone leaves out it refuses by their count, with no name.
+It runs `check`,
 then re-derives each supplied receipt through its owning judge, read-only:
 the acceptance inputs through the acceptance judge of
 `crates/kestrike-tools/src/acceptance/` (recovery package
@@ -5005,7 +5138,8 @@ attempt's count of runs in `fuzz.json` nor its `exit.txt`; that attempt's
 other fuzz logs stay. The lane's start empties `seeds/` and `artifacts/` of
 the evidence, so a second run there loads the tracked seeds alone and counts
 no crash input of the first. Where a mount stands at or below a directory that
-a fuzz lane or the ThreadSanitizer lane removes from the evidence, the lane
+a fuzz lane or the ThreadSanitizer lane removes from the evidence, or the mount
+list does not read, the lane
 fails ahead of the removal. A fuzz lane's receipt binds no digest of
 `doctests.txt`, and the step credits no obligation record. The step's
 6-minute deadline holds four times its longest cold run on an aarch64 host,
@@ -5066,15 +5200,20 @@ attempt, of which its table of declined attempts names one in `host/link.rs`, on
 `program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
 `crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
 one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
-declaration of `FILE_BYTES`;
+declaration of `FILE_BYTES`, and the case
+`unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts` of
+`crates/kestrike-aws/tests/owner_service.rs`, which `cargo test -p kestrike-aws --test owner_service` runs,
+reads one line of `host/plan.rs`, the release bound `teardown: Duration::from_secs(60),` of `Plan::dataplane`;
 each path here that opens with `host/` stands under `crates/kestrike/src/`,
-and the crate of every case but the last is `kestrike`.
+and the crate of every case but the last two is `kestrike`.
 
 ## The test inventory and the obligation catalog
 
 Read this section before you edit or repair the obligation catalog, and when
 `check` refuses another change. The rule stands in `AGENTS.md`, and `check`
 is `bash scripts/tool.sh select-tests check`.
+A change that gives a record the name of a [wrapped](#test-wraps)
+test module, or of a module or test below one, takes that wrap out.
 
 The obligation catalog,
 `verification/obligations.json`, stands in one form: its records in the byte
@@ -5321,7 +5460,10 @@ install: `bash scripts/rust-lane.sh toolchains` where the host lacks a
 pinned toolchain, `bash scripts/rust-lane.sh workspace` with
 `CARGO_BUILD_JOBS=2`, `bash scripts/rust-lane.sh summary workspace`, and
 `bash scripts/tool.sh verify-receipts credit --job workspace --evidence <that directory>`,
-which saves the receipt there. Make no edit,
+which saves the receipt there. The install stands under a prefix that no
+other program of the host writes to: the build watches that prefix whole, so
+a file rewritten there makes the lane's test listing compile again and pass
+its deadline. Make no edit,
 commit or checkout between the lane's start and the `credit` step. Each
 `workspace` row of a ledger is then judged with `EVIDENCE` naming that
 directory, so those rows cost one lane run.
@@ -5577,6 +5719,32 @@ is a control whose declared outcome is no violation of an invariant or
 of an action property. Exit 1 names that control
 with its declared outcome, where the row's expected text ends that line
 and holds the outcome whole; with another expected text it is exit 2.
+
+## Source pushes
+
+Keep the reviewed head when only `main` advances. Update the source branch
+for a fix, a dependency, a conflict or an explicit base or stack requirement.
+Combine updates that can wait for the same push.
+
+A [pre-push hook](#pre-push-checks) run satisfies a rule to run a check
+before pushing when it runs the required command on the same tip with the
+required inputs and base. Run it separately if the rule explicitly asks for
+a manual run or the hook lacks a matching run. Also run it separately
+to test the hook or diagnose a failure. Keep the hook enabled on the push.
+Resolve failures before retrying.
+
+Before landing, select the required checks again. Use the rules and
+registries on the combined tree and compare that tree with the current
+base. A new row in `verification/models/links.json` on `main` can cite a
+file the branch edits and require a check the push never selected.
+
+For each required check the [landing gate](#a-landing-gate-outside-the-workflow)
+omits, run it on the combined tree if it is newly required or any of its
+inputs changed. This applies to `model-links check`, `chaos-validate-contract`
+and `chaos-receipt-replay`, among others. Follow each check's own comparison
+rules and require a pass. If the base moves, repeat the selection and
+recheck any new or affected results before landing.
+Verify review of the final head under [Landing](../DECISIONS.md#landing).
 
 ## Pre-push checks
 
@@ -6110,7 +6278,7 @@ require:
   Admission and its census run from that image; the build stays in the pushing checkout. On a host
   without `/proc`, macOS among them, the hook refuses the push, so the admission runs, and the push
   is made, on Linux at the same tip.
-  Admission compares invariant text only when the command names a base;
+  Admission compares invariant text and the schemas of the two operator contracts only when the command names a base;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
@@ -6129,8 +6297,8 @@ require:
   The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
   tip's worktree as the checkout. The registry, the models and the cited code
-  come from the tip; the TLC case catalog and parser and the readers of a cited
-  Rust file, `code_text` and `masked_literals` of
+  come from the tip; the TLC case catalog and parser, the Quint families with the
+  reader of a model's `step`, and the readers of a cited Rust file, `code_text` and `masked_literals` of
   `crates/kestrike-tools/src/rust_text.rs`, come from the pushing
   checkout's binary, which starts no other program for the check. At a tip cut
   before the tool, the row's command names a tool that tree lacks, and a person
@@ -6914,9 +7082,10 @@ the tree: the cell's directory
 `crates/kestrike/src/exact_child.rs`. The library case reads every other Rust
 source under `crates/kestrike/src/`, which the row's lists leave out. Its cases
 take `scratch_root` from
-`crates/kestrike-tools/tests/scratch_support.rs` and `fresh` from
-`crates/kestrike-tools/tests/pre_push_checks/push.rs`, neither of which this
-row names, so a writer who changes one of them runs the row's command by hand.
+`crates/kestrike-tools/tests/scratch_support.rs`, `fresh` from
+`crates/kestrike-tools/tests/pre_push_checks/push.rs` and `on_threads` from
+`crates/kestrike-tools/tests/row_support.rs`. The row names none of those files.
+A writer who changes one of them runs the row's command by hand.
 A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
@@ -8197,8 +8366,9 @@ pull request that cites a mutation report, follow
   workspace target directory with `-contract` appended, as
   `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
   with `RUSTFLAGS="--cfg loom"`, where `--release` makes the tool
-  `reproduce-test` build at the lane's 16 codegen units
-  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in
+  `reproduce-test` build at the lane's 16 codegen units and with link-time
+  optimization off (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`) and record both in
   `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
@@ -8252,6 +8422,7 @@ pull request that cites a mutation report, follow
 - Every ignored test of a target that `scripts/test-inventory.json` declares
   has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
+  a row for a test below a [wrapped](#test-wraps) module takes the wrap out;
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
   `baseline` revision. The driver and the check of `campaign-perf/bench/`
   are packages outside the workspace and the inventory, and the selector
@@ -8429,6 +8600,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   repeats. Each ID is the path cargo prints: its modules follow the `mod`
   declarations from the crate root (or the integration test's root) to
   that file, and its last name is a `#[test]` fn there outside comments.
+  A [wrapped](#test-wraps) declaration on that way comes out in the same change:
+  for a test below one, `admit` says `declares no #[test] fn`.
   Some test build meets every `cfg` on one way to the test together: the
   inner attributes that open each module from the root on, the attributes
   of each `mod` item passed and the test's own, weighed over a free choice
@@ -8586,6 +8759,18 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   commit the push started from; on the schedule and a manual run
   `origin/main`. `admit` compares no rule text, model or cited item with a
   base: a reviewer reports one of those changed without its row.
+- `bash scripts/tool.sh verify-receipts admit --base REF` also holds the two
+  operator contracts, `crates/kestrike/src/failover/report/contract.json` and
+  `crates/kestrike/src/failover/report/status_contract.json`, to their numbers.
+  It refuses, under the code `contract-schema`, a contract whose labels, first
+  codes or wire rows differ from the merge base's while its `schema` is no
+  number above the merge base's. The refusal names the file, both numbers and
+  each differing row with its place in its table. A change of a sentence alone
+  passes, and so does a contract that the merge base lacks. The `order` and the
+  `encodings` of `wire` are sentences: an encoding that changes needs a new
+  number as well, and no check reads it against the base. The pre-push hook
+  starts no admission for a change to one of the two files alone, so run the
+  command with `--base origin/main` after such a change.
 
 ## Mutation runs on kestrike changes
 
@@ -8748,7 +8933,17 @@ records with `"outcome": "timeout"`, without a class:
   Rust gate on every event, and reviews, one fresh machine per job. The
   workflow `tracker-references` runs its one job there on pull requests and on
   pushes to `main`, outside the lanes' order: it installs the pinned stable
-  and runs `bash scripts/tool.sh tracker-references --commit HEAD`.
+  and runs `bash scripts/tool.sh tracker-references --commit HEAD`. Only
+  this job builds the scanner without optimization or debug information.
+  It gives Cargo a private configuration under the runner's temporary
+  directory. The job restores Rust's incremental compilation data for the
+  runner platform, toolchain, manifests, lockfile, tools build script, Cargo
+  configuration, workflow and tools source tree. When the source tree changes,
+  the job can start with the most recent entry matching the other inputs.
+  Only a successful push run on `main` fills a missing entry for that tree.
+  The launcher builds the tool and scans the checked-out tree on every run,
+  including a cache hit. Closing a pull request cancels its pending or
+  running scan through the same concurrency group and starts no runner.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
   legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new
@@ -8814,10 +9009,11 @@ refuses every other mount configuration and umask.
 
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory and a
-four-CPU quota, with autostart enabled. A VM of that size holds one service
-with a memory maximum of 18 GiB beside one with 12 GiB. The workspace lane
-requires the service of 18 GiB. No label and no check of the lane holds
-that requirement today: the
+four-CPU quota, with autostart enabled. The workspace lane requires a service
+with a memory maximum of 20 GiB; the other lanes' services have 12 GiB. The two
+maximums together are the whole memory of such a VM, so the machine that runs
+the workspace lane has more than 32 GiB or holds no second service. No label
+and no check of the lane holds that requirement today: the
 workflow's `runs-on` names a VM's label, which both registrations of a VM
 carry, and the lane reads no memory maximum of the cgroup it runs in.
 The lane's service needs `LimitNOFILE=65535` in its unit. A unit that sets
@@ -8875,19 +9071,19 @@ the library test target's for 148 of its 247 seconds, and the two held at most
 did not raise the build's peak there.
 
 No workspace build has been measured on an x64 registration, so no figure
-here says whether a compile fits the 18 GiB maximum of the lane's runner
+here says whether a compile fits the 20 GiB maximum of the lane's runner
 service there.
 
 The memory maximum bounds the compilers a job runs at once. The largest
 compilers are those of Kestrike's test targets, each of which compiles
-the crate's whole module tree: the simulation worker's, `net_unit`,
+the crate's whole module tree, less the wrapped modules it drops: the simulation worker's, `net_unit`,
 `failover_unit`, `storage_unit`, `cell_unit` and the library's test target. Beside them
 stands the compiler of the tools crate's library test target, which holds
 that crate's unit tests. The workspace lane builds the seven
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
-largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 17 GiB
-(17,408 MiB), 1,024 MiB less than the 18 GiB maximum of the lane's runner
+largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 19 GiB
+(19,456 MiB), 1,024 MiB less than the 20 GiB maximum of the lane's runner
 service. The bound reads one process behind the step's end, and the
 service's maximum counts every process of the step together, so the
 difference is no measured reserve: the kernel can end a step's compiler
@@ -8992,7 +9188,7 @@ and its 1,234 cases, left out, the target read 10,704 MiB, 560 MiB under
 that bound; with `net::world_tests` and its 977 cases left out it read
 12,068 MiB; and a target that held the cases of
 `net::takeover_history_tests` alone read 9,823 MiB, because each target
-compiles the tree's test support again.
+compiled the tree's test support again.
 The frame then grew to the service of 16 GiB and the bound of 15,360 MiB. On
 2026-12-26, on the tree of `main`'s commit `582758ce2a` and by the lane
 script of the commit `e6730f2b29`, two runs of the
@@ -9021,6 +9217,17 @@ MiB, `net_unit` 14,495, the library's test target 14,478, `cell_unit` 12,991,
 `storage_unit` 12,243 and the tools library's 12,180. In that frame the least
 room under the bound is `failover_unit`'s, 2,485 MiB; under the bound of
 15,360 MiB it was 437.
+On 2026-12-29 the frame grew again, to the service of 20 GiB and the bound of
+19,456 MiB. A whole run of the lane on the tree of the commit `7dd9431b75`, on
+such a host with other work beside it, in a cgroup with a four-CPU quota, a
+20 GiB memory maximum and no swap, read 9,728 MiB for the worker's target,
+15,558 MiB for `net_unit`, 16,332 MiB for `failover_unit`, 13,195 MiB for
+`storage_unit`, 13,693 MiB for `cell_unit`, 15,341 MiB for the library's test
+target, 12,390 MiB for the tools library's and 5,327 MiB for `build`. At
+`main`'s commit `6c26223fb7`, in such a cgroup and from an empty target
+directory, `failover_unit` alone read 16,411 MiB, 997 MiB under the bound of
+17,408 MiB, and the cgroup's own peak was 17,348 MiB with no kill. The least
+room under the new bound is that target's, 3,045 MiB.
 
 The frame of these figures holds the SPDK install under a prefix that holds
 the install alone, as `/opt/spdk-v25.05.1-x86-64-v2` is on an x64
@@ -9039,8 +9246,7 @@ first listing started the same compiles and passed its minute, where the lane
 ended. The second run read the copy and found each target built.
 
 The worker's target compiles the module tree under `cfg(test)` and keeps no
-unit test, so its compiler holds what every whole-tree target holds ahead of
-its own cases:
+unit test, so its compiler holds the whole test support and no unit test:
 
 | Day | Tree | Largest process of `build-worker`, MiB |
 | --- | --- | --- |
@@ -9056,8 +9262,8 @@ read 1,830 MiB at `c0718de0ab` and 2,066 MiB at `582758ce2a` in the frame of
 support was 5,587 MiB of a whole-tree compile at the first of those commits,
 about 6,140 MiB at `4bba9cee4e` and 6,149 MiB at the last, three
 quarters of the worker's figure: the fixtures and the items
-of the test modules other than the tests. Each target of the tree compiles
-that support again, whichever unit tests its root keeps.
+of the test modules other than the tests. At those commits each target of
+the tree compiled that support again, whichever unit tests its root kept.
 
 Between `c0718de0ab` and `582758ce2a`, 4.1 days apart by their commit times,
 the library's test target grew from 11,123 MiB to 13,196 MiB, 508 MiB a
@@ -9066,7 +9272,9 @@ day. At that growth its 2,164 MiB of room under the bound of 15,360 MiB last
 `failover_unit` grew faster behind it: from 12,613 MiB at `582758ce2a` to
 14,923 MiB at `aee053b037`, 2.8 days apart by their commit times, 816 MiB a
 day. At that growth its 2,485 MiB of room under the bound of 17,408 MiB last
-three days.
+three days. It then read 16,411 MiB at `6c26223fb7`, one day behind
+`aee053b037` by their commit times, 1,476 MiB in that day. At that growth its
+3,045 MiB of room under the bound of 19,456 MiB last two days.
 
 The sanitized compilers of the `asan` lane read higher: in three runs of
 26 December 2026 on x86-64 hosts of 8 CPUs with 31 GiB and no memory
@@ -9106,9 +9314,12 @@ of those of `failover` to `failover_unit`, of those of `storage` to
 `cell_unit` and of those of `host` to `failover_unit`, which had the room,
 each took a target's own cases off its compiler and left the test support in
 every target: a new target compiles that support again, about 6,140 MiB on
-2026-12-25, and takes a build step of its own. What the lane still lacks is
+2026-12-25, less the wrapped modules since then, and takes a build step of its own. What takes the support off a target is
 the split of the test support, so that a target compiles the support of the
-tests it keeps; no change has started it. Where unit tests do move, each lane
+tests it keeps. The [wrapped](#test-wraps) declarations of `net`,
+`storage` and `failover` are its first step. What waits: the test modules
+that a record names, that carry a `#[path]` or that a place named under [Test wraps](#test-wraps)
+keeps plain, those that `cell_unit` and the library keep, and the worker's own share. Where unit tests do move, each lane
 that runs tests of the moved module
 in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,
 the barrier and tag comparison scans, hardware and the ISA lanes) keeps them
@@ -9161,7 +9372,7 @@ before a registration takes jobs; the first job that reads it fails otherwise.
 Before activating routing, verify that all four Linux registrations are online, native preflight succeeds on the new runners,
 and concurrent short, build, and nightly work respects the resource and network
 limits. Verify as well that the `workspace` job lands on a registration whose
-service has the 18 GiB maximum: the workflow's `runs-on` names a VM's label,
+service has the 20 GiB maximum: the workflow's `runs-on` names a VM's label,
 which both registrations of that VM carry. Verify actual GitHub runner assignment and the required workflow result
 before claiming the migration complete.
 

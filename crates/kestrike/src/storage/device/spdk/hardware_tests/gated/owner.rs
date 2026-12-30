@@ -266,9 +266,11 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     }
 }
 
-/// The device rig's adapter hands the rig's capped driver to the cache unchanged.
+/// The device rig's adapter hands the rig's capped driver to the cache unchanged. `spare` is the count of queue
+/// slots its driver starts with beside the rig's table depth, for commands that the cache's table does not issue.
 pub(crate) struct Direct {
     limits: ReservationLimits,
+    spare: u16,
 }
 
 pub(crate) enum Attacher {
@@ -293,7 +295,11 @@ pub(crate) type Stored = Storage<TestPlatform>;
 
 impl Direct {
     pub(crate) fn new(limits: ReservationLimits) -> Self {
-        Self { limits }
+        Self::sparing(limits, 0)
+    }
+
+    pub(crate) fn sparing(limits: ReservationLimits, spare: u16) -> Self {
+        Self { limits, spare }
     }
 }
 
@@ -314,7 +320,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     }
 
     fn gated(&mut self, rig: &mut Spdk<'a, 'l>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        rig.start_gated()
+        let depth = rig.depth;
+        rig.depth = depth.saturating_add(self.spare);
+        let started = rig.start_gated();
+        rig.depth = depth;
+        started
     }
 
     /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name
@@ -1441,7 +1451,7 @@ fn pooled(
 /// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
 /// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
 /// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
-/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// places, less the ones that a takeover's disk borrows. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
 /// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
 /// width that the plan still holds.
 ///
@@ -2117,7 +2127,6 @@ where
                     run_units: 1,
                     walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
                     defer_blocks: 0,
-                    stated_blocks: 0,
                     spread_unit_ns: 0,
                 },
             )),
@@ -2403,6 +2412,7 @@ where
                     latest.set(Some(status));
                     let _ = state.send(status);
                 }
+                super::takeover::turned();
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
@@ -2525,6 +2535,7 @@ where
         client,
         refusal: class,
         unreceived: _,
+        counted: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),

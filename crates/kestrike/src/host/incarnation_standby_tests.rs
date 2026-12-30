@@ -79,6 +79,10 @@ impl Store for Noting<'_> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// What one call of [`begin`] left for a host of the takeover fixtures.

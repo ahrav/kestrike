@@ -19,7 +19,9 @@ use std::time::Duration;
 use super::execute::{GENMC_DEADLINE, GENMC_SETUP, LOOM_DEADLINE, Launch, with_defaults};
 use super::files::sha256;
 use super::halt::Halt;
-use super::pins::{LIBRARY_TEST_UNITS, Pins, UNITS, lane_env, overlay, pin, workflow_pins};
+use super::pins::{
+    LIBRARY_TEST_LTO, LIBRARY_TEST_UNITS, LTO, Pins, UNITS, lane_env, overlay, pin, workflow_pins,
+};
 use crate::environ::set;
 use crate::genmc::configuration::{NotTable, projected};
 use crate::genmc::correspondence::check_correspondence;
@@ -385,8 +387,13 @@ impl<'l> Runner<'l> {
     }
 
     /// `source` reads `path` in the copy once and returns the text [`Runner::read`] gives with the
-    /// digest of the bytes read.
+    /// digest of the bytes read. A path whose last component ends in `.rs` goes through
+    /// [`read_decoded`], which refuses an entry that is no regular file and waits on none. Every other
+    /// path is read as it stands, a special file included.
     pub(super) fn source(&self, path: &str) -> io::Result<Source> {
+        if path.ends_with(".rs") {
+            return Source::of(read_decoded(&self.copy, path)?.as_bytes());
+        }
         let relative: PathBuf = Path::new(path)
             .components()
             .filter(|component| *component != Component::CurDir)
@@ -753,6 +760,10 @@ impl Runner<'_> {
                     UNITS,
                     "=",
                     LIBRARY_TEST_UNITS,
+                    " ",
+                    LTO,
+                    "=",
+                    LIBRARY_TEST_LTO,
                     " ",
                     join(&words)
                 )),

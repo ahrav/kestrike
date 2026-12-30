@@ -351,7 +351,9 @@ refuses, with a reason that
 starts with hugepages, an arena above the share, fewer free pages than the share, fewer free pages on the
 arena's nodes than the arena takes, or a count it cannot read. RECORD states share, arena and free, the
 host-wide count, under hugepages, and null where the variable is unset. The share bounds the arena alone:
-the driver's own allocations draw on the same pool. The check holds that node's count to this unit's arena
+the driver's own allocations draw on the same pool. Beside KESTRIKE_CELL_OWNER the arenas of the product's owners
+count with the command's own against the share, and one owner's arena against the free pages of those nodes too.
+The check holds that node's count to this unit's arena
 alone: on a host of several nodes the starter gives the units it starts together shares that sum to no more
 than the free pages of the node their arenas lie on.
 Optional: KESTRIKE_CELL_ADMITTED_SERIAL, the serial the caller admitted for the volume: 1 to 20 printable
@@ -406,6 +408,8 @@ words of a run under product:
                                     behind its get's miss, and a tape whose open section asks no laid key plays
                                     its fills alone; the record counts those gets as gets_left_out
     KESTRIKE_CELL_YOUNG_KEYS        the gets of each owner ask the last so many keys laid, every laid key where unset
+    KESTRIKE_CELL_CHANGED_BYTE      1, where one fill of each paced phase carries one changed byte in the body laid
+                                    ahead of it. Each phase states how the owner dropped it and is no row
     KESTRIKE_CELL_KEYS_ABOVE        the keys that the plan holds above the population, 0 where unset
     KESTRIKE_CELL_ENGINE_BYTES      the owner's engine memory, 268435456 where unset
     KESTRIKE_CELL_PEER              ahead, which an unset variable reads, where the peer lays each body ahead of
@@ -427,7 +431,8 @@ words of a run under product:
     KESTRIKE_CELL_ZEROED            a count that the record repeats as zeroed_prefix_bytes
     KESTRIKE_CELL_BESIDE_RELEASE    a JSON value that the record repeats as beside_release
 The kinds' measure command moves its thread to the processor that KESTRIKE_CELL_TURN_CPU names, 0 to 127, ahead of
-the input check, and the owner turns there. A processor that the thread may not run on is refused.
+the input check, and the owner turns there. A processor that the thread may not run on is refused. Beside it
+every other processor that a run of one owner may use lies on the turn's memory node, or the check refuses the word.
 Each life ends in one line cell-shipped and its record, printed behind the release of the device, and cell-record
 holds those records, one a line. No RECORD line is printed and no judge starts. A record's exit is 1 where a
 phase failed or the life was cut, and the command exits 1 where one record's exit is 1. A refused release, a

@@ -247,12 +247,15 @@ impl<D: Disk> Barred<D> {
         }
     }
 
+    /// `handed` moves completions from `fresh` to `sink` in the driver's order. A completion leaves `fresh` behind its
+    /// push, so one whose `kept` unwinds stays for the next pick. `kept` then finds no entry for it and records nothing.
     fn handed(&mut self, sink: &mut CompletionSink<'_>) {
         while sink.remaining() > 0 && !self.fresh.is_empty() {
-            let completion = self.fresh.remove(0);
+            let completion = self.fresh[0];
             self.kept(completion);
             let pushed = sink.push(completion);
             debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
+            self.fresh.remove(0);
         }
     }
 }
@@ -1712,7 +1715,7 @@ pub(crate) fn served_by(
 ) -> i32 {
     let mut road = Return::new((base.run.clone(), base.cycle, ordinal), probe);
     let (mut judged, mut passed) = (None, false);
-    let exit = commands::owner_held(base, ordinal, |lock| {
+    let exit = commands::owner_held(base, ordinal, None, |lock| {
         let (handed, after) = tenure(&mut road, lock);
         judged = road.published(base, (instance, after), put);
         passed = handed && judged == Some(0);

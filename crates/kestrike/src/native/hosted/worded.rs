@@ -110,6 +110,14 @@ impl Display for Worded<'_, EndpointConfigError> {
             Endpoint::Batch => {
                 f.write_str("the batch is zero or above the receive reserve, `dataplane.reserve`")
             }
+            Endpoint::Ring {
+                reserve,
+                ring,
+                batch,
+            } => write!(
+                f,
+                "the reserve of {reserve} buffers is below the stated receive ring of {ring} plus one batch, `clients.batch`, of {batch}"
+            ),
             Endpoint::Receive(PacketPoolError::Reserve) => f.write_str(
                 "the reserve is not below the count of the `PacketReceive` pool of `dataplane.pools`",
             ),

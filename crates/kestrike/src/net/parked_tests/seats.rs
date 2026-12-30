@@ -1,0 +1,229 @@
+//! A GET that joined a fill and finds every read seat taken at the fill's end: it waits for a seat with the
+//! identity of the version it joined and holds no right on that version meanwhile. When the seat comes it reads
+//! that version where the version is still the key's object, and ends with a status where it is not.
+
+use crate::net::adapters::{FRAGMENT, upload};
+use crate::net::fetch::Outcome;
+use crate::net::frame::Status;
+use crate::net::owner_tests::{PRINCIPALS, key, payload};
+use crate::net::put_tests::Scene;
+use crate::net::requests::RequestId;
+use crate::net::upload::UploadOutcome;
+use crate::sim::round::Actor;
+use crate::storage::CommandToken;
+
+use super::reads::pending_reads;
+use super::{
+    NAME, collect, drive, finish_upload, fragment, get, open_upload, parked, scene, uploaded,
+};
+
+/// The scene's seeded object of 1,000 bytes, whose read stands at the device.
+const STANDING: u8 = 1;
+
+/// A woken GET that waits for the one read seat, and the standing read that holds the seat.
+struct Waiting {
+    /// Client 1's GET of [`NAME`], which joined the first upload's fill.
+    id: RequestId,
+    /// The bytes that upload published.
+    joined: Vec<u8>,
+    /// Client 0's GET of the seeded object.
+    standing: RequestId,
+    /// The standing read's command, held at the device.
+    held: Vec<CommandToken>,
+}
+
+/// Client 0's GET of the seeded object, driven until its read's command is pending at the device and held there.
+fn standing_read(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<CommandToken>) {
+    let now = scene.turn * 100;
+    let id = scene.clients[0]
+        .get(key(STANDING), 0, 1 << 20, now, 30_000_000)
+        .unwrap();
+    let mut held = Vec::new();
+    for _ in 0..400 {
+        scene.turn_then(
+            &mut [(Actor::Client(0), &mut |clients, _, now| {
+                let _ = clients[0].poll(now);
+            })],
+            &mut |control, _| {
+                for token in pending_reads(control) {
+                    if control.try_hold(token).is_ok() {
+                        held.push(token);
+                    }
+                }
+            },
+        );
+        if !held.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        held.len(),
+        1,
+        "premise: the standing GET's one read command is held"
+    );
+    (id, held)
+}
+
+/// The state every case starts from. The owner counts its GETs by bytes under a limit of one byte, so a read
+/// starts only while the drive holds no other read, and it holds the standing read. Client 1's GET parks behind
+/// client 0's upload; the upload publishes; the woken GET's read of the published version finds the seat taken,
+/// and the GET leaves the parked table for the seat list of the large records, undecided.
+fn waiting(scene: &mut Scene<'_, '_>) -> Waiting {
+    scene.owner.bound_gets(Some(1));
+    let (standing, held) = standing_read(scene);
+    let (put, joined) = open_upload(scene);
+    let id = get(scene, 1, 30_000_000);
+    drive(scene, 10);
+    assert_eq!(
+        (parked(scene), scene.owner.get_waits()),
+        (1, [0, 0]),
+        "premise: the GET parked behind the upload's fill, and no GET waits for a seat"
+    );
+    finish_upload(scene, put, &joined);
+    assert_eq!(uploaded(scene, put), Some(UploadOutcome::Published));
+    for _ in 0..400 {
+        if parked(scene) == 0 {
+            break;
+        }
+        drive(scene, 1);
+    }
+    assert_eq!(
+        (
+            parked(scene),
+            scene.owner.report().parked.woke,
+            scene.owner.get_waits(),
+            scene.clients[1].outcome(id),
+        ),
+        (0, 1, [1, 0], None),
+        "premise: the fill ended and the woken GET, which found the seat taken, waits for it undecided"
+    );
+    assert!(scene.clients[0].retire(put), "premise: the upload retires");
+    for _ in 0..400 {
+        if scene.owner.put_occupancy().live == 0 {
+            break;
+        }
+        drive(scene, 1);
+    }
+    Waiting {
+        id,
+        joined,
+        standing,
+        held,
+    }
+}
+
+/// The device returns the standing read, whose bytes then leave the owner's count and free the seat; the
+/// waiting GET's outcome and bytes, and then the standing GET's, which read its own object in every case.
+fn seated(scene: &mut Scene<'_, '_>, waiting: &Waiting) -> (Option<Outcome>, Vec<u8>) {
+    assert_eq!(
+        (
+            scene.owner.get_waits(),
+            scene.clients[1].outcome(waiting.id)
+        ),
+        ([1, 0], None),
+        "premise: the GET still waits for the seat"
+    );
+    for token in &waiting.held {
+        scene.control.release(*token);
+    }
+    let answer = collect(scene, 1, waiting.id);
+    assert_eq!(
+        collect(scene, 0, waiting.standing),
+        (Some(Outcome::Complete), payload(1000, 1)),
+        "the standing GET read its own object"
+    );
+    answer
+}
+
+/// Which of the two uploads' bytes a GET's bytes are.
+fn version(bytes: &[u8], joined: &[u8], replacement: &[u8]) -> &'static str {
+    if bytes.is_empty() {
+        "no bytes"
+    } else if bytes == joined {
+        "the version it joined"
+    } else if bytes == replacement {
+        "the replacement"
+    } else {
+        "neither version"
+    }
+}
+
+/// A second PUT replaces the key while the GET waits for the seat. The GET joined the first upload's version,
+/// which is the key's object no longer, so it ends `RequestPressure`, the status of a declined read, with no
+/// byte handed out, and its reader asks again. An owner that queued the woken GET by its request alone and read
+/// by key once the seat came free would answer it `Complete` with the replacement's bytes.
+#[test]
+fn a_joined_get_whose_version_is_replaced_while_it_waits_for_a_read_seat_ends_request_pressure_with_no_bytes()
+ {
+    scene(&PRINCIPALS, |mut scene| {
+        let waiting = waiting(&mut scene);
+        let replacement = payload(2 * FRAGMENT, 62);
+        assert_ne!(replacement, waiting.joined);
+        let second = upload(&mut scene, NAME, &replacement, 30_000_000);
+        for index in 0..2 {
+            let supplied = (0..400).any(|_| {
+                let taken = (scene.clients[0])
+                    .supply(second, index, fragment(&replacement, index))
+                    .is_ok();
+                if !taken {
+                    drive(&mut scene, 1);
+                }
+                taken
+            });
+            assert!(supplied, "premise: the second upload took fragment {index}");
+        }
+        assert_eq!(
+            uploaded(&mut scene, second),
+            Some(UploadOutcome::Published),
+            "premise: a second PUT replaced the key while the GET waited"
+        );
+        let (outcome, bytes) = seated(&mut scene, &waiting);
+        assert_eq!(
+            (outcome, version(&bytes, &waiting.joined, &replacement)),
+            (Some(Outcome::Pressure(Status::RequestPressure)), "no bytes"),
+            "the GET that joined the first upload's fill reads no byte of the upload that replaced it"
+        );
+    });
+}
+
+/// Nothing replaces or removes the key's object while the GET waits for the seat, so the GET reads the version
+/// it joined once the seat comes, with no pressure status. An owner that ended every joined GET that found no
+/// seat, or that held a waiting GET's version against the wrong identity, would end it `RequestPressure`.
+#[test]
+fn a_joined_get_that_waits_for_a_read_seat_reads_the_version_it_joined() {
+    scene(&PRINCIPALS, |mut scene| {
+        let waiting = waiting(&mut scene);
+        let (outcome, bytes) = seated(&mut scene, &waiting);
+        assert_eq!(
+            (outcome, version(&bytes, &waiting.joined, &[])),
+            (Some(Outcome::Complete), "the version it joined"),
+            "the GET reads the version its fill published, behind the wait"
+        );
+    });
+}
+
+/// An INVALIDATE removes the key's object while the GET waits for the seat, and client 0 opens a new upload of
+/// the key, whose fill a missed lookup could join. The GET ends `Missing` when the seat comes and parks behind
+/// no later fill. An owner that read the waiting GET by its key as it reads a GET that never parked would park
+/// it a second time, behind another producer than the one it joined.
+#[test]
+fn a_joined_get_whose_version_is_removed_while_it_waits_for_a_read_seat_ends_missing_and_parks_no_more()
+ {
+    scene(&PRINCIPALS, |mut scene| {
+        let waiting = waiting(&mut scene);
+        let mut budget = crate::storage::WorkBudget::new(1 << 12);
+        scene.owner.invalidate(&key(NAME), 4, &mut budget).unwrap();
+        let (later, _) = open_upload(&mut scene);
+        let (outcome, bytes) = seated(&mut scene, &waiting);
+        assert_eq!(
+            (outcome, bytes.len(), parked(&scene)),
+            (Some(Outcome::Missing), 0, 0),
+            "the GET whose version an INVALIDATE removed ends Missing and follows no later upload"
+        );
+        assert_eq!(
+            scene.clients[0].put_outcome(later),
+            None,
+            "premise: the later upload was open when the GET ended"
+        );
+    });
+}

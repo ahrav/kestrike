@@ -4,11 +4,13 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    DeviceKind, LAB, LIMITS, PUTS, Role, Round, SLOTS, SOURCES, Stepping, TURNS, Upload,
-    UploadOutcome, Volume, WINDOW, configured, numbered, planned, planned_on, put, recorded_on,
-    tenure_under, turning_key,
+    DeviceKind, LAB, LIMITS, LISTED, LISTING_US, PUTS, Reach, Role, Round, SLOTS, SOURCES,
+    Stepping, TURNS, Upload, UploadOutcome, Volume, VolumeRecord, WINDOW, configured, created,
+    first_generation, fresh_tests, media, numbered, nvme_facts, planned, planned_on, put,
+    recorded_on, shared_table, single, single_reach_serving, tenure_under, turning_key,
+    volume_record,
 };
-use crate::failover::records::{Layout, delta_blocks};
+use crate::failover::records::Layout;
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::net::owner_tests::OWNER;
@@ -17,6 +19,8 @@ use crate::storage::{Rest, WorkBudget};
 const KEYS: u64 = 956_874;
 /// The PUTs that each of two clients keeps in flight: half of the plan's small places.
 const EACH: usize = 104;
+/// The turns of an owner that one round of a load stands for.
+const OWNER_TURNS: u32 = 8;
 
 fn rated(volume_iops: u64, volume_bytes_per_sec: u64) -> Config {
     Config {
@@ -44,108 +48,211 @@ impl Drop for Set {
         SOURCES.set(None);
         WINDOW.set(None);
         LIMITS.set(None);
+        LISTING_US.set(None);
         TURNS.set(1);
     }
 }
 
-/// 100,000 PUTs a second of 1,000 bytes, each of a key of its own, over a table whose every key holds an object, so
-/// each PUT evicts one. A removed slot returns once the store acknowledges a certified end above it. That takes a third
-/// of the rest until a step is asked, and then up to three calls of 20 ms, 6,000 slots at this rate. A third of 12,960
-/// slots and those leave 3,574 of the mark of 13,894.
-///
-/// Half of a rest of 7,016 slots and those pass its mark of 7,950: no slot is free 0.9 s into the load, and PUTs wait
-/// for one. The owner's one turn a round does the work of eight, and a device command takes two rounds.
-#[test]
-fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds_keeps_a_slot_free()
-{
-    let _memory = super::holding_mib(1_380);
-    const RATE: u64 = 100_000;
-    const SPAN_US: u64 = 2_000_000;
-    let config = rated(256_000, 4_194_304_000);
-    let plan = planned(&config).expect("the configuration plans");
-    let small = plan.shaped().small_puts as usize;
-    assert_eq!(small, 2 * EACH, "premise: a place for each PUT in flight");
-    assert_eq!(delta_blocks(&plan.layout()), 16_387, "premise");
+/// What a load of PUTs met on a full table.
+#[derive(Debug)]
+struct Load {
+    offered: u32,
+    published: u64,
+    evicted: u64,
+    least_free: usize,
+    /// The longest time from the storage's ask for a certified end to the end's rise in the store, in microseconds,
+    /// and the commits of the shard record in it.
+    longest_ask: (u64, u64),
+    /// When each span of 5 ms or more with no published PUT ended, and its length, in microseconds.
+    stands: Vec<(u64, u64)>,
+    puts: crate::net::PutReport,
+}
+
+/// An owner and its load: `kind` is the device kind its volume is mapped to, `stated` whether its file states the
+/// volume's rates, `body` the bytes of a PUT, `each` the PUTs that each of two clients keeps in flight, and `rate` the
+/// PUTs a second.
+#[derive(Debug, Clone, Copy)]
+struct Loaded {
+    kind: Option<DeviceKind>,
+    stated: bool,
+    body: usize,
+    each: usize,
+    rate: u64,
+}
+
+const DRIVE: Loaded = Loaded {
+    kind: Some(DeviceKind::Nvme),
+    stated: false,
+    body: 1_000,
+    each: 11,
+    rate: 80_910,
+};
+
+const FAST_EBS: Loaded = Loaded {
+    kind: None,
+    stated: true,
+    body: 1_000,
+    each: EACH,
+    rate: 100_000,
+};
+
+/// The PUTs of `loaded` for `span_us`, each of a key of its own, over a volume that holds as many objects as it takes,
+/// so each PUT evicts one. The store answers a call in `store_us`, and a view is read each `view_us`. A round of 100
+/// microseconds stands for eight turns: the owner's one turn has the caps of eight, and the script makes the seven
+/// maintenance calls it leaves out, each at the storage's least, which an owner with room gives a call. On the simulated
+/// volume a device command takes two rounds.
+fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64, u64)) -> Load {
+    let _memory = super::holding_mib(1_580);
+    let Loaded {
+        kind,
+        stated,
+        body,
+        each,
+        rate,
+    } = loaded;
+    let config = match stated {
+        true => rated(256_000, 4_194_304_000),
+        false => unrated(),
+    };
+    let plan = match kind {
+        Some(kind) => planned_on(&config, kind),
+        None => planned(&config),
+    };
+    let plan = plan.expect("the configuration plans");
+    let single_reach = kind == Some(DeviceKind::Nvme);
+    let volume = match single_reach {
+        true => {
+            let record = VolumeRecord {
+                layout: plan.layout(),
+                ..volume_record()
+            };
+            let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+            Volume {
+                store: created(shard, |shared| fresh_tests::store(shared, record)),
+                media: media(config.volume_bytes),
+                registry: shared_table(Vec::new()),
+            }
+        }
+        false => Volume::fresh(&plan, config.volume_bytes),
+    };
     let _set = Set;
-    SLOTS.set(Some(EACH as u32));
+    SLOTS.set(Some(each as u32));
     SOURCES.set(Some(256));
     WINDOW.set(Some(16));
-    TURNS.set(8);
-    LIMITS.set(Some(config.limits));
-    let object = [0x5A_u8; 1_000];
-    let volume = Volume::fresh(&plan, config.volume_bytes);
-    let mut lanes: Vec<(Upload, Option<u32>)> = vec![(None, None); 2 * EACH];
-    let (mut placed, mut began) = (false, None::<u64>);
-    let (mut offered, mut published) = (0_u32, 0_u64);
-    let (mut least_free, mut evicted) = (usize::MAX, 0_u64);
+    TURNS.set(OWNER_TURNS);
+    if !single_reach {
+        LIMITS.set(Some(config.limits));
+    }
+    let object = vec![0x5A_u8; body];
+    let mut lanes: Vec<(Upload, Option<u32>)> = vec![(None, None); 2 * each];
+    let (mut placed, mut began, mut last_us) = (false, None::<u64>, 0_u64);
+    let (mut offered, mut published, mut evicted) = (0_u32, 0_u64, 0_u64);
+    let (mut least_free, mut stands) = (usize::MAX, Vec::new());
+    let (mut raised, mut asked, mut longest_ask) = (0_u64, None::<(u64, u64)>, (0_u64, 0_u64));
     let script = &mut |round: &mut Round<'_, '_>| {
         round.control.clear_capture();
         if !std::mem::replace(&mut placed, true) {
             let work = || WorkBudget::new(1 << 16);
             for n in 0..KEYS {
-                let reserved = round.storage.reserve(Some(4), Some(1_000), &mut work());
-                let claim = reserved.expect("a claim on a volume with room");
+                let Ok(claim) = round.storage.reserve(Some(4), Some(body), &mut work()) else {
+                    break;
+                };
                 let Ok(bound) = claim.complete(numbered(n), u64::MAX, &mut work()) else {
                     panic!("object {n} binds");
                 };
                 assert!(bound.publish(4, &mut work()).is_ok(), "object {n}");
             }
-            round.pace.set(2);
+            if !single_reach {
+                round.pace.set(2);
+            }
             return;
         }
         if round.storage.with_suffix(|log| log.is_open()) != Ok(true) {
             return;
         }
         let now = round.now;
-        let elapsed = now - *began.get_or_insert(now);
+        let elapsed = now
+            - *began.get_or_insert_with(|| {
+                LISTED.set(0);
+                now
+            });
+        for _ in 1..OWNER_TURNS {
+            let least = round.storage.maintain_minimum();
+            let called = round.storage.maintain(&mut WorkBudget::new(least));
+            called.expect("a live storage serves a maintenance call");
+        }
         let domain = round.storage.domain_report().expect("the domain reads");
         least_free = least_free.min(domain.free_slots);
-        let due = elapsed.min(SPAN_US) * RATE / 1_000_000;
-        for (client, lanes) in round.clients.iter_mut().zip(lanes.chunks_mut(EACH)) {
+        let certified = (volume.shard().ancestry.as_slice().last()).map_or(0, |own| own.certified);
+        let commits = super::shard_commits(&volume);
+        if certified != raised {
+            raised = certified;
+            if let Some((from, before)) = asked.take() {
+                longest_ask = longest_ask.max((now - from, commits - before));
+            }
+        } else if round.storage.asks_certified() {
+            asked.get_or_insert((now, commits));
+        }
+        let due = elapsed.min(span_us) * rate / 1_000_000;
+        for (client, lanes) in round.clients.iter_mut().zip(lanes.chunks_mut(each)) {
             for _ in 0..TURNS.get() {
                 client.poll(now);
-            }
-            for (upload, lane) in lanes {
-                if lane.is_none() && u64::from(offered) < due {
-                    offered += 1;
-                    *lane = Some(offered);
-                }
-                let Some(name) = *lane else {
-                    continue;
-                };
-                let key = (turning_key(name), 0);
-                if let Some(end) = put(client, upload, key, &object, now).0 {
-                    published += u64::from(end == UploadOutcome::Published);
-                    *lane = None;
+                for (upload, lane) in lanes.iter_mut() {
+                    if lane.is_none() && u64::from(offered) < due {
+                        offered += 1;
+                        *lane = Some(offered);
+                    }
+                    let Some(name) = *lane else {
+                        continue;
+                    };
+                    let key = (turning_key(name), 0);
+                    if let Some(end) = put(client, upload, key, &object, now).0 {
+                        *lane = None;
+                        if end == UploadOutcome::Published {
+                            published += 1;
+                            if elapsed - last_us >= 5_000 {
+                                stands.push((elapsed, elapsed - last_us));
+                            }
+                            last_us = elapsed;
+                        }
+                    }
                 }
             }
         }
-        if elapsed >= SPAN_US && lanes.iter().all(|(_, lane)| lane.is_none()) {
+        if elapsed >= span_us && lanes.iter().all(|(_, lane)| lane.is_none()) {
             evicted = round.storage.maintain_totals().evicted;
             round.stop.store(true, Ordering::Relaxed);
         }
     };
     let stepping = Stepping {
-        store_us: 20_000,
+        store_us,
+        view_us,
         walk_slots: Some(410),
         ..LAB
     };
-    let fresh = (Role::Fresh, &volume);
-    let served = (2, Some(stepping));
-    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, served, script);
+    let serving = (2, Some(stepping));
+    let exit = match kind.filter(|_| single_reach) {
+        Some(kind) => {
+            let device = (kind, nvme_facts(config.volume_bytes));
+            let held = (config.volume_bytes, &volume);
+            single_reach_serving(device, &plan, held, serving, script)
+        }
+        None => {
+            let fresh = (Role::Fresh, &volume);
+            tenure_under(&plan, config.volume_bytes, fresh, serving, script).0
+        }
+    };
     assert_eq!(exit, Exit::Stopped);
     let puts = PUTS.get().expect("the owner's report");
-    let load = SPAN_US / 1_000_000 * RATE;
-    assert!(
-        u64::from(offered) == load && evicted >= load,
-        "premise: the whole load was offered to a full table: {offered} offered, {evicted} evicted"
-    );
-    assert_eq!(
-        (published, puts.room_waits),
-        (load, 0),
-        "each PUT is published and none waits for a slot: {least_free} free at the least, {puts:?}"
-    );
-    assert!(least_free > 0, "{puts:?}");
+    Load {
+        offered,
+        published,
+        evicted,
+        least_free,
+        longest_ask,
+        stands,
+        puts,
+    }
 }
 
 /// A volume that an earlier build laid out holds 7,016 slots above its keys and the 64 spare ones: 963,954 entries,
@@ -160,11 +267,11 @@ const STANDING: Layout = Layout {
 
 /// The room of an `ebs` owner follows the rate its file states, where that is more than it keeps with none stated, and
 /// moves no layout. At 4,194,304,000 bytes a second
-/// the marks hold 122,880 units and 12,960 slots, and at 131,072,000 they hold 3,840 of each on a volume mapped to no kind. The storage is told two
-/// thirds of them, 80 of the 120 ms, and asks for a step at half of that. The free-slot mark is one slot in 1,024 of
-/// the 956,938 that no removal is counted in, 934, with the room's slots above: 13,894, and 7,080 where the 4,774 lie
+/// the marks hold 176,128 units and 18,576 slots, and at 131,072,000 they hold 5,504 of each on a volume mapped to no kind. The storage is told 80
+/// of those 172 ms, and asks for a step at half of that. The free-slot mark is one slot in 1,024 of
+/// the 956,938 that no removal is counted in, 934, with the room's slots above: 19,510, and 7,080 where the 6,438 lie
 /// inside the slots that the layout keeps beside its keys. With no rate stated a mapped volume keeps what its kind's
-/// greatest rate retires in 80 ms, 78,125 units, and its slots of small places, 7,016, and at 131,072,000 bytes a second
+/// greatest rate retires in 172 ms, 167,968 units and 10,058 slots, and at 131,072,000 bytes a second
 /// it keeps them as well.
 ///
 /// A mapped volume that kept its kind's reserve under a greater stated rate fails its row, and so does one that a lower
@@ -176,12 +283,12 @@ fn an_ebs_volume_that_stands_plans_over_its_own_layout_and_rests_by_the_rate_its
     let slow = rated(3_000, 131_072_000);
     let mapped = Some(DeviceKind::Ebs);
     let rows = [
-        (&fast, None, (81_920, 8_640), 934 + 12_960),
-        (&fast, mapped, (81_920, 8_640), 934 + 12_960),
+        (&fast, None, (81_920, 8_640), 934 + 18_576),
+        (&fast, mapped, (81_920, 8_640), 934 + 18_576),
         (&slow, None, (2_560, 2_560), 7_080),
-        (&slow, mapped, (78_125, 7_016), 934 + 7_016),
+        (&slow, mapped, (78_125, 7_016), 934 + 10_058),
         (&unrated(), None, (1_638, 1_638), 7_080),
-        (&unrated(), mapped, (78_125, 7_016), 934 + 7_016),
+        (&unrated(), mapped, (78_125, 7_016), 934 + 10_058),
     ];
     for (config, kind, (units, slots), floor) in rows {
         let row = format!(
@@ -199,13 +306,95 @@ fn an_ebs_volume_that_stands_plans_over_its_own_layout_and_rests_by_the_rate_its
             None => planned(config),
         };
         let new = new.expect("a new volume plans").layout();
-        assert_eq!(new, STANDING, "{row}: a new volume");
+        let longer = match config.volume_iops {
+            Some(_) => 65_536 - 16_384,
+            None => 0,
+        };
+        let units = STANDING.units + longer;
+        assert_eq!(new, Layout { units, ..STANDING }, "{row}: a new volume");
     }
 }
 
+/// 100,000 PUTs a second on an `ebs` volume that states its rates. A removed slot returns once the store acknowledges
+/// a certified end above it. The step is asked at half of the 8,640 slots the storage is told, 43 ms in, and two calls
+/// pass before it ends. At 40 ms a call those are 12,320 slots of the 19,510 of the mark.
+///
+/// Half of the rest tells the storage 4,320 slots and leaves a mark of 10,222: a step asked at 2,160 and the two calls
+/// take it whole, no slot is free, and PUTs wait for one.
+#[test]
+fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_40_milliseconds_keeps_a_slot_free()
+{
+    LISTING_US.set(Some(300_000));
+    a_load_finds_room(FAST_EBS, (40_000, 50_000));
+    assert!(LISTED.get() >= 1, "premise: a listing ends in the load");
+}
+
+/// The step's call waits behind the view's read, so two store calls pass between the storage's ask and its answer.
+#[test]
+fn a_full_owner_keeps_a_slot_free_beside_a_store_of_44_and_of_60_milliseconds_with_a_call_out_and_a_view_ahead_of_its_step()
+ {
+    const CALL_US: u64 = 44_000;
+    const SLOWER_US: u64 = 60_000;
+    let slower = Loaded {
+        rate: 50_000,
+        ..DRIVE
+    };
+    let mapped = Loaded {
+        kind: Some(DeviceKind::Ebs),
+        stated: false,
+        body: 1_000,
+        each: 100,
+        rate: 58_480,
+    };
+    let rows = [
+        (DRIVE, CALL_US, 150_000),
+        (DRIVE, CALL_US, 200_000),
+        (DRIVE, CALL_US, 250_000),
+        (DRIVE, CALL_US, 300_000),
+        (DRIVE, CALL_US, 500_000),
+        (FAST_EBS, CALL_US, 200_000),
+        (mapped, CALL_US, 250_000),
+        (slower, SLOWER_US, 200_000),
+    ];
+    let runs = rows.map(|(loaded, call_us, view_us)| {
+        let run = std::thread::spawn(move || a_load_finds_room(loaded, (call_us, view_us)));
+        (loaded, 2 * call_us, run)
+    });
+    for (loaded, calls_us, run) in runs {
+        let load = run.join().expect("each PUT of the load found room");
+        let (asked_us, commits) = load.longest_ask;
+        // The ask and the answer are each read in a round of their own.
+        assert!(
+            asked_us + 200 >= calls_us && commits < 3,
+            "premise: {calls_us} us of whole calls stood between the ask and its answer, and {commits} of them wrote the \
+             shard record, so one read a view: {loaded:?}: {load:?}"
+        );
+    }
+}
+
+fn a_load_finds_room(loaded: Loaded, store: (u64, u64)) -> Load {
+    const SPAN_US: u64 = 2_500_000;
+    let load = puts_on_a_full_table(loaded, SPAN_US, store);
+    let offered = SPAN_US * loaded.rate / 1_000_000;
+    let row = format!("{loaded:?} beside a store and a view of {store:?} us");
+    assert_eq!(u64::from(load.offered), offered, "premise: {row}");
+    assert!(
+        load.evicted >= offered,
+        "premise: {row}: the table was full: {load:?}"
+    );
+    assert_eq!(
+        (load.published, load.puts.room_waits, &load.stands[..]),
+        (offered, 0, &[][..]),
+        "{row}: each PUT is published, none waits for a slot and none stands: {load:?}"
+    );
+    assert!(load.least_free > 0, "{row}: {load:?}");
+    load
+}
+
 /// A stated rate raises what an owner keeps free and never lowers it. On a volume of 8 GiB that states 4,000 operations
-/// and 1,073,741,824 bytes a second, 120 ms of the rate are 31,457 units, and the kind's greatest rate retires 78,125
-/// in 80 ms, which the same volume keeps with no rate stated. At 4,194,304,000 bytes the rate's 122,880 stand above.
+/// and 1,073,741,824 bytes a second, 172 ms of the rate are 45,088 units, and the kind's greatest rate retires
+/// 167,968, of which the same volume keeps one part in 16 with no rate stated. At 4,194,304,000 bytes the rate's
+/// 176,128 stand above.
 ///
 /// The wrong form keeps the stated rate's units alone: the free room is then so small that it lies in pieces, and no
 /// run of the largest body's 63 units is among them.
