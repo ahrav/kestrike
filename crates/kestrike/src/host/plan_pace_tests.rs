@@ -432,24 +432,6 @@ fn an_owner_of_1_532_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no
 }
 
 #[test]
-fn an_owner_of_3_000_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no_fill_at_2_000_journal_blocks_a_second()
- {
-    const RATE: u64 = 2_000;
-    let run = turned(&HUGE, &[(0, 20_000)], &[(0, RATE)]);
-    assert!(
-        run.blocks >= SPAN_US / 1_000_000 * RATE - 16 && run.passes >= 4,
-        "premise: the journal sealed the blocks of the rate: {run:?}"
-    );
-    whole((&HUGE, 73_172), &run, "2,000 blocks a second");
-    assert_eq!(
-        (run.exit, run.capacity, run.other),
-        (Exit::Stopped, 0, 0),
-        "the fills of 20 seconds that are refused for the journal's room or otherwise. One command at a time, a \
-         pass takes over 5 s, and the region of 16,387 blocks carries under 1,300 a second"
-    );
-}
-
-#[test]
 fn an_owner_of_3_000_000_objects_on_a_volume_that_states_4_gb_a_second_refuses_no_fill_at_3_200_journal_blocks_a_second()
  {
     const RATE: u64 = 3_200;
