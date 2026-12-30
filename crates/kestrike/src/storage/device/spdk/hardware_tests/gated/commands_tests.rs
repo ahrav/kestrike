@@ -1079,7 +1079,7 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::hold::tenured(") < withdrawn, "{body}");
+    assert!(at("takeover::tenured(") < withdrawn, "{body}");
     assert!(withdrawn < at("hand.until("), "{body}");
 }
 
@@ -3581,7 +3581,7 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
     let (tenure, _) = tenure.split_once("\n}\n").unwrap();
     let begun = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
     let ended = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
-    let serving = "super::hold::tenured(&mut rig, direct, arming, gated);\n";
+    let serving = "takeover::tenured(&mut rig, direct, arming, gated, taking);\n";
     let places = [begun, serving, ended].map(|span| {
         assert_eq!(tenure.matches(span).count(), 1, "{span}");
         tenure.find(span)
@@ -5217,9 +5217,11 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "carried(exercise, loaded.1, crash, shape.cpus)",
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
-        "Armed::lodged(&base.state, base, ordinal, crash)",
+        "Armed::unopposed(&base.state, base, ordinal, crash)",
+        "clock::entered(clock, &base.state, base, ordinal)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
+        "takeover::lodged(base, ordinal, crash.takeover)?;\n        Armed::lodged(&base.state, base, ordinal, crash)\n    };",
+        "commands::owner_held(&exercise.base, ordinal, Some(&lodge), |lock| {\n        let clean = tenure(",
         "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
@@ -5407,15 +5409,18 @@ fn opened_at(cycle: &custody::Cycle, ordinal: u64, accepted: bool) {
 
 /// `streamed` is the cycle that an armed gated start 1 leaves behind a stream of two rounds and a clean end:
 /// its start record, an accepted open with the four records of [`BESIDE_AN_OPEN`], and its armed record of two
-/// rounds. Each of the four holds a line that no reader ahead of a launch opens.
+/// rounds. The tenure record is the cell's own line, which the rule on a takeover's form opens ahead of a
+/// launch. Each of the other three holds a line that no reader ahead of a launch opens.
 fn streamed() -> custody::Cycle {
-    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::exercise::{Exercise, record_name, tenure_record};
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
     opened_at(&cycle, 1, true);
     for kind in BESIDE_AN_OPEN {
         std::fs::write(cycle.state.join(record_name(kind, 1)), b"{}\n").unwrap();
     }
+    let tenure = tenure_record(&cycle.base(), 1);
+    std::fs::write(cycle.state.join(record_name("tenure", 1)), tenure).unwrap();
     let exercise = Exercise::read(&cycle.var()).unwrap();
     assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
     cycle
@@ -5485,7 +5490,7 @@ fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_stands_with_no_
 #[test]
 fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_down_to_the_one_it_answers()
  {
-    use super::super::cell::exercise::{Exercise, composing, record_name};
+    use super::super::cell::exercise::{Exercise, composing, record_name, tenure_record};
     let _words = composing(Composition::Cache { named: None });
     let admitted = |cycle: &custody::Cycle| ahead_of(cycle).map(|answer| answer.is_ok());
     let same = [false, false, true, false];
@@ -5505,6 +5510,8 @@ fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_d
     for kind in ["tenure", "end"] {
         std::fs::write(cycle.state.join(record_name(kind, 2)), b"{}\n").unwrap();
     }
+    let tenure = tenure_record(&cycle.base(), 2);
+    std::fs::write(cycle.state.join(record_name("tenure", 2)), tenure).unwrap();
     assert_eq!(
         admitted(&cycle),
         same,
@@ -5689,7 +5696,7 @@ fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let handed = concat!(
-        "    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);\n",
+        "    let (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);\n",
         "    let stop_requested = requested.load(Ordering::Acquire);\n",
         "    road.caused(cause(\n",
         "        tenured.ended.as_deref(),\n",

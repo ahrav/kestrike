@@ -125,6 +125,10 @@ impl Store for Probe {
         }
         self.inner.write(key, write)
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// How one `flip_for` call ended.

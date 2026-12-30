@@ -43,27 +43,55 @@ use super::commands::{judging, usage, written};
 use super::hold::Armed;
 use super::instant::{self, Instant};
 use super::reading::{self, Start, UNREAD};
+use super::takeover;
 
 /// The gated check's command: [`check_under`] over the cell's own check with its own seams, for the owner of
 /// the state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
 /// the cell's invocation it notes the state directory that invocation holds ([`Witness::note`]), so the gated
 /// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
-/// that another writer left.
+/// that another writer left. A cycle that a takeover's word arms is [`super::crash`]'s to judge: this command exits
+/// 2 where the word is set, and where a start of the cycle was given a form ([`Witness::unarmed`]).
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
+    if let Err(why) = takeover::unarmed(var) {
+        return usage(&why);
+    }
     let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
-        let answers = |dir: &Path| {
-            seen.note(dir);
-            answering(dir)
-        };
-        let calls = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-            seen.note(&exercise.base.state);
-            remote(exercise, pattern, opening)
-        };
+        let base = Exercise::read(var).map(|exercise| exercise.base);
+        let answers = listened(seen, base, answering);
+        let calls = connected(seen, remote);
         let seams = (answers, calls);
         super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
     };
     check_under(var, caller.0, cell, &mut Printed)
+}
+
+/// `listened` puts two acts ahead of `listening`, the cell's seam behind a refused open. The cell's check runs that seam
+/// or the one of [`connected`] behind its choice of the open and ahead of its first request and its report. The seam
+/// notes the directory ([`Witness::note`]) and ends the check over a cycle of a takeover ([`Witness::unarmed`]).
+pub(crate) fn listened(
+    seen: &Witness,
+    base: Result<Base, String>,
+    listening: impl FnOnce(&Path) -> Result<bool, String>,
+) -> impl FnOnce(&Path) -> Result<bool, String> {
+    move |dir: &Path| {
+        seen.note(dir);
+        let state = dir.to_owned();
+        seen.unarmed(base.map(|base| Base { state, ..base }))?;
+        listening(dir)
+    }
+}
+
+/// `connected` puts the two acts of [`listened`] ahead of `connect`, the cell's seam that gives its connection.
+pub(crate) fn connected<C>(
+    seen: &Witness,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+) -> impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String> {
+    move |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        seen.note(&exercise.base.state);
+        seen.unarmed(Ok(exercise.base.clone()))?;
+        connect(exercise, pattern, opening)
+    }
 }
 
 /// `check_under` is the one composition the command and its cases run: [`check_by`] over the cell's check
@@ -94,11 +122,31 @@ struct Seen {
 }
 
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
-/// It holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ.
+/// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
+/// the refusal of a cycle that a takeover arms.
 #[derive(Default)]
-pub(crate) struct Witness(std::cell::RefCell<Option<Result<Seen, ()>>>);
+pub(crate) struct Witness {
+    noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
+    armed: std::cell::RefCell<Option<String>>,
+}
 
 impl Witness {
+    /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]). An
+    /// owner states the form of its start ahead of its open record, so behind the check's choice of an open the form of
+    /// that open's start stands. A refusal stays here, and [`check_by`] ends with 2 for it.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of `base`, of the listing of the starts and of [`takeover::judges`].
+    fn unarmed(&self, base: Result<Base, String>) -> Result<(), String> {
+        let judged = base.and_then(|base| {
+            let start = last_start(&base.state);
+            let start = start.map_err(|error| format!("the starts: {:?}", error.kind()))?;
+            takeover::judges(&base, start, None)
+        });
+        judged.inspect_err(|why| *self.armed.borrow_mut() = Some(why.clone()))
+    }
+
     /// `note` notes what the cell's check judges through `dir`, the state directory its invocation holds:
     /// the directory's device and inode, its last start and the digest of that start's record. A note that
     /// does not read, and a second note that differs from the first, void the witness.
@@ -111,7 +159,7 @@ impl Witness {
                 launch: reading::launched(dir, ordinal),
             })
             .ok_or(());
-        let mut held = self.0.borrow_mut();
+        let mut held = self.noted.borrow_mut();
         *held = match held.take() {
             None => Some(noted),
             Some(first) if first == noted => Some(first),
@@ -128,7 +176,7 @@ impl Witness {
             ordinal: held.by.ordinal,
             launch: held.launch.clone(),
         });
-        let noted = self.0.borrow().clone().and_then(Result::ok);
+        let noted = self.noted.borrow().clone().and_then(Result::ok);
         held.launch.is_some() && kept.is_some() && noted == kept
     }
 }
@@ -139,7 +187,8 @@ impl Witness {
 /// an arm's word that is neither of the two and, under the event arm, an instant's word that neither reader
 /// takes, one that names no point of the kind, and a word of a crash's instant, which names no state for an
 /// event check to judge by. Under the control arm that reader reads no instant's word, so a
-/// word that ends a gated start there, by the crash's reader, ends no check. It returns the status of
+/// word that ends a gated start there, by the crash's reader, ends no check. It returns 2 as well, with nothing printed,
+/// where the witness found a cycle that a takeover arms, whatever `cell` returned. Elsewhere it returns the status of
 /// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
 /// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
 /// ([`Held::admitted`]). It hands `cell` a [`Witness`], which the cell's check fills from inside its own
@@ -159,7 +208,11 @@ pub(crate) fn check_by(
     let held = instant.map(|instant| (instant, Held::admitted(var, owner)));
     let mut printed = Vec::new();
     let seen = Witness::default();
-    match cell(&mut printed, &seen) {
+    let exit = cell(&mut printed, &seen);
+    if let Some(why) = seen.armed.take() {
+        return usage(&why);
+    }
+    match exit {
         0 => {
             let witnessed = |held: &&Held| seen.saw(held);
             let under = held

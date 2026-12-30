@@ -511,7 +511,12 @@ fn owners_are_served(owners: u8) {
         "the phases of gets alone are summed: {record:#}"
     );
     for phase in phases {
-        let first = phase["first_ns"].as_array().unwrap();
+        // On a busy host one owner can end its few gets ahead of another's first.
+        let Some(first) = phase["first_ns"].as_array() else {
+            let why = phase["unsummed"].as_str().unwrap();
+            assert!(why.ends_with("the owners share no window"), "{why}");
+            continue;
+        };
         let first: Vec<u64> = first.iter().map(|ns| ns.as_u64().unwrap()).collect();
         assert_eq!(
             first,
@@ -686,9 +691,10 @@ fn a_panic_outside_a_tenure_is_held_and_the_run_gives_no_word_of_its_arena() {
 }
 
 /// With the range's offset dropped behind the lay, the second owner reads the first range at the places of its own
-/// objects. The sibling's object there fails its check, so each get is refused or missed, and the run fails by it.
+/// objects. A record names its key, its slot, its session and its version and no range. So where both owners laid a
+/// key at one place, the owner serves the sibling's object, and the comparison of the bytes alone tells it.
 #[test]
-fn a_dropped_range_offset_fails_the_run_and_serves_no_sibling_s_object() {
+fn a_dropped_range_offset_fails_the_run_and_no_sibling_s_object_counts_as_whole() {
     let told = told(2, Plant::OffsetDropped(2));
     assert!(
         !told.stands && told.record["exit"] == 1,
@@ -703,7 +709,11 @@ fn a_dropped_range_offset_fails_the_run_and_serves_no_sibling_s_object() {
         told.record
     );
     let failed = told.record["owners"][1]["life"]["failed"].to_string();
-    let named = ["IntegrityError", "gets of keys that the owner laid missed"];
+    let named = [
+        "IntegrityError",
+        "gets of keys that the owner laid missed",
+        "came back with other bytes",
+    ];
     assert!(named.iter().any(|why| failed.contains(why)), "{failed}");
 }
 

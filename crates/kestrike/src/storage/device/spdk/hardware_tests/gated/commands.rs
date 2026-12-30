@@ -43,6 +43,7 @@ use super::owner::{
 };
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
+use super::takeover;
 use crate::bind::{format_pci, identity_reach};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
@@ -60,7 +61,7 @@ const BYTES: &str = "BYTES";
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, of the endings
-/// record and of the capture ceiling, which the start hands its owner's unit.
+/// record, of the capture ceiling and of a takeover's form, which the start hands its owner's unit.
 pub(crate) struct Cased<B = Binder>(pub(crate) B, pub(crate) Given);
 
 pub(crate) trait Cast: Owner {
@@ -350,6 +351,7 @@ impl<B: Cast> Owner for Cased<B> {
         names.extend(Given::names());
         names.push(Reader::name(instants::ENDINGS));
         names.push(Reader::name(super::ceiling::CEILING));
+        names.push(Reader::name(takeover::TAKEOVER));
         names
     }
 
@@ -614,7 +616,8 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
 /// `crash` counts, and the concurrency that the workload's admitted bytes state. The exercise's shape keeps its own
 /// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
 /// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
-/// that the tenure's own check would refuse behind its bind.
+/// that the tenure's own check would refuse behind its bind. For a start that was given a takeover's form it sizes
+/// the shape that [`takeover::shortened`] returns, and refuses one that the named extents fill.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
@@ -631,7 +634,10 @@ pub(crate) fn carried(
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
     let base = &exercise.base;
-    let (shape, cut) = super::cut::shaped(&base.state, sizing::kinded(shape)?)?;
+    let (shape, cut) = super::cut::shaped(
+        &base.state,
+        takeover::shortened(sizing::kinded(shape)?, crash.takeover)?,
+    )?;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
         .map(|width| cut.map_or(width, |(puts, _)| puts))
@@ -662,7 +668,9 @@ pub(crate) fn carried(
     let storage = sizing::storage(&wide, pattern, &sized.layout)
         .map_err(|why| format!("the sizing: {why}"))?;
     let planned = shape.pools().map_err(|why| format!("the arena: {why}"))?;
-    fills_held(planned.pool(PoolKind::ReceiveWrite).count, &storage).map_err(|why| {
+    let lent = crash.takeover.map_or(0, |_| takeover::EXTENTS as u32);
+    let buffers = planned.pool(PoolKind::ReceiveWrite).count;
+    fills_held(buffers.saturating_sub(lent), &storage).map_err(|why| {
         format!(
             "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \
              binds no device",
@@ -724,7 +732,7 @@ pub(crate) fn owner_under(
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
-    let crash = match crash.recording(var) {
+    let crash = match crash.recording(var).and_then(|crash| crash.taking(var)) {
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
@@ -925,10 +933,17 @@ pub(super) fn earlier(
 }
 
 /// `served` runs the tenure of start `ordinal` under the watch of its instant. The unit's variables state the
-/// instant, and the state directory's open records state whether an earlier start of the cycle stands. It lodges
-/// the start's armed record ahead of the tenure and exits 2 where that record is not confirmed, so no accepted
-/// open of a start with an instant stands without its armed record. `armed` is what the owner's words arm of
-/// the writes record, as [`admitted`] read it.
+/// instant, and the state directory's open records state whether an earlier start of the cycle stands. `armed` is
+/// what the owner's words arm of the writes record, as [`admitted`] read it.
+///
+/// A start that was given a takeover's form runs over the shape that [`takeover::shortened`] returns. Ahead of every
+/// record of its own, `served` exits 2 for a form that is not the cycle's ([`takeover::same`]) and for an entry at
+/// the armed record's name that is not this start's ([`Armed::unopposed`]).
+///
+/// The owner's entry lodges the form's record and behind it the armed record, under the owner lock and ahead of the
+/// tenure record. An owner whose record is not confirmed there exits 1 with no tenure. So no accepted open of a
+/// start with an instant stands without its armed record, and an owner that its clock, its form or the owner lock
+/// refuses leaves none.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -943,7 +958,9 @@ pub(crate) fn served(
         Ok(cut) => cut,
         Err(why) => return usage(&why),
     };
-    let kinded = sizing::kinded(shape.clone()).and_then(|kinded| super::cut::shaped(state, kinded));
+    let kinded = sizing::kinded(shape.clone())
+        .and_then(|kinded| takeover::shortened(kinded, crash.takeover))
+        .and_then(|kinded| super::cut::shaped(state, kinded));
     let kinded = match kinded {
         Ok((kinded, _)) => kinded,
         Err(why) => return usage(&why),
@@ -962,7 +979,10 @@ pub(crate) fn served(
     if let Err(why) = clock::ahead(clock.source()) {
         return usage(&why);
     }
-    if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
+    if let Err(why) = takeover::same(base, ordinal, crash.takeover) {
+        return usage(&why);
+    }
+    if let Err(why) = Armed::unopposed(&base.state, base, ordinal, crash) {
         return usage(&why);
     }
     if let Err(why) = clock::entered(clock, &base.state, base, ordinal) {
@@ -972,7 +992,11 @@ pub(crate) fn served(
     let _clocked = clocking(clock == Provider::Segment);
     let watching = instants::watching(watch);
     let mut road = Owned::default();
-    let exit = commands::owner_held(&exercise.base, ordinal, |lock| {
+    let lodge = || {
+        takeover::lodged(base, ordinal, crash.takeover)?;
+        Armed::lodged(&base.state, base, ordinal, crash)
+    };
+    let exit = commands::owner_held(&exercise.base, ordinal, Some(&lodge), |lock| {
         let clean = tenure(
             exercise,
             (ordinal, lock),
@@ -1235,7 +1259,8 @@ fn tenure(
     let begun = |limits| {
         let held = |arming| holding(arming, shape, pattern, instants::parked());
         let arming = recorded(base, ordinal, armed).map(held);
-        arming.map(|arming| (Direct::new(limits), limits, arming))
+        let spare = crash.takeover.map_or(0, |_| takeover::EXTENTS as u16);
+        arming.map(|arming| (Direct::sparing(limits, spare), limits, arming))
     };
     let placed = match arena(shape, TestPlatform::linux()) {
         Ok(arena) => match limits().and_then(begun) {
@@ -1297,7 +1322,7 @@ fn tenure(
         serial: serial.to_owned(),
         run: base.run.clone(),
         cycle: base.cycle,
-        bytes: shape.bytes,
+        bytes: base.bytes,
         depth: shape.values().table_depth,
         tick: shape.tick(),
         bounded: shape.bounded(),
@@ -1338,7 +1363,15 @@ fn tenure(
     if let Some(line) = connecting((base, ordinal), &lock.0, shape, pattern) {
         told(format_args!("CONNECT {line}"));
     }
-    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
+    let taking = crash.takeover.map(|_| takeover::Armed {
+        dir: lock.0.directory().anchored(),
+        base: base.clone(),
+        ordinal,
+        ends: shape.bytes,
+        clock: clock_us,
+        patience_us: takeover::PATIENCE_US,
+    });
+    let (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);
     let stop_requested = requested.load(Ordering::Acquire);
     road.caused(cause(
         tenured.ended.as_deref(),
@@ -1662,7 +1695,13 @@ fn networked(
 pub(crate) type Crashed<'k> =
     &'k dyn Fn(Var<'_>, Binder, Option<&str>, Given) -> Result<Box<dyn Owner>, String>;
 
+/// `crash_alone` is what a kind that one host reaches admits of a gated command's words: a crash's instant or none,
+/// and no takeover, which preempts a registration that such a disk's owner never takes.
 pub(crate) fn crash_alone(var: Var<'_>) -> Result<(), String> {
+    if let Some(form) = takeover::Form::read(var)? {
+        let name = takeover::TAKEOVER;
+        return Err(Reader::refused(name, form.word(), TAKEOVER_ON_ONE_HOST));
+    }
     match instant::worded(var)? {
         instant::Word::State(_) => Err(instant::refused(STATE_ON_ONE_HOST)),
         instant::Word::Unset | instant::Word::Crash => Ok(()),
@@ -1670,6 +1709,7 @@ pub(crate) fn crash_alone(var: Var<'_>) -> Result<(), String> {
 }
 
 const STATE_ON_ONE_HOST: &str = "a state of the write path is read on the network-disk kind alone";
+const TAKEOVER_ON_ONE_HOST: &str = "a takeover runs on the network-disk kind alone";
 
 pub(crate) fn start_with(var: Var<'_>, kinded: Crashed<'_>) -> i32 {
     hosted(var, |var, caller, launch| {
@@ -1738,9 +1778,8 @@ pub(super) fn hosted_over<U>(
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
 /// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word or the capture
-/// ceiling's, where [`arms`] refuses what the words arm and where
-/// [`ahead_of_launch`] refuses the workload or the crash. The start
-/// observes the
+/// ceiling's, where [`Given::taking`] refuses the takeover's, where [`arms`] refuses what the words arm and where
+/// [`ahead_of_launch`] refuses the workload, the crash or a form that is not the cycle's. The start observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
 /// reader takes ends the start with that reader's line and the writes record's text beside it
@@ -1784,7 +1823,7 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
-    let crash = match crash.recording(var) {
+    let crash = match crash.recording(var).and_then(|crash| crash.taking(var)) {
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
@@ -1823,7 +1862,8 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
 /// `ahead_of_launch` returns [`carried`]'s errors: an exercise the composition does not take, the workload's
 /// admission, a digest that changed behind its first read, the sizing's refusals, among them the pattern with the
 /// stream's refills, a pool plan that does not validate and a PUT width the tenure's arena cannot hold. Behind
-/// them it returns [`instants::same_stream`]'s, as that function states them, among them a start that stands
+/// them it returns [`takeover::next`]'s, among them a form that is not the cycle's, and then
+/// [`instants::same_stream`]'s, as that function states them, among them a start that stands
 /// behind an earlier start of its cycle that was armed with another stream.
 pub(super) fn ahead_of_launch(
     exercise: &Exercise,
@@ -1831,6 +1871,7 @@ pub(super) fn ahead_of_launch(
     crash: &Given,
 ) -> Result<(), String> {
     carried(exercise, workload_sha256, crash, None)?;
+    takeover::next(&exercise.base, crash.takeover)?;
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
 }
 
@@ -1844,8 +1885,9 @@ pub(super) fn behind_launch(exit: i32, exercise: &Exercise, crash: &Given) -> i3
 }
 
 /// `armed` lodges the armed record of the start that just launched, the state directory's last start, where
-/// `crash` names an instant, as [`Armed::lodged`] does. The owner's command lodged the record ahead of its tenure,
-/// so the start finds it standing and counts it as written where it reads as the record this start writes.
+/// `crash` names an instant, as [`Armed::lodged`] does. The owner's entry lodged the record ahead of its tenure,
+/// so the start finds it standing and counts it as written where it reads as the record this start writes. A start
+/// that was given no instant looks at no record here: its owner's entry refused one that stood.
 ///
 /// It exits 0 behind the record and for a start that was given no instant. Where the record is not confirmed it
 /// exits 1 and tells that it did not stop the owner's unit, which stays active with its instant until `stop` or
@@ -2051,6 +2093,30 @@ fn owner() {
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text"]
 fn start() {
     commands::run(start_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume whose gated start was given a takeover's form, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER; the exercise's step pending runs it behind the fill"]
+fn pending() {
+    commands::run(takeover::pending_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume whose start behind the former's end was given the takeover's form self, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER; the exercise's step successor runs it behind that start"]
+fn successor() {
+    commands::run(takeover::successor_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume whose successor's gated start was given a takeover's form, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER; the exercise's step overwrite runs it behind the successor's open"]
+fn overwrite() {
+    commands::run(takeover::overwrite_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume whose named extents the step overwrite wrote in the tenure that serves, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER and, where the wait is another than 2000 ms, KESTRIKE_CELL_READBACK_MS; the exercise's step readback runs it behind the step overwrite"]
+fn readback() {
+    commands::run(takeover::readback_command);
 }
 
 #[test]
