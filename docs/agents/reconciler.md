@@ -3771,7 +3771,7 @@ An earlier build reads format 2 alone and refuses a file of format 3 whole,
 whether or not it lists a disk. A running loop of that build prints
 `directory file <path>: format 3, expected 2` at each tick, reads no shard
 and takes no step. A start of it exits 2, and the unit is not started again
-(`RestartPreventExitStatus=2 3 4`). So every loop of the zone runs a build
+(`RestartPreventExitStatus` lists 2). So every loop of the zone runs a build
 that reads format 3 ahead of the first edit that writes it:
 `kestrike-reconciler --version` prints `family=directory reads=2-3` for such
 a build and `reads=2-2` for an earlier one. A rollback to an earlier build
