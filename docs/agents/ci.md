@@ -5600,12 +5600,17 @@ a manual run or the hook lacks a matching run. Also run it separately
 to test the hook or diagnose a failure. Keep the hook enabled on the push.
 Resolve failures before retrying.
 
-Before landing, compare the checks the change requires with the
-[landing gate](#a-landing-gate-outside-the-workflow). If the base changed
-an input of a required check that the gate omits, run that check on the
-combined tree. This includes `model-links check`, `chaos-validate-contract`
-and `chaos-receipt-replay` when selected. Require a pass under each check's
-own comparison rules. If the base moves again, reassess the affected checks.
+Before landing, select the required checks again. Use the rules and
+registries on the combined tree and compare that tree with the current
+base. A new row in `verification/models/links.json` on `main` can cite a
+file the branch edits and require a check the push never selected.
+
+For each required check the [landing gate](#a-landing-gate-outside-the-workflow)
+omits, run it on the combined tree if it is newly required or any of its
+inputs changed. This applies to `model-links check`, `chaos-validate-contract`
+and `chaos-receipt-replay`, among others. Follow each check's own comparison
+rules and require a pass. If the base moves, repeat the selection and
+recheck any new or affected results before landing.
 Verify review of the final head under [Landing](../DECISIONS.md#landing).
 
 ## Pre-push checks
