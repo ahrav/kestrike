@@ -1668,7 +1668,8 @@ The model abstracts these things, and each bounds what a pass shows:
     loop's origin stands a tick behind its first survey past its read of the
     barrier's version (`ZoneLoop::fence`, `Fencing::stamp`), so its first
     listing stands a tick and a settle period or more behind the barrier, and
-    its flip a further settle period: 310 and 610 seconds at the defaults
+    its flip a further settle period behind the survey that follows that
+    listing: 310 and 620 seconds at the defaults
     (`TICK_US`, `DETACH_SETTLE_US`).
   - The pause stays below a tick up to the loop's last read of its clock.
     `ZoneLoop::promote` reads the loop's clock (`Budget::in_tick`) ahead of the
