@@ -223,9 +223,12 @@
 //! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
 //! none.
 //!
-//! Each case waits its serve time behind one reading of readiness and reads no service in between: an
-//! owner that ended behind its readiness line still gives a `stop` at status 0 and the case's last
-//! witness.
+//! The first case waits its serve time behind one reading of readiness and reads no service in between:
+//! an owner that ended behind its readiness line still gives a `stop` at status 0 and the case's last
+//! witness. The second reads a service once more, through `supervised-restart`, which ends at 0 only
+//! where a child behind the killed one reached `Serving`; it can end ahead of its `stop` at three
+//! readings behind its serve time's half: the status of `kill`, the status of `supervised-restart`, and
+//! the child that the kill's note and the restart's line name.
 //!
 //! A case that ends short restores nothing: it leaves the volume bound and, behind `start`, the unit
 //! started. Behind the first case `kestrike-owner stop --config` stops the unit and
