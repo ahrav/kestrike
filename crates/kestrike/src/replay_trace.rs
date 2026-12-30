@@ -189,11 +189,10 @@ pub(crate) fn refuses_a_partial_trace<T>(
     (family, state): (&str, &str),
     replay: impl Fn(&str) -> Result<T, String>,
 ) {
-    let refusal = |edit: &dyn Fn(&mut Vec<Value>, &mut serde_json::Map<String, Value>)| {
+    let refusal = |edit: &dyn Fn(&mut Vec<Value>, &mut Value)| {
         replay(&edited(json, |trace| {
             let mut states = trace["states"].take();
-            let meta = trace["#meta"][family].as_object_mut().unwrap();
-            edit(states.as_array_mut().unwrap(), meta);
+            edit(states.as_array_mut().unwrap(), &mut trace["#meta"][family]);
             trace["states"] = states;
         }))
         .err()
@@ -204,7 +203,7 @@ pub(crate) fn refuses_a_partial_trace<T>(
     assert_eq!(
         refusal(&|states, meta| {
             states.remove(0);
-            meta.insert("steps".into(), (states.len() - 1).into());
+            meta["steps"] = (states.len() - 1).into();
         }),
         Some(format!(
             "action 0: the trace starts at {second}, not at init"
@@ -218,6 +217,7 @@ pub(crate) fn refuses_a_partial_trace<T>(
             assert_eq!(
                 refusal(&|states, meta| {
                     states.truncate(kept);
+                    let meta = meta.as_object_mut().unwrap();
                     match steps.clone() {
                         Some(steps) => meta.insert("steps".into(), steps),
                         None => meta.remove("steps"),
