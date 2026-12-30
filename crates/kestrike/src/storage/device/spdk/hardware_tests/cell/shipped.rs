@@ -26,7 +26,7 @@ use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::{Form, LaidLines, Watch, Wire};
+use super::peer::{Prepares, Form, LaidLines, Watch, Wire};
 use super::seconds::SECOND_US;
 use crate::bind::{DeviceKind, FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
@@ -227,6 +227,7 @@ pub(super) struct Seats {
     pub watch: Watch,
     pub lines: LaidLines,
     pub changes: bool,
+    pub prepares: Prepares,
 }
 
 impl Seats {
@@ -241,6 +242,7 @@ impl Seats {
             watch: Watch::None,
             lines: LaidLines::Cache,
             changes: false,
+            prepares: Prepares::Authority,
         }
     }
 }
@@ -330,6 +332,12 @@ impl Plan {
             owners,
             attachment: instance,
         };
+        if seats.prepares == Prepares::Begin && AttachShape::facts(drive.kind).put_ahead == 0 {
+            return Err(format!(
+                "the peers send a larger fill's PREPARE with its BEGIN, and the plan of {} takes no fragment ahead of its READY",
+                drive.kind.name()
+            ));
+        }
         let product = Product::of_owner(&config, seats.recovery, Some(drive), index)
             .map_err(|refused| format!("the product's plan: {refused}"))?;
         let product = match seats.owner {
@@ -446,8 +454,20 @@ impl Plan {
             endpoint: self.config.endpoint,
             peers: PRINCIPALS.map(|principal| (principal, peer_key(principal))),
             epoch: 1,
-            config: self.product.owner(storage)?,
+            config: self.owner(storage)?,
         })
+    }
+
+    /// The owner's configuration by the product's plan. Under `Prepares::Begin` it states the word for larger bodies beside the plan's word for a single fragment.
+    pub(super) fn owner<P: Platform>(
+        &self,
+        storage: &Storage<P>,
+    ) -> Result<crate::net::OwnerConfig, String> {
+        let mut caps = self.product.owner(storage)?;
+        if self.seats.prepares == Prepares::Begin {
+            caps.put.ahead_large = caps.put.ahead;
+        }
+        Ok(caps)
     }
 }
 
@@ -1375,7 +1395,7 @@ where
         None => product.inputs(shard, holder, (storage, Some(mapped))),
     };
     let inputs = inputs.ok_or("the reservation limits and the bounds disagree")?;
-    let caps = product.owner(storage)?;
+    let caps = plan.owner(storage)?;
     let keyed = PRINCIPALS.map(peer_key);
     let entries: Vec<KeyEntry<'_>> = (PRINCIPALS.iter().zip(&keyed))
         .map(|(&principal, key)| KeyEntry { principal, key })
@@ -1867,6 +1887,7 @@ where
             "watcher": seats.watch.seat(seats.form, &seats.peers),
             "laid_lines": seats.lines.word(),
             "changed_byte": seats.changes,
+            "large_prepares": seats.prepares.word(),
             "node": seats.node,
         }),
         work,

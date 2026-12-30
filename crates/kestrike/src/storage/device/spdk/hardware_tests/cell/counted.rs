@@ -17,7 +17,7 @@ use super::loads_tape::{Marked, Played, Road, Round, Sections, restarted, sample
 use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
-use super::peer::{Form, LaidLines, Peer, Setup, Watch, Wire};
+use super::peer::{Prepares, Form, LaidLines, Peer, Setup, Watch, Wire};
 use super::phases::{Plan as Phases, Ran, Step};
 use super::samples::Samples;
 use super::shipped::{
@@ -62,6 +62,7 @@ pub(super) struct Turned {
     lines: LaidLines,
     /// Whether the first peer thread changes one byte of one laid body in each paced phase.
     changes: bool,
+    prepares: Prepares,
     turn_cpu: Option<u32>,
     commit: Option<String>,
     pub(super) several: Option<Several>,
@@ -216,6 +217,7 @@ const PEER: &str = "PEER";
 const WATCH: &str = "WATCH";
 const LAID: &str = "LAID";
 const CHANGED: &str = "CHANGED_BYTE";
+const PREPARES: &str = "PREPARES";
 /// What each phase of a run with the word `CHANGED_BYTE` states where nothing else failed it.
 pub(super) const NO_ROW: &str = "no row: the run changes one byte of a laid body";
 const SERIAL: &str = "ADMITTED_SERIAL";
@@ -224,7 +226,7 @@ const HOSTS: &str = "ATTACHED_HOSTS";
 const KINDS: &str = "the cell starts it on the kinds ebs, nvme and hdd alone";
 const NO_OWNER: &str = "the product's owner starts in a lab build of this program alone";
 
-const OWN: [&str; 22] = [
+const OWN: [&str; 23] = [
     STORE,
     LISTING,
     SENDS,
@@ -241,6 +243,7 @@ const OWN: [&str; 22] = [
     WATCH,
     LAID,
     CHANGED,
+    PREPARES,
     CAPACITY,
     HOSTS,
     OWNERS,
@@ -362,6 +365,7 @@ impl Seated {
             watch: self.watcher.map_or(turned.watch, Watch::At),
             lines: turned.lines,
             changes: turned.changes,
+            prepares: turned.prepares,
         })
     }
 }
@@ -485,6 +489,11 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             None => false,
             Some("1") => true,
             Some(other) => return Err(Reader::refused(CHANGED, other, "1")),
+        },
+        prepares: match reader.set(PREPARES)? {
+            None => Prepares::Authority,
+            Some(said) => Prepares::worded(&said)
+                .ok_or_else(|| Reader::refused(PREPARES, &said, Prepares::RULE))?,
         },
         compare: match reader.set(Compare::VARIABLE)? {
             None => Compare::Edges,
@@ -649,6 +658,7 @@ impl Turned {
             watch: self.watch,
             lines: self.lines,
             changes: self.changes,
+            prepares: self.prepares,
         };
         let sizes = self.sizes(phases, volume_bytes).map_err(refused)?;
         let at = (Path::new("/"), instance);
@@ -693,6 +703,7 @@ pub(super) struct Dialed<'s, 'e> {
     watch: Watch,
     lines: LaidLines,
     changes: bool,
+    prepares: Prepares,
     peer: Option<Peer<'s>>,
 }
 
@@ -715,6 +726,7 @@ impl<'s, 'e> Dialed<'s, 'e> {
             watch: seats.watch,
             lines: seats.lines,
             changes: seats.changes,
+            prepares: seats.prepares,
             peer: None,
         }
     }
@@ -753,6 +765,7 @@ impl loads::Peer for Dialed<'_, '_> {
                 watch: self.watch,
                 lines: self.lines,
                 changes: self.changes,
+                prepares: self.prepares,
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
@@ -949,6 +962,7 @@ pub(super) fn seated(
         watch: Watch::None,
         lines: LaidLines::Cache,
         changes: false,
+        prepares: Prepares::Authority,
     })
 }
 
@@ -994,6 +1008,7 @@ fn turn(
         watch: turned.watch,
         lines: turned.lines,
         changes: turned.changes,
+        prepares: turned.prepares,
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
     let sizes = turned.sizes(phases, bytes)?;

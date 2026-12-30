@@ -7,7 +7,9 @@ use std::collections::VecDeque;
 use super::loads::{self, Answer, End, Planned};
 use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, READY, SMALL, Shared, Wire, seat};
+use super::peer::{
+    Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL, Shared, Wire, seat,
+};
 use crate::net::{
     Bootstrap, Caps, Direction, FLOWS, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN,
     Header, KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PeerId, Role, Sessions, Status,
@@ -22,6 +24,8 @@ const TAKES: usize = 4;
 const RETRY_NS: u64 = 3_000_000;
 /// The product's client waits this long for a fragment that a receipt leaves out before it sends it again.
 const GAP_NS: u64 = 500_000;
+/// The flag of a PUT PREPARE that leaves ahead of its AUTHORITY, as the product's frames state it.
+const PUT_AHEAD: u8 = 0x01;
 const WAIT_NS: u64 = 10_000_000_000;
 /// The wait for the answer of an INVALIDATE, which is sent once.
 const ONCE_NS: u64 = 1_000_000_000;
@@ -103,6 +107,10 @@ pub(super) struct Put {
     gap: u64,
     /// The instant at which the fill's last control frame is due again.
     retry: u64,
+    /// Whether the fill's PREPARE leaves with its BEGIN, flagged and under no serial.
+    early: bool,
+    /// Of an early fill's BEGIN and PREPARE, the frames still to send: 2 for both, 1 for the PREPARE.
+    lead: u8,
 }
 
 impl Put {
@@ -120,6 +128,8 @@ impl Put {
             holes: Vec::new(),
             gap: u64::MAX,
             retry: u64::MAX,
+            early: false,
+            lead: 0,
         }
     }
 
@@ -211,6 +221,9 @@ impl Put {
             return false;
         }
         self.retry = now + RETRY_NS;
+        if self.step == Step::Begin && self.early {
+            self.lead = 2;
+        }
         if self.step == Step::Ready {
             self.again = (self.base..self.sent).collect();
             self.holes.retain(|hole| !hole.gap);
@@ -281,6 +294,9 @@ pub(super) struct Ahead<'e> {
     laying: usize,
     lines: LaidLines,
     changes: bool,
+    prepares: Prepares,
+    /// The `put_ahead` word of the owner's session READY.
+    takes: u16,
     greeted: u64,
     /// The owner's datagrams counted at the last look, and for each look that found new ones its count and its clock.
     seen: u64,
@@ -309,6 +325,7 @@ impl<'e> Ahead<'e> {
         wire: &'e Wire,
         (bodies, classes): (&'e [u8], &'e [Class]),
         lines: LaidLines,
+        prepares: Prepares,
     ) -> Result<Self, String> {
         let (principal, key) = &wire.peers[lane];
         let entry = [KeyEntry {
@@ -351,6 +368,8 @@ impl<'e> Ahead<'e> {
             laying: 0,
             lines,
             changes: false,
+            prepares,
+            takes: 0,
             greeted: 0,
             seen: 0,
             stood: VecDeque::new(),
@@ -501,13 +520,16 @@ impl<'e> Ahead<'e> {
                 grant: self.window + get.base,
                 ..shaped(Kind::Ack)
             },
-            Work::Put(Put {
-                step: Step::Begin, ..
-            }) => Header {
+            Work::Put(put) if put.step == Step::Begin && put.lead != 1 => Header {
                 remaining_ms,
                 ..frame_header(Kind::PutBegin, request, planned.key)
             },
             Work::Put(put) => Header {
+                flags: if put.step == Step::Begin {
+                    PUT_AHEAD
+                } else {
+                    0
+                },
                 allocation: put.serial,
                 remaining_ms: TTL_MS,
                 ..shaped(Kind::PutPrepare)
@@ -604,18 +626,21 @@ impl<'e> Ahead<'e> {
                     }
                 }
             }
+            let led = |flight: &Flight| matches!(&flight.work, Work::Put(put) if put.step == Step::Begin && put.lead == 1);
+            let timed =
+                marked > 0 || watched && self.flights[usize::from(slot)].as_ref().is_some_and(led);
             // `opened` is this thread's clock reading before it writes the frames into a posted buffer. It is `None` for the first frames of a watched lane, which the watcher writes.
-            let opened = match (watched, marked) {
+            let opened = match (watched, timed) {
                 (false, _) => Some(self.wait(instant)?),
-                (true, 0) => loads::clock(),
-                (true, _) => None,
+                (true, false) => loads::clock(),
+                (true, true) => None,
             };
             let Ok(mut inside) = self.port.enter() else {
                 return Ok(());
             };
             let mut to = posted(&mut self.spare, &mut inside).ok_or("a posted buffer")?;
             let bytes = heads[..made].as_flattened();
-            if marked > 0 {
+            if timed {
                 inside.hand_at(to, bytes, instant, &marks[..marked]);
             } else {
                 inside.write(&mut to, 0, bytes);
@@ -624,6 +649,7 @@ impl<'e> Ahead<'e> {
             drop(inside);
             let at = loads::clock().unwrap_or(now);
             for &slot in &slots[..count] {
+                let mut prepare_owed = false;
                 if let Some(flight) = self.flights[usize::from(slot)].as_mut() {
                     if opened.is_some_and(|opened| opened < flight.instant) {
                         flight.written_ahead = flight.written_ahead.saturating_add(1);
@@ -641,6 +667,10 @@ impl<'e> Ahead<'e> {
                     }
                     if let Work::Put(put) = &mut flight.work {
                         put.retry = at.max(instant) + RETRY_NS;
+                        if put.step == Step::Begin && put.lead > 0 {
+                            put.lead -= 1;
+                            prepare_owed = put.lead == 1;
+                        }
                     }
                     if let Work::Get(get) = &mut flight.work {
                         get.advertised = self.window + get.base;
@@ -654,6 +684,9 @@ impl<'e> Ahead<'e> {
                             self.end(slot, end, took);
                         }
                     }
+                }
+                if prepare_owed {
+                    self.owes(slot);
                 }
             }
         }
@@ -697,7 +730,13 @@ impl<'e> Ahead<'e> {
                     self.changes = changed.is_none();
                 }
                 let cut = self.cuts[usize::from(planned.class)];
-                Work::Put(Put::new((Step::Begin, 0), cut, laid))
+                let class = self.classes[usize::from(planned.class)];
+                let early = self.prepares == Prepares::Begin
+                    && self.takes == 0x0101
+                    && FragmentGeometry::fragments(class.staged() as u64) >= 2;
+                let mut put = Put::new((Step::Begin, 0), cut, laid);
+                (put.early, put.lead) = (early, if early { 2 } else { 0 });
+                Work::Put(put)
             }
             Op::Invalidate => Work::Invalidate,
         };
@@ -749,6 +788,7 @@ impl<'e> Ahead<'e> {
         let mut copied = false;
         let mut ahead = flight.ahead;
         let fill = matches!(flight.work, Work::Put(_));
+        let with_prepare = matches!(&flight.work, Work::Put(put) if put.early);
         if let Work::Put(put) = flight.work {
             copied = put.copied;
             let parts = put.laid.into_iter().flat_map(|laid| laid.parts);
@@ -783,6 +823,7 @@ impl<'e> Ahead<'e> {
                 written_ahead: flight.written_ahead.saturating_add(u16::from(early)),
                 ahead,
                 changed: flight.changed,
+                with_prepare,
                 end_kind,
             },
         ));
@@ -959,7 +1000,9 @@ impl<'e> Ahead<'e> {
                 return;
             }
             Kind::Ready => {
-                let _ = self.sessions.on_ready(&verified);
+                if self.sessions.on_ready(&verified).is_ok() {
+                    self.takes = header.put_ahead;
+                }
                 return;
             }
             kind if kind.is_ownership() => return,
@@ -985,10 +1028,18 @@ impl<'e> Ahead<'e> {
             (Work::Put(put), Kind::PutAuthority) if put.step == Step::Begin => {
                 put.serial = header.allocation;
                 put.step = Step::Prepare;
-                self.owes(slot);
+                let prepared = put.early && put.lead == 0;
+                if !prepared {
+                    self.owes(slot);
+                }
                 self.sealing.push_back(slot);
             }
             (Work::Put(put), Kind::PutReady) => {
+                let unnamed = put.early && put.step == Step::Begin && put.lead == 0;
+                if unnamed {
+                    (put.serial, put.step) = (header.allocation, Step::Prepare);
+                    self.sealing.push_back(slot);
+                }
                 if put.step == Step::Prepare {
                     put.retry = took + RETRY_NS;
                     put.step = Step::Ready;
@@ -1465,12 +1516,13 @@ pub(super) fn run(
     (bodies, classes): (&[u8], &[Class]),
     (cpu, form, lines): (Option<usize>, Form, LaidLines),
     changes: bool,
+    prepares: Prepares,
     shared: &Shared,
 ) -> Result<(), String> {
     seat(cpu)?;
     let clock = || loads::clock().ok_or("the load's clock gave no reading");
     let mut sessions = (lanes.into_iter())
-        .map(|lane| Ahead::new(lane, wire, (bodies, classes), lines))
+        .map(|lane| Ahead::new(lane, wire, (bodies, classes), lines, prepares))
         .collect::<Result<Vec<_>, _>>()?;
     let count = sessions.len();
     let made_ns = (sessions.iter().map(Ahead::near).min()).unwrap_or(NEAR_NS);

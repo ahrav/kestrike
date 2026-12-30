@@ -9,7 +9,9 @@ use super::ahead::{Put, Step};
 use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Setup, Watch, Wire};
+use super::peer::{
+    Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Prepares, Setup, Watch, Wire,
+};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
@@ -171,6 +173,9 @@ struct Asked {
     split: bool,
     lines: LaidLines,
     changes: bool,
+    prepares: Prepares,
+    /// Whether the owner states 1 in both bytes of `put_ahead`.
+    takes_ahead: bool,
 }
 
 const PLAIN: Asked = Asked {
@@ -182,6 +187,8 @@ const PLAIN: Asked = Asked {
     split: false,
     lines: LaidLines::Cache,
     changes: false,
+    prepares: Prepares::Authority,
+    takes_ahead: false,
 };
 
 /// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
@@ -232,7 +239,11 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
         loses: Rc::clone(&loses),
     };
     let mut budget = EngineBudget::new(1 << 26);
-    let mut owner = Owner::start(OWNER, bundle, keys, transport, &receive, &mut budget)
+    let mut config = OWNER;
+    if asked.takes_ahead {
+        (config.put.ahead, config.put.ahead_large) = (1, 1);
+    }
+    let mut owner = Owner::start(config, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
         .expect("the owner starts over the rings");
     let coverage = asked.fenced.then(|| {
@@ -257,7 +268,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
                 endpoint: OWNER.endpoint,
                 peers,
                 epoch: 1,
-                config: OWNER,
+                config,
             },
             bodies: &bodies,
             classes: &CLASSES,
@@ -269,6 +280,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             },
             lines: asked.lines,
             changes: asked.changes,
+            prepares: asked.prepares,
         };
         body(Scene {
             owner,
@@ -965,6 +977,64 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
                 assert_eq!(words.map(Value::as_str), said.map(Some));
             });
         }
+    }
+}
+
+/// For a fill of two or more fragments, `begin` sends PREPARE with BEGIN when the owner's READY states 1 in both bytes of `put_ahead`. That PREPARE has `flags = 1` and `allocation = 0`.
+#[test]
+fn a_fill_of_three_fragments_sends_its_flagged_prepare_with_its_begin_where_the_owner_states_its_word()
+ {
+    const AT: u64 = 5_000_000;
+    const FLAGGED: u8 = 1;
+    for (prepares, takes_ahead, watched, class, with_prepare) in [
+        (Prepares::Begin, true, false, 0, true),
+        (Prepares::Begin, true, true, 0, true),
+        (Prepares::Authority, true, false, 0, false),
+        (Prepares::Begin, false, false, 0, false),
+        (Prepares::Begin, true, false, 1, false),
+    ] {
+        let asked = Asked {
+            rings: (160, 64),
+            form: Form::Laid,
+            watched,
+            prepares,
+            takes_ahead,
+            ..PLAIN
+        };
+        let row = format!("{prepares:?} {takes_ahead} {watched} {class}");
+        scene(asked, |mut scene| {
+            ready(&mut scene);
+            scene.seen.borrow_mut().clear();
+            let fill = Planned {
+                at: AT,
+                ..send(Op::Fill, 1, class)
+            };
+            let fill = scene.answered(&[fill])[0];
+            let ended = (fill.end_kind, fill.with_prepare);
+            assert_eq!(ended, (End::Stored, with_prepare), "{row}: {fill:?}");
+            assert_eq!((fill.written_ahead, fill.ahead), (0, [0; 3]), "{row}");
+            let control: Vec<_> = (scene.seen.borrow().iter())
+                .filter(|(frame, _)| matches!(frame.kind, Kind::PutBegin | Kind::PutPrepare))
+                .map(|(frame, _)| (frame.kind, frame.flags, frame.allocation != 0))
+                .collect();
+            let prepare = match with_prepare {
+                true => (Kind::PutPrepare, FLAGGED, false),
+                false => (Kind::PutPrepare, 0, true),
+            };
+            let at = control
+                .iter()
+                .position(|(kind, ..)| *kind == Kind::PutPrepare);
+            let at = at.unwrap_or_else(|| panic!("{row}: no PREPARE in {control:?}"));
+            let begins = control[..at].iter();
+            let begins = begins.filter(|frame| **frame == (Kind::PutBegin, 0, false));
+            assert!(
+                at >= 1 && begins.count() == at,
+                "{row}: a BEGIN, or the same BEGIN again, stands ahead of the first PREPARE: {control:?}"
+            );
+            assert_eq!(control[at], prepare, "{row}: {control:?}");
+            let hit = scene.answered(&[send(Op::Get, 1, class)])[0];
+            assert_eq!(hit.end_kind, End::Hit, "{row}");
+        });
     }
 }
 

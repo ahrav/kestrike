@@ -883,6 +883,16 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
         assert_eq!(refusal(&whole, &[]).as_deref(), Some(refused));
     }
     std::fs::write(path, &sized).unwrap();
+    assert_eq!(refusal(&whole, &[("PREPARES", "begin")]), None);
+    let worded = refusal(&whole, &[("PREPARES", "soon")]);
+    let rule = "KESTRIKE_CELL_PREPARES: soon: authority or begin";
+    assert_eq!(worded.as_deref(), Some(rule));
+    std::fs::write(path, sized.replace("nvme", "hdd")).unwrap();
+    assert_eq!(refusal(&whole, &[]), None, "premise: the words pass on hdd");
+    let unheld = refusal(&whole, &[("PREPARES", "begin")]).expect("hdd takes no fragment ahead");
+    let why = "the plan of hdd takes no fragment ahead of its READY";
+    assert!(unheld.ends_with(why), "{unheld}");
+    std::fs::write(path, &sized).unwrap();
     let laid = refusal(&whole, &[("YOUNG_KEYS", "9")]);
     let rule = "KESTRIKE_CELL_YOUNG_KEYS: 9: at most the 8 keys that the workload lays";
     assert_eq!(laid.as_deref(), Some(rule));
