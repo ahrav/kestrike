@@ -1962,6 +1962,8 @@ fn carried(unit_ns: u64, pace: u64, (from_s, to_s): (u64, u64)) -> Carried {
 
     const FILL: u64 = 32_768;
     const KEYS: u64 = 4_096;
+    /// `carried` uses `probe_fill` for changes due more than `LEAD_US` before `from_us`.
+    const LEAD_US: u64 = 500_000;
     type Job = Reverse<(u64, u64, u64, u64, u32)>;
     type Lane = (Upload, Option<(u64, u64, u32)>, Vec<u8>);
     roll_tests::reset();
@@ -2067,6 +2069,10 @@ fn carried(unit_ns: u64, pace: u64, (from_s, to_s): (u64, u64)) -> Carried {
         let due = at.min(to_us) * pace / 1_000_000;
         while due_all < due {
             due_all += 1;
+            if at + LEAD_US < from_us {
+                let _ = round.storage.probe_fill(now * 1_000);
+                continue;
+            }
             offered += u64::from(at >= from_us);
             if let Some(i) = idle.pop_front() {
                 asked[i] = Some((at, version[i]));
