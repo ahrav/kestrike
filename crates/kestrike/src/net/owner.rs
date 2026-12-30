@@ -649,6 +649,7 @@ thread_local! {
     pub(super) static TURN_STEPS: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static HOLD_VERDICTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static VERDICT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static VERDICTS_A_TURN: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     pub(super) static HAND_OVER_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(HAND_OVER) };
 }
 
@@ -4689,6 +4690,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         // The verdicts of one upload come in runs, and the upload is looked at once behind each run.
         let mut run = None;
         let mut first = None;
+        #[cfg(test)]
+        let mut left = VERDICTS_A_TURN.get();
         while let Some(verdict) = self.checks.take() {
             self.copied_out -= u32::from(verdict.place.copied());
             let table = verdict.place.table();
@@ -4702,6 +4705,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     first = None;
                     self.report.handled -= 1;
                     self.drop_as(reason, 1);
+                }
+            }
+            #[cfg(test)]
+            {
+                left -= 1;
+                if left == 0 {
+                    break;
                 }
             }
         }

@@ -358,7 +358,7 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn claim_run<'a, C, P: Platform>(", "digest": "a05a9ed6198ad122badc3700c91ec99fc72cb3c062b572e83c627c9d101de05d"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn settle_place<C, P: Platform>(", "digest": "f9f8eadf902ca50a4ccb771604773b9bf7ac3232653b4abbf3eeac6fb0a87efd"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn resent<C, P: Platform>(", "digest": "753a6dde48bf7c5017dc8a405f8d86e0596131284ead5507a19c24b9e970fe65"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn acknowledge<C, P: Platform>(", "digest": "0547b23c518d4b46dbd56152d29da15dda39a58fedab13c0d9afd81f293635fa"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn acknowledge<C, P: Platform>(", "digest": "7d5216a49bafed2910502bc4290b9bc502e31e6408639fa378c5880e322898b6"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn takes(&self, epoch: u64, header: &Header) -> bool", "digest": "758f3d6c743f111a35bfd18b1d218458dab3d69771ac8975b061c9d27e726b30"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn flush_acks<C, P: Platform>(", "digest": "c7cdd782954aa45d496f35cf48d6c6a1b9f32255e40b36f49bffe54bf80fbcbf"}
       ],

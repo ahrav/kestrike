@@ -8,7 +8,7 @@ use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::owner::{
     DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US,
-    OwnerConfig, RUNS, Step, TURN_STEPS,
+    OwnerConfig, RUNS, Step, TURN_STEPS, VERDICTS_A_TURN,
 };
 use super::owner_hit_checks_tests::wrongly_tagged;
 use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload};
@@ -3353,5 +3353,194 @@ fn a_turn_whose_one_command_is_spent_leaves_the_other_body_s_command_its_verdict
             "commands sent, verdicts taken and maintenance calls. Both bodies' last fragments arrive with \
              the first turn, and nothing arrives with the second"
         );
+    });
+}
+
+struct Few;
+
+impl Few {
+    fn a_turn(verdicts: usize) -> Self {
+        VERDICTS_A_TURN.set(verdicts);
+        Self
+    }
+}
+
+impl Drop for Few {
+    fn drop(&mut self) {
+        VERDICTS_A_TURN.set(usize::MAX);
+    }
+}
+
+/// The holes that a client sends again at once: fragments left out below one that the receipt names and that left from the same port, eight or a multiple of eight above.
+fn shown_lost(ack: &Header) -> Vec<u32> {
+    let (base, mask) = (ack.index, ack.offset);
+    let named =
+        |index: u32| index > base && index <= base + 64 && mask >> (index - base - 1) & 1 == 1;
+    (base..base + 64)
+        .filter(|&hole| !named(hole) && (hole + 8..base + 65).step_by(8).any(named))
+        .collect()
+}
+
+/// Bursts the fragments `sent` of a body of thirty into an owner with one checking thread and takes `few` verdicts a turn. Returns the receipts of those turns.
+fn receipts_of_a_burst(
+    scene: &mut Scene<'_, '_>,
+    (upload, object): (Upload, &[u8]),
+    sent: impl Iterator<Item = u32>,
+    few: usize,
+) -> Vec<Header> {
+    let held = Held::hold();
+    for index in sent {
+        let (header, body) = piece(scene, upload, object, index);
+        scene.inject_edited(upload.peer, &header, &body, |_| {});
+    }
+    scene.turns(2);
+    scene.replies(upload.peer);
+    drop(held);
+    let _few = Few::a_turn(few);
+    let mut receipts = Vec::new();
+    let mut turns = 0;
+    let owes = |scene: &Scene<'_, '_>| scene.owner.uploads_and_hits_owed()[0].iter().sum::<u64>();
+    assert!(
+        owes(scene) > 0,
+        "premise: a checker holds fragments of the burst"
+    );
+    while owes(scene) > 0 {
+        turns += 1;
+        assert!(turns < 10_000, "the checks of the burst end");
+        scene.turns(1);
+        let replies = scene.replies(upload.peer);
+        receipts.extend(
+            replies
+                .into_iter()
+                .filter(|reply| reply.kind == Kind::PutAck),
+        );
+    }
+    receipts
+}
+
+#[test]
+fn a_receipt_shows_no_loss_of_a_fragment_that_is_here_and_waits_for_its_check() {
+    for ahead in [false, true] {
+        for few in [1, 2, 3, 5] {
+            scene_of_window(THIRTY_TWO, |mut scene| {
+                scene.owner.lend_ahead(ahead);
+                let object = payload(30 * 8_192, 4330);
+                let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+                let burst = (upload, &object[..]);
+                let receipts = receipts_of_a_burst(&mut scene, burst, 0..count, few);
+                let row = format!("lent ahead {ahead}, {few} verdicts a turn");
+                for ack in &receipts {
+                    assert_eq!(shown_lost(ack), Vec::<u32>::new(), "{row}: {ack:?}");
+                }
+                scene.turns(20);
+                assert_eq!(scene.owner.put_report().published, 1, "{row}");
+                scene.reopen(OTHER);
+                assert_eq!(scene.fetch(5), object, "{row}");
+            });
+        }
+    }
+}
+
+#[test]
+fn a_receipt_shows_a_lost_fragment_once_a_later_one_of_its_port_is_checked() {
+    const LOST: u32 = 9;
+    for ahead in [false, true] {
+        scene_of_window(THIRTY_TWO, |mut scene| {
+            scene.owner.lend_ahead(ahead);
+            let object = payload(30 * 8_192, 4331);
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            let burst = (upload, &object[..]);
+            let sent = (0..count).filter(|index| *index != LOST);
+            let receipts = receipts_of_a_burst(&mut scene, burst, sent, 2);
+            let shown: Vec<_> = receipts.iter().map(shown_lost).collect();
+            assert!(
+                shown
+                    .iter()
+                    .all(|lost| lost.iter().all(|index| *index == LOST)),
+                "{shown:?}"
+            );
+            assert_eq!(
+                shown.last(),
+                Some(&vec![LOST]),
+                "lent ahead {ahead}: {shown:?}"
+            );
+            let (header, body) = piece(&mut scene, upload, &object, LOST);
+            scene.inject_edited(OTHER, &header, &body, |_| {});
+            scene.turns(20);
+            assert_eq!(scene.owner.put_report().published, 1);
+            scene.reopen(OTHER);
+            assert_eq!(scene.fetch(5), object);
+        });
+    }
+}
+
+#[test]
+fn a_fragment_whose_check_fails_is_a_loss_in_the_receipts_behind_it() {
+    const WRONG: u32 = 9;
+    scene_of_window(THIRTY_TWO, |mut scene| {
+        scene.owner.lend_ahead(false);
+        let object = payload(30 * 8_192, 4332);
+        let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let (header, body) = piece(&mut scene, upload, &object, WRONG);
+        let sealed = scene.sealed(OTHER, &header, &body, |_| {});
+        let wrong = wrongly_tagged(&scene, OTHER, &sealed);
+        scene.nets[OTHER].borrow_mut().inject(1, &wrong);
+        let burst = (upload, &object[..]);
+        let sent = (0..count).filter(|index| *index != WRONG);
+        let receipts = receipts_of_a_burst(&mut scene, burst, sent, 2);
+        scene.turns(4);
+        let mut shown: Vec<_> = receipts.iter().map(shown_lost).collect();
+        let late = scene.replies(OTHER);
+        let late = late.iter().filter(|reply| reply.kind == Kind::PutAck);
+        shown.extend(late.map(shown_lost));
+        assert!(
+            shown
+                .iter()
+                .all(|lost| lost.iter().all(|index| *index == WRONG)),
+            "{shown:?}"
+        );
+        assert_eq!(shown.last(), Some(&vec![WRONG]), "{shown:?}");
+        scene.inject_edited(OTHER, &header, &body, |_| {});
+        scene.turns(20);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_receipt_shows_no_loss_of_a_fragment_that_the_drive_took_ahead_of_its_verdict() {
+    const LATER: u32 = 8;
+    scene_of_window(THIRTY_TWO, |mut scene| {
+        let object = payload(30 * 8_192, 4333);
+        let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        send(&mut scene, upload, &object, LATER..LATER + 1);
+        let acks = |scene: &mut Scene<'_, '_>| {
+            let replies = scene.replies(OTHER).into_iter();
+            let acks = replies.filter(|reply| reply.kind == Kind::PutAck);
+            acks.collect::<Vec<_>>()
+        };
+        let alone = acks(&mut scene);
+        assert_eq!(
+            alone.last().map(shown_lost),
+            Some(vec![0]),
+            "premise: fragment 0 has not arrived, and a later one of its port is named"
+        );
+        let before = written(&scene);
+        let held = Held::hold();
+        send(&mut scene, upload, &object, 0..1);
+        for index in 1..LATER {
+            send(&mut scene, upload, &object, index..index + 1);
+        }
+        assert!(written(&scene) > before, "premise: the drive took a piece");
+        for ack in &acks(&mut scene) {
+            assert_eq!(shown_lost(ack), Vec::<u32>::new(), "{ack:?}");
+        }
+        drop(held);
+        send(&mut scene, upload, &object, LATER + 1..count);
+        scene.turns(20);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert_eq!(scene.fetch(5), object);
     });
 }
