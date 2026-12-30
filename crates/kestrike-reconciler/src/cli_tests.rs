@@ -307,3 +307,131 @@ fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
         assert_eq!(refused, "an argument holds a control character", "{line:?}");
     }
 }
+
+/// Each line holds one slip, and its place is the slipped word's count behind the command, counted by hand.
+/// `slipped` has a key's shape and stands where a slip can put a key: in a flag's place, behind `--retire` and
+/// among the optional words.
+#[test]
+fn a_refused_word_of_check_or_install_is_named_by_its_count_and_not_printed() {
+    let digest = "ab".repeat(32);
+    let slipped = "c0ffee11".repeat(8);
+    let (config, new, lock, directory) = (
+        "/etc/c.json",
+        "/etc/d.json.new",
+        "/etc/d.lock",
+        "/etc/d.json",
+    );
+    let check = ["check", "--config", config, "--candidate", new];
+    let install = [
+        ["install", "--config", config, "--candidate", new].as_slice(),
+        &[
+            "--sha256",
+            &digest,
+            "--lock",
+            lock,
+            "--directory",
+            directory,
+        ],
+    ]
+    .concat();
+    let with = |head: &[&'static str], tail: &[&'static str]| [head, tail].concat();
+    let put = |at: usize, word| {
+        let mut line = install.clone();
+        line[at] = word;
+        line
+    };
+    let host = "is no host's number or names a host a second time";
+    let none = "is none of `--prior`, `--prior-sha256`, `--retire`, `--lost` and `--uncompared`";
+    let pair = "`--prior` and `--prior-sha256` stand one without the other".to_owned();
+    let cases: [(Vec<&str>, String); 18] = [
+        (vec!["check"], "`--config`, word 1, is missing".to_owned()),
+        (
+            check[..2].to_vec(),
+            "`--config`, word 1, has no word behind it".to_owned(),
+        ),
+        (
+            check[..3].to_vec(),
+            "`--candidate`, word 3, is missing".to_owned(),
+        ),
+        (
+            with(&check[..3], &["--candiate", new]),
+            "word 3 is not `--candidate`".to_owned(),
+        ),
+        (
+            with(&["check", "--candidate", new], &check[1..3]),
+            "word 1 is not `--config`".to_owned(),
+        ),
+        ([&check[..], &[&slipped]].concat(), format!("word 5 {none}")),
+        (with(&check, &["--retire=12"]), format!("word 5 {none}")),
+        (
+            [&check[..], &["--retire", &slipped]].concat(),
+            format!("word 6, behind `--retire`, {host}"),
+        ),
+        (
+            with(&check, &["--retire", "12", "--retire", "12"]),
+            format!("word 8, behind `--retire`, {host}"),
+        ),
+        (
+            with(&check, &["--uncompared", "--uncompared"]),
+            "word 6 is a second `--uncompared`".to_owned(),
+        ),
+        (with(&check, &["--prior", "/k"]), pair),
+        (
+            [
+                &check[..],
+                &["--prior", "/k", "--prior-sha256", &digest, "--uncompared"],
+            ]
+            .concat(),
+            "`--prior` stands beside `--uncompared`".to_owned(),
+        ),
+        (
+            put(6, ""),
+            "word 6, behind `--sha256`, is not 64 lowercase hexadecimal digits".to_owned(),
+        ),
+        (
+            [
+                &install[..5],
+                &["--lock", lock, "--sha256", &digest],
+                &install[9..],
+            ]
+            .concat(),
+            "word 5 is not `--sha256`".to_owned(),
+        ),
+        (put(7, &slipped), "word 7 is not `--lock`".to_owned()),
+        (
+            install[..9].to_vec(),
+            "`--directory`, word 9, is missing".to_owned(),
+        ),
+        (
+            install[..10].to_vec(),
+            "`--directory`, word 9, has no word behind it".to_owned(),
+        ),
+        (
+            [&install[..], &["--lost", "0"]].concat(),
+            format!("word 12, behind `--lost`, {host}"),
+        ),
+    ];
+    for (line, place) in cases {
+        let args: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        let refused = parse(&args).expect_err("the command line is refused");
+        let end = format!(" after {}, where {place}", line[0]);
+        assert!(
+            refused.starts_with("expected `--config <file> --candidate <file>"),
+            "{line:?}: {refused}"
+        );
+        assert!(refused.ends_with(&end), "{line:?}: {refused}");
+        let typed = [
+            config,
+            new,
+            lock,
+            "/k",
+            &slipped,
+            &digest,
+            "--candiate",
+            "--retire=12",
+        ];
+        for word in typed {
+            assert!(!refused.contains(word), "{line:?} prints {word}: {refused}");
+        }
+    }
+}

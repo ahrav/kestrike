@@ -534,7 +534,12 @@ configuration, and no command ends by that signal.
   document, and the command is refused for that.
 
   Every other outcome exits 2 with one
-  line on standard error: a refused command line, with the usage; a
+  line on standard error: a refused command line, with the usage, whose
+  line ends behind `where` with the place of the first word that does not
+  fit, as ``word 3 is not `--candidate` `` or
+  ``word 6, behind `--sha256`, is not 64 lowercase hexadecimal digits``: a
+  count of the words behind `check` or `install` and the program's own
+  words, and no word of the command line; a
   configuration file that fails its read, behind its path; and behind
   `candidate <path>: `, `failed a check of the directory file: ...` for a
   candidate that fails one, its zone included,
