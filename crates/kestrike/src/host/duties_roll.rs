@@ -473,8 +473,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     pub fn start_words(&self) -> Option<&str> {
-        let filed = self.start_refused == Some(StartRefusal::File);
-        self.start_words.as_deref().filter(|_| filed)
+        let worded = matches!(
+            self.start_refused,
+            Some(StartRefusal::File | StartRefusal::Replay)
+        );
+        self.start_words.as_deref().filter(|_| worded)
     }
 
     /// `start_changed` returns `true` when the refused start admission's stage or [`Duties::start_words`] differ
@@ -1130,34 +1133,43 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
-        (again, kept): (bool, Option<u64>),
+        from: (bool, Option<u64>),
     ) -> Result<bool, CaptureError> {
+        let read = self.reach_of(owner, record, from)?;
+        Ok(read.is_some_and(|(blocks, most)| blocks <= most))
+    }
+
+    fn reach_of<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: &ShardRecord,
+        (again, kept): (bool, Option<u64>),
+    ) -> Result<Option<(u64, u64)>, CaptureError> {
         let (session, cut) = (owner.tenure().get(), record.cut);
         let kept = kept == Some(cut);
         let loaded = kept && record.ancestry.as_slice().len() < MAX_CHAIN;
         let stands = (record.checkpoint).is_some_and(|named| named.session == session || loaded);
         if !stands || !self.reconciled(record) {
-            return Ok(false);
+            return Ok(None);
         }
         // A newly initialized capture has `lets == 0` and uses the same reach as an absent capture.
-        let (lets, met) = (self.capture.as_ref()).map_or((0, false), |capture| {
-            let met = capture.apart || self.unpublished_pass();
-            match capture.slow {
-                true => (capture.paced_lets, met),
-                false => (capture.lets, false),
-            }
-        });
+        let capture = self.capture.as_ref();
+        let met = capture
+            .is_some_and(|capture| capture.slow && (capture.apart || self.unpublished_pass()));
         (owner.storage()).with_suffix_counted(|log| {
+            let head = log.head();
             let half = log.exit_reach();
             let most = match kept {
                 true => half / 2,
                 false => half,
             };
+            let lets = capture.map_or(0, |capture| capture.lets(head));
             let room = match (again || kept || met) && lets > 0 {
                 true => lets.min(most),
                 false => most,
             };
-            log.head().saturating_sub(cut) <= half.saturating_mul(2).saturating_sub(room)
+            let reach = half.saturating_mul(2).saturating_sub(room);
+            Some((head.saturating_sub(cut), reach))
         })
     }
 
@@ -1171,6 +1183,29 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             return Ok(false);
         }
         self.stands_apart(owner, record, (again, kept))
+    }
+
+    fn outlasts<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: &ShardRecord,
+        from: (bool, Option<u64>),
+        left_us: u64,
+    ) -> Result<bool, CaptureError> {
+        let took_us = (self.capture.as_ref()).map_or(0, |capture| capture.took_us);
+        if took_us < left_us {
+            return Ok(false);
+        }
+        let Some((blocks, reach)) = self.reach_of(owner, record, from)? else {
+            return Ok(false);
+        };
+        self.start_refused = Some(StartRefusal::Replay);
+        self.start_words = Some(format!(
+            "the journal stands {blocks} blocks above the checkpoint and a restart leaves its next start at most {reach}; \
+             the checkpoint pass that starts now takes about {} s: send the restart again behind it",
+            took_us.div_ceil(1_000_000)
+        ));
+        Ok(true)
     }
 
     /// Starts the machine of an accepted request from a view submitted after its acceptance: a restart's on the
@@ -1255,7 +1290,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 return None;
             }
-            let step = match step {
+            let mut step = match step {
                 Step::StopFills if !transfers(&planned) => {
                     if now < roll.ask_at {
                         self.polled = true;
@@ -1289,11 +1324,23 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         Ok(false) | Err(_) => {}
                     }
                 }
-                match self.publication_stands(owner, &record, (again, roll.kept)) {
+                let own = match transfers(&planned) {
+                    true => None,
+                    false => self.own_cut(owner),
+                };
+                let kept = roll.kept.or(own);
+                match self.publication_stands(owner, &record, (again, kept)) {
                     Ok(true) => planned = planned.standing(),
-                    Ok(false) => {}
+                    Ok(false) if kept.is_some() && !transfers(&planned) => {
+                        let left_us = deadline_us - waited_us;
+                        match self.outlasts(owner, &record, (again, kept), left_us) {
+                            Ok(true) => step = Step::Resume(Resume::Deadline),
+                            Err(CaptureError::Unavailable) => return None,
+                            Ok(false) | Err(_) => {}
+                        }
+                    }
                     Err(CaptureError::Unavailable) => return None,
-                    Err(_) => {}
+                    Ok(false) | Err(_) => {}
                 }
             }
             started(roll);
