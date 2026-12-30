@@ -11,7 +11,7 @@ use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
     BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, Health, HostReport, HostState,
     Metadata, Phase, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention,
-    VolumeEntry, Withdrawal, WriterId,
+    SecondOwner, VolumeEntry, Withdrawal, WriterId,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::{host, instance_of_host};
@@ -267,6 +267,8 @@ pub(crate) struct World {
     pub(crate) retired: Vec<Host>,
     /// Shards whose owner's report holds no entry of them, as the report of a restarted owner process can.
     pub(crate) unreported: Vec<Shard>,
+    /// The second owner's reading of each split volume, by its leading shard; one absent here serves.
+    pub(crate) seconds: BTreeMap<Shard, VolumeEntry>,
     /// The directory revision the view carries.
     pub(crate) directory: u64,
     /// Hosts whose report states the health bit `Unhealthy`.
@@ -339,6 +341,21 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
     }
 }
 
+pub(crate) fn second_of(record: &ShardRecord) -> VolumeEntry {
+    let second = ShardRecord {
+        shard: shard(record.shard.get() + 100),
+        ..*record
+    };
+    let session = session_of(record.generation.get() as u32, record.attempts * 2);
+    VolumeEntry {
+        checkpoint: Some(NamedCheckpoint {
+            session,
+            ..NamedCheckpoint::default()
+        }),
+        ..serving_entry(&second)
+    }
+}
+
 /// The entry a waiting standby publishes for `record`: phase `Standby` and the standby role on the record's active
 /// volume, named by the record.
 pub(crate) fn standby_entry(record: &ShardRecord) -> VolumeEntry {
@@ -395,6 +412,7 @@ impl World {
             relist: Some,
             retired: Vec::new(),
             unreported: Vec::new(),
+            seconds: BTreeMap::new(),
             directory: 1,
             unhealthy: Vec::new(),
             terminated: Vec::new(),
@@ -450,7 +468,19 @@ impl World {
         let departed = (self.departed.iter())
             .filter(|(at, _)| *at == number)
             .map(|(_, entry)| *entry);
-        let entries = owned.chain(standing).chain(departed).collect();
+        let entries: Vec<_> = owned.chain(standing).chain(departed).collect();
+        let second = |(at, entry): (usize, &VolumeEntry)| {
+            let record = self.records.get(&entry.shard)?;
+            let split = record.owner == number && record.ranges() > 1;
+            let reading = self.seconds.get(&entry.shard).copied();
+            split.then(|| SecondOwner {
+                entry: at as u8,
+                ranges: 2,
+                index: 1,
+                reading: reading.unwrap_or_else(|| second_of(record)),
+            })
+        };
+        let second_owners = entries.iter().enumerate().filter_map(second).collect();
         HostReport {
             schema: hosted.schema,
             writer: WriterId {
@@ -464,7 +494,7 @@ impl World {
                 ..unobserved(build, headroom)
             },
             entries,
-            second_owners: Vec::new(),
+            second_owners,
         }
     }
 

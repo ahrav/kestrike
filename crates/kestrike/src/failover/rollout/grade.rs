@@ -1,15 +1,17 @@
 //! [`grade`] evaluates one admitted action against the tick's reports and records.
 
 use crate::failover::records::{Host, ShardRecord, VolumeId};
+use crate::failover::report::status::volume_serves;
 use crate::failover::report::{
     Ended, EndedExit, Exit, ExitStatus, Hold, HostReport, Metadata, Phase, RecordedRole,
     RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal,
 };
 use crate::failover::rollout::gate::{
-    Action, ActionKind, Bounds, Observation, Reason, ShardFact, usable,
+    Action, ActionKind, Bounds, Observation, Reason, ShardFact, serving_owner,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::evidence::waits;
+use crate::failover::zone_loop::observe::second_reading;
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 
@@ -138,7 +140,10 @@ pub(crate) fn graded(
             }
         };
     let renewed = moved && at_record(entry, record);
-    if let Some(reason) = unhealthy(entry, renewed, action.saved) {
+    let second = second_reading(report, record.active).filter(|_| record.ranges() > 1);
+    let refused = unhealthy(entry, renewed, action.saved)
+        .or_else(|| second.and_then(|reading| unhealthy(reading, renewed, false)));
+    if let Some(reason) = refused {
         return (Grade::Unhealthy(reason), lineage);
     }
     let beside = match action.kind {
@@ -151,26 +156,35 @@ pub(crate) fn graded(
     let later = action
         .seen
         .is_some_and(|(boot, sequence)| report.writer.boot != boot || report.sequence > sequence);
+    let answered = |reading: &VolumeEntry| {
+        reading.withdrawal.is_none()
+            && reading.served.is_some_and(|served| served > 0)
+            && reading.read_defects == Some(0)
+    };
     let basic = renewed
         && later
         && record.owner == serving
         && built(report, action)
         && entry.role == Some(RecordedRole::Owner)
-        && entry.in_service()
-        && !entry.withheld
-        && entry.refusal.is_none()
-        && entry.withdrawal.is_none()
-        && entry.served.is_some_and(|served| served > 0)
-        && entry.read_defects == Some(0)
+        && volume_serves(record, entry, second)
+        && answered(entry)
+        && second.is_none_or(answered)
         && (!action.saved || entry.retention.is_some())
         && standby_of(&covered(fact, observation, eased), record, observation).is_ok()
         && beside == Pairs::Whole
         && windowed;
+    let certified = |reading: &VolumeEntry| {
+        let session = reading
+            .tenure
+            .map(|(generation, epoch)| session_of(generation.get() as u32, epoch.get()));
+        session.is_some() && reading.checkpoint.map(|named| named.session) == session
+    };
     let grade = match basic {
         true => Grade::Healthy {
-            full: tenure(record).is_some_and(|session| {
-                (record.checkpoint).is_some_and(|named| named.session == session)
-            }),
+            full: second.is_none_or(certified)
+                && tenure(record).is_some_and(|session| {
+                    (record.checkpoint).is_some_and(|named| named.session == session)
+                }),
         },
         false => Grade::Inconclusive,
     };
@@ -409,8 +423,8 @@ pub(crate) fn pairs_among(
             continue;
         }
         let serves = owner
-            .and_then(|report| owner_entry(report, record))
-            .is_some_and(usable);
+            .and_then(|report| serving_owner(report, record))
+            .is_some();
         let own = record
             .standby
             .and_then(|standby| observation.report(standby));

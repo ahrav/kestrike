@@ -569,3 +569,34 @@ fn a_rollback_held_for_an_owner_of_its_own_color_ends_behind_one_with_the_other_
         assert_eq!((run.last, run.on_the_build()), ((State::Done, None), 0));
     }
 }
+
+/// An owner that states service beside a held Report or an unloadable load reads as not serving, as its shard's row
+/// does. A start keeps the host of its standby on the build, and a rollback restarts that host one progress bound
+/// behind the outage.
+#[test]
+fn an_owner_that_states_service_over_a_hold_or_an_unloadable_load_is_out_and_a_rollback_passes_it()
+{
+    use crate::failover::report::Hold;
+    let states: [fn(&mut VolumeEntry); 2] = [
+        |entry| entry.metadata = Some(Metadata::Unloadable),
+        |entry| entry.hold = Some(Hold::Held),
+    ];
+    for state in states {
+        let zone = || {
+            let mut run = Return::new(8, 1, 1);
+            state(run.world.entry(5));
+            run
+        };
+        let mut back = zone();
+        back.back();
+        back.until(BOUND_TICKS);
+        assert_eq!((&back.admitted[..], back.last), (&[][..], OWNERLESS));
+        back.tick(Vec::new());
+        assert_eq!(back.admitted, [(1 + BOUND_TICKS, 1)]);
+        let mut on = zone();
+        on.tick(vec![start(A, release(2, OLD))]);
+        on.until(3 * BOUND_TICKS);
+        assert_eq!((on.on_the_build(), on.last), (1, OWNERLESS));
+        assert!(on.admitted.iter().all(|(_, number)| *number != 1));
+    }
+}

@@ -8329,3 +8329,104 @@ fn a_split_volume_s_transfer_in_flight_holds_two_places() {
     assert!(matches!(outcome.decisions[..], [Decision::Admitted(_)]));
     assert_eq!(gate.flight(&world.observation()).transfers, 2);
 }
+
+/// The gate asks the rows' question of a split volume: with range 1 alone out, its owner is not serving.
+#[test]
+fn the_gate_reads_a_split_volume_as_not_serving_while_its_second_range_is_out() {
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let refusal = |change: Option<fn(&mut VolumeEntry)>| {
+        let mut world = World::new();
+        splits(&mut world, 1);
+        let mut reading = second_of(&world.records[&shard(1)]);
+        change.inspect(|change| change(&mut reading));
+        world.seconds.insert(shard(1), reading);
+        let mut gate = gate_with(4, 4);
+        let command = handoff(&world, 1, 7);
+        match tick(&mut gate, &mut world, vec![command]).decisions[..] {
+            [Decision::Admitted(_)] => None,
+            [Decision::Refused(reason)] => Some(reason),
+            ref other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(refusal(None), None);
+    let outs: [fn(&mut VolumeEntry); 3] = [
+        |entry| entry.serving = Some(Serving::Withdrawn),
+        |entry| entry.refusal = Some(crate::failover::report::Refusal::Clock),
+        |entry| entry.phase = Some(Phase::Held),
+    ];
+    for out in outs {
+        assert_eq!(refusal(Some(out)), Some(Reason::OwnerNotServing));
+    }
+}
+
+/// A restart of a split volume's host is verified on both ranges, and a fault of range 1 grades as the owner's does.
+#[test]
+fn a_restart_of_a_split_volume_s_host_is_graded_on_both_ranges() {
+    use crate::failover::rollout::grade::{Grade, grade};
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let graded = |change: fn(&mut VolumeEntry)| {
+        let mut world = solo();
+        splits(&mut world, 1);
+        let mut gate = gate_with(2, 1);
+        let outcome = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let action = outcome.admitted[0];
+        assert_eq!(action.shard.0, shard(1));
+        world.complete(&action);
+        world.later(20);
+        let mut reading = second_of(&world.records[&shard(1)]);
+        change(&mut reading);
+        world.seconds.insert(shard(1), reading);
+        grade(&action, &world.observation(), &bounds())
+    };
+    assert_eq!(graded(|_| {}), Grade::Healthy { full: true });
+    assert_eq!(
+        graded(|e| e.checkpoint = None),
+        Grade::Healthy { full: false }
+    );
+    assert_eq!(graded(|e| e.served = Some(0)), Grade::Inconclusive);
+    assert_eq!(
+        graded(|e| e.serving = Some(Serving::Recovering)),
+        Grade::Inconclusive
+    );
+    assert_eq!(
+        graded(|e| e.read_defects = Some(1)),
+        Grade::Unhealthy(Reason::LoadDamage)
+    );
+    assert_eq!(
+        graded(|e| e.withdrawal = Some(Withdrawal::Report)),
+        Grade::Unhealthy(Reason::Withdrawal)
+    );
+}
+
+/// The restart that runs past its target's digest ends as outrun only where the whole volume serves again.
+#[test]
+fn a_restart_that_a_split_volume_outran_ends_once_both_ranges_serve() {
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let ended = |out: bool| {
+        let mut world = solo();
+        splits(&mut world, 1);
+        let mut gate = gate_with(2, 1);
+        let outcome = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let action = outcome.admitted[0];
+        assert_eq!(action.shard.0, shard(1));
+        world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+        let record = world.records[&shard(1)];
+        world.entries.insert(
+            shard(1),
+            VolumeEntry {
+                ended: Some(crate::failover::report::Ended::Fault),
+                ..serving_entry(&record)
+            },
+        );
+        let mut reading = second_of(&record);
+        if out {
+            reading.serving = Some(Serving::Recovering);
+        }
+        world.seconds.insert(shard(1), reading);
+        world.later(20);
+        tick(&mut gate, &mut world, Vec::new());
+        !gate.unreleased().any(|held| held.id == action.id)
+    };
+    assert!(ended(false));
+    assert!(!ended(true));
+}

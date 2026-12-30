@@ -172,7 +172,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::records::{
     ATTEMPTS_MAX, Host, SHARD_VERSION, SINGLE_REACH_VERSION, ShardRecord, VolumeId, VolumeState,
 };
-use crate::failover::report::status::positions;
+use crate::failover::report::status::{positions, volume_serves};
 use crate::failover::report::{
     Ended, Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, Restart, VolumeEntry,
     WriterId,
@@ -185,6 +185,7 @@ use crate::failover::rollout::grade::{
 };
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
+use crate::failover::zone_loop::observe::second_reading;
 use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -3666,7 +3667,7 @@ impl Gate {
                 && Some(record.attempts) == attempts.checked_add(1)
                 && build == Some(target)
                 && entry.retention.is_some()
-                && usable(entry);
+                && in_service(&row.action, observation);
             let now = Answered::of(entry).filter(|_| first)?;
             let lost = now.lost_against(row.ahead?);
             Some(if lost { Hits::Lost } else { Hits::Read })
@@ -5552,9 +5553,9 @@ impl Gate {
             };
             let up = |record: &ShardRecord| {
                 let entry = owner_entry(report, record);
-                entry.is_some_and(|entry| {
-                    rolling(entry) || usable(entry) && entry.roll_active == Some(false)
-                })
+                entry.is_some_and(rolling)
+                    || serving_owner(report, record)
+                        .is_some_and(|entry| entry.roll_active == Some(false))
             };
             let unread = || (observation.owned(fact.host)).any(|record| !up(record));
             let rolls = report.entries.iter().any(rolling);
@@ -5805,8 +5806,8 @@ impl Gate {
         let record = observation
             .shard(action.shard.0)
             .and_then(|fact| fact.record);
-        let entry = record.and_then(|record| owner_entry(report, record));
-        if !entry.is_some_and(usable) {
+        let entry = record.and_then(|record| serving_owner(report, record));
+        if entry.is_none() {
             return Err(Reason::OwnerNotServing);
         }
         if target(action).is_none() && report.host.health == Some(Health::Unhealthy) {
@@ -6039,7 +6040,7 @@ fn takes(
     let listed = release.zip(standby.as_ref());
     let listed = listed.and_then(|(release, digest)| release.formats(digest));
     let owner = observation.report(record.owner);
-    let serves = |report: &&HostReport| owner_entry(report, record).is_some_and(usable);
+    let serves = |report: &&HostReport| serving_owner(report, record).is_some();
     let owner = owner.filter(serves);
     let owner = owner.and_then(|report| report.host.build.digest);
     let served = listed.is_none() && standby.is_some() && standby == owner;
@@ -6105,7 +6106,7 @@ fn owner_serving<'a>(
     observation: &Observation<'a>,
 ) -> Result<&'a VolumeEntry, Reason> {
     let report = observation.report(record.owner).ok_or(Reason::Stale)?;
-    let entry = owner_entry(report, record).filter(|entry| usable(entry));
+    let entry = serving_owner(report, record);
     entry.ok_or(Reason::OwnerNotServing)
 }
 
@@ -6150,9 +6151,12 @@ fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Rea
     (refused && acted(fact.shard)).then_some(Reason::RestartRefused)
 }
 
-/// An owner entry in present service ([`VolumeEntry::in_service`]) with nothing withheld and no refusal.
-pub(crate) fn usable(entry: &VolumeEntry) -> bool {
-    entry.in_service() && !entry.withheld && entry.refusal.is_none()
+pub(crate) fn serving_owner<'a>(
+    report: &'a HostReport,
+    record: &ShardRecord,
+) -> Option<&'a VolumeEntry> {
+    let second = second_reading(report, record.active);
+    owner_entry(report, record).filter(|entry| volume_serves(record, entry, second))
 }
 
 /// `entry`'s volume may hold either role in its shard's pair when `volume_state` is `None`, `Provisioning`,
@@ -6590,8 +6594,7 @@ fn spent(action: &Action, observation: &Observation<'_>) -> bool {
     let record = fact.and_then(|fact| fact.record);
     let past =
         record.filter(|record| (record.generation, record.attempts) > (generation, attempts));
-    let serves =
-        |record| (report.and_then(|report| owner_entry(report, record))).is_some_and(usable);
+    let serves = |record| (report.and_then(|report| serving_owner(report, record))).is_some();
     if past.is_some_and(|record| record.owner != action.host || serves(record)) {
         return true;
     }
@@ -6639,6 +6642,14 @@ fn owned<'a>(
     (record.owner == action.host).then_some((record, entry, report.host.build.digest))
 }
 
+fn in_service(action: &Action, observation: &Observation<'_>) -> bool {
+    let record = observation
+        .shard(action.shard.0)
+        .and_then(|fact| fact.record);
+    let report = observation.report(action.host);
+    (report.zip(record)).is_some_and(|(report, record)| serving_owner(report, record).is_some())
+}
+
 fn outrun(row: &mut Admitted, observation: &Observation<'_>) -> bool {
     let ActionKind::Restart { digest, .. } = row.action.kind else {
         return false;
@@ -6652,7 +6663,7 @@ fn outrun(row: &mut Admitted, observation: &Observation<'_>) -> bool {
     }
     row.fell |=
         Some(record.attempts) == attempts.checked_add(1) && entry.ended == Some(Ended::Fault);
-    usable(entry) && (row.unsent || row.fell)
+    in_service(&row.action, observation) && (row.unsent || row.fell)
 }
 
 /// The identity of a wave action: a digest of its release, host, shard and `(g, E)`, so a restarted gate derives the
