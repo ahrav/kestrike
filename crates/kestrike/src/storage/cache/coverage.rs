@@ -406,6 +406,7 @@ thread_local! {
     /// When `SHRINKS` is true in tests, `blocks_all` accepts any `next`, including one that drops prior coverage.
     pub(crate) static SHRINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static EXCLUDES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1416,6 +1417,10 @@ impl Coverage {
     /// apply: a nonzero version while an interval of `key` contains it, and version 0, judged by its key, while any
     /// interval of `key` is held. A saturated page of `key` excludes every version.
     pub(crate) fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
+        #[cfg(test)]
+        if let Some(answer) = EXCLUDES.get() {
+            return answer;
+        }
         if version == CacheVersion(0) {
             self.page_saturated(key) || self.find(key, self.hash(key), |_| true).is_some()
         } else {
@@ -1808,6 +1813,8 @@ struct Passed {
     /// `unread` counts reads that returned `StoreError::Unavailable`.
     unread: usize,
     unfenced: usize,
+    /// `outpaced` counts writes the store refused with `Refusal::Condition`.
+    outpaced: usize,
 }
 
 impl Passed {
@@ -2237,7 +2244,7 @@ impl Fencing {
                 client.gained(begun, now);
             }
             let held = match started {
-                Some(_) => passed.throttled + passed.unread,
+                Some(_) => passed.throttled + passed.unread + passed.outpaced,
                 None => passed.throttled,
             };
             if passed.unfenced > held {
@@ -2614,7 +2621,10 @@ impl Fencing {
                     self.adopt(*page, written, true);
                 }
                 Err(StoreError::Throttled) => passed.throttled += 1,
-                Err(StoreError::Refused(Refusal::Condition)) => passed.answered += 1,
+                Err(StoreError::Refused(Refusal::Condition)) => {
+                    passed.answered += 1;
+                    passed.outpaced += 1;
+                }
                 Err(StoreError::Unknown | StoreError::Refused(Refusal::Unsent)) => {}
                 Err(error) => return self.latched(Err(Withdraw::Store(error))),
             }

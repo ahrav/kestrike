@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 339] = [
+static CITED: [(&str, &str, &str); 369] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -715,6 +715,21 @@ const CITED: [(&str, &str, &str); 339] = [
         "loss-unfenced-generation-model",
         "loss-unfenced-mutant-step-skips-seal-replaces-fenced",
         "violation exitNeedsUnfenced",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-overtaken-mutant-seal-over-a-standby",
+        "violation OwnerAboveSeal",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-overtaken-mutant-name-over-an-unfenced-page",
+        "violation OwnerAboveSeal",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-overtaken-mutant-seal-ignores-version",
+        "violation OwnerAboveSeal",
     ),
     (
         "detect-declared-finite-models",
@@ -1382,6 +1397,41 @@ const CITED: [(&str, &str, &str); 339] = [
         "violation TransferNamesOwnCheckpoint",
     ),
     (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-moves-cut",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-moves-cut-at-transfer",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-checkpoint",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-checkpoint-at-transfer",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-lowers-standing-cut",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-chain",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-certify-moves-sealed-cut",
+        "violation TransferKeepsRecord",
+    ),
+    (
         "suffix-closed-admission-model",
         "suffix-closed-mutant-close-read-ahead-of-the-gate-alone",
         "violation ClosedReturnUntaken",
@@ -1570,6 +1620,16 @@ const CITED: [(&str, &str, &str); 339] = [
         "two-owners-share-one-controller-model",
         "siblings-mutant-end-with-a-write-open",
         "violation noEndWithOpenCommand",
+    ),
+    (
+        "two-owners-share-one-controller-model",
+        "siblings-mutant-disable-ahead-of-an-overdue-owner",
+        "violation disableWaitsForEvery",
+    ),
+    (
+        "two-owners-share-one-controller-model",
+        "siblings-mutant-older-tenure-moves-the-word",
+        "violation resetEndsEveryTenure",
     ),
     (
         "displaced-owner-late-write-model",
@@ -2263,18 +2323,108 @@ const CITED: [(&str, &str, &str); 339] = [
     ),
     (
         "tail-page-shared-by-many-objects-model",
-        "tail-control-page-waits-as-long-as-the-device-is-busy",
-        "violation PageWaitsOneTurnAtMost",
-    ),
-    (
-        "tail-page-shared-by-many-objects-model",
         "tail-control-units-back-under-an-open-hit",
         "violation OtherOwnersStand",
     ),
     (
         "tail-page-shared-by-many-objects-model",
+        "tail-control-answer-ahead-of-the-first-page",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-INSERT-ahead-of-the-tail-page-s-end",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-REMOVE-behind-the-tail-page-s-end",
+        "violation ReplacedVersionStaysOut",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-dropped-INSERT-that-still-comes",
+        "violation EndedFillIsUnlisted",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-checkpoint-lists-a-pending-fill",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-slot-used-again-ahead-of-the-tail-page-s-end",
+        "violation ListedIsWritten",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-replaced-version-s-units-back-ahead-of-the-certified-end",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-failed-page-s-answered-fills-stay-visible",
+        "violation FailedPageIsKept",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-planned-stop-with-a-page-open",
+        "violation PlannedStopRecordsEach",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-moved-row-s-old-page-back-at-the-durable-end",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-moved-row-s-old-page-back-behind-an-equal-earlier-record",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-moving-record-installs-its-object",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-skipped-moving-record-drops-the-rest-of-its-block",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-moving-record-ahead-of-the-new-page-s-end",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-old-page-back-under-a-hit-that-read-it",
+        "violation OtherOwnersStand",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-load-counts-a-moved-object-at-its-old-page",
+        "violation PoolIsFree",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
         "tail-control-page-waits-for-a-second-fill",
         "violation progress",
+    ),
+    (
+        "b-shell-protocol-ends-every-request",
+        "shell-mutant-stop-skips-the-waiters",
+        "violation noWaiterAfterStop",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-stage-ends-beside-a-step",
+        "violation SlotInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-write-moves-the-reserved-slot",
+        "violation SlotInductive",
     ),
 ];
 

@@ -8,9 +8,10 @@ use super::super::maintain::Maintained;
 use super::super::maintain_tests::{generous, watermarks};
 use super::super::owner::Storage;
 use super::super::owner_fixture::{held_units, units_free, write_holds};
+use super::super::publish_tests::key;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{Device, arena_with, settle};
-use super::super::writable_tests::{bytes, wide_config, wide_from};
+use super::super::volume_fixture::{Device, ample_io, arena_with, settle};
+use super::super::writable_tests::{bytes, reserve, wide_config, wide_from};
 use super::authority::ServingClock;
 use super::read_count_tests::{count, first_byte, publish, turn_on};
 use super::rewrite::REWRITE_WAIT;
@@ -630,4 +631,47 @@ fn a_second_part_that_the_drive_cannot_read_gives_the_first_part_s_chunks_and_it
         assert!(missing(&storage, 1), "behind: {behind}");
         settle(&mut dev.volume, &dev.control);
     }
+}
+
+#[test]
+fn a_rewrite_that_asks_for_two_places_beside_a_fill_that_holds_two_is_refused_at_once_and_waits_for_none()
+ {
+    let storage = storage();
+    let buffers = arena_with(8, 8);
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, LEN);
+    primed(&mut dev, &lease);
+    let mut fill = reserve(&storage, &key(2), 0, LEN).unwrap();
+    dev.volume.bound_open_writes(3);
+    dev.volume.write_held += 2;
+    assert_eq!(
+        fill.receive(&mut dev.volume, &bytes(LEN, 2), &mut ample_io()),
+        Ok(LEN)
+    );
+    assert!(dev.volume.holding().is_some(), "premise: the fill waits");
+    dev.volume.write_held -= 2;
+    assert_eq!(
+        dev.volume.write_room(),
+        3,
+        "premise: room for the rewrite's two and one more"
+    );
+    let sent = writes(&dev);
+    read_once(&mut dev, &lease);
+    let found = report(&dev);
+    assert_eq!((found.begun, found.refused, writes(&dev)), (1, 1, sent));
+    assert_eq!(
+        fill.receive(&mut dev.volume, &[], &mut ample_io()),
+        Ok(0),
+        "the fill's two leave in the places it held"
+    );
+    assert_eq!(writes(&dev), sent + 2);
+    assert_eq!(dev.volume.holding(), None);
+    settle(&mut dev.volume, &dev.control);
+    read_once(&mut dev, &lease);
+    assert_eq!((report(&dev).rewrites, writes(&dev)), (2, sent + 4));
+    drop(fill);
+    drop(lease);
+    settle(&mut dev.volume, &dev.control);
 }

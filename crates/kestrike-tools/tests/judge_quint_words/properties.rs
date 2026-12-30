@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 57] = [
+const MODELS: [(&str, &[&str]); 59] = [
     (
         "allowance.qnt",
         &[
@@ -355,6 +355,7 @@ const MODELS: [(&str, &[&str]); 57] = [
             "withinBound",
         ],
     ),
+    ("overtaken.qnt", &[]),
     (
         "parked.qnt",
         &[
@@ -517,6 +518,7 @@ const MODELS: [(&str, &[&str]); 57] = [
             "LogInductive",
             "RefusalChangesNothing",
             "SlotInductive",
+            "StepKeepsReservation",
             "WriteMissesNamed",
             "safety",
         ],
@@ -540,6 +542,15 @@ const MODELS: [(&str, &[&str]); 57] = [
             "AnsweredOnce",
             "RefusedOnlyWhileBound",
             "WatermarkCoversAnswered",
+            "safety",
+        ],
+    ),
+    (
+        "shell.qnt",
+        &[
+            "deadlineEnabled",
+            "noWaiterAfterStop",
+            "oneTerminal",
             "safety",
         ],
     ),
@@ -594,6 +605,7 @@ const MODELS: [(&str, &[&str]); 57] = [
             "Retained",
             "TransferAtCertifiedHead",
             "TransferFollowsPublish",
+            "TransferKeepsRecord",
             "TransferNamesOwnCheckpoint",
             "UncertifiedBounded",
             "UnnamedHoldsNothing",
@@ -613,8 +625,9 @@ const MODELS: [(&str, &[&str]); 57] = [
             "LostPageIsHeld",
             "LostPageLosesItsOwnersAlone",
             "OtherOwnersStand",
-            "PageWaitsOneTurnAtMost",
+            "PlannedStopRecordsEach",
             "PoolIsFree",
+            "ReplacedVersionStaysOut",
             "TailIsWrittenOnce",
             "UnitWaitsForItsWrites",
             "progress",

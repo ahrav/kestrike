@@ -101,7 +101,7 @@ use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, Vo
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 use crate::storage::store::Admitted;
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, LogReading, Outcome, Read, Refusal,
@@ -1175,6 +1175,10 @@ impl Store for LocalStore {
             }
         }
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub(crate) const SHARD: u32 = 1;
@@ -1442,7 +1446,7 @@ impl HeldLog {
         seeded.map_err(|error| unrenamed(&self.dir, error))
     }
 
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(any(test, feature = "measure", kestrike_lab))]
     fn admitted(&self) -> io::Result<Admitted> {
         self.log.admitted()
     }
@@ -1733,7 +1737,7 @@ fn open_typed(
 ) -> Result<Prepared, Unopened> {
     let store = LocalStore::over(dir.clone(), owner)
         .map_err(|error| Unopened::other(format!("soak store: {error}")))?;
-    let (log, first) = seeded(&store)?;
+    let (log, first) = seeded(&store, &[shard_of(0)])?;
     let label = match labels {
         true => Some(labelled(dir, owner, first)?),
         false => None,
@@ -1743,48 +1747,62 @@ fn open_typed(
     Ok(Prepared { label, ..prepared })
 }
 
-fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
+fn shard_of(owner: u8) -> Shard {
+    Shard::new(SHARD + u32::from(owner)).expect("nonzero shard")
+}
+
+fn seeded(store: &LocalStore, shards: &[Shard]) -> Result<(HeldLog, bool), Unopened> {
     reported(&store.swept(), &store.dir);
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
     log.failed = store.failed.clone();
-    let first = first_run(store, &mut log, HeldLog::seed)?;
+    let first = first_run(store, &mut log, HeldLog::seed, shards)?;
     Ok((log, first))
 }
 
+/// Returns whether every record of `shards` is absent, the one state in which `first_run` seeds an absent
+/// watermark.
 fn first_run<L: WatermarkLog>(
     store: &LocalStore,
     log: &mut L,
     seed: fn(&mut L) -> io::Result<()>,
+    shards: &[Shard],
 ) -> Result<bool, Unopened> {
-    let shard = Shard::new(SHARD).expect("nonzero shard");
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
     // always means a lost log, which the client refuses.
-    let first = match store.load(&Key::Shard(shard)) {
-        Ok(item) => item.is_none(),
-        Err(error) if Misplaced::of(&error).is_some() => return Err(Unopened::unread(&error)),
-        Err(error) => {
-            return Err(match log.load() {
-                Err(logged) if LogReading::of(&logged) != LogReading::Known => {
-                    unopened(logged, &store.dir.shown())
-                }
-                _ => Unopened::unread(&error),
-            });
-        }
-    };
-    if first {
-        match log.load() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                seed(log).map_err(|error| Unopened::other(format!("soak watermark: {error}")))?
+    let mut absent = Vec::with_capacity(shards.len());
+    for shard in shards {
+        match store.load(&Key::Shard(*shard)) {
+            Ok(item) => absent.extend(item.is_none().then_some(*shard)),
+            Err(error) if Misplaced::of(&error).is_some() => return Err(Unopened::unread(&error)),
+            Err(error) => {
+                return Err(match log.load() {
+                    Err(logged) if LogReading::of(&logged) != LogReading::Known => {
+                        unopened(logged, &store.dir.shown())
+                    }
+                    _ => Unopened::unread(&error),
+                });
             }
-            Ok(mark) if mark.shard_mark(shard).is_some() => {
+        }
+    }
+    let first = absent.len() == shards.len();
+    if absent.is_empty() {
+        return Ok(first);
+    }
+    match log.load() {
+        Err(error) if first && error.kind() == io::ErrorKind::NotFound => {
+            seed(log).map_err(|error| Unopened::other(format!("soak watermark: {error}")))?
+        }
+        Ok(mark) => {
+            let marked = |shard: &&Shard| mark.shard_mark(**shard).is_some();
+            if let Some(shard) = absent.iter().find(marked) {
                 return Err(Unopened::Records(format!(
-                    "soak store: shard {SHARD} is absent while the watermark holds its mark; {RESTORE}"
+                    "soak store: shard {} is absent while the watermark holds its mark; {RESTORE}",
+                    shard.get()
                 )));
             }
-            Ok(_) => {}
-            Err(error) => return Err(unopened(error, &store.dir.shown())),
         }
+        Err(error) => return Err(unopened(error, &store.dir.shown())),
     }
     Ok(first)
 }
@@ -1877,11 +1895,11 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
 
 /// DIRECTORY-LOCK: the clients of one store directory in this process share one [`SharedStore`], the directory's
 /// store value containing the shared watermark log.
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 #[derive(Clone)]
 pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<SharedStore>>>);
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 struct SharedStore {
     store: LocalStore,
     log: SharedLog,
@@ -1890,14 +1908,14 @@ struct SharedStore {
 /// SHARED-LOG-FAILED: an error or unwind from `call` leaves `failed` set for the remaining lifetime of the
 /// `SharedLog`, and every client's store and log calls then refuse. A file system can report a failed writeback once
 /// and answer the next sync with success.
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 struct SharedLog {
     log: HeldLog,
     marks: Watermark,
     failed: bool,
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 impl SharedLog {
     fn new(log: HeldLog) -> Self {
         Self {
@@ -1943,7 +1961,7 @@ impl SharedLog {
     }
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 impl WatermarkLog for SharedLog {
     fn load(&self) -> io::Result<Watermark> {
         self.standing()?;
@@ -1982,13 +2000,13 @@ impl WatermarkLog for SharedLog {
 }
 
 /// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`SharedStore`].
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 static SHARED: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 type SharedEntry = (Place, std::sync::Weak<std::sync::Mutex<SharedStore>>);
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 impl Shared {
     /// `over` reuses the live store for `dir` when the mount ID, device and inode match, and otherwise builds one
     /// through [`LocalStore::over`].
@@ -1996,7 +2014,12 @@ impl Shared {
     /// # Errors
     ///
     /// `over` propagates the errors of [`Place::of`] and [`LocalStore::over`].
+    #[cfg(any(test, feature = "measure"))]
     fn over(dir: HeldDir, owner: u32) -> Result<(Self, bool), Unopened> {
+        Self::of_shards(dir, owner, &[shard_of(0)])
+    }
+
+    fn of_shards(dir: HeldDir, owner: u32, shards: &[Shard]) -> Result<(Self, bool), Unopened> {
         let failed = |error: io::Error| Unopened::other(format!("soak store: {error}"));
         let place = Place::of(&dir.0).map_err(failed)?;
         let mut values = SHARED
@@ -2010,12 +2033,12 @@ impl Shared {
             let first = shared.with(|held| {
                 let shown = held.store.dir.shown();
                 (held.log.standing()).map_err(|error| unopened(error, &shown))?;
-                first_run(&held.store, &mut held.log, SharedLog::seed)
+                first_run(&held.store, &mut held.log, SharedLog::seed, shards)
             })?;
             return Ok((shared, first));
         }
         let store = LocalStore::over(dir, owner).map_err(failed)?;
-        let (log, first) = seeded(&store)?;
+        let (log, first) = seeded(&store, shards)?;
         let log = SharedLog::new(log);
         let value = std::sync::Arc::new(std::sync::Mutex::new(SharedStore { store, log }));
         values.push((place, std::sync::Arc::downgrade(&value)));
@@ -2032,7 +2055,7 @@ impl Shared {
     }
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 impl Drop for Shared {
     fn drop(&mut self) {
         // The last reference drops the `LocalStore`, which unlocks its directory. Holding `SHARED` across that
@@ -2045,7 +2068,7 @@ impl Drop for Shared {
     }
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 impl Store for Shared {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.with(|held| match held.log.failed {
@@ -2068,9 +2091,13 @@ impl Store for Shared {
     fn instance(&self) -> Instance {
         self.with(|held| held.store.instance())
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 impl WatermarkLog for Shared {
     fn load(&self) -> io::Result<Watermark> {
         self.with(|held| held.log.load())
@@ -2183,7 +2210,7 @@ pub(crate) fn reconciler_client(
 }
 
 /// What a lab client's requests name: the store's one shard, its owner's host and its namespace.
-#[cfg(kestrike_lab)]
+#[cfg(any(test, kestrike_lab))]
 type Named = (Shard, Host, Namespace);
 
 /// The file store's client for a lab owner, over the store directory of the locked state directory, with the
@@ -2254,10 +2281,6 @@ type Named = (Shard, Host, Namespace);
 /// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
 /// line names it:
 ///
-/// 1. A mapping of reach `Instance` or `Attached`, since a lab owner fences through
-///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
-///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
-///    driver attaches the mapping.
 /// 2. A mapping the driver does not attach, with the text of the bound soak's own open, so a record whose
 ///    kind and identity state no ownership mechanism yields no client. Of a mapping that breaks several of
 ///    these, the refusal returned is the first of: a kind the driver does not attach; a volume ID that is
@@ -2287,14 +2310,28 @@ pub fn lab_client<'l>(
     ),
     String,
 > {
+    owner_client(lock, nvme)
+}
+
+#[cfg(any(test, kestrike_lab))]
+fn owner_client<'l>(
+    lock: &'l mut OwnerLock,
+    nvme: &NvmeBinding,
+) -> Result<
+    (
+        &'l OwnerLock,
+        Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
+        Named,
+    ),
+    String,
+> {
     let lock: &'l OwnerLock = lock;
     let single = reach(nvme);
-    if single != Reach::Shared {
-        let check = crate::failover::single_reach::SingleReachCheck::Reach(single);
+    if single != Reach::Shared && !crate::storage::device::serves_kind(nvme.kind, nvme.pci) {
+        let check = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
         return Err(format!(
-            "the mappings record kind {} on reach {single:?}, which a lab owner does not open since it fences through reservations: {}",
-            nvme.kind,
-            crate::storage::OpenReason::SingleReach(check)
+            "the mappings record kind {} on reach {single:?}, which this build's device acceptance does not serve: {check}",
+            nvme.kind
         ));
     }
     attachable(nvme)?;
@@ -2309,12 +2346,60 @@ pub fn lab_client<'l>(
     }
     let (dir, owner) = store_dir(lock)?;
     let store = LocalStore::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
-    let (log, _) = seeded(&store).map_err(Unopened::text)?;
+    let (log, _) = seeded(&store, &[shard_of(0)]).map_err(Unopened::text)?;
     let dir = log.dir.clone();
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     let client = Client::open(store, log).map_err(|error| unopened(error, &dir.shown()).text())?;
     Ok((lock, client, (shard, host, NAMESPACE)))
+}
+
+/// Owners share a single store at the drive's root. The root's `OwnerLock` must outlive `RangesStore<'l>`.
+#[cfg(any(test, kestrike_lab))]
+pub struct RangesStore<'l> {
+    store: Shared,
+    owners: u8,
+    _root: std::marker::PhantomData<&'l OwnerLock>,
+}
+
+#[cfg(kestrike_lab)]
+pub type LabRangesStore<'l> = RangesStore<'l>;
+
+#[cfg(any(test, kestrike_lab))]
+impl<'l> RangesStore<'l> {
+    pub fn open(root: &'l OwnerLock, owners: u8) -> Result<Self, String> {
+        let (dir, owner) = store_dir(root)?;
+        let shards: Vec<Shard> = (0..owners).map(shard_of).collect();
+        let (store, _) = Shared::of_shards(dir, owner, &shards).map_err(Unopened::text)?;
+        Ok(Self {
+            store,
+            owners,
+            _root: std::marker::PhantomData,
+        })
+    }
+
+    pub fn client(
+        &self,
+        owner: u8,
+    ) -> Result<
+        (
+            Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
+            Named,
+        ),
+        String,
+    > {
+        if owner >= self.owners {
+            return Err(format!(
+                "soak store: owner {owner} is none of the {} owners",
+                self.owners
+            ));
+        }
+        let shown = self.store.with(|held| held.store.dir.shown());
+        let client = Client::open(self.store.clone(), self.store.clone());
+        let client = client.map_err(|error| unopened(error, &shown).text())?;
+        let host = Host::new(HOST).expect("nonzero host");
+        Ok((client, (shard_of(owner), host, NAMESPACE)))
+    }
 }
 
 /// Whether `name` is the authority record or its staging entry, in any ASCII case, as a directory that folds
@@ -2946,8 +3031,15 @@ fn unguarded(
 /// entry in place: a directory that folds names in another way than ASCII case could leave such an entry.
 #[cfg(any(test, kestrike_lab))]
 pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Result<usize, String> {
-    use std::os::unix::ffi::OsStrExt;
+    emptied_with(lock, &[], kept)
+}
 
+#[cfg(any(test, kestrike_lab))]
+pub(crate) fn emptied_with(
+    lock: &mut OwnerLock,
+    owners: &[&OwnerLock],
+    kept: &[((u64, u64), &str)],
+) -> Result<usize, String> {
     // The file of `kept` that an entry is, by the numbers its metadata reads.
     let kept_as = |entry: &std::fs::Metadata| {
         let entry = (entry.dev(), entry.ino());
@@ -2991,44 +3083,12 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // The local records are read ahead of the first removal, each through the held directory with no link
     // followed.
     let state = lock.directory();
-    let mut local = state.names().map_err(|error| {
-        format!(
-            "local records: the state directory cannot be listed, and nothing is removed: {error}"
-        )
-    })?;
-    local.retain(|name| local_record(name));
-    // Each local record with its device and inode, by which a second name of the watermark's file among
-    // them is told.
-    let mut recorded = Vec::with_capacity(local.len());
-    let mut judged_local = std::collections::BTreeMap::new();
-    for name in &local {
-        let pinned = state.placed(name);
-        let read = pinned.and_then(|pinned| Ok((pinned.metadata()?, pinned)));
-        let (entry, pinned) = read.map_err(|error| match Misplaced::of(&error) {
-            Some(_) => format!(
-                "local records: the entry {name:?} cannot be held to the state directory's mount, and nothing is removed: {}",
-                worded(&error)
-            ),
-            None => format!(
-                "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
-            ),
-        })?;
-        if !entry.file_type().is_file() {
-            return Err(format!(
-                "local records: the entry {name:?} of the state directory is no regular file, and a reset removes records alone; nothing is removed"
-            ));
-        }
-        if let Some(what) = kept_as(&entry) {
-            return Err(format!(
-                "local records: the entry {name:?} of the state directory is {what} under another name, which a reset keeps; nothing is removed"
-            ));
-        }
-        recorded.push((name.clone(), (entry.dev(), entry.ino())));
-        judged_local.insert(name.clone(), pinned);
+    let mut recorded = Vec::new();
+    let mut local = vec![LocalRecords::read(state, &kept_as, &mut recorded)?];
+    for (at, owner) in owners.iter().enumerate() {
+        let read = LocalRecords::read(owner.directory(), &kept_as, &mut recorded);
+        local.push(of_owner(at + 1, read)?);
     }
-    // The authority record and its staging entry, and what was retained for the record.
-    let (records, retained): (Vec<_>, Vec<_>) =
-        (local.into_iter()).partition(|name| authority(name.as_bytes()));
     // What each of the two names the next open reads resolves to: a look through the held store directory
     // with no link followed, as the entries were read.
     let resolved = |own: &str| match step(RecordStep::Probe, || held.link_metadata(OsStr::new(own)))
@@ -3061,17 +3121,6 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             )
         })
     };
-    let pinned_unlink =
-        |directory: &crate::bind::HeldDirectory, name: &std::ffi::OsStr, pinned: &File| {
-            step(RecordStep::Unlink, || {
-                match directory.links(name, pinned)? {
-                    true => directory.unlink(name),
-                    false => Err(io::Error::other(
-                        "its name links another file than the one pinned",
-                    )),
-                }
-            })
-        };
     let unlinked = |name: &std::ffi::OsString| {
         pinned_unlink(&held, name, &judged[name]).map_err(|error| {
             format!(
@@ -3095,42 +3144,12 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         Some(guard) => format!("the store's last entry {guard:?} stands"),
         None => "the store directory is empty".to_owned(),
     };
-    let gone = |name: &std::ffi::OsString| {
-        let removed =
-            pinned_unlink(state, name, &judged_local[name]).and_then(|()| Mappings::sync_in(state));
-        removed.map_err(|error| {
-            format!(
-                "local records: the entry {name:?} is not removed or its removal is unconfirmed, and {stands}; a further reset removes what stands and proves nothing of a removal whose sync failed, which the next mount of the file system shows: {error}"
-            )
-        })
-    };
     // The authority record goes ahead of what was retained for it, so no cut leaves an authority record
     // without its refusal or its hold, and the retained refusals and holds go only behind a look that finds
     // the record's name linking nothing: a look that finds an entry, or that fails otherwise, leaves them and
     // the store's last entry standing.
-    for name in &records {
-        gone(name)?;
-        removed += 1;
-    }
-    let looked = step(RecordStep::Probe, || {
-        state.link_metadata(std::ffi::OsStr::new(AUTHORITY_NAME))
-    });
-    match looked {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Ok(_) => {
-            return Err(format!(
-                "local records: an entry still resolves as {AUTHORITY_NAME:?} behind the removal of the authority record; what was retained for the record stands, and {stands}"
-            ));
-        }
-        Err(error) => {
-            return Err(format!(
-                "local records: the name {AUTHORITY_NAME:?} cannot be read behind the removal of the authority record; what was retained for the record stands, and {stands}: {error}"
-            ));
-        }
-    }
-    for name in &retained {
-        gone(name)?;
-        removed += 1;
+    for (at, local) in local.iter().enumerate() {
+        removed += of_owner(at, local.removed(&stands))?;
     }
     if let Some(guard) = guard {
         // Every removal ahead of the last entry is on the medium before that entry goes.
@@ -3142,6 +3161,132 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // reaches the sync an earlier one stopped ahead of.
     synced()?;
     Ok(removed)
+}
+
+#[cfg(any(test, kestrike_lab))]
+fn pinned_unlink(
+    directory: &crate::bind::HeldDirectory,
+    name: &std::ffi::OsStr,
+    pinned: &File,
+) -> io::Result<()> {
+    step(RecordStep::Unlink, || {
+        match directory.links(name, pinned)? {
+            true => directory.unlink(name),
+            false => Err(io::Error::other(
+                "its name links another file than the one pinned",
+            )),
+        }
+    })
+}
+
+#[cfg(any(test, kestrike_lab))]
+type KeptAs<'k> = dyn Fn(&std::fs::Metadata) -> Option<&'k str> + 'k;
+
+#[cfg(any(test, kestrike_lab))]
+type Recorded = (std::ffi::OsString, (u64, u64));
+
+#[cfg(any(test, kestrike_lab))]
+struct LocalRecords<'d> {
+    state: &'d crate::bind::HeldDirectory,
+    records: Vec<std::ffi::OsString>,
+    retained: Vec<std::ffi::OsString>,
+    judged: std::collections::BTreeMap<std::ffi::OsString, File>,
+}
+
+#[cfg(any(test, kestrike_lab))]
+impl<'d> LocalRecords<'d> {
+    fn read(
+        state: &'d crate::bind::HeldDirectory,
+        kept_as: &KeptAs<'_>,
+        recorded: &mut Vec<Recorded>,
+    ) -> Result<Self, String> {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut local = state.names().map_err(|error| {
+            format!(
+                "local records: the state directory cannot be listed, and nothing is removed: {error}"
+            )
+        })?;
+        local.retain(|name| local_record(name));
+        let mut judged = std::collections::BTreeMap::new();
+        for name in &local {
+            let pinned = state.placed(name);
+            let read = pinned.and_then(|pinned| Ok((pinned.metadata()?, pinned)));
+            let (entry, pinned) = read.map_err(|error| match Misplaced::of(&error) {
+                Some(_) => format!(
+                    "local records: the entry {name:?} cannot be held to the state directory's mount, and nothing is removed: {}",
+                    worded(&error)
+                ),
+                None => format!(
+                    "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
+                ),
+            })?;
+            if !entry.file_type().is_file() {
+                return Err(format!(
+                    "local records: the entry {name:?} of the state directory is no regular file, and a reset removes records alone; nothing is removed"
+                ));
+            }
+            if let Some(what) = kept_as(&entry) {
+                return Err(format!(
+                    "local records: the entry {name:?} of the state directory is {what} under another name, which a reset keeps; nothing is removed"
+                ));
+            }
+            recorded.push((name.clone(), (entry.dev(), entry.ino())));
+            judged.insert(name.clone(), pinned);
+        }
+        let (records, retained) = (local.into_iter()).partition(|name| authority(name.as_bytes()));
+        Ok(Self {
+            state,
+            records,
+            retained,
+            judged,
+        })
+    }
+
+    fn gone(&self, name: &std::ffi::OsString, stands: &str) -> Result<(), String> {
+        let removed = pinned_unlink(self.state, name, &self.judged[name])
+            .and_then(|()| Mappings::sync_in(self.state));
+        removed.map_err(|error| {
+            format!(
+                "local records: the entry {name:?} is not removed or its removal is unconfirmed, and {stands}; a further reset removes what stands and proves nothing of a removal whose sync failed, which the next mount of the file system shows: {error}"
+            )
+        })
+    }
+
+    fn removed(&self, stands: &str) -> Result<usize, String> {
+        for name in &self.records {
+            self.gone(name, stands)?;
+        }
+        let looked = step(RecordStep::Probe, || {
+            self.state
+                .link_metadata(std::ffi::OsStr::new(AUTHORITY_NAME))
+        });
+        match looked {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(format!(
+                    "local records: an entry still resolves as {AUTHORITY_NAME:?} behind the removal of the authority record; what was retained for the record stands, and {stands}"
+                ));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "local records: the name {AUTHORITY_NAME:?} cannot be read behind the removal of the authority record; what was retained for the record stands, and {stands}: {error}"
+                ));
+            }
+        }
+        for name in &self.retained {
+            self.gone(name, stands)?;
+        }
+        Ok(self.records.len() + self.retained.len())
+    }
+}
+
+#[cfg(any(test, kestrike_lab))]
+fn of_owner<T>(at: usize, done: Result<T, String>) -> Result<T, String> {
+    done.map_err(|refused| match at.checked_sub(1) {
+        Some(owner) => format!("owner {owner}: {refused}"),
+        None => refused,
+    })
 }
 
 /// A fixture authority under the next session of the soak store in the locked state directory, so attaches of the

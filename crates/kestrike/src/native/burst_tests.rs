@@ -1642,6 +1642,27 @@ fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
+#[test]
+fn a_buffer_returned_twice_in_one_burst_is_leased_once() {
+    let mut f = fixture();
+    let (frame, meta) = mock::inbound(&LOCAL, &PEER, b"once");
+    let head = arrive(&f, &frame, meta, std::ptr::null_mut());
+    f.burst.port_mut().arriving = vec![head, head];
+    let mut leases: [Option<PacketLease<'_>>; 2] = std::array::from_fn(|_| None);
+    let mut meta_out = [Received::default(); 2];
+    assert_eq!(
+        f.burst.receive(f.receive, &mut leases, &mut meta_out),
+        Ok(1)
+    );
+    assert_eq!(f.burst.report().dropped[Refused::Foreign as usize], 1);
+    let [Some(lease), None] = &leases else {
+        panic!("one buffer gives one lease");
+    };
+    assert_eq!(lease.bytes(), b"once");
+    drop(leases);
+    assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+}
+
 /// A frame refused on its bytes leaves the caller's slots past the count as they were: after a
 /// receive fills two slots, a frame from an unknown source port then a valid frame replace only
 /// the first slot, the second keeps its lease, and a lone byte-level refusal changes no slot.
@@ -3043,7 +3064,7 @@ impl StallClock {
         *self.0.pending.lock().unwrap() = Some((std::thread::current().id(), first, reading));
     }
 
-    fn timing(&self, deadline: Duration) {
+    pub(super) fn timing(&self, deadline: Duration) {
         let waits = self.0.hold.waits.lock().unwrap();
         let (waits, timeout) = self
             .0
@@ -3852,13 +3873,13 @@ fn data_header(fill: u8, slot: u16, index: u32) -> Vec<u8> {
     header
 }
 
-/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is a DATA frame's index divided by [`STRIPE_FRAGMENTS`], or zero for another kind.
+/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is the index of a DATA or a PUT DATA frame divided by [`STRIPE_FRAGMENTS`], or zero for another kind.
 fn spread_offset(header: &[u8]) -> u16 {
     let slot = header
         .get(56..58)
         .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
     let stripe = match header.get(INDEX_AT..INDEX_AT + 4) {
-        Some(index) if header[KIND_AT] == Kind::Data as u8 => {
+        Some(index) if [Kind::Data as u8, Kind::PutData as u8].contains(&header[KIND_AT]) => {
             u32::from_be_bytes([index[0], index[1], index[2], index[3]]) / STRIPE_FRAGMENTS
         }
         _ => 0,

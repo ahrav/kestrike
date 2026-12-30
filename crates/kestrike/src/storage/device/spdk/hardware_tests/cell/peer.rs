@@ -34,10 +34,11 @@ pub(crate) struct Wire {
 impl Wire {
     /// One session's request slots, then its shares of gets, large PUTs and small PUTs.
     pub(super) fn bounds(&self) -> (u32, [u32; 3]) {
-        let slots = self.config.caps.slots.min(self.config.peer_requests).max(1);
+        let requests = self.config.peer_requests;
+        let slots = self.config.caps.slots.min(requests).max(1);
         let puts = &self.config.put;
         let bounds = [
-            slots.saturating_sub(self.config.peer_put_reserve),
+            (requests.saturating_sub(self.config.peer_put_reserve)).min(slots),
             puts.peer_puts.saturating_sub(puts.peer_small_puts),
             puts.peer_small_puts,
         ];
@@ -249,6 +250,7 @@ pub(crate) struct Setup<'e> {
     pub(crate) lines: LaidLines,
     /// The first thread changes one byte of one laid body in each paced phase.
     pub(crate) changes: bool,
+    pub(crate) prepares: Prepares,
 }
 
 /// Where the cache lines of a fragment's body stand once a session of `ahead` has written them into a posted buffer.
@@ -276,6 +278,41 @@ impl LaidLines {
         match self {
             Self::Cache => "cache",
             Self::Memory => "memory",
+        }
+    }
+}
+
+/// When a session of `ahead` sends the PREPARE of a fill of two or more fragments.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Prepares {
+    /// Behind the owner's AUTHORITY.
+    #[default]
+    Authority,
+    /// With the BEGIN at the instant, flagged, toward an owner whose READY states 1 in both bytes of `put_ahead`.
+    Begin,
+    Window,
+    Whole,
+}
+
+impl Prepares {
+    pub(crate) const RULE: &str = "authority, begin, window or whole";
+
+    pub(crate) fn worded(word: &str) -> Option<Self> {
+        match word {
+            "authority" => Some(Self::Authority),
+            "begin" => Some(Self::Begin),
+            "window" => Some(Self::Window),
+            "whole" => Some(Self::Whole),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Authority => "authority",
+            Self::Begin => "begin",
+            Self::Window => "window",
+            Self::Whole => "whole",
         }
     }
 }
@@ -422,6 +459,7 @@ impl<'s> Peer<'s> {
             watch,
             lines,
             changes,
+            prepares,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
@@ -466,6 +504,7 @@ impl<'s> Peer<'s> {
                             load,
                             (cpu, form, lines),
                             changes,
+                            prepares,
                             &state,
                         ),
                     };
@@ -748,6 +787,7 @@ const UNSENT: Answer = Answer {
     written_ahead: 0,
     ahead: [0; 3],
     changed: None,
+    with_prepare: false,
     end_kind: End::Unsent,
 };
 
@@ -1260,6 +1300,7 @@ impl Turn<'_, '_> {
                 written_ahead: flight.written_ahead,
                 ahead: flight.ahead,
                 changed: None,
+                with_prepare: false,
                 end_kind,
             },
         );

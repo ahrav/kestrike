@@ -9,7 +9,7 @@ use super::connect::{
 };
 use super::connect_tests::{bound, isolated};
 use super::disk::{HostIdFailure, ROLLBACK_FREED, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
-use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, ready_masks};
+use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, live_rings, ready_masks};
 use super::reach_tests::{KINDS, relocked};
 use super::stop_tests::unproven_registers;
 use crate::bind::DeviceKind;
@@ -279,6 +279,46 @@ fn an_outstanding_host_identifier_request_stays_allocated_through_the_rollback()
     assert_eq!(left, Left::kept(unconfirmed, read, false));
     assert!(reads_left() > 0, "premise: every read answered {pair:x?}");
     assert_eq!(owed(), 1, "the native layer still owes the callback");
+}
+
+type Plant = fn(&mut Script);
+
+#[test]
+fn a_refused_queue_pair_s_ring_is_freed_behind_the_rollback_s_detach_alone() {
+    let rows: [(SpdkConfig, Plant, usize); 3] = [
+        (CONFIG, |_| {}, 0),
+        (
+            brief(),
+            |script| {
+                let enabled = std::iter::repeat_n(ready_masks(), READS);
+                script.registers.extend(enabled);
+            },
+            1,
+        ),
+        (CONFIG, |script| script.detach.push_back(-libc::ENOMEM), 1),
+    ];
+    for (index, (config, plant, kept)) in rows.into_iter().enumerate() {
+        let held = live_rings();
+        let (row, _) = KINDS
+            .into_iter()
+            .find(|&(_, kind)| kind == DeviceKind::Nvme)
+            .unwrap();
+        let left = refused(row, &format!("0000:5c:17.{index}"), config, |script| {
+            script.no_qpair = true;
+            plant(script);
+        });
+        let refusal = left.refusal.as_ref();
+        assert!(
+            matches!(refusal, Some(SpdkAttachError::Qpair(_))),
+            "{index}: {refusal:?}"
+        );
+        assert_eq!(live_rings() - held, kept, "row {index}");
+        assert_eq!(
+            left.freed,
+            1 - kept,
+            "row {index}: the request and the ring go together"
+        );
+    }
 }
 
 fn limits() -> ReservationLimits {

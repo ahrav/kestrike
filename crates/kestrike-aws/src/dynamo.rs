@@ -111,9 +111,6 @@ pub struct Table<W, C = SystemClock> {
     writes: u64,
     faults: Faults,
     opened: Instant,
-    /// `asked` stores the `write_asked` start that anchors the next `Ask::Rest` deadline. A silent `Ask::Short`
-    /// and a throttled `Ask::Short` or `Ask::Full` establish a new anchor, and a throttled `Ask::Rest` keeps the
-    /// saved anchor if present, otherwise using its own start.
     asked: Option<Instant>,
     calls: Calls,
 }
@@ -381,9 +378,6 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// service deadline from the saved silent `Ask::Short` start when present; otherwise it uses the same
     /// deadline as `Ask::Full`. A short ask is silent when its call timed out at `Stage::Exchange`. A committed
     /// last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed since `write_asked` started.
-    ///
-    /// A call whose last write the service answers with a throttling code saves its own start unless `Ask::Rest`
-    /// consumed a saved start, in which case the call restores that start.
     fn write_asked(
         &mut self,
         writes: &[(String, &Write)],
@@ -459,6 +453,10 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
 
     fn call_bytes(&self) -> usize {
         CALL_BYTES
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        Some(micros(self.client.deadline()))
     }
 }
 

@@ -8,7 +8,7 @@
 //!
 //! Each model action is the namespace call it names:
 //!
-//! - `admit` is [`Namespace::admit`], which must admit; `refuse` is [`Namespace::admissible`] and then
+//! - `admit` is [`Namespace::admit`], which must admit; `refuse` is [`Namespace::vacancy`] and then
 //!   [`Namespace::admit`], which must both return the model's refusal with the record builder uncalled.
 //! - `settle` is [`Namespace::settle`] with a row when the model's answer keeps one. The call returns nothing, so
 //!   its outcome, `Settled`, `Refused` or `Ignored`, is judged by the state comparison after it.
@@ -259,7 +259,7 @@ fn replay(trace: &str, settling: Settling) -> Result<Vec<(String, String)>, Stri
                 }
             }
             "refuse" => {
-                let expected = names.admissible(PEER, wire(g)).err().map(refusal);
+                let expected = names.vacancy(PEER, wire(g)).err().map(refusal);
                 let refused = names.admit(PEER, wire(g), build).err().map(refusal);
                 if refused != Some(res) || expected != refused || built.get() {
                     return Err(format!("refusal at {i}"));

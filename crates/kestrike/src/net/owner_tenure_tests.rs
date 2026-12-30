@@ -4,7 +4,7 @@ use crate::failover::records::{
     CreationSource, Layout, Lineage, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::serving::{Cause, Event, State, Token};
-use crate::net::owner_tests::{ONE_REPLY_RING, PRINCIPALS};
+use crate::net::owner_tests::{ONE_REPLY_RING, PRINCIPALS, Whole};
 use crate::net::owner_view::tenure_of;
 use crate::net::ownership::{
     ActivatedEpoch, OwnershipBody, Shard, ShardGeneration, Tenure, Validity,
@@ -492,7 +492,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
         report: &mut owner.report,
         denied: None,
     };
-    sender.send(&mut std::iter::once(frame));
+    sender.send(&mut Whole(std::iter::once(frame)));
     owner.report.sent - sent
 }
 

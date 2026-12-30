@@ -620,6 +620,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             read_ahead: derived.read_ahead as u8,
             metadata_commands: METADATA_COMMANDS as u32,
             write_join: 0,
+            pages_out: 0,
             payload_parts: 1,
             best_fit: false,
             hold_full: false,
@@ -632,6 +633,8 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
             block_roots: 0,
             kept_tails: 0,
+            kept_bytes: crate::storage::KeptBytes::NONE,
+            shared_tails: false,
             reserve_units: derived.reserve,
             maintenance: Some(VolumeWatermarks {
                 low_units: derived.low_units,
@@ -681,6 +684,7 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             publish_tries: 4,
             publish_work: 1 << 12,
             ahead: 0,
+            ahead_large: 0,
         },
         ..OWNER
     }

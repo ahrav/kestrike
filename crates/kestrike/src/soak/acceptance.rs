@@ -22,7 +22,7 @@ use std::time::Duration;
 use super::SMOKE;
 use super::bound::{
     Recorded, SPDK, core_below, inspection_arena, owner_lock, posture_admitted, recorded,
-    registered, release, started_within, startup_notice, torn_down,
+    registered, release, started_within, startup_notice, step_parks_over, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::marked::{POOL, held_files, under_mark, unmarked};
@@ -133,7 +133,7 @@ pub(super) fn limits() -> Result<ReservationLimits, String> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|error| format!("reservation limits: {error:?}"))
 }
 
-fn behind(error: String, cleanup: Result<(), String>) -> String {
+pub(super) fn behind(error: String, cleanup: Result<(), String>) -> String {
     match cleanup {
         Ok(()) => error,
         Err(failure) => format!("{error}; {failure}"),
@@ -397,6 +397,7 @@ pub(super) fn opened(
                 return Err(failure.into());
             }
         };
+        step_parks_over(&arena);
         let stepped = step::<Spdk>(
             host,
             lock,

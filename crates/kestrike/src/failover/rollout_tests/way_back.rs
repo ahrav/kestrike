@@ -1,7 +1,10 @@
 use super::handed::rollback;
+use super::owner_ends::{FAULT, starts_again};
 use super::pairs::zone;
 use super::pairs_onset::{Layout, Shape};
 use super::*;
+
+mod standby;
 
 const TICK_US: u64 = 20;
 const WINDOW_TICKS: usize = 3;
@@ -139,6 +142,30 @@ fn a_rollback_takes_each_host_off_the_build_one_progress_bound_behind_the_outage
 }
 
 #[test]
+fn owners_that_a_fault_kept_out_come_back_behind_each_host_s_restart_and_halt_nothing() {
+    for (hosts, cap, built) in [(8, 1, 4), (96, 1, 8), (96, 3, 8)] {
+        let mut run = beside(hosts, cap, built, Shape::Starting);
+        let mut landed = 0;
+        let last = BOUND_TICKS + hosts as usize * WINDOW_TICKS;
+        while run.ticks < last {
+            run.tick(Vec::new());
+            for number in 1..=built {
+                let hosted = &run.world.hosts[&host(number)];
+                let at = (number + hosts / 2) as u32;
+                let out = run.world.entries[&shard(at)].ended != FAULT;
+                if hosted.digest == Some(OLD) && out {
+                    starts_again(&mut run.world, at, FAULT);
+                    landed += 1;
+                }
+            }
+        }
+        let name = format!("{hosts} hosts, cap {cap}");
+        assert_eq!((landed, run.on_the_build()), (built, 0), "{name}");
+        assert_eq!(run.last, (State::Done, None), "{name}");
+    }
+}
+
+#[test]
 fn an_owner_out_ahead_of_the_rollback_counts_its_time_from_its_own_outage() {
     let mut run = Return::new(8, 1, 1);
     Shape::Starting.leaves(&mut run.world, shard(5));
@@ -208,6 +235,32 @@ fn a_tick_with_no_view_of_the_zone_pauses_the_owner_s_time() {
     assert_eq!(run.admitted, []);
     run.tick(Vec::new());
     assert_eq!(run.admitted, [(BOUND_TICKS + 3, 1)]);
+}
+
+#[test]
+fn a_record_that_a_failed_store_read_leaves_out_pauses_the_owner_s_time_and_an_absent_one_ends_it()
+{
+    for (before, store, hold, admitted) in [
+        (5, false, false, 3 + BOUND_TICKS),
+        (2 + BOUND_TICKS, false, false, 1 + BOUND_TICKS),
+        (5, true, true, 7 + BOUND_TICKS),
+    ] {
+        let mut run = beside(8, 1, 1, Shape::Starting);
+        run.until(before);
+        run.world.unread.push(shard(5));
+        run.world.inputs.store = store;
+        run.world.inputs.operator = hold;
+        run.tick(Vec::new());
+        run.world.unread.clear();
+        run.world.inputs.store = true;
+        run.world.inputs.operator = false;
+        run.until(4 * BOUND_TICKS);
+        assert_eq!(
+            (run.admitted[0], run.last, run.on_the_build()),
+            ((admitted, 1), (State::Done, None), 0),
+            "no record behind tick {before}, store {store}, operator hold {hold}"
+        );
+    }
 }
 
 #[test]
@@ -445,4 +498,30 @@ fn behind_a_successor_that_holds_for_a_pair_out_ahead_a_rollback_of_another_rele
     Shape::Starting.returns(&mut run.world, shard(5));
     run.until(renewed + 12 * WINDOW_TICKS);
     assert_eq!(run.last, (State::Done, None));
+}
+
+#[test]
+fn a_rollback_held_for_an_owner_of_its_own_color_ends_behind_one_with_the_other_color_first() {
+    for held in [BOUND_TICKS - 5, 4 * BOUND_TICKS] {
+        let mut run = Return::new(8, 1, 5);
+        Shape::Starting.leaves(&mut run.world, shard(1));
+        run.back();
+        run.until(held);
+        assert_eq!((run.last, run.on_the_build()), (OWNERLESS, 2));
+        let other = Release {
+            colors: vec![B, A],
+            ..release(3, OLD)
+        };
+        run.tick(vec![rollback(B, other.clone())]);
+        let freed = run.ticks.max(1 + BOUND_TICKS);
+        run.until(freed);
+        assert_eq!(run.admitted.last(), Some(&(freed, 5)));
+        run.tick(Vec::new());
+        Shape::Starting.returns(&mut run.world, shard(1));
+        run.until(freed + 5 * WINDOW_TICKS);
+        assert_eq!((run.last, run.on_the_build()), ((State::Done, None), 1));
+        run.tick(vec![rollback(A, other)]);
+        run.until(freed + 10 * WINDOW_TICKS);
+        assert_eq!((run.last, run.on_the_build()), ((State::Done, None), 0));
+    }
 }

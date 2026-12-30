@@ -4,6 +4,7 @@
 
 use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize as StdUsize, Ordering};
 
@@ -13,6 +14,7 @@ use loom::thread;
 use crate::net::auth::{BodyKeys, KeyEntry};
 use crate::net::auth_tests::{CLIENT, ENDPOINT, KEY, OTHER_KEY};
 use crate::net::datagram::PeerId;
+use crate::net::frame::parse;
 use crate::storage::Crc32c;
 
 use super::checker::Checker;
@@ -243,6 +245,11 @@ unsafe impl Held for PacketHold {
     fn bytes(&self) -> &[u8] {
         &self.0.datagram[BODY_AT..]
     }
+
+    fn ahead(&self, lead: u32) -> Option<NonNull<u8>> {
+        let first = BODY_AT.checked_sub(lead as usize)?;
+        Some(NonNull::from(&self.0.datagram[first..]).cast())
+    }
 }
 
 impl Drop for PacketHold {
@@ -287,8 +294,7 @@ fn checker_kernel(owner: Owner, rekeys: bool) -> Arc<Counts> {
             worker.run(checked, Empty);
         });
         let hold = PacketHold(Arc::clone(&packet));
-        let header = packet.datagram.first_chunk().expect("a whole header");
-        let job = Job::new(7, PEER, 1, ENDPOINT, header, &hold);
+        let job = Job::new(7, PEER, 1, ENDPOINT, BODY_AT as u32, &hold).expect("a whole header");
         assert!(checker.push(hold, job).is_ok());
         checker.publish();
         if matches!(owner, Owner::GivesThePacketBack) {
@@ -309,9 +315,7 @@ fn checker_kernel(owner: Owner, rekeys: bool) -> Arc<Counts> {
             }
         };
         assert_eq!((verdict.place, verdict.key_epoch), (7, 1));
-        let frame = verdict
-            .frame(Crc32c::detect(), &packet.datagram)
-            .expect("it parses");
+        let frame = parse(Crc32c::detect(), &packet.datagram, false).expect("it parses");
         let authenticated = ring.authenticate_checked(&frame, PEER, &verdict).is_ok();
         let counts_it = match owner {
             Owner::CountsByThePassAlone => verdict.passed,
@@ -401,8 +405,8 @@ fn end_kernel(stop: Stop) {
         });
         for (place, packet) in (0..).zip(&packets) {
             let hold = PacketHold(Arc::clone(packet));
-            let header = packet.datagram.first_chunk().expect("a whole header");
-            let job = Job::new(place, PEER, 1, ENDPOINT, header, &hold);
+            let job =
+                Job::new(place, PEER, 1, ENDPOINT, BODY_AT as u32, &hold).expect("a whole header");
             assert!(checker.push(hold, job).is_ok());
         }
         if matches!(stop, Stop::AheadOfThePublish) {
@@ -475,8 +479,8 @@ fn second_push_kernel(hand_back: HandBack) {
         });
         for (place, packet) in (0..).zip(&packets) {
             let hold = PacketHold(Arc::clone(packet));
-            let header = packet.datagram.first_chunk().expect("a whole header");
-            let job = Job::new(place, PEER, 1, ENDPOINT, header, &hold);
+            let job =
+                Job::new(place, PEER, 1, ENDPOINT, BODY_AT as u32, &hold).expect("a whole header");
             assert!(checker.push(hold, job).is_ok(), "no job slot for a push");
             checker.publish();
             let verdict = loop {

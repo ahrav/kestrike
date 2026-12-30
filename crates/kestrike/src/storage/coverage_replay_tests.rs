@@ -513,6 +513,10 @@ impl Store for Interleaving {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 /// One tenure: its fencing, its client and the place where its store finds the replay.

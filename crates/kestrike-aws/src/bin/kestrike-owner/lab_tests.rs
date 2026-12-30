@@ -41,7 +41,7 @@ use kestrike::failover::records::{
     VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::single_reach::SingleReachCheck;
-use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
+use kestrike::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabListing, LabStop, lab_client, lab_clock};
@@ -158,6 +158,7 @@ fn configured(attachment: &str) -> Config {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        clock: ClockSource::Fixture,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
@@ -201,7 +202,7 @@ fn scratch_base(home: Option<std::ffi::OsString>) -> PathBuf {
 /// under this package's directory where the environment names no absolute home. The directory is made with
 /// one exclusive `mkdir` under a name with a random part, so it belongs to this call alone, whichever process
 /// shares the root: a name another entry holds is passed over, and that entry stays as it is.
-fn state_dir(row: &str) -> PathBuf {
+pub(crate) fn state_dir(row: &str) -> PathBuf {
     let base = scratch_base(std::env::var_os("HOME"));
     let root = base.join(".tmp/kestrike-owner-lab-tests");
     let owner = std::fs::metadata("/proc/self").expect("this process").uid();
@@ -549,9 +550,9 @@ fn fixture_rules() {
 
 /// The lab client test uses this string as the expected refusal for a single-reach mapping.
 fn single(kind: &str, reach: Reach) -> String {
-    let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
+    let code = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
     format!(
-        "the mappings record kind {kind} on reach {reach:?}, which a lab owner does not open since it fences through reservations: {code}"
+        "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: {code}"
     )
 }
 
@@ -1291,9 +1292,10 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
-/// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
-/// answers `run`, `supervise`, `status` and `launch` through their own modules and `format-set` through the lab module's
-/// `format_set`, and refuses every other.
+/// word is none of the lab module's four, `init`, `reset`, `retire` and `abandon`, `run` among them,
+/// prints nothing here and is left to the binary's entry, which
+/// answers `run`, `supervise`, `status` and `launch` through their own modules, `format-set` through the lab module's
+/// `format_set` and the exercise's four words through the module `exercise`, and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();

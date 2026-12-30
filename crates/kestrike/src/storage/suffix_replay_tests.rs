@@ -1030,6 +1030,7 @@ impl Replay {
             match &mut record {
                 Record::Insert(new) | Record::Replace { new, .. } => new.version += 1,
                 Record::Remove { identity, .. } => identity.version += 1,
+                Record::Move(moved) => moved.identity.version += 1,
             }
         }
         if let (Driver::AnotherLastExtent, Record::Insert(new) | Record::Replace { new, .. }) =
@@ -1052,7 +1053,7 @@ impl Replay {
                     if self.members.remove(&m.old) && !matches!(self.driver, Driver::RemovalUnsaved)
                     {
                         let removed = self.entries[&m.old].clone();
-                        world.capture.removed(m.old, removed);
+                        world.capture.removed(m.old, removed, None);
                     }
                     world.capture.left(m.old, true);
                 }

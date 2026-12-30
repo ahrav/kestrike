@@ -1,12 +1,13 @@
 //! When `record` claims an entry, `FailedWrites` retains the failed write's unit range until service returns an overlapping extent.
 //! When a read command fails twice the same way, a successful `record_read` marks its object for eviction. For [`ReadFault::Check`] and [`ReadFault::Place`] it also records the command's unit range, which `take_read` clears when service returns an overlapping extent.
-//! For [`ReadFault::Path`], the first failure can leave a mark on the command's first unit. A later failure on that unit can mark its object for eviction if the mark's age modulo `2^24` ticks is at least [`APART`].
 //!
 //! The writer holds the slot's counted write right through `record`, and the reader holds its counted read right through `record_read`. After service observes a zero count, it holds the pool gate during `take` and `take_read`. This synchronization must make the recorder's relaxed stores visible to `take` and `take_read`.
 //!
 //! Invariants:
-//! - An empty entry is zero. A recorded entry holds the bits of a locator of at least one unit, which are nonzero.
-//! - `record` tries to claim a zero entry by compare-exchange before it tries to replace a mark, and `take` clears an entry it read, so each clear removes the range its take matched.
+//! - A free entry is zero until a recorder first takes it and [`CLEARED`] from its first clear on. Each recorder takes the first free entry from the front, or the entry of a mark, so every entry behind a zero one is zero: the walks of a return and of a maintenance call end at the first zero, and on a volume whose commands never failed that is the first entry.
+//! - A recorder that passes an entry over saw it taken, and its counted right orders that sight before the walk that must find its own entry.
+//! - A recorded entry holds the bits of a locator of at least one unit, which are nonzero.
+//! - `record` tries to claim a free entry by compare-exchange before it tries to replace a mark, and `take` clears an entry it read, so each clear removes the range its take matched.
 //! - When `record_read` returns `true`, entries hold both the read range and its object. If `record_read` inserts the `READ`-tagged range and then fails to record the object, it clears that range. Failed write ranges remain available for `take`.
 //! - A mark carries [`PLACE`] alone of the three tag bits, so it is nonzero and differs from every range and every object entry. `take` and `take_read` skip it.
 
@@ -26,6 +27,8 @@ const OBJECT: u64 = 1 << 39;
 const SLOT: u64 = (1 << 37) - 1;
 pub(crate) const INCARNATION: u32 = (1 << 23) - 1;
 const TAGS: u64 = READ | PLACE | OBJECT;
+/// An entry that a clear freed: the mark of a unit that no volume reaches, which no walk takes for a range, an object or the mark of a unit it asks for.
+const CLEARED: u64 = PLACE | SLOT;
 /// A mark holds its unit in the bits below the tags and, from this bit up, the low 24 bits of the tick at which `record_read` wrote it.
 const TICK_SHIFT: u32 = 40;
 const TICK: u64 = (1 << 24) - 1;
@@ -65,7 +68,16 @@ impl FailedWrites {
         }
     }
 
-    /// `record` claims a zero entry, or else an entry that holds a mark. It returns false and discards `span` if both attempts fail.
+    /// The words of the entries that a recorder ever took, from the front.
+    fn taken(&self) -> impl Iterator<Item = u64> + '_ {
+        let words = self
+            .ranges
+            .iter()
+            .map(|entry| entry.load(Ordering::Relaxed));
+        words.take_while(|&bits| bits != 0)
+    }
+
+    /// `record` claims a free entry, or else an entry that holds a mark. It returns false and discards `span` if both attempts fail.
     ///
     /// The caller holds a counted write right of the incarnation that owns `span`'s units through the call.
     pub(crate) fn record(&self, span: ExtentLocator) -> bool {
@@ -77,14 +89,14 @@ impl FailedWrites {
     fn claims(&self, bits: u64, marks: bool) -> bool {
         self.ranges.iter().any(|entry| {
             let seen = entry.load(Ordering::Relaxed);
-            (if marks { is_mark(seen) } else { seen == 0 })
+            (if marks { is_mark(seen) } else { is_free(seen) })
                 && (entry.compare_exchange(seen, bits, Ordering::Relaxed, Ordering::Relaxed))
                     .is_ok()
         })
     }
 
     pub(crate) fn has_two_free(&self) -> bool {
-        let free = |entry: &&AtomicU64| entry.load(Ordering::Relaxed) == 0;
+        let free = |entry: &&AtomicU64| is_free(entry.load(Ordering::Relaxed));
         self.ranges.iter().filter(free).nth(1).is_some()
     }
 
@@ -160,12 +172,12 @@ impl FailedWrites {
     fn clear(&self, bits: u64) {
         let holds = |entry: &&AtomicU64| entry.load(Ordering::Relaxed) == bits;
         if let Some(entry) = self.ranges.iter().find(holds) {
-            entry.store(0, Ordering::Relaxed);
+            entry.store(CLEARED, Ordering::Relaxed);
         }
     }
 
     /// `again` returns true when an entry holds a mark of `span`'s first unit whose age is [`APART`] ticks or more, and leaves that mark as it is.
-    /// `again` returns false for a younger matching mark or a miss. On a miss, if the scan found an empty entry or a mark at least [`KEEP`] ticks old, `again` tries once to insert the mark at the first such entry.
+    /// `again` returns false for a younger matching mark or a miss. On a miss, if the scan found a free entry or a mark at least [`KEEP`] ticks old, `again` tries once to insert the mark at the first such entry.
     ///
     /// The age is the tick of `now` minus the mark's tick, taken in the low 24 bits, so a true age reads as its remainder by `2^24` ticks.
     fn again(&self, span: ExtentLocator, now: u64) -> bool {
@@ -174,8 +186,9 @@ impl FailedWrites {
         let mut room = None;
         for entry in &self.ranges {
             let bits = entry.load(Ordering::Relaxed);
-            if bits == 0 {
+            if is_free(bits) {
                 room = room.or(Some((entry, bits)));
+                continue;
             }
             if !is_mark(bits) {
                 continue;
@@ -209,22 +222,21 @@ impl FailedWrites {
     }
 
     pub(crate) fn leaving(&self, from: usize) -> Option<(usize, u64, usize, u32)> {
-        (from..FAILED_WRITE_LIMIT).find_map(|at| {
-            let bits = self.ranges[at].load(Ordering::Relaxed);
-            let low = (bits >> 40) as u32 & INCARNATION;
-            (bits & OBJECT != 0).then_some((at, bits, (bits & SLOT) as usize, low))
-        })
+        let mut taken = self.taken().enumerate().skip(from);
+        let (at, bits) = taken.find(|(_, bits)| bits & OBJECT != 0)?;
+        let low = (bits >> 40) as u32 & INCARNATION;
+        Some((at, bits, (bits & SLOT) as usize, low))
     }
 
     pub(crate) fn left(&self, at: usize, bits: u64) {
         if self.ranges[at].load(Ordering::Relaxed) == bits {
-            self.ranges[at].store(0, Ordering::Relaxed);
+            self.ranges[at].store(CLEARED, Ordering::Relaxed);
         }
     }
 
     /// Whether an object waits whose last eviction met no replacing upload.
     pub(crate) fn asks(&self) -> bool {
-        (self.ranges.iter()).any(|entry| entry.load(Ordering::Relaxed) & (OBJECT | RESTS) == OBJECT)
+        self.taken().any(|bits| bits & (OBJECT | RESTS) == OBJECT)
     }
 
     /// Records whether the last eviction of the object at `at` met an upload that replaces its key.
@@ -241,12 +253,15 @@ impl FailedWrites {
         let mut taken = None;
         for entry in &self.ranges {
             let bits = entry.load(Ordering::Relaxed);
-            if bits == 0 || bits & OBJECT != 0 || is_mark(bits) {
+            if bits == 0 {
+                break;
+            }
+            if bits & OBJECT != 0 || is_mark(bits) {
                 continue;
             }
             let (low, high) = bounds(ExtentLocator::from_bits(bits));
             if low < end && start < high {
-                entry.store(0, Ordering::Relaxed);
+                entry.store(CLEARED, Ordering::Relaxed);
                 let (any, all) = taken.unwrap_or((0, u64::MAX));
                 taken = Some((any | bits, all & bits));
             }
@@ -264,6 +279,10 @@ fn named(object: AllocationId) -> u64 {
 /// The mark that an entry of these bits can take: a range of units takes none.
 fn rests(bits: u64) -> u64 {
     if bits & OBJECT != 0 { RESTS } else { 0 }
+}
+
+fn is_free(bits: u64) -> bool {
+    bits == 0 || bits == CLEARED
 }
 
 fn is_mark(bits: u64) -> bool {
@@ -320,6 +339,39 @@ mod tests {
 
     fn object(slot: u64) -> AllocationId {
         AllocationId::new(super::super::tables::SlotIndex(slot as usize), 1)
+    }
+
+    /// Each road takes an entry behind 0 to 62 others, which then clear. The walks of a return and of a call find it
+    /// where a clear that leaves zero, or a walk that ends short of the last entry taken, would hide it.
+    #[test]
+    fn a_return_and_a_call_find_an_entry_that_any_road_took_behind_entries_since_cleared() {
+        let place = span(5_000, 1);
+        for before in 0..FAILED_WRITE_LIMIT as u64 - 1 {
+            let behind = |road: &dyn Fn(&FailedWrites) -> bool| {
+                let failed = FailedWrites::new();
+                (0..before).for_each(|unit| assert!(failed.record(span(unit, 1))));
+                assert!(road(&failed), "behind {before}");
+                (0..before).for_each(|unit| assert!(failed.take(span(unit, 1)), "{unit}"));
+                failed
+            };
+            let names = |failed: &FailedWrites| failed.leaving(0).map(|(_, _, slot, _)| slot);
+            assert!(behind(&|failed| failed.record(place)).take(place));
+            for fault in [ReadFault::Check, ReadFault::Place] {
+                let failed = behind(&|failed| failed.record_read(place, object(7), fault, 0));
+                assert_eq!(names(&failed), Some(7), "{fault:?} behind {before}");
+                assert!(failed.asks());
+                assert_eq!(
+                    failed.take_read(place),
+                    Some(Failed::Read(fault)),
+                    "behind {before}"
+                );
+            }
+            let failed = behind(&|failed| {
+                let path = |now| failed.record_read(place, object(7), ReadFault::Path, now);
+                !path(0) && path(4 * T)
+            });
+            assert_eq!(names(&failed), Some(7), "a path behind {before}");
+        }
     }
 
     #[test]
@@ -465,7 +517,6 @@ mod tests {
         assert!(failed.take(span(20, 4)), "the second write's range stands");
     }
 
-    /// One tick of a mark, in the units of `now`.
     const T: u64 = 1 << 20;
 
     fn path(failed: &FailedWrites, unit: u64, slot: usize, now: u64) -> bool {

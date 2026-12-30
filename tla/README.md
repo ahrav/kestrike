@@ -581,7 +581,7 @@ stutter.
 | Invariant | Guarantee |
 |---|---|
 | `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out or a later request superseded it and the slot was freed, marked unbound, never both, and a marked record has ended. |
-| `OneAdmission` | Each wire identity admits at most once per session. |
+| `OneAdmission` | Each PUT's wire identity admits at most once per session, and a GET's once more for each give-up of its own ended record. |
 | `Capacity` | GET and PUT share the table and each peer's share. |
 | `PutCaps` | PUT records, ended ones included, stay within the global cap `PutCap` and the per-peer cap `PeerPutCap` until `Release` frees them. |
 | `ResultHasAdmission`, `NoExpiredReplay`, `NoCrossedReplay` | A RESULT names an admitted identity of its epoch; a replay answers only from a current row of the frame's epoch and operation. |
@@ -592,19 +592,26 @@ stutter.
 Cases run owner identity without client leases and the board without a PUT.
 The base case runs one peer, one slot, two generations and two sessions; the
 widened cases run one session, no linger and one wider bound: `identity-two-peers` (a table of one shared by two peers),
-`identity-two-slots`, `identity-share-of-one` (two slots under a share of one), `identity-three-generations`, `identity-mismatch` (a
+`identity-given-up` (one give-up of each GET's ended record), `identity-two-slots`, `identity-share-of-one` (two slots under a share of one), `identity-three-generations`, `identity-mismatch` (a
 retry with another shape), `identity-stale-data` (DATA of a released upload)
-and `identity-board` (two cores, four generations). Witnesses reach a
+and `identity-board` (two cores, four generations). The constant `GiveUps`
+bounds how often the owner may give up the ended GET record of one wire
+identity: once in `identity-given-up` and in the cases at its bounds, and never
+in the others, whose searches the action therefore leaves as they were. The
+owner has no such bound. The model holds no place, no fragment count and no
+age, so which record the owner gives up is outside it. Witnesses reach a
 refusal, `WrongOperation`, a conflict, an `UnknownOutcome`, a replay, a retry
 after expiry, an `Unknown` resolved by a RESULT, a retained `Unknown`, shared
 pressure between a GET and a PUT, a draining binding after replacement,
 dropped stale DATA, a release naming a stale table generation, an unbound
 GET record, an unbound PUT record, a successor bound beside an unbound
 record, a superseded GET whose freed slot holds its generation and no row
-(`IdNoSuperseded`), an orphan and a lease returned under an earlier core. Each control removes one identity
+(`IdNoSuperseded`), a GET's identity admitted again behind its give-up
+(`IdNoSecondAdmission`), an orphan and a lease returned under an earlier core. Each control removes one identity
 check and must violate its invariant: admission without the wire generation
 or onto a busy slot, over the share or over the global or the per-peer PUT
-cap, a supersession that keeps the binding of the GET it ends, a release
+cap, a supersession that keeps the binding of the GET it ends, the give-up
+of a PUT's record and of a record that has not ended, a release
 without the table generation or without the handle, a replay after expiry,
 across operations, of a generation other than the watermark's or of an
 earlier session's retry, a RESULT for a request whose session was replaced,
@@ -638,8 +645,9 @@ never routed. The clock runs to `Linger + 1` and on while a retained row is
 current, so every row reaches its expiry before `Done`.
 
 PUT admission also requires room under the PUT caps, which correspond to the
-owner's `put.puts` and `put.peer_puts`; `Table` and `Share` correspond to
-`request_slots` and `peer_requests`. The base configuration sets each cap to
+owner's `put.puts` and `put.peer_puts`; `Table` corresponds to
+`request_slots`, and `Share` to `peer_requests` with the owner's
+`common_gets`. The base configuration sets each cap to
 the table or the share, where admission depends on `Table` and `Share` alone.
 The model admits any `PutCap` and `PeerPutCap` combination, a superset of the
 owner's `peers * peer_puts <= puts`, so it also explores the global cap
@@ -915,10 +923,10 @@ It takes every exit of the library as eligible for a next start. The tree's
 owner program, `kestrike-owner`, starts fewer. A store request that ended
 unknown or unavailable ends its run with status 9; its supervision then ends,
 its unit does not restart it, and a person makes the next start. On a host
-that its configuration lists as one without an IOMMU, a killed run leaves the
-mark of the boot, which refuses each start until a reboot. The model covers
-neither, so `Reopens` says nothing of that program until such a start or
-reboot.
+with no IOMMU, which its configuration lists as such, a killed run leaves the
+mark of the boot, which refuses each start until a start's proofs lift it or
+the host reboots. The model covers neither, so `Reopens` says nothing of that
+program until such a start or reboot.
 
 `Advance` models the usable child taking its next recovery step: acquisition
 returns, polling and completions advance bootstrap, and the feed completes

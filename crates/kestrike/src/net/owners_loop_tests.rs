@@ -97,6 +97,7 @@ fn two_owners_under_the_loop_each_serve_fills_and_hits_and_one_starts_again_besi
             last: false,
             held: false,
             lost: false,
+            done: false,
         }
     };
     let over = ran(&stage, 2, &mut script, &body);

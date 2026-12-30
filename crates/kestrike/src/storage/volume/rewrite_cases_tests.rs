@@ -5,7 +5,7 @@ use super::super::MetadataOutcome;
 use super::super::device::sim::{Attempt, Fault, Media, QuiesceMode};
 use super::super::device::{BufferArena, Operation, QuiesceProgress, Quiesced};
 use super::super::failed_read_leaves_tests::{UNRECOVERED, held};
-use super::super::kept::kept_len;
+use super::super::kept::{KeptBytes, kept_len};
 use super::super::lease::ExtentLease;
 use super::super::lookup_tests::lookup;
 use super::super::maintain_tests::{generous, watermarks};
@@ -764,7 +764,7 @@ fn a_hit_at_its_bar_reads_the_unit_kept_in_memory_too_and_is_a_source_but_for_a_
             .find(|len| {
                 let layout = storage.record.layout(0, *len as u32);
                 layout.record_units() == u64::from(units)
-                    && kept_len(layout.record_len(), units).is_some()
+                    && kept_len(layout.record_len(), units, KeptBytes::of(128)).is_some()
             })
             .expect("premise: a record whose last unit holds 128 bytes or fewer");
         let lease = publish(&storage, &mut dev, 1, len);

@@ -789,3 +789,33 @@ fn the_station_table_s_charge_saturates_where_its_bytes_pass_the_largest_count()
     assert_eq!(stations_charge(first_past), usize::MAX);
     assert_eq!(stations_charge(usize::MAX), usize::MAX);
 }
+
+#[test]
+fn each_bit_of_the_headers_decides_the_verdict_that_its_field_states() {
+    let peer = Station { ports: 1, ..CLIENT };
+    let peers = [peer];
+    let wire = Wire::new(OWNER, &peers, &mut EngineBudget::unlimited()).unwrap();
+    let (_, bytes) = frame_from(peer, peer.port, b"bits");
+    let whole = Ok((PeerId(0), FRAME_OVERHEAD..bytes.len()));
+    assert_eq!(wire.accept_frame(&bytes), whole);
+    for at in 0..FRAME_OVERHEAD {
+        for bit in 0..8 {
+            let expected = match (at, bit) {
+                (0..=5 | 30..=33 | 36..=37, _) => Err(Refused::Destination),
+                (12..=14 | 23, _) => Err(Refused::Header),
+                (16..=17 | 38..=39, _) => Err(Refused::Length),
+                (20, 0..=5) | (21, _) => Err(Refused::Fragment),
+                (26..=29 | 34..=35, _) => Err(Refused::Source),
+                (6..=11 | 15 | 18..=19 | 20 | 22 | 24..=25 | 40..=41, _) => whole.clone(),
+                _ => unreachable!("every byte of the headers has a row"),
+            };
+            let mut flipped = bytes.clone();
+            flipped[at] ^= 1 << bit;
+            assert_eq!(
+                wire.accept_frame(&flipped),
+                expected,
+                "byte {at}, bit {bit}"
+            );
+        }
+    }
+}

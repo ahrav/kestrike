@@ -1192,13 +1192,14 @@ fn milestone_instances_parse_only_canonical_decimals() {
 }
 
 /// A turn milestone forks at the first stopped boundary after at least N
-/// turns. History c4 records no upload, starts at one clock, applies
-/// several turns there, advances once and applies more turns with no
-/// boundary after them, all read from its records. `turn-0` holds at the
-/// initial boundary before any turn; `turn-1` and the turn count at the
-/// advance both fork at the advance, the boundary actually used, so a
-/// turn's own completion never forks; one turn more, every turn of the run
-/// and the largest count are refused for their predicate, since no later
+/// turns. History c4 records no upload, starts at one clock and advances
+/// several times, each time behind further turns, and applies more turns
+/// with no boundary after them, all read from its records. `turn-0` holds
+/// at the initial boundary before any turn; for each advance, one turn more
+/// than the boundary before it and the turn count at the advance both fork
+/// at the advance, the boundary actually used, so a turn's own completion
+/// never forks; one turn more than at the last advance, every turn of the
+/// run and the largest count are refused for their predicate, since no later
 /// boundary exists, as `turn-1` is in the failing same-time history
 /// h1-get-stale. A turn milestone forks under the same fork gate: a library
 /// test is refused for its threads.
@@ -1206,10 +1207,10 @@ fn milestone_instances_parse_only_canonical_decimals() {
 fn a_turn_milestone_forks_at_the_first_boundary_after_its_turns() {
     let original = bundle("c4");
     let (at, (turns, _)) = boundaries(&original);
-    assert_eq!(at.len(), 2, "two stopped boundaries");
-    let advance = at[1].0;
+    assert!(at.len() > 2, "an initial boundary and several advances");
+    let (advance, last) = (at[1].0, at[at.len() - 1].0);
     assert!(
-        at[0].0 == 0 && advance >= 2 && turns > advance,
+        at[0].0 == 0 && advance >= 2 && turns > last,
         "{at:?} {turns}"
     );
     let uploads = original
@@ -1222,11 +1223,13 @@ fn a_turn_milestone_forks_at_the_first_boundary_after_its_turns() {
     let initial = reached_at(&original, "turn-0", 1);
     assert_eq!(initial.facts.turns, 0);
     assert!(witness("turn-1", &initial.facts).contains(" holds=false "));
-    for n in [1, advance] {
-        let reached = reached_at(&original, &format!("turn-{n}"), 2);
-        assert_eq!(reached.facts.turns, advance);
+    for (place, boundary) in at.windows(2).zip(2..) {
+        for n in [place[0].0 + 1, place[1].0] {
+            let reached = reached_at(&original, &format!("turn-{n}"), boundary);
+            assert_eq!(reached.facts.turns, place[1].0);
+        }
     }
-    for n in [advance + 1, turns, u64::MAX] {
+    for n in [last + 1, turns, u64::MAX] {
         assert_eq!(
             diverged(&original, &format!("turn-{n}"), None),
             Err(Unbranched::Milestone(Refusal::Predicate)),
@@ -1383,8 +1386,8 @@ fn a_waiting_step_is_not_complete_and_only_a_mixed_run_counts_steps() {
 }
 
 /// Children at turn and script milestones keep the parent's prefix, and
-/// their suffix source applies only after it. At c4's advance every suffix
-/// draws the same first value, which is legal, yet the suffixes record
+/// their suffix source applies only after it. Behind turn 102 of i1-get both
+/// suffixes draw the same first value of two, which is legal, yet they record
 /// different bundles; at c4's initial boundary the first draws differ. At
 /// h5-put's script milestone the first draw has one candidate, so every
 /// suffix draws it, and at c4's script milestone the suffixes record
@@ -1413,7 +1416,7 @@ fn turn_and_script_children_keep_the_prefix_and_change_only_after_it() {
             })
             .collect::<Vec<_>>()
     };
-    let advance = children(&c4, "turn-1");
+    let advance = children(&bundle("i1-get"), "turn-102");
     assert_eq!(advance[0].0, advance[1].0, "equal first draws");
     assert!(advance[0].0.1 > 1, "a draw among several candidates");
     assert_ne!(

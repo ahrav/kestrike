@@ -6,7 +6,6 @@
 //! - BAR: The base bar is [`PAGE_TOUCHES`] times the slot's extent in units, clamped to `1..=MOST`. START-DRAW reduces the first bar.
 //! - START-DRAW: After a fill or attach, the slot's first bar equals the base bar minus a draw in `0..bar`. The draw uses the slot number plus the tenure's session, as `drawn_slot` does for warm-load order, to stagger first bars across slots.
 //! - EARLIER-UNKNOWN: Enabling in-place rewrites starts the read counts. [`ReadCount::earlier`] reports `None` if the volume installed a warm object or finished a read command before counting began.
-//! - FIRST-FAILURE: After the first failed or abandoned rewrite, the table keeps counting reads, and `due_now` and `source` return `false` until the next attach.
 
 pub(super) const BLOCK: u64 = 65_536;
 

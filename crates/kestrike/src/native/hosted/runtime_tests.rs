@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -49,15 +50,16 @@ use crate::native::mock::{self, Counted, MockPort};
 use crate::native::{Link, RecoveryStage, RecoveryWatch};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
-use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
-use crate::net::link::rx_drawn_stands;
+use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, linked_under, scenario};
+use crate::net::link::{Counts, rx_drawn_stands};
+use crate::net::owner_tests::FOUR_SLOTS;
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
     EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
-    PacketPool, Received, Releases, SessionObserved, SessionState, Sessions, ShardRoutes,
-    SourceSlot, SourcesError, Status,
+    PacketPool, Payload, PeerId, Received, Releases, SessionObserved, SessionState, Sessions,
+    ShardRoutes, SourceSlot, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
@@ -67,6 +69,7 @@ mod further_counts;
 mod peer_turns;
 mod port_counts;
 mod slot_of_two;
+mod upload_share;
 
 use port_counts::{SIX, over_watched_mock_port};
 
@@ -179,6 +182,7 @@ pub(crate) struct Gate {
     empty_sends: AtomicUsize,
     /// A defect for the polling thread: the pass that takes it sets `PLANT` on that thread.
     planted: Mutex<Option<Plant>>,
+    shares: AtomicBool,
 }
 
 /// One INVALIDATE the driver's transport saw: whether the link took it, its key and the two ends of its interval. The link took each it accepted in a send and the one the uncertain post handed it; it did not take one that headed a send refused behind a frame set aside.
@@ -330,7 +334,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         self.tx_returns();
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.end.egress_exceeded()
     }
 
@@ -867,7 +871,10 @@ fn link_start(
             charged.config.dataplane.reserve,
             charged.config.clients[0].batch,
         );
-        linked(SEED, &pools, sizes, charged.config.body_cap, |link| {
+        let mut under = FOUR_SLOTS;
+        under.put.ahead = 2 * u32::from(gate.shares.load(Ordering::SeqCst));
+        let body_cap = charged.config.body_cap;
+        linked_under(under, SEED, &pools, sizes, body_cap, |link| {
             let Linked {
                 mut end,
                 arena,
@@ -6327,4 +6334,17 @@ fn an_environment_s_refusal_asks_the_function_s_stop_once_and_only_behind_its_pr
             "{refused:?} behind {release:?}"
         );
     }
+}
+
+#[test]
+fn the_loan_hands_the_transport_the_count_of_a_datagram_s_earlier_sends() {
+    let mut counts = Counts::default();
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &[0; 64],
+        payload: [Payload::EMPTY, Payload::EMPTY],
+    };
+    let sent = (&OnLoan::new(&mut counts)).send_counted(&[datagram; 2], &[0, 3]);
+    assert_eq!(sent, Ok(2));
+    assert_eq!(counts.0, [(PeerId(0), 0), (PeerId(0), 3)]);
 }

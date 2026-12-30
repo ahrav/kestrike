@@ -102,6 +102,8 @@ pub(super) struct Answer {
     pub(super) end_kind: End,
     /// The offset in the fill's body of the byte that the peer changed in its laid buffer.
     pub(super) changed: Option<u32>,
+    /// Whether the fill's flagged PREPARE left with its BEGIN.
+    pub(super) with_prepare: bool,
 }
 
 /// `Half` and `NineTenths` hold the stated rate in sends per second.
@@ -834,6 +836,8 @@ pub(super) struct Stated {
     pub(super) written_ahead: u64,
     /// Each entry sums the corresponding [`Answer::ahead`] entry across fills.
     pub(super) ahead: [u64; 3],
+    /// The counted fills whose flagged PREPARE left with their BEGIN.
+    pub(super) with_prepare: u64,
     /// The fill whose laid body had one byte changed: its place among the phase's sends, the byte's offset in the body, how the fill ended and whether the peer copied the body again.
     pub(super) changed: Option<(usize, u32, End, bool)>,
     pub(super) unanswered: u64,
@@ -954,6 +958,7 @@ impl Stated {
             laid: 0,
             written_ahead: 0,
             ahead: [0; 3],
+            with_prepare: 0,
             unanswered: 0,
             changed: None,
             unlike: 0,
@@ -1124,6 +1129,7 @@ impl Stated {
             self.fills_offered += u64::from(fill);
             self.begun += u64::from(began);
             self.copied += u64::from(fill && answer.copied);
+            self.with_prepare += u64::from(fill && answer.with_prepare);
             self.again[usize::from(fill)] += u64::from(answer.again);
             let ready = if paced { release.unwrap_or(from) } else { from };
             let behind_ns = match began {
@@ -1329,6 +1335,7 @@ impl Stated {
             "frames_written_ahead": self.written_ahead,
             "record_waits": {"fills": record_waits, "from": RECORD_WAITS},
             "rewrites": rewrites,
+            "began_with_prepare": self.with_prepare,
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,

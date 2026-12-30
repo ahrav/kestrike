@@ -271,6 +271,7 @@ fn the_planned_turn_admits_the_largest_population_of_a_drive_s_table_at_a_rate_w
 #[test]
 fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_holds_the_largest_table_of_a_run_in_whole_bodies()
  {
+    let _memory = crate::host::plan::tests::holding_mib(810);
     use super::cell::shape::{Arena, charged};
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
@@ -305,7 +306,7 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
             (shape.keys, shape.values().packets, pools, attach)
         })
     };
-    let attach = Ok(521_153_542);
+    let attach = Ok(521_186_142);
     assert_eq!(
         check(DRIVE_MOST, "whole"),
         Ok((DRIVE_MOST, None, Ok([50_331_648, 8_200]), attach.clone()))
@@ -332,22 +333,22 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
     const DRIVE: u64 = 120 << 30;
     // The product lays slots for the removals of 80 ms at 87,700 objects a second above the table and its 64 spare slots.
     const REMOVALS: u64 = 7_016;
-    let small = Sizing::of(2 << 30, SLOTS - 64, 1024, ENGINE_BYTES);
+    let small = Sizing::of(2 << 30, SLOTS - 64, 1024, ENGINE_BYTES, None);
     let small = small.unwrap_or_else(|refused| panic!("{refused}"));
     let entries = small.layout.entries;
     assert_eq!(
         (u64::from(entries), small.engine_charge),
         (SLOTS, 268_336_480)
     );
-    let refused = Sizing::of(DRIVE, SLOTS - 64, 241_011, ENGINE_BYTES).unwrap_err();
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272731488 }";
+    let refused = Sizing::of(DRIVE, SLOTS - 64, 241_011, ENGINE_BYTES, None).unwrap_err();
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272723296 }";
     assert!(refused.refusal.starts_with(asked), "{refused}");
-    let lifted = Sizing::of(DRIVE, SLOTS - 64 - REMOVALS, 241_011, 1 << 29);
+    let lifted = Sizing::of(DRIVE, SLOTS - 64 - REMOVALS, 241_011, 1 << 29, None);
     let plan = lifted.unwrap_or_else(|refused| panic!("{refused}"));
     let entries = plan.layout.entries;
     assert_eq!(
         (u64::from(entries), plan.engine_charge),
-        (SLOTS, 272_756_064)
+        (SLOTS, 272_747_872)
     );
 
     let composed = Composed::parse(drive_file(SLOTS - 1, DRIVE_RATE).as_bytes()).unwrap();
@@ -367,12 +368,13 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
     let cell = cell.unwrap_or_else(|| panic!("{refused}"));
     assert_eq!(cell, 272_719_200);
     assert!(cell <= plan.engine_charge);
-    assert_eq!(plan.engine_charge - cell, 36_864);
+    assert_eq!(plan.engine_charge - cell, 28_672);
 }
 
 #[test]
 fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_tape_s_keys_under_the_cell_s()
  {
+    let _memory = crate::host::plan::tests::holding_mib(1_250);
     let scratch = Scratch::new();
     let workload = scratch.path().join("composed.json");
     let changes = [
@@ -408,6 +410,6 @@ fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_t
     let refused = check("cell").map(drop).unwrap_err();
     assert_eq!(
         refused,
-        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 852551"
+        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 852414"
     );
 }

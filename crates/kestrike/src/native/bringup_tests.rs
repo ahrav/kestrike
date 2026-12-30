@@ -25,15 +25,17 @@ use super::bringup::{
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim, controls,
-    current, owners_devices, stations, stop_functions, stop_port,
+    DataplaneError, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, attach_port_in,
+    claim, controls, current, owners_devices, stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
 use super::ena_reset::tests::Card;
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
-use super::env::{EnvConfig, EnvError, Environment, PciAddress, Reservation, Unfinished};
+use super::env::{
+    EnvConfig, EnvError, Environment, Lcore, PciAddress, Registrations, Reservation, Unfinished,
+};
 use super::frame_held_tests;
 use super::handoff::Handoff;
 use super::handoff::tests::{DEADLINE, Kept, tally};
@@ -68,6 +70,7 @@ use crate::storage::{
 mod boot_mark;
 mod card;
 mod frame_held;
+mod owner_ports;
 mod pin_order;
 mod runner;
 mod several;
@@ -122,7 +125,7 @@ const DOWN: [(ReleaseStage, Stage); 12] = [
 
 /// One call a start made on its stages or on the caller's stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     Up(Stage),
     Down(ReleaseStage),
     /// The ask for the stop of the network function the start's caller claimed ([`Stages::stop_function`]): no release step of the script's, whoever asks, the release at its port's stop stage or the start's caller behind the bring-up's return.
@@ -138,6 +141,7 @@ pub(super) enum Plant {
     /// port attached, the port's stop refuses by its function, which sets
     /// its bus mastering again ahead of the clear's read-back.
     Refuse(ReleaseStage),
+    Strikes(Stage),
     /// The teardown watchdog's deadline passes ahead of the release stage.
     Expire(ReleaseStage),
     /// The teardown watchdog's deadline passes inside the environment's
@@ -307,6 +311,8 @@ impl Steps {
     }
 }
 
+pub(super) type Watch = Box<dyn Fn(Step)>;
+
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
 pub(super) struct Script {
@@ -377,6 +383,9 @@ pub(super) struct Script {
     listed: RefCell<Vec<Listed>>,
     listing: RefCell<Option<Vec<PciAddress>>>,
     asked: RefCell<Vec<String>>,
+    pub(super) watch: RefCell<Option<Watch>>,
+    pub(super) wire: RefCell<Option<Rc<RefCell<mock::MockPort>>>>,
+    pub(super) lcore: Cell<bool>,
 }
 
 struct Listed {
@@ -386,9 +395,16 @@ struct Listed {
 }
 
 impl Script {
+    fn log(&self, step: Step) {
+        self.log.borrow_mut().push(step);
+        if let Some(watch) = self.watch.borrow().as_ref() {
+            watch(step);
+        }
+    }
+
     /// Records the acquisition `stage` and tells whether the script fails it.
     fn up(&self, stage: Stage) -> bool {
-        self.log.borrow_mut().push(Step::Up(stage));
+        self.log(Step::Up(stage));
         self.counted.ups.fetch_add(1, Ordering::SeqCst);
         self.fail.get() == Some(stage)
     }
@@ -399,7 +415,7 @@ impl Script {
         for listed in self.listed.borrow().iter() {
             listed.card.released(stage);
         }
-        self.log.borrow_mut().push(Step::Down(stage));
+        self.log(Step::Down(stage));
         self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
     }
@@ -633,6 +649,13 @@ impl Stages<TestPlatform> for Scripted {
         (!self.script.plants(Plant::Coreless)).then_some(CORE)
     }
 
+    fn lcore<'e>(&mut self, shared: &'e Registrations) -> Result<Option<Lcore<'e>>, i32> {
+        match self.script.lcore.get() {
+            true => shared.lcore().map(Some),
+            false => Ok(None),
+        }
+    }
+
     fn observed(&mut self) -> DmaObserved {
         // The physical-address posture is the host's, so it stands on the scripted DMA port from the start's first read of the port on, ahead of the registration's.
         if self.script.physical.get() {
@@ -780,15 +803,19 @@ impl Stages<TestPlatform> for Scripted {
 
     fn attach_port<'e>(
         &mut self,
-        _: &'e Environment,
+        (shared, probe): (&'e Registrations, &str),
         registration: &mut ArenaRegistration<'_>,
-        _: &Mappings,
+        mappings: &Mappings,
         receive: u32,
         supervisor: Arc<dyn Supervisor>,
         read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         // The attach's own reading of its port, which the port's attach makes first and hands out whatever it then answers.
         *read = self.reading();
+        assert!(
+            !self.script.plants(Plant::Strikes(Stage::PortAttach)),
+            "planted in the attach"
+        );
         if self.script.up(Stage::PortAttach) {
             let Some(Plant::Attach(refusal)) = self.script.plant.get() else {
                 return Err(DataplaneError::NoEni);
@@ -806,6 +833,19 @@ impl Stages<TestPlatform> for Scripted {
             }
             return Err(DataplaneError::Port(refusal));
         }
+        if shared.lost_port().is_some() {
+            let host = &self.host.0;
+            return attach_port_in(
+                shared,
+                probe,
+                registration,
+                host,
+                mappings,
+                receive,
+                supervisor,
+                read,
+            );
+        }
         assert_eq!(receive, self.script.sizes().0, "the receive ring's bound");
         let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop))
             || self.script.plants(Plant::UnprovenDrop);
@@ -822,11 +862,22 @@ impl Stages<TestPlatform> for Scripted {
         };
         let mut at_refused = self.script.at_refused_stop.take();
         let card = Rc::clone(&self.script.card);
+        let wire = self.script.wire.borrow().clone();
+        let port = match &wire {
+            Some(wire) => {
+                let bdf = &mappings.eni.as_ref().unwrap().eni.bdf;
+                port.wired(Rc::clone(wire)).sharing(shared).claiming(bdf)
+            }
+            None => port,
+        };
         let port = port
             .leased(registration.device_attached())
             .device(Rc::clone(&card))
             .driver_stop(move |_| {
                 if !unproven {
+                    if let Some(wire) = &wire {
+                        wire.borrow_mut().complete();
+                    }
                     card.driver_stopped();
                     return 0;
                 }
@@ -881,12 +932,15 @@ impl Stages<TestPlatform> for Scripted {
     fn header_pool<'a>(
         &mut self,
         arena: &'a BufferArena<TestPlatform>,
-        _: &ArenaRegistration<'a>,
+        registration: &ArenaRegistration<'a>,
         device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
         if self.script.up(Stage::HeaderPool) {
             return Err(MempoolError::Native(libc::ENOMEM));
+        }
+        if arena.config().pool(PoolKind::PacketHeader).count == 0 {
+            return PacketMempool::header(arena, registration, device, c"none", budget);
         }
         budget
             .charge(PacketMempool::ARENA_CHARGE)
@@ -925,7 +979,7 @@ impl Stages<TestPlatform> for Scripted {
 
     fn receive_pool<'a>(
         &mut self,
-        view: &'a PacketPool<'a>,
+        view: &PacketPool<'a>,
         _: &ArenaRegistration<'a>,
         device: &DeviceLease,
         budget: &mut EngineBudget,
@@ -959,6 +1013,10 @@ impl Stages<TestPlatform> for Scripted {
         let role = receive.ops().role();
         assert_eq!(role, Role::Receive, "the port starts over its receive pool");
         self.script.card.started();
+        assert!(
+            !self.script.plants(Plant::Strikes(Stage::PortStart)),
+            "planted behind the driver's start"
+        );
         let eni = &mappings.eni.as_ref().unwrap().eni;
         Ok(StartupReport {
             dma: registration.report(),
@@ -967,7 +1025,6 @@ impl Stages<TestPlatform> for Scripted {
             instance: mappings.instance.clone(),
             eni: eni.id.clone(),
             bdf: eni.bdf.clone(),
-            allowances: None,
             configuration: None,
         })
     }
@@ -4433,13 +4490,14 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
         let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
         // No start of this case attaches a port, so the writer takes no line.
         let lines = Handoff::over(std::io::sink(), "native-binding-lines", 1, 1).unwrap();
-        let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
+        let start_on = |observed, config: &DataplaneConfig<'_>, inventory: &Mappings| {
             let platform = TestPlatform::heap(4096);
             let log = platform.log();
             let mut budget = EngineBudget::unlimited();
             let mut ran = false;
             let ended = super::bring_up(
                 config,
+                observed,
                 inventory,
                 MarkKeeper::Start(&lock),
                 None,
@@ -4459,15 +4517,31 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             assert!(!ran, "the body ran");
             ended.body.err()
         };
+        let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
+            start_on(DmaObserved::of_host(), config, inventory)
+        };
         // The stale start carries a configuration the arena refuses, so a start that passed the inventory's check would end at that refusal, ahead of the arena and of the environment's probe.
         // A start whose policy admits a host with no IOMMU takes the directory for its device memory from its caller.
         let mut listed = config();
         listed.dma.allow_no_iommu = true;
-        let unheld = start(&listed, &mappings(false));
-        assert!(
-            matches!(unheld, Some(StartError::Unheld)),
-            "a listed start that is handed no files: {unheld:?}"
-        );
+        let readings = [None, Some(false), Some(true)];
+        for (guest_iommu, vfio_no_iommu) in readings
+            .into_iter()
+            .flat_map(|guest| readings.map(|vfio| (guest, vfio)))
+        {
+            let observed = DmaObserved {
+                guest_iommu,
+                vfio_no_iommu,
+                movable: None,
+            };
+            let refused = start_on(observed, &listed, &mappings(false));
+            let contained = (guest_iommu, vfio_no_iommu) == (Some(true), Some(false));
+            assert_eq!(
+                matches!(refused, Some(StartError::Unheld)),
+                !contained,
+                "a start handed no files under a policy that admits a host with no IOMMU, on {observed:?}: {refused:?}"
+            );
+        }
         let mut invalid = config();
         invalid.arena.pools = &[];
         let stale = start(&invalid, &mappings(false));
@@ -4498,6 +4572,17 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 !Environment::latched(),
                 "a refused configuration gives the process's latch back"
             );
+            let handed = DmaObserved {
+                guest_iommu: None,
+                vfio_no_iommu: None,
+                movable: None,
+            };
+            assert_eq!(
+                start_on(handed, &config(), &current),
+                Some(StartError::Dma(handed)),
+                "the bring-up judges the reading that its caller hands it"
+            );
+            assert!(!Environment::latched(), "the refused posture's latch");
             let mark = state.join("cell-unstopped");
             std::fs::write(&mark, &current.boot).unwrap();
             let marked = start(&config(), &current);
