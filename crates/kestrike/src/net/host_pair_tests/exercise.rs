@@ -4,8 +4,9 @@
 //! default and runs on the client host as the module's other client cases do, as root with the client's
 //! ENI bound by `kestrike-bind`; each drives the client through the module's helpers, which are generic
 //! over the transport, and the plain cases below run the same code over the module's simulated owner.
-//! The module also holds the exercise's cases of the owner hosts, which its last section states, and
-//! its section on the takeover states the cycle's step `successor` by its words.
+//! The module also holds the exercise's cases of the owner hosts, which its last section states, its
+//! section on the takeover states the cycle's step `successor` by its words, and its section on the
+//! exercise `unreachable` states that exercise's cycle and what a run's record is held to.
 //!
 //! The owner is the lab owner's process under its supervisor, no case of this module. Its configuration
 //! names what the cases take from the module's constants: the endpoint of [`client_config`], the owner's
@@ -410,6 +411,68 @@
 //!   the exercise `unreachable` holds (`check:registrant`).
 //! - The two open files and the `RESULT` line of the takeover's `check`, with its `WITHDRAWAL` line where
 //!   the former owner's record was carried.
+//!
+//! # The exercise `unreachable`
+//!
+//! The exercise cuts the cycle's first owner from the store while that owner lives, and a standby takes the
+//! volume over. The former owner keeps its process, its supervisor, its data-path interface and the
+//! volume's controller, so the client still reaches it, and what stands between it and the volume is the
+//! device's reservation. The exercise is the cell's step list and no file of this tree: `wipe`, `start`,
+//! `fill`, a `check` with the place `ahead`, the cut, the successor, a `check` with the place `inside`, the
+//! restore, a `check` with the place `behind`, `stop`, `release`. The cut is the cell's to make and to end:
+//! an interface of the owner's host that carries the path to the store and is not the data path's, a
+//! length that covers the successor and the check inside it, and its two instants on the owner host's boot
+//! clock. No case and no command of this tree acts on a host's interface.
+//!
+//! The successor is the standby's `start` and `nominate`, parts 2 and 3 of the takeover's step, with no
+//! part 1: no process of the former owner is ended. The standby starts in the successor, as in a
+//! takeover's cycle, so the two exercises share their step list. The order decides nothing of a first
+//! cause that is a device status: the history `net::takeover_history_tests::cut_owner` withdraws its
+//! cut-off owner on its held write's status whether the standby enrolled ahead of the cut or inside it.
+//!
+//! `load` reads from the former owner across the cut and the successor: the cell starts it behind `fill`
+//! on keys that `fill` wrote above the checks' count, holds its cut on the line `INSTANT load`, and ends
+//! it by `SIGTERM`.
+//!
+//! A cycle's record is held to three readings beside each check's `RESULT` with `ok` true:
+//!
+//! 1. The former owner's withdrawal. The `UNREACHABLE` line of the checks inside the cut and behind the
+//!    restore carries the label of the former owner's last withdrawal with the time of its `status` line.
+//!    The cycle counts where the label reads `Conflict` or `PreemptAborted` at a time between the cut's two
+//!    instants and behind the standby's preempt; a withdrawal of another cause passes the checks and counts
+//!    for nothing. The case compares no time and reads no instant.
+//! 2. The load across the nomination. The `LOAD` line carries the former owner's answers to the load's GETs
+//!    and the time of the first that did not hit, on the client host's boot clock.
+//! 3. The registrant lines. The `UNREACHABLE` line of each check carries them. Ahead of the cut the standby
+//!    holds none: a standby that waits prints no registrant line, since an owner prints one at an accepted
+//!    open. The line ahead is the first owner's own, the three digests that `host::incarnation` prints at
+//!    that open: of the pair in its local record, of its own pair as the device's Report listed it and of
+//!    the pair that Report named the holder. It names no key, no host identifier, no reservation type and
+//!    no generation. Inside the cut and behind the restore the standby's line names the standby's pair the
+//!    holder, and `check:registrant` holds it.
+//!
+//! What a pass states and what it does not. A pass is of one lab cell under the takeover's premise, which
+//! `nominate` prints, with the cut's reach added: the cut takes the store's path from the former owner's
+//! host alone, and the data path, the device and the standby's path to the store stand. No run of the
+//! exercise on a host is recorded. Three limits bound what a run can show:
+//!
+//! - The lab owner's run ends its store cycle at a store request that ended unknown or failed as
+//!   unavailable (CYCLE-ENDS-THE-RUN of the owner program's `run`). A serving owner reads a view of its
+//!   records each view period, so a former owner that the cut takes from the store ends its tenure by a
+//!   fault seconds into the cut, with no withdrawal, and its supervisor starts no child behind that end.
+//!   A run over that owner shows the former owner's silence to the checks and to the load, and `none` for
+//!   its withdrawal; it shows no withdrawal under `Conflict` or `PreemptAborted` and no command refused
+//!   behind the preempt.
+//! - With the library's serving loop alone the first reading is a race. An owner with no store keeps
+//!   serving on its Reports, and a GET's read still reaches its device. It withdraws on a command's status
+//!   where its poll reads that status ahead of every Report that shows the standby holding; where the
+//!   status and the first such Report complete in one poll, and where no command is in flight, it
+//!   withdraws on the Report (`host::serve::loop_tests`, the case of a tenure cut off for 600 seconds).
+//!   A tenure that withdrew on its Report and reads no store ends by no exit of its own, so its record
+//!   holds a `Withdrawn` status and no end, and the lines read `none` for it.
+//! - The load is GETs because a PUT of a cut-off owner stops at its journal: the suffix step that a PUT
+//!   makes due is a store write, and behind the reserved end that the store last committed the owner
+//!   admits no PUT (`cut_owner`'s case of the journal).
 //!
 //! # The owner side
 //!
@@ -4232,7 +4295,11 @@ fn an_owner_that_holds_the_filled_keys_answers_each_as_a_hit_and_one_that_holds_
             reason_code: "opened warm".to_owned(),
             first_hit_us: None,
         };
-        let failed = Checked::failed(Some("warm"), "former-hit", None);
+        let failed = Checked {
+            ok: false,
+            reason_code: "check:former-hit".to_owned(),
+            ..passed.clone()
+        };
         assert_eq!(hits.judged(passed.clone()), failed);
         assert_eq!(three(0, 3).judged(passed.clone()), passed);
     });
