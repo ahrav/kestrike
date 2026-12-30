@@ -77,9 +77,11 @@
 //!   follower. A
 //!   request's wake or end empties its queued answer, so no stale answer
 //!   spends a pacing token ahead of its first DATA frame or ERROR. A woken
-//!   GET that finds no read seat waits for one in the owner's seat lists,
-//!   and a repeat of it there draws a new answer by the rule of a waiting
-//!   read, so a PARKED frame of it can leave behind its wake. Each GET
+//!   GET waits for a read seat in the owner's seat lists where it finds
+//!   none, and then on its read; a repeat of it meanwhile draws a new
+//!   answer by the rule of a waiting read, once 100 ms stand behind its
+//!   progress and its last answer, so a PARKED frame of it can leave
+//!   behind its wake. Each GET
 //!   frame the
 //!   owner takes for a request it holds parked ahead of its deadline counts
 //!   once: in [`ParkedReport::answers`] when it queued an answer, in
@@ -236,11 +238,12 @@
 //!   still stand parked; each of those endings empties the answer the
 //!   reply ring still queues for it, so no PARKED frame of the GET leaves
 //!   behind that wake. Ahead of it one can: a turn that published a fill
-//!   sends queued replies ahead of its receive, its tick and its wake, and
-//!   an answer that stood queued leaves there. Where the unwind came in
-//!   the first device submit of the read that the acquisition had
-//!   admitted, the volume keeps that read's custody, and the GET's release
-//!   waits for no read, since the owner bound none to it.
+//!   can send queued replies ahead of its receive, its tick and its wake,
+//!   where a PUT result is queued and no GET stands in the batch it
+//!   received, and an answer that stood queued leaves there. Where the
+//!   unwind came in the first device submit of the read that the
+//!   acquisition had admitted, the volume keeps that read's custody, and
+//!   the GET's release waits for no read, since the owner bound none to it.
 //! - A pending fill, a busy gate or a short work budget at the fill's
 //!   observation or at the acquisition leaves the GET parked for a later
 //!   visit. Every other refusal there, and a refusal of the joined read,
