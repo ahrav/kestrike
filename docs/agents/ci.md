@@ -9171,7 +9171,13 @@ one act is to make that empty directory and give it to the user
 (`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`, which fails on a name that
 stands); and each process of that user is inside the trust
 boundary. The lanes link whatever stands at that path, and the committed records hold no archive
-digest. Where an account that runs jobs must not write an install, the operator makes it
+digest. A release build of `kestrike` stops over an install that lacks one of the patches `0008`
+to `0011` of `crates/spdk-sys/native/patches`, as
+[The tool native-install](tools.md#the-tool-native-install) states: the `loom` lane on a module of
+`kestrike`, the two `tag-compare` lanes, the `fuzz` and `fuzz-smoke` lanes, and the `workspace`
+lane's test targets of `kestrike-c`, which build the shipped library. The other lanes build the
+debug profile and go on with one warning. So a registration that runs one of these lanes needs an
+install made from a tree that holds each patch of the tree the lane builds. Where an account that runs jobs must not write an install, the operator makes it
 read-only for that account by the operator's own means before a registration takes jobs,
 whether `build` made the install or the commands of `crates/spdk-sys/src/lib.rs` by hand; that
 act is the operator's and stands outside `install.sh`. The install under

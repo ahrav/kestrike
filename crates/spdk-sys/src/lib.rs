@@ -62,7 +62,7 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for seven of the ten patches of
+//! The build checks the install for seven of the eleven patches of
 //! `native/patches`, using `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
@@ -92,9 +92,8 @@
 //! on its failed probe, and refuses no install for either:
 //! [`ENA_STATISTICS_MARKED`] and [`ENA_PROBE_MARKED`] state what it found.
 //! The build checks the linked ENA driver archive for the mark of
-//! `0010-ena-keep-queues-of-a-failed-start.patch` and accepts the install
-//! regardless of the result. [`ENA_START_MARKED`] records whether the
-//! archive contains the mark.
+//! `0010-ena-keep-queues-of-a-failed-start.patch`. [`ENA_START_MARKED`]
+//! records whether the archive contains the mark.
 //!
 //! It reads nothing for `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`
 //! and refuses no install for it. The shim reaches the setter that patch

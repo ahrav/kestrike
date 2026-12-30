@@ -6835,6 +6835,21 @@ digest on the `Patches` line of the build record of the install it links; the ro
 [Rules held twice](#rules-held-twice) for `sums.rs` and `crates/spdk-sys/build.rs` names the two
 holders and their cases.
 
+The build script compares the two digests with nothing. It holds an install to the patches by
+what the linked archives contain. A check refuses an install without one of the patches `0001` to
+`0007` in every build. For each of `0008` to `0011` the script reads one symbol, a row of
+`MARKED_PATCHES` in `crates/spdk-sys/native/metadata.rs`: three marks in `librte_net_ena.a` and
+`eal_memalloc_set_page_hold` in `librte_eal.a`. Where an archive defines no such symbol, a build of
+the release profile, or of a profile that inherits it, stops and names each absent patch by its
+file, and a debug build goes on and prints the same line once as a `cargo::warning`. Cargo's
+`PROFILE` alone selects between the two: no other variable and no feature or flag lets a release
+build pass, and a bindings-only build, which links no library, reads no archive. An install with a
+further patch passes. `crates/spdk-sys/native/install.sh build PREFIX`, run from the checkout, makes an
+install with every patch, and `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig` names it. A change that
+adds a patch adds its check or its row:
+`each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows` of
+`crates/spdk-sys/src/select_tests.rs` fails for a patch file with neither.
+
 `apply ROOT COPY TREE` makes the directory COPY and the directory `patches` in it, each at mode 0700
 by a create that fails on an entry of that name, and writes each patch of ROOT into a new file
 there. With every copy written it runs `git -C TREE apply` on each copy in the byte order of the
