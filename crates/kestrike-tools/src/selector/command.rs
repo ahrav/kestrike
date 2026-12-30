@@ -22,9 +22,9 @@ use super::inventory::{Documents, declared_with_registry};
 use super::{
     CREDITED, Day, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Identities, Inputs, Listing,
     Registry, Reported, Summary, TOOL_FAILURE, ZERO_SELECTION, check_scoped_filter, count,
-    custom_harnesses, judge_asan, judge_loom, judge_miri, judge_ordinary, judge_qualified,
-    judge_registry, judge_rows, judge_run, judge_scoped, judge_sweep, loom_summaries,
-    parse_listing, parse_summaries, read, recorded, runs_custom_harness,
+    custom_harnesses, join_shares, judge_asan, judge_loom, judge_miri, judge_ordinary,
+    judge_qualified, judge_registry, judge_rows, judge_run, judge_scoped, judge_sweep,
+    loom_summaries, parse_listing, parse_summaries, read, recorded, runs_custom_harness,
 };
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, integer_check};
 use crate::json::{self, Integer, Object, Value};
@@ -59,7 +59,7 @@ const USAGE: &str = concat!(
     "                    [--module MODULE] [--crate CRATE] [--target TARGET]\n",
     "                    [--arch {x86_64,aarch64}] --list LIST --ignored IGNORED\n",
     "                    [--output OUTPUT] [--outcomes OUTCOMES] [--exit EXIT]\n",
-    "                    [--today TODAY]\n",
+    "                    [--shares TARGET=N] [--today TODAY]\n",
     "                    {listing,run}",
 );
 
@@ -69,7 +69,7 @@ const HELP: &str = concat!(
     "                    [--module MODULE] [--crate CRATE] [--target TARGET]\n",
     "                    [--arch {x86_64,aarch64}] --list LIST --ignored IGNORED\n",
     "                    [--output OUTPUT] [--outcomes OUTCOMES] [--exit EXIT]\n",
-    "                    [--today TODAY]\n",
+    "                    [--shares TARGET=N] [--today TODAY]\n",
     "                    {listing,run}\n\n",
     "Credit a Rust test run only when it ran the declared inventory.\n\n",
     "positional arguments:\n",
@@ -89,12 +89,16 @@ const HELP: &str = concat!(
     "                        each libtest program's outcomes in place of the\n",
     "                        lines of OUTPUT\n",
     "  --exit EXIT\n",
+    "  --shares TARGET=N     with run and --cfg ordinary, without --outcomes: OUTPUT\n",
+    "                        holds N runs of TARGET, 2 or more, each of the tests of\n",
+    "                        one share, in the shares' order; a test's share is the\n",
+    "                        last byte of the SHA-256 of its name, modulo N\n",
     "  --today TODAY\n\n",
     "The commands check, samples, sections, inventory, registry, summaries, harness\n",
     "and judged each take their own options; -h after the word names them.\n",
 );
 
-const OPTIONS: [Opt; 13] = [
+const OPTIONS: [Opt; 14] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -119,6 +123,7 @@ const OPTIONS: [Opt; 13] = [
     value(&["--output"], false, any),
     value(&["--outcomes"], false, any),
     value(&["--exit"], false, integer_check),
+    value(&["--shares"], false, shares_check),
     value(&["--today"], false, any),
 ];
 
@@ -147,6 +152,19 @@ fn cfg_choice(text: &Text) -> Result<(), String> {
 
 fn arch_choice(text: &Text) -> Result<(), String> {
     choice(text, &ARCHES)
+}
+
+/// `shares` reads `TARGET=N`: a target's name and a count of 2 or more in ASCII digits.
+fn shares(text: &Text) -> Option<(String, usize)> {
+    let (target, count) = text.to_str()?.rsplit_once('=')?;
+    let digits = count.bytes().all(|byte| byte.is_ascii_digit());
+    let count = count.parse().ok().filter(|count| digits && *count >= 2)?;
+    Some((target.to_owned(), count))
+}
+
+fn shares_check(text: &Text) -> Result<(), String> {
+    let fault = || format!("invalid TARGET=N value, N of 2 or more: {}", text.repr());
+    shares(text).map(drop).ok_or_else(fault)
 }
 
 /// `run` resolves default input paths relative to `top`.
@@ -185,6 +203,7 @@ pub(super) struct Args {
     pub output: Option<PathBuf>,
     pub outcomes: Option<PathBuf>,
     pub exit: Option<Integer>,
+    pub shares: Option<(String, usize)>,
     pub today: Text,
 }
 
@@ -209,10 +228,18 @@ pub(super) fn parse_args(args: &[OsString]) -> Parsed<Args> {
         return reader.refuse("run needs --output and --exit".to_owned());
     }
     let outcomes = path_of("--outcomes");
-    if outcomes.is_some()
-        && (command != "run" || text_of("--cfg").unwrap_or_default() != "ordinary")
-    {
-        return reader.refuse("--outcomes needs run and --cfg ordinary".to_owned());
+    let shares = text_of("--shares").and_then(|value| shares(&value));
+    let ordinary = command == "run" && text_of("--cfg").unwrap_or_default() == "ordinary";
+    for (option, given) in [
+        ("--outcomes", outcomes.is_some()),
+        ("--shares", shares.is_some()),
+    ] {
+        if given && !ordinary {
+            return reader.refuse(format!("{option} needs run and --cfg ordinary"));
+        }
+    }
+    if outcomes.is_some() && shares.is_some() {
+        return reader.refuse("--shares takes no --outcomes".to_owned());
     }
     let all = |name: &str| {
         values
@@ -233,6 +260,7 @@ pub(super) fn parse_args(args: &[OsString]) -> Parsed<Args> {
         output,
         outcomes,
         exit,
+        shares,
         today: text_of("--today").unwrap_or_else(local_day),
     })
 }
@@ -555,6 +583,8 @@ fn judge_output(
     state.summaries = Some(parsed.clone());
     let summaries = if cfg == "loom" {
         loom_summaries(&parsed, &module, &report)?
+    } else if let Some((target, count)) = &args.shares {
+        join_shares(&report, identities, parsed, (target, *count))?
     } else {
         parsed
     };

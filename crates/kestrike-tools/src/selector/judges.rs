@@ -8,6 +8,7 @@
 //! module, with the [`Identities`]: for each key of the report, the names a run executes and the names
 //! it ignores. [`judge_run`] writes a run's counts into the report and holds the counts and the outcome
 //! names to the listing's; [`check_scoped_filter`] holds the filtered count of a run of exact IDs;
+//! [`join_shares`] gives a target's calls by share as the summary of one call of the whole target;
 //! [`loom_summaries`] names a Loom run's one summary by its module; and [`judge_sweep`] judges a run under
 //! many seeds, one block of lines for each seed.
 //!
@@ -29,12 +30,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use super::lane::{selection_of, unbuilt};
 use super::report::{Identities, Identity, Listing, Reported, ZERO_SELECTION, count, identity_of};
 use super::summaries::{
-    DEFAULT_TARGET, DOC_PREFIX, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary,
-    TOOL_FAILURE, new_summary, parse_summaries,
+    DEFAULT_TARGET, DOC_PREFIX, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Section,
+    Summary, TOOL_FAILURE, new_summary, parse_summaries,
 };
 use crate::classes::compiled;
 use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Value};
@@ -1162,6 +1164,113 @@ pub fn judge_run(
         unfiltered,
     )?;
     Ok(judged.into_object())
+}
+
+/// `share_of` places the test `id` in one of `count` shares, numbered from 0: the last byte of the SHA-256
+/// of the ID's UTF-8 bytes, modulo `count`. It panics for a `count` of 0.
+pub fn share_of(id: &str, count: usize) -> usize {
+    let digest = Sha256::digest(id.as_bytes());
+    usize::from(digest[digest.len() - 1]) % count
+}
+
+/// `join_shares` joins the calls that ran `target` in `count` shares into the summary that one call of the
+/// whole target prints, so [`judge_run`] judges the run as one whole run. The target's summary line at
+/// place `share`, counted from 0 in the text's order, is of the call that ran the listed tests, runnable
+/// and ignored, that [`share_of`] places in `share`. A target with no summary and a failed test pass the
+/// join and are `judge_run`'s to refuse. The other targets' summaries stay as they are.
+///
+/// The programs are compared by the paths of their `Running` lines: two builds that stood at one path one
+/// after the other read as one program.
+///
+/// # Errors
+///
+/// [`Error::Refused`] with `report`: with [`TOOL_FAILURE`] where `identities` lack the target; then with
+/// [`EXECUTION_MISMATCH`], in this order, for another count of summary lines than `count`; for two
+/// programs of the target; for a runnable test with an outcome in no share; for a test with two outcomes;
+/// for an outcome outside its share's tests; for an ignored test with no outcome; for a summary line whose
+/// passed, failed or ignored count differs from its share's outcomes, or whose filtered count differs from
+/// the listed tests outside the share; and for a share with no test.
+pub fn join_shares(
+    report: &Object,
+    identities: &Identities,
+    mut summaries: Vec<(String, Summary)>,
+    (target, count): (&str, usize),
+) -> Result<Vec<(String, Summary)>, Reported> {
+    let mismatch = |words: Text| {
+        let reason = text!(target, words);
+        Reported::refused(EXECUTION_MISMATCH, reason, report)
+    };
+    let share = |share: usize| text!("share ", share, " of ", count);
+    let Some(identity) = identity_of(identities, target) else {
+        let reason = text!("--shares names ", target, ", a target absent from --list");
+        return Err(Reported::refused(TOOL_FAILURE, reason, report));
+    };
+    let Some(at) = summaries.iter().position(|(name, _)| name == target) else {
+        return Ok(summaries);
+    };
+    let lines = summaries[at].1.lines();
+    if lines != count {
+        let words = text!(" produced ", lines, " summaries for ", count, " shares");
+        return Err(mismatch(words));
+    }
+    let sections = summaries[at].1.sections();
+    let mut programs = sections.iter().map(|section| section.program);
+    let first = programs.next().unwrap_or_default();
+    if let Some(other) = programs.find(|program| *program != first) {
+        let both = text!(": the programs ", first, " and ", other);
+        return Err(mismatch(text!(both, " are both started for one target")));
+    }
+    let mut held: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (at, section) in sections.iter().enumerate() {
+        for name in section.names.into_iter().flatten() {
+            held.entry(name).or_default().push(at);
+        }
+    }
+    let lacks = |name: &&String| !held.contains_key(name.as_str());
+    if let Some(name) = identity.runnable.iter().find(lacks) {
+        let of = share(share_of(name, count));
+        let words = text!(": no share holds an outcome of ", name, ", a test of ", of);
+        return Err(mismatch(words));
+    }
+    if let Some((name, shares)) = held.iter().find(|(_, shares)| shares.len() > 1) {
+        let both = text!(share(shares[0]), " and ", share(shares[1]));
+        let words = text!(": ", both, " each hold an outcome of ", *name);
+        return Err(mismatch(words));
+    }
+    let listed = |name: &str| identity.runnable.contains(name) || identity.ignored.contains(name);
+    let strays =
+        |(name, shares): &(&&str, &Vec<usize>)| !listed(name) || share_of(name, count) != shares[0];
+    if let Some((name, shares)) = held.iter().find(strays) {
+        let words = text!(": ", share(shares[0]), " holds an outcome of ", *name);
+        return Err(mismatch(text!(words, ", which is not one of its tests")));
+    }
+    if let Some(name) = identity.ignored.iter().find(lacks) {
+        let words = text!(
+            ": ",
+            share(share_of(name, count)),
+            " lacks its ignored test "
+        );
+        return Err(mismatch(text!(words, name)));
+    }
+    for (at, section) in sections.iter().enumerate() {
+        let [ok, failed, ignored] = section.names.map(<[String]>::len);
+        let filtered = held.len() - (ok + failed + ignored);
+        let words = ["passed", "failed", "ignored", "filtered out"];
+        let expected = [ok, failed, ignored, filtered];
+        for ((word, counted), expected) in words.iter().zip(section.counts).zip(expected) {
+            if *counted != Integer::from(expected) {
+                let found = text!(": ", share(at), " counts ", counted, " tests ", *word);
+                return Err(mismatch(text!(found, ", expected ", expected)));
+            }
+        }
+    }
+    let empty = |section: &Section<'_>| section.names.iter().all(|names| names.is_empty());
+    if let Some(at) = sections.iter().position(empty) {
+        return Err(mismatch(text!(": ", share(at), " holds no test")));
+    }
+    let summary = std::mem::replace(&mut summaries[at].1, new_summary());
+    summaries[at].1 = summary.joined();
+    Ok(summaries)
 }
 
 /// A run of exact IDs filters out every listed test outside its selection, so each target's `filtered`

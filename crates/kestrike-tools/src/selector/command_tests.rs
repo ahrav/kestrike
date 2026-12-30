@@ -270,6 +270,58 @@ fn an_argument_fault_writes_the_usage_and_exits_2() {
             ][..],
             "--outcomes needs run and --cfg ordinary",
         ),
+        (
+            &[
+                "listing",
+                "--cfg",
+                "ordinary",
+                "--list",
+                "a",
+                "--ignored",
+                "b",
+                "--shares",
+                "tools=2",
+            ][..],
+            "--shares needs run and --cfg ordinary",
+        ),
+        (
+            &[
+                "run",
+                "--cfg",
+                "asan",
+                "--list",
+                "a",
+                "--ignored",
+                "b",
+                "--output",
+                "c",
+                "--exit",
+                "0",
+                "--shares",
+                "tools=2",
+            ][..],
+            "--shares needs run and --cfg ordinary",
+        ),
+        (
+            &[
+                "run",
+                "--cfg",
+                "ordinary",
+                "--list",
+                "a",
+                "--ignored",
+                "b",
+                "--output",
+                "c",
+                "--exit",
+                "0",
+                "--outcomes",
+                "d",
+                "--shares",
+                "tools=2",
+            ][..],
+            "--shares takes no --outcomes",
+        ),
     ] {
         let (code, out, err) = served(args);
         assert_eq!(code, 2, "{args:?}");
@@ -279,6 +331,20 @@ fn an_argument_fault_writes_the_usage_and_exits_2() {
             format!("{USAGE}\nselect-tests: error: {words}\n"),
             "{args:?}"
         );
+    }
+}
+
+/// The reader refuses each value ahead of any read of the four files, none of which exists.
+#[test]
+fn shares_take_a_target_and_a_count_of_two_or_more() {
+    for value in [
+        "tools", "tools=", "tools=0", "tools=1", "tools=+2", "tools=2x",
+    ] {
+        let mut args = vec!["run", "--cfg", "ordinary", "--list", "a", "--ignored", "b"];
+        args.extend(["--output", "c", "--exit", "0", "--shares", value]);
+        let words = format!("invalid TARGET=N value, N of 2 or more: '{value}'");
+        let refusal = format!("{USAGE}\nselect-tests: error: argument --shares: {words}\n");
+        assert_eq!(served(&args), (2, String::new(), refusal), "{value}");
     }
 }
 
@@ -540,6 +606,70 @@ fn the_judged_document_of_a_credited_run_holds_the_summaries_of_its_output() {
     let summaries = json::parse(summaries.trim_end()).expect("the summaries are JSON");
     assert!(!matches!(at(&judged, &["summaries"]), Value::Null), "{out}");
     assert_eq!(at(&judged, &["summaries"]), &summaries);
+}
+
+const TOOLS: &str = "     Running tests/tools.rs (target/debug/deps/tools-0123456789abcdef)";
+
+/// The listing holds the tests that the inventory requires of the target `tools` and the ones it
+/// declares ignored. The case places each ID with a SHA-256 of its own.
+#[test]
+fn a_run_of_tools_in_two_shares_writes_the_report_of_one_whole_run() {
+    use sha2::{Digest, Sha256};
+    let inventory = declared();
+    let tools = at(&inventory, &["ordinary", "kestrike-tools"]);
+    let ignored = names(at(tools, &["ignored", "tools"]));
+    let mut listed = names(at(tools, &["required", "tools", "tests"]));
+    listed.extend(ignored.iter().cloned());
+    let section = |selected: Vec<&String>| {
+        let mut text = format!("{TOOLS}\n\nrunning {} tests\n", selected.len());
+        let mut skipped = 0;
+        for name in &selected {
+            let skips = ignored.contains(name);
+            skipped += usize::from(skips);
+            let word = if skips { "ignored" } else { "ok" };
+            text.push_str(&format!("test {name} ... {word}\n"));
+        }
+        text.push_str(&format!(
+            "\ntest result: ok. {} passed; 0 failed; {skipped} ignored; 0 measured; {} filtered \
+             out; finished in 0.79s\n",
+            selected.len() - skipped,
+            listed.len() - selected.len()
+        ));
+        text
+    };
+    let share = |of: u8| {
+        let held = |name: &&String| Sha256::digest(name.as_bytes())[31] % 2 == of;
+        section(listed.iter().filter(held).collect())
+    };
+    let scratch = Scratch::new("selector-shares");
+    let path = |name: &str, text: &str| {
+        let path = scratch.0.join(name);
+        fs::write(&path, text).expect("the input is written");
+        path.to_str().expect("a UTF-8 path").to_owned()
+    };
+    let list = path("list.txt", &listing(&listed, TOOLS));
+    let skipped = path("ignored.txt", &listing(&ignored, TOOLS));
+    let whole = path("whole.txt", &section(listed.iter().collect()));
+    let halves = path("halves.txt", &format!("{}{}", share(0), share(1)));
+    let judged = |word: &str, output: &str, shares: &[&str]| {
+        let mut args = vec![word, "--cfg", "ordinary", "--crate", "kestrike-tools"];
+        args.extend(["--target", "tools", "--list", &list, "--ignored", &skipped]);
+        args.extend(["--output", output, "--exit", "0", "--today", "2026-01-01"]);
+        args.extend(shares);
+        served(&args)
+    };
+    let (code, report, err) = judged("run", &whole, &[]);
+    assert_eq!(code, 0, "{err}");
+    let shares = ["--shares", "tools=2"];
+    assert_eq!(judged("run", &halves, &shares), (0, report.clone(), err));
+    let (code, document, err) = judged("judged", &halves, &shares);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let document = json::parse(document.trim_end()).expect("the document is JSON");
+    let judged_report = json::line_sorted(at(&document, &["report"]));
+    assert_eq!(judged_report, report.trim_end());
+    let (code, _, err) = judged("run", &halves, &["--shares", "kestrike_tools=2"]);
+    let absent = "select-tests: --shares names kestrike_tools, a target absent from --list\n";
+    assert_eq!((code, err.as_str()), (2, absent));
 }
 
 const NO_PYTHON: &str =

@@ -698,6 +698,50 @@ fn two_summary_lines_under_one_header_add_their_counts() {
     assert_eq!(summary.ok(), ["a", "b"]);
 }
 
+/// The text of `other` stands between two summary lines of `tools`, the third summary line of `tools` holds
+/// no case ahead of it, and `d` stands behind the last one.
+#[test]
+fn each_summary_line_cuts_its_own_counts_and_the_names_ahead_of_it() {
+    let summary = |passed: u8, failed: u8, ignored: u8, filtered: u8| {
+        let status = if failed == 0 { "ok" } else { "FAILED" };
+        format!(
+            "test result: {status}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; \
+             {filtered} filtered out; finished in 0.00s\n"
+        )
+    };
+    let run = format!(
+        "     Running tests/tools.rs (deps/tools-00aa)\ntest a ... ok\ntest b ... FAILED\n{}\
+         \x20    Running tests/other.rs (deps/other-00bb)\ntest a ... ok\n{}\
+         \x20    Running tests/tools.rs (deps/tools-00cc)\ntest c ... ignored\ntest a ... ok\n{}{}\
+         test d ... ok\n",
+        summary(1, 1, 0, 2),
+        summary(1, 0, 0, 0),
+        summary(1, 0, 1, 3),
+        summary(0, 0, 0, 4),
+    );
+    let parsed = parse_str(&run);
+    let tools = summary_of(&parsed, "tools");
+    let sections: Vec<_> = tools
+        .sections()
+        .iter()
+        .map(|section| {
+            let counts = section.counts.each_ref().map(Integer::to_string).join(" ");
+            let names = section.names.map(|names| names.join(" "));
+            (section.program.to_owned(), counts, names.join(","))
+        })
+        .collect();
+    let expected = [
+        ("deps/tools-00aa", "1 1 0 2", "a,b,"),
+        ("deps/tools-00cc", "1 0 1 3", "a,,c"),
+        ("deps/tools-00cc", "0 0 0 4", ",,"),
+    ]
+    .map(|(program, counts, names)| (program.to_owned(), counts.to_owned(), names.to_owned()));
+    assert_eq!(sections, expected);
+    assert_eq!(tools.lines(), 3);
+    assert_eq!(counts(tools), [&count(2), &count(1), &count(1), &count(9)]);
+    assert_eq!(tools.ok(), ["a", "a", "d"]);
+}
+
 #[test]
 fn a_name_holds_what_stands_before_the_last_verdict_and_the_suffix_of_a_kind() {
     let within = parse_row("outcome in a name");
