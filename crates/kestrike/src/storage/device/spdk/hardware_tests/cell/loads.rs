@@ -37,7 +37,7 @@ pub(super) const TOP_UP: u64 = 256;
 pub(super) const SENDS_MOST: u64 = 1 << 28;
 const TENTH_NS: u128 = 10_000_000_000;
 
-/// `clock` returns `CLOCK_MONOTONIC` in nanoseconds. The load and its peers read this clock.
+/// On a seated test thread, `clock` reads the [`turns`] scene clock in nanoseconds.
 pub(super) fn clock() -> Option<u64> {
     #[cfg(test)]
     if let Some(now) = turns::read() {
@@ -55,6 +55,8 @@ pub(super) mod turns {
     const READS: u32 = 8;
     const LOOK: Duration = Duration::from_millis(1);
     const IDLE_NS: u64 = 500_000;
+    const CLOSE_NS: u64 = 3_000;
+    const FINE_NS: u64 = 200;
 
     struct Clock {
         now: u64,
@@ -93,18 +95,18 @@ pub(super) mod turns {
     impl Seat {
         fn read(&self) -> u64 {
             let mut clock = self.turns.clock();
-            let mut now = clock.now;
+            let now = clock.now;
             if clock.reads[self.at] >= Some(READS) {
                 let moved = &self.turns.0.1;
                 let waited = moved.wait_timeout_while(clock, LOOK, |clock| clock.now == now);
                 clock = waited.unwrap_or_else(PoisonError::into_inner).0;
-                now = clock.now;
             }
             clock.reads[self.at] = clock.reads[self.at].map(|reads| reads + 1);
             if clock.reads.iter().flatten().all(|reads| *reads > 0) {
-                clock.now += match now.saturating_add(IDLE_NS) <= clock.idle_until {
-                    true => IDLE_NS,
-                    false => clock.step_ns,
+                clock.now += match clock.idle_until.saturating_sub(clock.now) {
+                    0 => clock.step_ns,
+                    left @ 1..=CLOSE_NS => left.min(FINE_NS),
+                    left => (left - CLOSE_NS).min(IDLE_NS),
                 };
                 clock
                     .reads
