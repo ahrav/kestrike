@@ -290,7 +290,7 @@ pub(crate) fn starts(lines: &[Text], prefix: &str) -> bool {
 
 /// `Listed` holds lines that `check` lists for the committed acceptance record: fourteen gates by
 /// their whole text, two gates by their opening words, the words of a line that the unrun domains
-/// take from the owners' open items, eighteen unrun domains by their opening words, and the cold
+/// take from the owners' open items, seventeen unrun domains by their opening words, and the cold
 /// class's retention line, which the unrun domains omit. The recorded context of
 /// `context_recorded.json` and the twin's copies of the committed documents each give these lines.
 /// When an expected line changes, update `Listed` and that recording together.
@@ -320,11 +320,10 @@ impl Listed {
     ];
     const LEG: &str = " leg ";
     const OWNED: [&str; 3] = ["the reopen claim", "phase ", "recovery is"];
-    const UNRUN_PREFIXES: [&str; 18] = [
+    const UNRUN_PREFIXES: [&str; 17] = [
         "power-loss: ",
         "provider-phenomena: ",
         "store-restore: ",
-        "trace-replay: ",
         "package-retention: ",
         "package PK-1 leg reboot: ",
         "hit-gate phase publish: ",
