@@ -1033,7 +1033,7 @@ The supervisor starts the next owner behind its backoff, which is capped at 8 s
 (`POLICY` in `bind/supervise/shell.rs`), and each such
 start is refused again until a start's proof passes or the host boots again. The ticket `owner-unstarted` names the
 host behind the third such start in a row, where a report states the count
-([its row in RB-route-device](RB-route-device.md#decision-table), which says why no host does on this tree).
+([its row in RB-route-device](RB-route-device.md#decision-table), which says why no deployed host does).
 
 A start that reads an IOMMU that contains its devices lays no mark, whatever its configuration says
 (`DmaObserved::listed`). A mark of this boot that stands on such a host, as an owner of an earlier build left it,

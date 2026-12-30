@@ -2527,6 +2527,48 @@ fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one
     );
 }
 
+#[test]
+fn a_report_counts_its_supervised_owner_from_the_third_start_in_a_row_that_sends_no_status_to_the_next_status()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_report_counts_its_supervised_owner_from_the_third_start_in_a_row_that_sends_no_status_to_the_next_status",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-unstarted-report");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("starting", starting(&stage, incarnation, ended))]
+            };
+            let read = OnceLock::new();
+            let acts = [
+                "b,w=go-0,x=10",
+                "b,w=go-1,x=10",
+                "b,w=go-2,x=10",
+                "t,b,w=go-3,f=starting,b,i",
+            ];
+            let (ended, _) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let mut counted = Vec::new();
+                for at in 0..acts.len() {
+                    until("a start", || stage.starts().get(at).cloned());
+                    let ahead = sealed(stage).map_or(0, |report| report.sequence);
+                    let behind = |report: &HostReport| report.sequence > ahead + 1;
+                    let report = until("a report of that start", || sealed(stage).filter(behind));
+                    counted.push(report.host.unstarted_owners);
+                    stage.make(&format!("go-{at}"));
+                }
+                let served = |report: &HostReport| report.host.unstarted_owners == Some(0);
+                until("a report behind the status", || {
+                    sealed(stage).filter(served)
+                });
+                read.set(counted).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let counted = read.into_inner().expect("the counts the script read");
+            assert_eq!(counted, [Some(0), Some(0), Some(0), Some(1)]);
+        },
+    );
+}
+
 fn unstarted_at_each_start(tag: &str, acts: &[&str]) -> (Vec<bool>, bool, Result<Stopped, Failed>) {
     let stage = Stage::new(tag);
     let cell = StatusCell::default();
