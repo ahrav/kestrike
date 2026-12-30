@@ -3893,7 +3893,17 @@ case "${1:-}" in
   toolchains) step toolchains toolchains ;;
   preflight) preflight ;;
   workspace) workspace ;;
-  long-run | campaigns | search | search-nightly) qualified "$1" ;;
+  long-run)
+    # The lane records its commit ahead of its first tool, and `qualified` records it again.
+    commit_record
+    QUINT_PREFIX=$(quint_prefix)
+    QUINT_APALACHE=$(quint_apalache)
+    step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"
+    export PATH="$QUINT_PREFIX/npm/node_modules/.bin:$QUINT_PREFIX/node/bin:$PATH"
+    # `command` starts the pinned program; the bare word names this script's function `quint`.
+    step quintversion command quint --version
+    qualified "$1" ;;
+  campaigns | search | search-nightly) qualified "$1" ;;
   isa-x86-64 | isa-aarch64) isa "$1" ;;
   loom) loom "${2:?usage: rust-lane.sh loom MODULE}" ;;
   miri) miri ;;

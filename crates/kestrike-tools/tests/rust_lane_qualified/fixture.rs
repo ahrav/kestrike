@@ -6,8 +6,10 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::json::Value;
+use kestrike_tools::tools::lane_read::declared::quint_prefix;
 
-use crate::pre_push_checks::push::{Run, top};
+use crate::pre_push_checks::push::{Run, directory, top};
+use crate::restart::executable;
 
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
 use crate::rust_lane::{LIMIT, Lane};
@@ -16,6 +18,23 @@ use crate::rust_lane_hosts::{new_dir, new_file};
 use crate::rust_lane_workflows::workflow::read;
 
 const STEP: Duration = Duration::from_secs(120);
+
+/// The `bash` ahead of the lane's own. The stand-in tree of [`cached_quint`] has no declared
+/// digest, so this stand-in answers the lane's comparison of a cached Quint install with success
+/// and leaves the file `compared` beside the `quint` of the tree that the last word names.
+const BASH: &str = r#"#!/bin/bash
+if [ "${1-}" = scripts/tool.sh ] && [ "${2-}" = judge-quint ] && [ "${3-}" = installed ]; then
+  : > "${!#}/.bin/compared"
+  exit
+fi
+exec /bin/bash "$@"
+"#;
+
+/// Fails where the lane starts it from a tree it did not compare first.
+const QUINT: &str = r#"#!/bin/bash
+[ -e "${0%/*}/compared" ] || { echo "the lane did not compare this tree" >&2; exit 1; }
+echo stand-in
+"#;
 
 static FIXTURES: LazyLock<Value> = LazyLock::new(|| parsed(include_str!("fixtures.json")));
 static WITNESSES: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -55,6 +74,7 @@ impl<'a> Fixture<'a> {
         new_file(&lane.path("Cargo.lock"), &lock);
         let home = lane.path("home");
         new_dir(&home);
+        cached_quint(&lane, &home);
         install_unsanitized(&lane);
         let inventory = parsed(&read("scripts/test-inventory.json"));
         let spec = member(member(&inventory, "qualified"), job);
@@ -228,6 +248,20 @@ impl<'a> Fixture<'a> {
         assert_eq!(step.code, Some(0), "{step:?}");
         lane.read("summary.md")
     }
+}
+
+/// `cached_quint` lays a stand-in for the installed Quint tools under the cache entry that the
+/// checkout's declaration names, so a lane that puts Quint on its search path starts no install.
+fn cached_quint(lane: &Lane, home: &Path) {
+    let declaration = top().join("verification/quint/expected.json");
+    let entry = quint_prefix(declaration.as_os_str()).expect("the Quint tools' cache entry");
+    let tools = home
+        .join(".cache/kestrike-quint")
+        .join(entry.trim_end())
+        .join("npm/node_modules/.bin");
+    directory(&tools, 0o700);
+    executable(&tools.join("quint"), QUINT);
+    executable(&lane.bin().join("bash"), BASH);
 }
 
 /// The lines a passing run of a case prints, in the order of its entry's items. An array `[first, end)` is that
