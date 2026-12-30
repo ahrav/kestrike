@@ -233,7 +233,9 @@ fn the_protocol_member_of_iproute2_6_4_0_refuses_and_the_address_of_6_1_0_is_rec
 ///
 /// An `inet6` object outside its row of the form refuses with
 /// `addresses`: a peer's address, a label, an anycast address, a local
-/// address that is no IPv6 address and a prefix length past 128. An object
+/// address that is no IPv6 address, a prefix length past 128, and a metric
+/// that holds `true`, which a reader that took every member that is `true`
+/// for a state would pass. An object
 /// of any other family, or of none, refuses with `addresses`.
 #[test]
 fn an_inet6_object_of_addr_info_is_held_to_the_address_table_and_another_family_refuses() {
@@ -297,6 +299,7 @@ fn an_inet6_object_of_addr_info_is_held_to_the_address_table_and_another_family_
         own.clone().label("ens6"),
         own.clone().with(",\"anycast\":\"fe80::\""),
         inet6("10.0.1.5"),
+        own.clone().with(",\"metric\":true"),
         Address::inet(OWN, 129, "")
             .family("inet6")
             .scope("253")

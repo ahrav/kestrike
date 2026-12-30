@@ -268,7 +268,9 @@ pub(super) struct Rule {
     /// Whether the kernel marks each device the rule selects by as
     /// detached, which the tool prints as the member `iif_detached` or
     /// `oif_detached` behind the device's name: no device holds the name.
-    detached: bool,
+    /// The member's value as it prints: `null`, as the tool prints it, or
+    /// the value a case gives it.
+    detached: Option<&'static str>,
     /// Whether the name the rule selects by left its device: the rule
     /// stays attached to that device's index, and no link holds the name.
     left: bool,
@@ -291,7 +293,7 @@ impl Rule {
             dst: None,
             iif: None,
             oif: None,
-            detached: false,
+            detached: None,
             left: false,
             table,
             protocol: 3,
@@ -327,8 +329,14 @@ impl Rule {
     }
 
     /// Marks each device the rule selects by as detached.
-    pub(super) fn detached(mut self) -> Self {
-        self.detached = true;
+    pub(super) fn detached(self) -> Self {
+        self.marked("null")
+    }
+
+    /// Gives each device the rule selects by the mark of a detached device
+    /// with `value`, a JSON value as it prints, in the mark's place.
+    pub(super) fn marked(mut self, value: &'static str) -> Self {
+        self.detached = Some(value);
         self
     }
 
@@ -342,7 +350,7 @@ impl Rule {
     /// The name of each device the rule selects by that a link of the host
     /// holds: none for a rule that is detached or whose name left.
     pub(super) fn devices(&self) -> impl Iterator<Item = &str> {
-        let held = !(self.detached || self.left);
+        let held = !(self.detached.is_some() || self.left);
         let names = [self.iif.as_deref(), self.oif.as_deref()];
         names.into_iter().flatten().filter(move |_| held)
     }
@@ -372,14 +380,14 @@ impl Rule {
         }
         if let Some(iif) = &self.iif {
             let _ = write!(rule, ",\"iif\":{}", quoted(iif));
-            if self.detached {
-                rule.push_str(",\"iif_detached\":null");
+            if let Some(mark) = self.detached {
+                let _ = write!(rule, ",\"iif_detached\":{mark}");
             }
         }
         if let Some(oif) = &self.oif {
             let _ = write!(rule, ",\"oif\":{}", quoted(oif));
-            if self.detached {
-                rule.push_str(",\"oif_detached\":null");
+            if let Some(mark) = self.detached {
+                let _ = write!(rule, ",\"oif_detached\":{mark}");
             }
         }
         let _ = write!(

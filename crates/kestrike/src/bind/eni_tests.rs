@@ -1255,7 +1255,11 @@ fn the_capture_takes_an_altname_that_ends_in_a_backslash_of_its_own_whole() {
 /// that compared a rule's device with the ENI's names alone would pass
 /// both. The controls: the same two rules with the kernel's mark, which
 /// select no device; a rule whose device another link of the listing
-/// holds by its name; and one that names the fixture's other device.
+/// holds by its name; and one that names the fixture's other device. The
+/// mark counts where it holds `null` or `true`: a rule whose mark holds
+/// `false`, a number or a string is outside its row and refuses with
+/// `rules`, where a reader of the mark's presence alone would take the
+/// rule for a detached one and return the record.
 #[test]
 fn an_ipv6_rule_that_is_attached_to_a_name_no_link_holds_refuses_the_capture() {
     let fixture = Fixture::new(512);
@@ -1272,6 +1276,18 @@ fn an_ipv6_rule_that_is_attached_to_a_name_no_link_holds_refuses_the_capture() {
     };
     let rule = || Rule::lookup(32765, 7);
     let refused = Err(EniError::Unverifiable("rules"));
+    // The mark is a member that holds `null`, as the tool prints it, or `true`. A rule whose mark
+    // holds another value stands outside its row of the form.
+    assert_eq!(
+        ["true", "false", "0", "\"\""].map(|mark| captured(rule().iif("uplink0").marked(mark))),
+        [
+            Ok(alone.clone()),
+            refused.clone(),
+            refused.clone(),
+            refused.clone()
+        ],
+        "a rule whose mark of a detached device holds `true`, `false`, a number and a string"
+    );
     assert_eq!(
         [
             captured(rule().iif("uplink0").left()),
@@ -6505,13 +6521,18 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
             "beside an empty listing, a kernel listing that holds {line:?} behind the root entries"
         );
     }
-    // A line that names no device holds nine fields, and is no line of the listing's form.
+    // A line that names no device holds nine fields, and is no line of the listing's form. Neither is
+    // a root's entry with a word behind its device, eleven fields, which a reader that took the first
+    // ten words of a line would pass.
     let deviceless = entry(&zero, "00", "ffffffff", "00200200", "");
-    assert_eq!(
-        captured("", Some(&format!("{roots}{deviceless}")), EMPTY),
-        routes(),
-        "beside an empty listing, a kernel listing that holds {deviceless:?} behind the root entries"
-    );
+    let surplus = entry(&zero, "00", "ffffffff", "00200200", "lo x");
+    for line in [&deviceless, &surplus] {
+        assert_eq!(
+            captured("", Some(&format!("{roots}{line}")), EMPTY),
+            routes(),
+            "beside an empty listing, a kernel listing that holds {line:?} behind the root entries"
+        );
+    }
     assert_eq!(
         [
             captured("", None, EMPTY),
@@ -6909,6 +6930,7 @@ fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture
         let name = std::ffi::CString::new(table.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `name` is a NUL-terminated path that lives across the call.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (ended, writer) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 use std::io::Write as _;
@@ -6919,8 +6941,24 @@ fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture
                 fs::rename(&staged, &table).unwrap();
                 fs::write(&mounts, &covered).unwrap();
                 listing.write_all(roots.as_bytes()).unwrap();
+                ended.send(()).unwrap();
             });
-            fixture.host.net_state(&kernel, "ens6").map(drop)
+            let answer = fixture.host.net_state(&kernel, "ens6").map(drop);
+            // A capture that returned with no listing opened has left the writer at its open. This
+            // reader's open lets the writer through, so that the case ends and fails by its assertion
+            // on the capture's answer; where the capture took its listings the path is a file by now.
+            let reader = {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                (fs::OpenOptions::new().read(true))
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&table)
+            };
+            assert!(
+                writer.recv_timeout(Duration::from_secs(30)).is_ok(),
+                "premise: the writer of the first listing ends once a reader has opened it"
+            );
+            drop(reader);
+            answer
         })
     };
     assert_eq!(
