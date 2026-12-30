@@ -186,7 +186,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "247"},
+   "equals": "248"},
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"after": "The files of a lab host, which a lab build's `init` reads and writes"}, {"before": "Ahead of the file's first byte and of the link at its staging name"}, {"flat": true}],
