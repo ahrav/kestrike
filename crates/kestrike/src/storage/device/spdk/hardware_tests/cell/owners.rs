@@ -33,7 +33,8 @@ use crate::storage::{
     ServingClock, Storage, Turn,
 };
 
-const PARK: Duration = Duration::from_micros(200);
+/// Between two turns of the loop that keeps the drive, as long as the pause of the product's own lane (`host/lane.rs`).
+const PARK: Duration = Duration::from_millis(1);
 /// The new keys that each owner fills and every sibling is then asked for.
 const THEIRS: u64 = 256;
 /// The phases of fills that are offered until each stands. No figure is made of them.
@@ -369,6 +370,7 @@ impl<R: Ranges> owner_body::Owner for Process<'_, R> {
             returned: None,
             proof,
             stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -1036,6 +1038,7 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
             "watcher": watcher,
             "laid_lines": seats.lines.word(),
             "changed_byte": seats.changes,
+            "large_prepares": seats.prepares.word(),
             "node": seats.node,
         }));
     }

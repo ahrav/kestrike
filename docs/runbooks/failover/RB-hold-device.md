@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 117 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -435,15 +435,15 @@ close, and then disables the controller, which holds no command where every term
 (`Volume::close_for_terminals`, STOP-TAKES-TERMINALS of `host/serve.rs`): a clean stop, and the stop behind a
 withdrawal that named no successor. The 500 ms are not the length of such a stop: ahead of that close it seals
 the owner's journal and waits for the block that holds its acknowledged records, where one is under way at the
-stop's request, for at most 15 s, half of the 30 s of the teardown's drain (`seal` of `host/serve.rs`). So over
-a volume that ends no write a stop takes up to 15 s for the block, then the 500 ms for the terminals, then the
-driver's stop, inside the 30 s of the drain and under the 40 s of the unit's `TimeoutStopSec`. A serving window
+stop's request: for at most 15 s, half of the 30 s of the teardown's drain, where the device holds no write of the journal, and for at most 22.5 s, three quarters of it, where it holds one (`seal` of `host/serve.rs`). So over
+a volume that ends no write a stop takes up to 22.5 s for the block, then the 500 ms for the terminals, then the
+driver's stop, inside the 30 s of the drain and under the 150 s of the unit's `TimeoutStopSec`. A serving window
 that ended closes the volume's admission and is no stop by itself. A stop still disables the controller with
 commands open in four cases: a command is still out at the 500 ms, whether or not others ended in the wait; the
 device shows a loss; the clock gives no sample; and the stop of a deposed owner whose withdrawal named a
-successor, which does not wait. An owner that states its volume's two rates has open at most one write for each
-large PUT its plan holds: 32 for an `io2` volume of 32,000 operations a second or more, 48 where that volume also
-keeps the free slots of 48 large PUTs, and 23 for one of 16,000. Its table
+successor, which does not wait. An owner that states its volume's two rates has open at most
+62 writes for an `io2` volume of 32,000 operations a second or more, 49 where that volume also keeps the free slots
+of 48 large PUTs, and 23 for one of 16,000. Its table
 holds at most the commands its volume ends in half the Report deadline less 5 ms and at most the commands of 6
 ms of its stated operations, and at least the 16 of an owner with no stated rate, and the plan refuses a rate
 that ends fewer ([Under a stated rate](../../sizing.md#under-a-stated-rate)).
@@ -489,18 +489,38 @@ no wait. Those readings are of an attach alone, and no takeover ran in them. And
 left: a minute between two rounds did not lessen the next round's wait, and a volume that had been refused once
 was refused again at its first stop with 16 or more writes open 6, 13, 40 and 80 minutes later.
 
-No alarm and no entry of a report shows the climb ahead of the first refusal. No row of `alarms.json` reads the
-time a start's connect took, and no member of an owner's entry holds it: the five times of `entries.times`
-count from the first tick of the volume's attach, which stands behind the connect, and the row `first-hit-slow`
-reads `entries.times.first_hit_us` above 30 s from that same tick. A wait that climbs from 90 ms to 24 s so
-passes with no alarm and with entries that read as every start's do, and the first sign in a report is the
-refusal itself, the entry with check `host-id`. What an operator reads instead is the start as a whole, on the
-owner's host: the owner binary's word `status` prints the newest start with its `at_us`, a reading of that
-boot's clock, and the phase of its last status, and the journal of the owner's unit holds each line that a run
-wrote to standard error ([step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) reads both).
-Neither states the connect's wait. A start that reads a phase ahead of its service for seconds longer than the
-starts ahead of it did, behind a kill or a stop of the same volume's owner, is the one sign, and it names no
-cause. The access of both reads on the owner's host: `TBD - BLOCKS EXECUTION`.
+The climb shows ahead of the first refusal in one place, a line of the owner's own. A restart or a fresh
+acquisition whose connect returned its driver writes one line to standard error behind its sequence
+(`Composition::sink` in `host/incarnation.rs`):
+
+```text
+line=connect-wait shard=<s> volume=<id> pid=<pid> incarnation=<n> wait_s=<seconds>.<microseconds>
+```
+
+`wait_s` counts from the start's first reading of the clock that times its device steps to the reading behind
+the connect's answer, so it holds the wait of that Set Features beside what the start did ahead of its connect.
+A start whose connect was refused writes no such line, and a takeover writes none. The journal of the owner's
+unit holds the line beside each line that a run wrote to standard error
+([step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) reads that journal). The access of that read
+on the owner's host: `TBD - BLOCKS EXECUTION`. A line above 2 s is the first sign: a start with nothing ahead of
+it was read at 109 to 118 ms, the driver's limit is 30 s, and a wait above 15 s passes that limit at its next
+doubling. No volume's `wait_s` was read yet: the case over the simulated device, whose connect waits by the same
+rule, reads the line pass 2 s four starts ahead of the first refusal.
+
+No alarm reads the wait. An owner's entry holds it as `connect_us`, in microseconds, in a report of schema 15,
+which this build's reader takes and no build writes. So no row of `alarms.json` reads the time a start's
+connect took, the entries of a written report read as every start's do, and the first sign in a report is the
+refusal itself, the entry with check `host-id`. The five times of `entries.times` count from the first tick of
+the volume's attach, which stands behind the connect, and the row `first-hit-slow` reads
+`entries.times.first_hit_us` above 30 s from that same tick.
+
+A line above 2 s says that this volume's next starts will wait longer, and that a start is refused once the wait
+passes 30 s. The act is to end what makes the wait grow: no kill of this owner, no restart that is not needed and
+no roll of this host's build until a later start's line reads under 2 s. A planned stop with no write open does
+not raise the wait. Where the shard has a standby on another host that reads ready, the planned handoff of
+[RB-handoff](RB-handoff.md) is the road off this attachment, under that runbook's own gates: the second host's
+attaches above met no wait. Where it has none, the enrollment of a standby is the preparation, and the wait itself
+asks for no act while it stays under 30 s. A refusal goes to steps H1 and H2.
 
 The detach is a reading of the wait alone: no start was read to serve behind it, and no step of this section
 orders one. On the cache's own driver the detach of a volume's last attachment was read, in one run of a forced
@@ -874,9 +894,12 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   step V3 where one is open, confirm on a later report that the new owner's entry reads `serving`, and stop; an entry
   that reads another phase past `{recovery_wait}` goes by RB-blocker step 1. The impairment cleared, at this step or
   on a later pass through it: the row no longer reads `VolumeImpaired`, `describe-volume-status` reads `ok` and
-  `describe-volumes` the state `in-use`, a shard record read now still names the same active volume, no replacement
-  receipt of a later generation exists, and the owner entry reads `serving` on a report issued after these reads:
-  record them, close the provider case of step V3 with them, and stop; steps V2 to V4 do not run. Every one of these
+  `describe-volumes` the state `in-use`, a shard record read now still names the same active volume, a read of
+  `replacement#<shard>` made now shows no receipt of a later generation, and the owner entry reads `serving` on a report issued after these reads:
+  record them, and make these reads once more on the thirtieth status behind the first clear one or later. The row
+  `shard-blocked` raises no second ticket for an impairment that returns ahead of it. Clear again: close the provider
+  case of step V3 with both sets of reads, and stop; steps V2 to V4 do not run. Impaired again: this step starts over
+  under the same ticket and the same provider case. Every one of these
   but the last holds, and the owner entry reads `entries.phase` held or parked or does not read `serving` within
   `{recovery_wait}`: `assess` goes on past a volume it no longer reads impaired to the record's `E`, the shard's need
   and the host-side blocker, and what keeps the owner from serving reads in its own entry. Add these reads to the
@@ -1066,8 +1089,8 @@ a soak makes no proof of a quiet controller and lifts no mark of an earlier star
 killed, and behind one that parked once its process has been ended, start the owner whose configuration names the
 state directory once: it takes the proofs above. Where no
 configuration of an owner names it, or that start is refused, the reboot is the one way on. The owner's start behind the lift can end
-`ended rerun: Rerun(Records)` with status 3 over the volume that the soak wrote, as it did on one host: that end is no
-fault of the proofs, and the next soak is admitted once the owner's unit is stopped. Behind an owner, the way on is the
+`ended rerun: Rerun(Records)` with status 3 over the volume that the soak wrote, as it did on one host: the soak's store
+holds the shard's record and none of the volume, and no start adds one beside it. That end is no fault of the proofs, and the next soak is admitted once the owner's unit is stopped. Behind an owner, the way on is the
 reboot and, behind it, the bind with `--earlier-boot`
 ([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)), or one start of that directory's owner whose line ends
 `the next start goes on`, behind which a bind, a release and a soak are open again. Remove no
@@ -1092,7 +1115,11 @@ one instance type, 29 kills of a serving owner each ended with the owner serving
 kill. An owner killed inside its own proof can leave the network device in its reset: the owner's next start ends
 that reset and makes a whole one of its own, as above. A device that does not end it is refused at step 6 with
 `the reset that stood on entry: reset in progress stayed set in DEV_STS`, and the reboot that the line asks for is
-the way on. No device ran that first write.
+the way on. On one Graviton host with no IOMMU, at the build `9070aec9aa38` on 2026-12-30, that first write ended
+11 of 11 standing resets at the start's first look, about 1.06 ms behind the write, and the start behind each
+served: six of the resets were made by hand, an earlier build had just refused one, and four were left by a kill of
+the lifting start between its two writes. One card, with no load. A card that does not leave its reset is read by
+cases alone.
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
 nothing serves it until a start passes.
@@ -1125,6 +1152,12 @@ behind each later end of that owner, a planned roll and a lost tenure among them
 `owner <k> mapped its range's arena in this process`. Its range is then out until the process starts again, and the
 other owners serve on. Restart the process at the next planned restart; that ends the other owners with it.
 
+- Each start of an owner says `owner <k>: serves range <name> as shard <k + 1> through the network function <address>`.
+  The address is the one that the record in `owner.<k>` holds.
+- On a drive with no format yet each later owner waits for owner 0, whose start gives the first range its format. Where
+  owner 0 is refused ahead of it, one line reads `owner <k> waits to start: the drive's first range has no format yet`
+  and ends with the cause of owner 0's end. Mend that cause: owner 0 starts again behind its backoff, and the others
+  behind its format.
 - Leave the process running while an owner of it serves. A restart ends every owner of the drive.
 - A line `owner <k> has not ended <n> s behind the stop of every owner: the process waits for its thread` sets no
   bound: the process waits for that thread. Where the thread ends later the process joins it and goes on to its own end.
@@ -1194,13 +1227,15 @@ start serves. On a host with no IOMMU the kill leaves the mark of the boot: the 
 start behind that one serves. Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
 drop-in of that instance: the sum, 8 s for each owner's reset and 24 s for the steps between the stages, which is 526 s
 for 2 owners, 662 s for 4 and 934 s for 8. A store call that does not end outlasts each of them. The rows are
-bounds and no times seen: over a scripted drive and scripted cards the stop of two owners took 12 to 13 ms in 20 runs,
-with no time of a device in it, and no run on a device has timed one.
+bounds and no times seen: over a scripted drive and scripted cards the stop of two owners took 12 to 13 ms in 20
+runs, with no time of a device in it, and no run on a device has timed one.
 
 Each owner's registration, its undo and its port's start and stop hold one lock of the process, since they change the
 libraries' memory. A turn of the drive's holder waits 30 s for that lock (`PASSED_US` of `host/several_ranged.rs`) and
 then goes on without it: it closes and disables the drive and frees no queue pair, and its next turn under the lock
-frees them.
+frees them. At the end of a disable the library frees one small element of its own from DPDK's heap, its map of queue
+numbers (`nvme_ctrlr_disconnect_done`), in such a turn as well. That heap holds a lock of its own around each call, and
+it gives pages back to the system only where everything of their allocation is free.
 
 ### What an ended owner leaves in the pool
 

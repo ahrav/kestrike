@@ -3935,13 +3935,16 @@ fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_
     let arena = shape.cell_pools().unwrap().backing_len().div_ceil(2 << 20) as u64;
     assert!(arena >= 1);
     let unread = |_: &Path| -> Option<u64> { panic!("a free count was read") };
-    assert_eq!(hugepaged(None, shape.cell_pools(), unread), Ok(None));
+    assert_eq!(
+        hugepaged(None, (shape.cell_pools(), (0, 0)), unread),
+        Ok(None)
+    );
     let above = format!(
         "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {}",
         arena - 1
     );
     assert_eq!(
-        hugepaged(Some(arena - 1), shape.cell_pools(), unread),
+        hugepaged(Some(arena - 1), (shape.cell_pools(), (0, 0)), unread),
         Err(above)
     );
     let read = std::cell::RefCell::new(Vec::new());
@@ -3951,32 +3954,32 @@ fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_
     );
     let counts = free_pages((Some(arena - 1), Some(arena)), &read);
     assert_eq!(
-        hugepaged(Some(arena), shape.cell_pools(), counts),
+        hugepaged(Some(arena), (shape.cell_pools(), (0, 0)), counts),
         Err(fewer)
     );
     let lost = "hugepages: the count of free pages of 2 MiB is unread".to_owned();
     let counts = free_pages((None, Some(arena)), &read);
     assert_eq!(
-        hugepaged(Some(arena), shape.cell_pools(), counts),
+        hugepaged(Some(arena), (shape.cell_pools(), (0, 0)), counts),
         Err(lost)
     );
     assert_eq!(read.take(), [FREE_PAGES, FREE_PAGES]);
     let counts = free_pages((Some(arena + 1), Some(arena)), &read);
     let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 1});
     assert_eq!(
-        hugepaged(Some(arena + 1), shape.cell_pools(), counts),
+        hugepaged(Some(arena + 1), (shape.cell_pools(), (0, 0)), counts),
         Ok(Some(figures))
     );
     assert_eq!(read.take(), [FREE_PAGES, NODE_PAGES]);
     let counts = free_pages((Some(arena + 3), Some(arena + 3)), &read);
-    let roomy = hugepaged(Some(arena + 1), shape.cell_pools(), counts);
+    let roomy = hugepaged(Some(arena + 1), (shape.cell_pools(), (0, 0)), counts);
     let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 3});
     assert_eq!(roomy, Ok(Some(figures)));
 
     let source = include_str!("measure.rs");
     let body = &source[source.find("\npub(crate) fn checked_over(").unwrap()..];
     let shared = body
-        .find("hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;")
+        .find("hugepaged(\n        inputs.hugepages,\n        (arena.pools(&plan.shape), owners),\n        free_pages,\n    )?;")
         .unwrap();
     let read = body.find("let cpus = cpus()?;").unwrap();
     assert!(read < shared && shared < body.find("Ok(Checked {").unwrap());
@@ -4001,13 +4004,13 @@ fn a_hugepage_share_refuses_an_arena_above_the_free_pages_of_the_node_it_binds_t
     );
     let counts = free_pages((Some(host), Some(arena - 1)), &read);
     assert_eq!(
-        hugepaged(Some(share), shape.cell_pools(), counts),
+        hugepaged(Some(share), (shape.cell_pools(), (0, 0)), counts),
         Err(fewer)
     );
     let lost = "hugepages: the count of free pages of 2 MiB on node 0 is unread".to_owned();
     let counts = free_pages((Some(host), None), &read);
     assert_eq!(
-        hugepaged(Some(share), shape.cell_pools(), counts),
+        hugepaged(Some(share), (shape.cell_pools(), (0, 0)), counts),
         Err(lost)
     );
     assert_eq!(
@@ -4017,9 +4020,30 @@ fn a_hugepage_share_refuses_an_arena_above_the_free_pages_of_the_node_it_binds_t
     let counts = free_pages((Some(host), Some(arena)), &read);
     let figures = serde_json::json!({"share": share, "arena": arena, "free": host});
     assert_eq!(
-        hugepaged(Some(share), shape.cell_pools(), counts),
+        hugepaged(Some(share), (shape.cell_pools(), (0, 0)), counts),
         Ok(Some(figures))
     );
+}
+
+/// One owner's arena lies on the node of the command's processor, and each of several owners' on the node of its own turn.
+#[test]
+fn the_free_pages_of_the_command_s_node_hold_one_owner_s_arena_and_none_of_several_owners() {
+    use super::measure::hugepaged;
+    let pools = || plan().shape.cell_pools();
+    let arena = pools().unwrap().backing_len().div_ceil(2 << 20) as u64;
+    let read = std::cell::RefCell::new(Vec::new());
+    let on = |node: u64, near: u64| {
+        let counts = free_pages((Some(1 << 20), Some(node)), &read);
+        hugepaged(Some(1 << 10), (pools(), (69, near)), counts).map(drop)
+    };
+    let fewer = format!(
+        "hugepages: {} free pages of 2 MiB on the arena's nodes (0), fewer than the {} the command's arena and its owner's take",
+        arena + 68,
+        arena + 69
+    );
+    assert_eq!(on(arena + 68, 69), Err(fewer));
+    assert_eq!(on(arena + 69, 69), Ok(()));
+    assert_eq!(on(arena, 0), Ok(()));
 }
 
 /// Distinct arena sizes and a share below both make the refusal's page count identify the pools each check counted: `checked` counts `Shape::pools` and `cell_checked` counts `Shape::cell_pools`.

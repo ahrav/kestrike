@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::owners::{Over, Owned, Owners, Ran};
+use super::range_serves::{Opened, RangeServes};
 use super::several::{
     Frames, Linux, Parts, Places, Ports, Ranged, Serves, Several, Unstarted, guarded,
 };
@@ -12,8 +13,9 @@ use super::several_start::Readied;
 use super::supervise::Policy;
 use super::time_namespace::Source;
 use crate::bind::Host;
-use crate::native::{Asked, LentDrive, SeveralEnded, Stays};
+use crate::native::{Asked, LentDrive, OwnerPorts, SeveralEnded, Stays};
 use crate::storage::device::Native;
+use crate::storage::store::{Store, WatermarkLog};
 use crate::storage::{Drive, LinuxPlatform};
 
 pub struct Process<'p, Q, S> {
@@ -96,17 +98,17 @@ where
     Ok((ran, over))
 }
 
-pub fn driven_on_linux<'l, N, Q, S>(
-    process: &Process<'_, Q, S>,
+pub fn driven_on_linux<'e, 'l, N, C, S, L>(
+    process: &Process<'_, OwnerPorts<'e>, RangeServes<'_, LinuxPlatform, C>>,
     supervisor: Arc<Asked>,
     pace: Pace<'_>,
     lent: LentDrive<'_, 'l, N>,
 ) -> Result<(Ran<Drive<'l, N>>, Over), Unstarted>
 where
     N: Native,
-    Q: Ports<LinuxPlatform>,
-    Q::Refusal: Debug,
-    S: Serves<LinuxPlatform, N, Q>,
+    C: Fn(usize) -> Result<Opened<S, L>, String> + Sync,
+    S: Store + Send,
+    L: WatermarkLog + Send,
 {
     let frames = unsafe { Linux::new(lent.registrations, supervisor) };
     driven(process, &frames, pace, lent.drive)

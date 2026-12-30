@@ -113,6 +113,8 @@ use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::page_coverage::page_len;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 use crate::storage::store::Admitted;
+#[cfg(any(test, kestrike_lab))]
+use crate::storage::store::{Ask, CallTimes, Pace, ReadFailure};
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, LogReading, Outcome, Read, Refusal,
     Regression, Store, StoreError, Unavailable, Version, Watermark, WatermarkLog, Write, unshared,
@@ -1188,6 +1190,96 @@ impl Store for LocalStore {
 
     fn request_us(&self) -> Option<u64> {
         None
+    }
+}
+
+/// STORE-PACED: a lab build's store whose requests each take `least` or longer. A request runs on the thread that
+/// makes it and waits there for what is left of `least` behind its own answer. The requests that the client sends in
+/// one call wait once, as those of a table's class run beside each other.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) struct Paced<S> {
+    store: S,
+    least: std::time::Duration,
+}
+
+#[cfg(any(test, kestrike_lab))]
+impl<S> Paced<S> {
+    pub(crate) fn over(store: S, least_us: u64) -> Self {
+        let least = std::time::Duration::from_micros(least_us);
+        Self { store, least }
+    }
+
+    fn call<T>(&mut self, call: impl FnOnce(&mut S) -> T) -> T {
+        let began = std::time::Instant::now();
+        let answer = call(&mut self.store);
+        let left = self.least.saturating_sub(began.elapsed());
+        if !left.is_zero() {
+            std::thread::sleep(left);
+        }
+        answer
+    }
+}
+
+#[cfg(any(test, kestrike_lab))]
+impl<S: Store> Store for Paced<S> {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.call(|store| store.read(key))
+    }
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.call(|store| store.read_cause(key))
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.call(|store| store.read_all(keys))
+    }
+
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
+        self.call(|store| store.read_all_cause(keys))
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.call(|store| store.write(key, write))
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.call(|store| store.write_all(writes))
+    }
+
+    fn write_asked(&mut self, writes: &[(Key, Write)], ask: Ask) -> (Vec<Outcome>, Pace) {
+        self.call(|store| store.write_asked(writes, ask))
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        self.store.call_times()
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.store.pause(us)
+    }
+
+    fn at_once(&self) -> usize {
+        self.store.at_once()
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.store.call_bytes()
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.store.limit(key)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+
+    fn instance(&self) -> Instance {
+        self.store.instance()
     }
 }
 
@@ -2271,7 +2363,7 @@ type Named = (Shard, Host, Namespace);
 ///
 /// ```compile_fail,E0505
 /// fn outlives(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     let client = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
 ///     drop(lock);
 ///     drop(client);
 /// }
@@ -2279,8 +2371,8 @@ type Named = (Shard, Host, Namespace);
 ///
 /// ```compile_fail,E0499
 /// fn twice(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let first = kestrike::host::lab::lab_client(&mut lock, nvme);
-///     let second = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     let first = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
+///     let second = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
 ///     drop(first);
 ///     drop(second);
 /// }
@@ -2288,7 +2380,7 @@ type Named = (Shard, Host, Namespace);
 ///
 /// ```compile_fail,E0308
 /// fn shared(lock: &kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     drop(kestrike::host::lab::lab_client(lock, nvme));
+///     drop(kestrike::host::lab::lab_client(lock, nvme, 0));
 /// }
 /// ```
 ///
@@ -2318,6 +2410,7 @@ type Named = (Shard, Host, Namespace);
 pub fn lab_client<'l>(
     lock: &'l mut OwnerLock,
     nvme: &NvmeBinding,
+    call_us: u64,
 ) -> Result<
     (
         &'l OwnerLock,
@@ -2326,13 +2419,14 @@ pub fn lab_client<'l>(
     ),
     String,
 > {
-    owner_client(lock, nvme)
+    owner_client(lock, nvme, call_us)
 }
 
 #[cfg(any(test, kestrike_lab))]
 fn owner_client<'l>(
     lock: &'l mut OwnerLock,
     nvme: &NvmeBinding,
+    call_us: u64,
 ) -> Result<
     (
         &'l OwnerLock,
@@ -2366,6 +2460,7 @@ fn owner_client<'l>(
     let dir = log.dir.clone();
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
+    let store = Paced::over(store, call_us);
     let client = Client::open(store, log).map_err(|error| unopened(error, &dir.shown()).text())?;
     Ok((lock, client, (shard, host, NAMESPACE)))
 }
@@ -2375,6 +2470,7 @@ fn owner_client<'l>(
 pub struct RangesStore<'l> {
     store: Shared,
     owners: u8,
+    call_us: u64,
     _root: std::marker::PhantomData<&'l ()>,
 }
 
@@ -2390,11 +2486,20 @@ impl<'l> RangesStore<'l> {
         Ok(Self {
             store,
             owners,
+            call_us: 0,
             _root: std::marker::PhantomData,
         })
     }
 
-    pub fn first_records(&self, ranges: &[(&str, Layout)], instance: &str) -> Result<(), String> {
+    pub fn paced(self, call_us: u64) -> Self {
+        Self { call_us, ..self }
+    }
+
+    pub fn first_records(
+        &self,
+        ranges: &[(&str, Layout)],
+        record: &Mappings,
+    ) -> Result<(), String> {
         if ranges.len() != usize::from(self.owners) {
             return Err(format!(
                 "soak store: {} ranges for {} owners",
@@ -2403,7 +2508,12 @@ impl<'l> RangesStore<'l> {
             ));
         }
         let unnamed = |what: &str| format!("soak store: {what:?} is no name that a record holds");
-        let instance = InstanceId::new(instance).ok_or_else(|| unnamed(instance))?;
+        let named = record.instance.as_str();
+        let instance = InstanceId::new(named).ok_or_else(|| unnamed(named))?;
+        let mapped = record.nvme.as_ref();
+        let reach = mapped
+            .map(reach)
+            .ok_or("soak store: the mappings record no volume")?;
         let page_cap = u32::try_from(page_len(INTERVALS)).map_err(|error| error.to_string())?;
         let page_cap = NonZeroU32::new(page_cap).ok_or("soak store: a page of no length")?;
         let mut absent = Vec::new();
@@ -2412,41 +2522,40 @@ impl<'l> RangesStore<'l> {
             let (mut client, (shard, ..)) = self.client(owner)?;
             match client.read::<ShardRecord>(Key::Shard(shard)) {
                 Ok(read) => {
-                    owned(read.value(), &volume, Reach::Instance).map_err(Unopened::text)?;
+                    owned(read.value(), &volume, reach).map_err(Unopened::text)?;
                 }
-                Err(StoreError::Absent) => absent.push((client, shard, volume, layout)),
+                Err(StoreError::Absent) => {
+                    let record = first_record(shard, volume, reach, page_cap);
+                    let own = (record.owner, ERA);
+                    let first = first_volume((shard, volume), layout, own, Some(instance));
+                    let left = match client.read::<VolumeRecord>(Key::Volume(volume)) {
+                        Err(StoreError::Absent) => false,
+                        Ok(read) if *read.value() == first => true,
+                        Ok(_) => {
+                            return Err(format!(
+                                "soak store: shard {} is absent and {range} has a record that no first start of its range left; {RESTORE}",
+                                shard.get()
+                            ));
+                        }
+                        Err(error) => return Err(self.worded(error)),
+                    };
+                    absent.push((client, record, layout, left));
+                }
                 Err(error) => return Err(self.worded(error)),
             }
         }
-        for (mut client, shard, volume, layout) in absent {
-            let record = first_record(shard, volume, Reach::Instance, page_cap);
-            let own = (record.owner, ERA);
-            let created = match client.read::<VolumeRecord>(Key::Volume(volume)) {
-                Err(StoreError::Absent) => Reconciler::new(client)
-                    .create_first(record, layout, ERA, Some(instance))
-                    .map_err(|error| match error {
-                        ReconcileError::Store(error) => self.worded(error),
-                        error => format!(
-                            "soak store: the first records of {range}: {error:?}",
-                            range = volume.as_str()
-                        ),
-                    }),
-                Ok(read)
-                    if *read.value()
-                        == first_volume((shard, volume), layout, own, Some(instance)) =>
-                {
-                    client
-                        .create_shard(record)
-                        .map_err(|error| self.worded(error))
-                }
-                Ok(_) => Err(format!(
-                    "soak store: shard {} is absent and {} has a record that no first start of its range left; {RESTORE}",
-                    shard.get(),
-                    volume.as_str()
-                )),
-                Err(error) => Err(self.worded(error)),
+        for (mut client, record, layout, left) in absent {
+            let created = match left {
+                true => client.create_shard(record).map_err(ReconcileError::Store),
+                false => Reconciler::new(client).create_first(record, layout, ERA, Some(instance)),
             };
-            created?;
+            created.map_err(|error| match error {
+                ReconcileError::Store(error) => self.worded(error),
+                error => format!(
+                    "soak store: the first records of {}: {error:?}",
+                    record.active.as_str()
+                ),
+            })?;
         }
         Ok(())
     }
@@ -2472,7 +2581,8 @@ impl<'l> RangesStore<'l> {
             ));
         }
         let shown = self.store.with(|held| held.store.dir.shown());
-        let client = Client::open(self.store.clone(), self.store.clone());
+        let store = Paced::over(self.store.clone(), self.call_us);
+        let client = Client::open(store, self.store.clone());
         let client = client.map_err(|error| unopened(error, &shown).text())?;
         let host = Host::new(HOST).expect("nonzero host");
         Ok((client, (shard_of(owner), host, NAMESPACE)))

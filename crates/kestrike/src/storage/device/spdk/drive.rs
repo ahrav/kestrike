@@ -29,6 +29,7 @@ use super::super::super::disk::{CommandToken, CompletionSink, Disk, LossWord, Qu
 use super::super::super::geometry::DeviceRange;
 use super::super::super::identify::AttachFacts;
 use super::super::super::pool::Buffer;
+use super::super::super::shape::AttachShape;
 use super::super::super::status::{Classification, ControllerEvent};
 use super::super::certify;
 use super::super::holder::{Holder, SeatPhase};
@@ -243,7 +244,7 @@ pub(super) unsafe fn poll_out<N: Native>(
             continue;
         }
         // SAFETY: no native call is in progress, and the caller alone uses the cell.
-        unsafe { slots.staging() }.poll(Some(pair));
+        unsafe { slots.staging() }.poll(Some(pair as u32));
         // SAFETY: the caller alone polls the pair, and its callbacks reach the cell alone.
         let rc = unsafe { N::process_completions(handle.as_ptr(), depth) };
         // SAFETY: `ctrlr` remains attached during the flag read.
@@ -251,6 +252,7 @@ pub(super) unsafe fn poll_out<N: Native>(
         // SAFETY: the poll returned, so no callback runs.
         let staging = unsafe { slots.staging() };
         staging.poll(None);
+        staging.took(pair, rc);
         if !certify::certifies(rc, failed) || staging.crossed != 0 {
             return Err((rc < 0).then_some(-rc));
         }
@@ -553,13 +555,19 @@ impl<'l, N: Native> Drive<'l, N> {
             return Err((LendRefusal::Head, Box::new(disk)));
         };
         let limits = disk.limits.over(config.queue_depth, per as u32);
-        let ranges: Box<[Range]> = (ranges.into_iter().zip(own))
-            .map(|((name, slice), own)| Range {
-                name,
-                slice,
-                own,
-                slots: Slots::over(limits.depth, per as u32, limits.commands),
-                since: None,
+        let rings = disk.staging().rings();
+        let parts = rings.chunks_exact(per).zip(own);
+        let ranges: Box<[Range]> = (ranges.into_iter().zip(parts).enumerate())
+            .map(|(index, ((name, slice), (rings, own)))| {
+                let first = index * (per + 1) % 2;
+                let turn = (first, AttachShape::second_pair_at(entry.kind));
+                Range {
+                    name,
+                    slice,
+                    own,
+                    slots: Slots::preferring(limits.depth, rings, limits.commands, turn),
+                    since: None,
+                }
             })
             .collect();
         if let Some(io_us) = config.timeout_io_us {
@@ -914,8 +922,9 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             ctrlr: seat.ctrlr,
             ns: seat.ns,
             segments,
-            rung: vec![0; seat.pairs.len()].into(),
+            reaps: super::completion_cap(seat.limits.io_queue_size),
             pairs: seat.pairs,
+            ring_memory: Vec::new(),
             turn: 0,
             lane: None,
             pci: seat.pci,

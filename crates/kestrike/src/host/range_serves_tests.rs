@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{Given, RangeServes};
+use super::{Clocks, Given, RangeServes};
 use crate::bind::authority_tests::{Placement, Setup, private};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, HeldStart, Mappings, Marks, OwnerLock, Seating};
 use crate::failover::assignment::{Assignment, AuthenticatedAssignment, Content};
@@ -165,6 +165,7 @@ pub(crate) struct World {
     pub(crate) loses: Option<usize>,
     pub(crate) leaks: Option<usize>,
     pub(crate) shuts: Option<usize>,
+    clockless: AtomicBool,
     observed: DmaObserved,
 }
 
@@ -262,6 +263,7 @@ impl World {
             loses: None,
             leaks: None,
             shuts: None,
+            clockless: AtomicBool::new(false),
             observed: UNCONTAINED,
             setup,
         }
@@ -313,7 +315,7 @@ impl World {
         let lock = OwnerLock::acquire(&self.setup.state).unwrap();
         let store = RangesStore::open(&lock, 1).unwrap();
         let first = &self.several.ranges()[..1];
-        store.first_records(first, &self.drive.instance).unwrap();
+        store.first_records(first, &self.drive).unwrap();
     }
 
     pub(crate) fn relocked(&self) {
@@ -408,6 +410,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let several = &world.several;
     let host = world.setup.host();
     let lines: Mutex<Vec<String>> = Mutex::default();
+    let clockless = &world.clockless;
     let loses = world.loses;
     let shuts = world.shuts;
     let shuts = shuts.map(|owner| (format!("owner {owner}: serves range "), world.record(owner)));
@@ -428,7 +431,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let ready = readying(world, &world.setup.state, &permitted);
     let ready = ready.unwrap_or_else(|refused| panic!("the start is readied: {refused:?}"));
     let store = RangesStore::open(ready.lock(), OWNERS).unwrap();
-    let made = store.first_records(&several.ranges(), &ready.drive().instance);
+    let made = store.first_records(&several.ranges(), ready.drive());
     made.unwrap_or_else(|refused| panic!("the first records: {refused}"));
     let first = &several.owners()[0].plan;
     let cells: Vec<StatusCell> = (0..OWNERS).map(|_| StatusCell::default()).collect();
@@ -446,6 +449,13 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let gates = |_: &AuthenticatedAssignment| (HostGate::serving(), StandbyGate::qualified());
     let plane = |_: &Config, _: VolumeId| Plane(Box::new(Listing(instance.clone())));
     let platform = || TestPlatform::heap(4096);
+    let clocks = |_: &AtomicBool| match clockless.swap(false, Ordering::AcqRel) {
+        true => Err("the clock's reader is refused".to_owned()),
+        false => Ok(Clocks {
+            restart: ScriptedClock::trusted(),
+            attachment: ScriptedClock::trusted(),
+        }),
+    };
     let serves = Threaded {
         inner: RangeServes::new(Given {
             host,
@@ -457,7 +467,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
                 Ok((client, shard, host))
             },
             plane: &plane,
-            clock: &ScriptedClock::trusted,
+            clocks: &clocks,
             platform: &platform,
             cells: &cells,
             out: &out,
@@ -931,8 +941,9 @@ fn a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive
             seen.said
         );
         for (owner, planned) in world.several.owners().iter().enumerate() {
+            let function = &world.cards[owner].eni.as_ref().unwrap().eni.bdf;
             let serves = format!(
-                "owner {owner}: serves range {} as shard {}",
+                "owner {owner}: serves range {} as shard {} through the network function {function}",
                 planned.range,
                 owner + 1
             );
@@ -962,11 +973,70 @@ fn a_start_behind_one_that_was_cut_between_the_first_records_of_two_ranges_serve
 }
 
 #[test]
+fn a_drive_whose_served_ranges_lost_their_shard_records_and_the_log_gets_no_first_record_again() {
+    let name = "a_drive_whose_served_ranges_lost_their_shard_records_and_the_log_gets_no_first_record_again";
+    in_a_child(name, || {
+        let world = World::stated(16, None, false);
+        let made = || {
+            let lock = OwnerLock::acquire(&world.setup.state).unwrap();
+            let store = RangesStore::open(&lock, OWNERS)?;
+            store.first_records(&world.several.ranges(), &world.drive)
+        };
+        let lost = || {
+            let log = world.setup.state.join(STORE_DIR).join("watermark");
+            for file in [world.record(0), world.record(1), log] {
+                std::fs::remove_file(file).unwrap();
+            }
+        };
+        made().unwrap();
+        lost();
+        assert_eq!(made(), Ok(()), "control: no range has served");
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert!(seen.served(0) && seen.served(1), "{:#?}", seen.said);
+        lost();
+        let refused = made().expect_err("a lost record");
+        let first = &world.several.owners()[0].range;
+        let named = format!(
+            "soak store: shard 1 is absent and {first} has a record that no first start of its range left; "
+        );
+        assert!(refused.starts_with(&named), "{refused}");
+        assert!(!world.record(0).exists() && !world.record(1).exists());
+    });
+}
+
+#[test]
+fn an_owner_whose_clocks_are_refused_starts_again_behind_its_backoff_beside_a_serving_neighbour() {
+    let name = "an_owner_whose_clocks_are_refused_starts_again_behind_its_backoff_beside_a_serving_neighbour";
+    in_a_child(name, || {
+        let world = World::new(17);
+        world.clockless.store(true, Ordering::Release);
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Asked)),
+            "{:#?}",
+            seen.said
+        );
+        let refused = |line: &&String| {
+            line.starts_with("owner ")
+                && line[7..] == *": its start is refused: the clock's reader is refused"
+        };
+        assert_eq!(
+            seen.said.iter().filter(refused).count(),
+            1,
+            "{:#?}",
+            seen.said
+        );
+        assert!(seen.served(0) && seen.served(1), "{:#?}", seen.said);
+    });
+}
+
+#[test]
 fn behind_a_reset_alone_every_owner_parks_and_behind_a_wipe_of_each_range_as_well_every_owner_serves()
  {
     let name = "behind_a_reset_alone_every_owner_parks_and_behind_a_wipe_of_each_range_as_well_every_owner_serves";
     in_a_child(name, || {
-        let world = World::stated(16, None, false);
+        let world = World::stated(18, None, false);
         let both = |now: &Now<'_>| now.served(0) > 0 && now.served(1) > 0;
         let first = run(&world, until(both));
         assert_eq!([0, 1].map(|owner| first.served(owner)), [true; 2]);
@@ -1000,5 +1070,25 @@ fn behind_a_reset_alone_every_owner_parks_and_behind_a_wipe_of_each_range_as_wel
             "{:#?}",
             served.said
         );
+    });
+}
+
+#[test]
+fn an_owner_that_waits_behind_the_refused_first_owner_says_so_once_with_that_owner_s_cause() {
+    let name =
+        "an_owner_that_waits_behind_the_refused_first_owner_says_so_once_with_that_owner_s_cause";
+    in_a_child(name, || {
+        let world = World::over(19, [Content::Incarnation(9), Content::Format]);
+        let seen = run(&world, until(|now| now.starts(0) > 3));
+        let waits = |line: &&String| line.starts_with("owner 1 waits to start: ");
+        let waits: Vec<&String> = seen.said.iter().filter(waits).collect();
+        let cause = "owner 0, whose start gives it one, ended ahead of it: its start is refused: the assignment: it \
+                     expects the content of incarnation 9";
+        assert!(
+            waits.len() == 1 && waits[0].contains(cause),
+            "{:#?}",
+            seen.said
+        );
+        assert!(!seen.served(1), "{:#?}", seen.said);
     });
 }

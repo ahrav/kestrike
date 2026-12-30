@@ -3,7 +3,7 @@
 //! The fixture records submit arguments and callback origins, including the
 //! enclosing native call and the submission each callback belongs to.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -16,9 +16,9 @@ use spdk_sys as sys;
 use super::super::disk::{CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus};
 use super::super::geometry::DeviceRange;
 use super::super::status::DeviceStatus;
-use super::disk::{CanaryError, SCRIPTED_DEVICE, SpdkDisk, attached};
+use super::disk::{CanaryError, SCRIPTED_DEVICE, SCRIPTED_QPAIR, SpdkDisk, attached};
 use super::limits::{Limits, NamespaceFacts, completion_cap};
-use super::native::{Native, Pointers};
+use super::native::{Native, Pointers, Spdk};
 use super::statistics::StatisticsFailure;
 use super::statistics_tests;
 use crate::failover::identity::Key;
@@ -176,6 +176,7 @@ pub(super) struct Script {
     pub(super) fanout: bool,
     /// Commands the device has finished by each of the next completion polls that run callbacks, oldest first; an empty queue finishes every queued command.
     pub(super) finished: VecDeque<usize>,
+    pub(super) posts: bool,
     /// Answers for the next failure-flag reads; an empty queue answers false.
     pub(super) failed: VecDeque<bool>,
     /// Each removal-flag read on this thread returns `requested`, which defaults to `false`.
@@ -392,6 +393,7 @@ pub(crate) fn scripted_drive(drive: Medium) {
 }
 
 pub(crate) fn scripted_range(drive: Medium, sector: usize) {
+    RINGS_ELSEWHERE.set(true);
     scripted_drive(drive);
     SCRIPT.with_borrow_mut(|script| {
         script.attached_sector = Some(sector);
@@ -475,6 +477,93 @@ pub(super) fn notice_of_at_next_admin_poll(
 thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
     static SCRIPTED_SECTORS: RefCell<Vec<([usize; 2], usize)>> = const { RefCell::new(Vec::new()) };
+    static RINGS: RefCell<Vec<DeviceRing>> = const { RefCell::new(Vec::new()) };
+    static RINGS_ELSEWHERE: Cell<bool> = const { Cell::new(false) };
+}
+
+struct DeviceRing {
+    base: NonNull<sys::spdk_nvme_cpl>,
+    entries: u32,
+    qpair: usize,
+    tail: u32,
+    phase: u16,
+    posted: usize,
+}
+
+fn zeroed_ring(entries: u32) -> NonNull<sys::spdk_nvme_cpl> {
+    let ring = vec![sys::spdk_nvme_cpl::default(); entries as usize].into_boxed_slice();
+    let base = NonNull::from(Box::leak(ring)).cast();
+    RINGS.with_borrow_mut(|rings| {
+        rings.push(DeviceRing {
+            base,
+            entries,
+            qpair: 0,
+            tail: 0,
+            phase: 1,
+            posted: 0,
+        });
+    });
+    base
+}
+
+fn name_ring(base: *mut sys::spdk_nvme_cpl, qpair: usize) {
+    RINGS.with_borrow_mut(|rings| {
+        let ring = rings.iter_mut().find(|ring| ring.base.as_ptr() == base);
+        ring.expect("the queue pair takes a live completion ring")
+            .qpair = qpair;
+    });
+}
+
+pub(super) fn scripted_rings(pairs: u32, entries: u32) -> Vec<NonNull<sys::spdk_nvme_cpl>> {
+    (0..pairs as usize)
+        .map(|pair| {
+            let base = zeroed_ring(entries);
+            name_ring(base.as_ptr(), SCRIPTED_QPAIR + pair);
+            base
+        })
+        .collect()
+}
+
+fn take_posted(qpair: usize, most: usize) -> usize {
+    RINGS.with_borrow_mut(|rings| {
+        let ring = rings.iter_mut().rfind(|ring| ring.qpair == qpair);
+        if ring.is_none() && RINGS_ELSEWHERE.get() {
+            return most;
+        }
+        let ring = ring.expect("a poll names a live completion ring");
+        let taken = ring.posted.min(most);
+        ring.posted -= taken;
+        taken
+    })
+}
+
+pub(super) fn live_rings() -> usize {
+    RINGS.with_borrow(Vec::len)
+}
+
+pub(super) fn post(qpair: usize, count: u32) {
+    RINGS.with_borrow_mut(|rings| {
+        let ring = rings.iter_mut().rfind(|ring| ring.qpair == qpair);
+        if ring.is_none() && RINGS_ELSEWHERE.get() {
+            return;
+        }
+        let ring = ring.expect("the device posts to a live completion ring");
+        for _ in 0..count {
+            let entry = sys::spdk_nvme_cpl {
+                __bindgen_anon_1: sys::spdk_nvme_cpl__bindgen_ty_1 {
+                    status_raw: ring.phase,
+                },
+                ..Default::default()
+            };
+            unsafe { ring.base.as_ptr().add(ring.tail as usize).write(entry) };
+            ring.tail += 1;
+            if ring.tail == ring.entries {
+                ring.tail = 0;
+                ring.phase = 1 - ring.phase;
+            }
+            ring.posted += 1;
+        }
+    });
 }
 
 /// Records the sector size of the driver whose first and last completion contexts stand at `contexts`. A read
@@ -1129,9 +1218,30 @@ unsafe impl Native for Scripted {
             let first = NonNull::<sys::spdk_nvme_qpair>::dangling().as_ptr().addr();
             let lowest = (first..).find(|handle| !script.live_pairs.contains(handle));
             let handle = lowest.expect("a free handle");
+            name_ring(opts.cq.vaddr, handle);
             script.live_pairs.push(handle);
             std::ptr::without_provenance_mut(handle)
         })
+    }
+
+    unsafe fn completion_ring(
+        _: *mut sys::spdk_nvme_ctrlr,
+        entries: u32,
+    ) -> *mut sys::spdk_nvme_cpl {
+        zeroed_ring(entries).as_ptr()
+    }
+
+    unsafe fn free_completion_ring(ring: NonNull<sys::spdk_nvme_cpl>) {
+        let freed = RINGS.with_borrow_mut(|rings| {
+            let at = rings.iter().position(|held| held.base == ring);
+            rings.swap_remove(at.expect("a completion ring is freed once"))
+        });
+        let memory = std::ptr::slice_from_raw_parts_mut(ring.as_ptr(), freed.entries as usize);
+        drop(unsafe { Box::from_raw(memory) });
+    }
+
+    unsafe fn posted(status: *const u16, phase: u16) -> bool {
+        !SCRIPT.with_borrow(|script| script.posts) || unsafe { Spdk::posted(status, phase) }
     }
 
     unsafe fn register_timeout(
@@ -1317,7 +1427,11 @@ unsafe impl Native for Scripted {
                     } else {
                         room as usize
                     };
-                    mine.len().min(reaped).min(finished)
+                    let count = mine.len().min(reaped).min(finished);
+                    match script.posts {
+                        true => take_posted(polled, count),
+                        false => count,
+                    }
                 } else {
                     0
                 };
@@ -1339,6 +1453,10 @@ unsafe impl Native for Scripted {
         let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
         within_the_cap(limit, rc);
         SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
+        if rc > 0 && !SCRIPT.with_borrow(|script| script.posts) {
+            post(polled, rc.unsigned_abs());
+            take_posted(polled, rc.unsigned_abs() as usize);
+        }
         answered(rc, Answer::Rc(rc))
     }
 

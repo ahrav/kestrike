@@ -18,7 +18,7 @@ use super::super::tests::{
     Kept, RUNS, UNCONTAINED, Unread, alone, changed, keyed_host, line, one_case_child, patient,
     words,
 };
-use super::{closed, contained};
+use super::{closed, contained, undone};
 use crate::lab_tests::{BOOT, INSTANCE, identity_host, locking, mapping, record, snapshot};
 
 const HELD_CASE: &str = "run::ranges::tests::a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_runs_no_exit_handler";
@@ -49,6 +49,23 @@ fn each_way_that_a_process_of_two_owners_ends_has_its_own_status_and_its_line_is
             "kestrike-owner: run: the owners of the drive ended\n",
             "{way:?}"
         );
+    }
+}
+
+#[test]
+fn a_start_that_a_stop_gave_back_ends_with_status_0_where_nothing_stays_and_1_where_a_mark_or_a_directory_does()
+ {
+    let stays = "the start's directories in the pool stay: permission denied".to_owned();
+    for (left, end, line) in [
+        (vec![], End::Stopped, "a stop was asked".to_owned()),
+        (
+            vec![stays.clone()],
+            End::Failed,
+            format!("a stop was asked; {stays}"),
+        ),
+    ] {
+        let ended = undone(End::Stopped, "a stop was asked".to_owned(), &left);
+        assert_eq!(ended, (end, line));
     }
 }
 
@@ -266,8 +283,15 @@ fn a_start_of_two_owners_holds_the_drive_on_a_processor_of_its_own_and_ends_with
     );
     let refused = "kestrike-owner: run: the start of the owners is refused: Inventory(";
     assert!(
-        status == 1 && told.len() == 3 && told[1] == seat && told[2].starts_with(refused),
+        status == 1 && told.len() == 5 && told[1] == seat && told[4].starts_with(refused),
         "{status}: {lines}"
+    );
+    assert_eq!(
+        told[2..4],
+        [
+            "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long",
+            "kestrike-owner: run: the clock source this start loaded: fixture",
+        ]
     );
     let own = CpuSet::from_cpus(&[standing as usize]);
     assert_eq!(

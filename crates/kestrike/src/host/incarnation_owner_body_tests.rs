@@ -820,6 +820,7 @@ fn tenure<'s>(
         returned: Some(seat),
         proof: lease.map(|lease| lease.drained(at)).or(proof),
         stuck,
+        cause: None,
     }
 }
 
@@ -850,7 +851,7 @@ fn policy() -> Policy {
 
 fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
     let rig = Rig(sim);
-    let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start);
+    let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start, &|| false);
     let ran = looped(sim, script, |owners| {
         owners::run(owners, &body).expect("a time namespace the cores admit")
     });
@@ -901,6 +902,11 @@ impl Sim {
             (mapped - unmapped) as u64
         };
         logs.iter().map(left).sum()
+    }
+
+    fn live(&self) -> u64 {
+        let logs = self.logs.lock().unwrap();
+        logs.iter().map(|log| log.live_bytes() as u64).sum()
     }
 }
 
@@ -1286,6 +1292,11 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
             assert!(
                 kept.storage == 0 && kept.arena > 0,
                 "{act:?}: the storage is finalized and the arena stays registered and mapped: {lines:?}"
+            );
+            assert_eq!(
+                sim.live(),
+                kept.arena,
+                "{act:?}: a thread that the owner left behind can still read the arena: {lines:?}"
             );
             assert_eq!(
                 (unwound, noted, unproven, undone),

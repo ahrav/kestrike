@@ -174,7 +174,7 @@ impl Rig {
             pulse: &pulse,
             proof,
         };
-        let ending = owner_body::body(self, start);
+        let ending = owner_body::body(self, start, &|| false);
         if how == How::FailedFill {
             return ending;
         }
@@ -305,6 +305,7 @@ impl Rig {
             returned: Some(disk),
             proof: proof.flatten(),
             stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -367,6 +368,7 @@ impl Rig {
             proof: disk.stop_proof(),
             returned: Some(disk),
             stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -754,6 +756,7 @@ impl owner_body::Owner for Quiet {
             returned: None,
             proof: None,
             stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -839,6 +842,26 @@ impl crate::host::owners::Holding for Losing<'_> {
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         self.0.ended_proof(range)
     }
+}
+
+/// The bound of a wait for an owner's line, in the host's time.
+const SAID: Duration = Duration::from_secs(5);
+
+/// `since` carries the wait's start across polls; the first empty poll sets it if absent. An empty poll sleeps
+/// 50 microseconds and returns `None` while less than [`SAID`] has elapsed since that start, and panics
+/// otherwise.
+fn said_within(quiet: &Quiet, since: &mut Option<std::time::Instant>) -> Option<Vec<String>> {
+    let said = quiet.said.lock().unwrap().clone();
+    if !said.is_empty() {
+        return Some(said);
+    }
+    let waited = since.get_or_insert_with(std::time::Instant::now).elapsed();
+    assert!(
+        waited < SAID,
+        "an owner's thread says its line within {SAID:?} of its end"
+    );
+    std::thread::sleep(Duration::from_micros(50));
+    None
 }
 
 fn looped<H>(holder: H, quiet: &Quiet, turn: impl FnMut(&AtomicBool)) -> crate::host::owners::Ran<H>
@@ -992,8 +1015,15 @@ fn a_drive_that_closes_while_an_owner_holds_the_lock_is_disabled_and_frees_its_q
     use crate::storage::Turn;
 
     let (mut drive, registration) = leased_drive("several-heap");
-    let seat = drive.lend(0).expect("the first range is lent");
-    drop(seat);
+    let mut ended = super::owner(&mut drive, 0);
+    stall();
+    assert_eq!(ended.submit(true, 0, 0), Ok(()));
+    let Owner {
+        disk,
+        pages: _pages,
+        registration: own,
+    } = ended;
+    drop(disk);
     let serial = Serial::default();
     let mut holder = guarded(drive, &serial, &|_| {});
     let held = serial.hold(Some(1));
@@ -1003,16 +1033,25 @@ fn a_drive_that_closes_while_an_owner_holds_the_lock_is_disabled_and_frees_its_q
         .map(|at| holder.turn(PASSED_US + at * 100_000))
         .collect();
     assert_eq!(count(Call::Disconnect), 1, "the disable began: {turns:?}");
-    assert!(
-        holder.ended_proof(0).is_none() || count(Call::Free) == 0,
-        "a proof of the disable frees nothing"
-    );
+    let proof = holder.ended_proof(0);
+    let proof = proof.expect("the shown disable proves the ended owner's stop at once");
+    own.device_stopped(proof).unwrap();
+    assert_eq!(own.devices(), 0, "the ended owner's memory can be undone");
     assert_eq!(
         count(Call::Free),
         0,
         "the freed pairs would change the libraries' heap beside the owner that holds the lock: {turns:?}"
     );
     assert_eq!(turns.last(), Some(&Turn::Closing), "{turns:?}");
+    SCRIPT.with_borrow_mut(|script| {
+        script.registers.clear();
+        script.registers.extend([(u32::MAX, u32::MAX); 8]);
+    });
+    assert_eq!(
+        holder.turn(PASSED_US + 19_950_000),
+        Turn::Closing,
+        "a disable that was shown stays shown behind a reading of a removed controller"
+    );
     drop(held);
     assert_eq!(holder.turn(PASSED_US + 20_000_000), Turn::Stopped);
     assert_eq!(
@@ -1119,11 +1158,16 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
     let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
     let (drive, registration) = leased_drive("several-held");
     let quiet = Quiet::new(true, true);
-    let mut behind = 0;
+    let (mut since, mut behind) = (None, 0);
     let ran = looped(drive.marked(laid), &quiet, |stop| {
-        behind += u32::from(!quiet.ends.lock().unwrap().is_empty());
-        if behind == 100 {
-            let said = quiet.said.lock().unwrap().clone();
+        if quiet.ends.lock().unwrap().is_empty() {
+            return;
+        }
+        let Some(said) = said_within(&quiet, &mut since) else {
+            return;
+        };
+        behind += 1;
+        if behind == 1 {
             assert_eq!(
                 said,
                 [stays(1, 2, true, GROUND)],
@@ -1413,6 +1457,7 @@ impl Waits {
             returned: None,
             proof,
             stuck,
+            cause: None,
         }
     }
 }
@@ -1467,6 +1512,7 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
             returned: None,
             proof: None,
             stuck: Vec::new(),
+            cause: None,
         }
     }
 }
@@ -2137,13 +2183,16 @@ fn a_panic_of_an_owner_outside_its_tenure_is_contained_the_owner_starts_no_more_
     let (drive, registration) = leased_drive("several-unwinds");
     let quiet = Quiet::new(true, false).unwinding();
     let placed = || quiet.places[1].load(Ordering::Acquire);
-    let mut behind = 0;
+    let (mut since, mut behind) = (None, 0);
     let ran = looped(drive.marked(laid), &quiet, |stop| {
-        // The owner's thread takes the host's time to print its panic and to unwind, and no count of yields holds that.
-        let unwound_once = !quiet.said.lock().unwrap().is_empty();
-        behind += u32::from(placed() == 2 && unwound_once);
-        if behind == 100 {
-            let said = quiet.said.lock().unwrap().clone();
+        if placed() < 2 {
+            return;
+        }
+        let Some(said) = said_within(&quiet, &mut since) else {
+            return;
+        };
+        behind += 1;
+        if behind == 1 {
             assert_eq!(
                 said,
                 [unwound(1, 2, false, GROUND)],
