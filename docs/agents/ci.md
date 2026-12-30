@@ -2062,7 +2062,8 @@ when the step's test selection or the nightly pin changes.
   selects that record, and `install.sh` refuses it on a host whose compiler
   reads other CPU features: `rte_build_config.h` names them
   (`RTE_COMPILE_TIME_CPUFLAGS`), and it is among the headers the digest
-  covers. On aarch64 the command takes no `--target-arch`, and the install
+  covers. That refusal, and the build script's refusal of the same install,
+  name the build with `--target-arch=x86-64-v2` into a new, empty prefix. On aarch64 the command takes no `--target-arch`, and the install
   selects `aarch64-unknown-linux-gnu-neoverse-v2-asan`, which Graviton4 and
   Graviton5 builds share. The portable record holds one header digest,
   taken on Amazon Linux 2023 with GCC 11.5.0 from an install under
