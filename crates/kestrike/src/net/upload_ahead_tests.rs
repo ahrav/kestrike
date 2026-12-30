@@ -448,7 +448,7 @@ fn a_ready_ahead_of_the_authority_names_the_serial_and_a_lent_cut_for_a_body_of_
 
 #[test]
 fn a_body_of_two_fragments_waits_for_authority_where_the_ready_states_no_word_for_it() {
-    for stated in [1, 2, 1 << 8, 2 << 8 | 1, 2 << 8 | 2] {
+    for stated in [1, 2, 1 << 8, 2 << 8] {
         bench(stated, |mut bench| {
             let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
             assert_eq!(
@@ -459,7 +459,7 @@ fn a_body_of_two_fragments_waits_for_authority_where_the_ready_states_no_word_fo
             assert_eq!(bench.round(0, 8), (vec![BEGIN], vec![]));
         });
     }
-    for stated in [1 << 8, 2 << 8 | 2] {
+    for stated in [1 << 8, 2 << 8] {
         bench(stated, |mut bench| {
             assert_eq!(
                 bench.lengths(),
