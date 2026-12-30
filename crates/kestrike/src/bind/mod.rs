@@ -422,6 +422,8 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+#[cfg(test)]
+mod lent_entry_tests;
 mod listing;
 #[cfg(test)]
 mod listing_tests;
@@ -468,6 +470,9 @@ mod other_format_tests;
 mod owner_budgets;
 #[cfg(test)]
 mod owner_budgets_tests;
+mod owners_root;
+#[cfg(test)]
+mod owners_root_tests;
 #[cfg(test)]
 mod peer_station_tests;
 #[cfg(test)]
@@ -536,7 +541,8 @@ mod starts;
 #[cfg(test)]
 mod starts_tests;
 // The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
-// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
+// lab build of the owner binary, whose word `supervise` runs it, whose word `status` reads its record and
+// whose four words of the exercise read that record, end its child and run a bind command.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;
@@ -636,7 +642,7 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::swept_name;
 pub use lock::{
     DEVICE_LOCKS, DeviceLock, DirectoryLockRefusal, LOCK_NAME, LockNameRefusal, LockOwnerRefusal,
-    OverflowUserRefusal, OwnerLock, path_still_names,
+    OverflowUserRefusal, OwnerLock, Unlent, path_still_names,
 };
 pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;
@@ -656,9 +662,11 @@ pub(crate) use mappings::{
 pub use mark_guard::{Custody, Unguarded, guarded};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
-#[cfg(any(test, feature = "measure"))]
-pub(crate) use owner_budgets::node_of;
-pub use owner_budgets::{BudgetsRefusal, Counted, NodePages, OwnerBudgets, Seat, Seating};
+pub use owner_budgets::{
+    BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, PORT_HEAP, PROBE_HEAP,
+    Seat, Seating, Short, node_of, share,
+};
+pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

@@ -17,6 +17,7 @@ mod fixture_tests;
 mod flush_tests;
 mod generation_tests;
 mod load_tests;
+mod page_tests;
 mod planted_compare_tests;
 mod planted_loop_tests;
 mod read_back_tests;
