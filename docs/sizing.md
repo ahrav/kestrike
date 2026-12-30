@@ -578,8 +578,8 @@ of each length:
 
 | `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks |
 | --- | --- | --- | --- | --- | --- |
-| 480,000 | 1,073,741,824 | 1,073,741,824 | 1,086,490,838 | 211,820,408 | 558,240,744 |
-| 1,834,944 | 1,200,381,006 | 1,809,599,735 | 1,823,807,918 | 223,913,700 | 784,141,608 |
+| 480,000 | 1,073,741,824 | 1,073,741,824 | 1,092,986,822 | 211,820,408 | 558,240,744 |
+| 1,834,944 | 1,200,381,006 | 1,809,599,735 | 1,830,303,902 | 223,913,700 | 784,141,608 |
 
 The `ebs` column is of a volume of the first region, and the others are of
 volumes of the second.
@@ -2056,10 +2056,10 @@ a fill record.
 
 From 17,344 keys on an owner on `hdd` also holds small puts, each of a
 record of at most 16,384 bytes: one for each two object slots that its
-maintenance keeps free past 64, and 224 of them from 131,008 keys on, 112
+maintenance keeps free past 64, and 352 of them from 196,544 keys on, 176
 for each of two clients. Its arena then holds a small buffer of 16,384
-bytes for each small put and 1,560 receive buffers in all, and its low-unit
-mark is 20,183 units.
+bytes for each small put and 1,816 receive buffers in all and takes 96,468,992
+bytes, 46 pages of 2 MiB, and its low-unit mark is 21,319 units.
 An owner on `ebs` holds small puts by the same rule beside its 4: 252 of them from 581,568 keys on, where
 its arena holds 1,232 receive buffers and takes 50,331,648 bytes, 24 pages
 of 2 MiB. A plan that states its rates holds them beside its puts, one for
@@ -2102,7 +2102,7 @@ for: 26 on `ebs` at the most keys of the
 table's rows from 16 GiB on. It holds none where they number fewer than its
 clients, or fewer than two, and the owner then starts without them and prints
 no refusal. An owner on `hdd` with 17,344 keys has places for 2, so it holds
-none from the third client on. The 224 of an owner on `hdd` and the 252 of one on
+none from the third client on. The 352 of an owner on `hdd` and the 252 of one on
 `ebs` stand at every count of clients that those plans admit.
 The low-unit mark of a plan with small puts stands higher by their units
 and their retired allowance, so a volume that such a plan opens again rests
@@ -2306,7 +2306,7 @@ record, so a return to that build takes a new volume, which starts cold.
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to the
   prefix, and a warm start is charged for what the records of a full region
   can leave standing: for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB
-  a start asks 1,432,751,288 bytes at the most on `hdd` over 65,539 blocks
+  a start asks 1,439,247,272 bytes at the most on `hdd` over 65,539 blocks
   where 16,387 take 1,073,741,824, and on `nvme` over 262,147 blocks
   1,879,406,094 where they take 1,073,741,824. The three budgets of an owner
   of 16,384 such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on
