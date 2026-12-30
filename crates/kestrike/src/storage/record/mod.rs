@@ -46,7 +46,7 @@ test_module! { mod inspect_offset_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod inspect_read_error_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod inspect_tail_tests;
+test_module! { mod inspect_tail_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod inspect_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
