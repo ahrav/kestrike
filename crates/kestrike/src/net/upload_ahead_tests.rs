@@ -544,7 +544,7 @@ fn a_larger_body_goes_ahead_as_far_as_the_ready_s_count_and_in_the_cut_that_the_
             };
             assert_eq!(sent, Ok(()), "{words:?}");
             let supplied = bench.supplied(first);
-            assert_eq!(supplied, if ahead == 0 { 0 } else { 3 }, "{words:?}");
+            assert_eq!(supplied, ahead as usize, "{words:?}");
             assert_eq!(
                 bench.round(0, 8),
                 (
@@ -605,13 +605,19 @@ fn a_ready_with_the_flag_keeps_a_window_and_one_without_it_sends_the_window_agai
 }
 
 #[test]
-fn a_window_ahead_stops_at_the_session_s_window_and_leaves_one_source_slot_free() {
+fn a_window_ahead_stops_at_the_session_s_window_and_at_half_of_the_source_slots() {
     const LARGE: usize = 5 * 8_192;
     const HEAD: usize = 8_192 - 132;
     let starts: Vec<u64> = (0..6)
         .map(|at: u64| at.saturating_sub(1) * 8_192 + HEAD as u64 * u64::from(at > 0))
         .collect();
-    for (slots, sent) in [(3, None), (4, Some(3)), (5, Some(4)), (8, Some(4))] {
+    for (slots, sent) in [
+        (3, None),
+        (4, Some(2)),
+        (7, Some(3)),
+        (8, Some(4)),
+        (12, Some(4)),
+    ] {
         bench_stated(slots, (SIXTEEN, LENT), |mut bench| {
             assert_eq!(bench.sized(LARGE), Ok(()));
             bench.supplied(HEAD);
@@ -623,16 +629,57 @@ fn a_window_ahead_stops_at_the_session_s_window_and_leaves_one_source_slot_free(
             };
             assert_eq!(
                 control,
-                [BEGIN, lengths_of(PUT_AHEAD, 0, 4, HEAD, 6)],
-                "{slots} slots: the session's window is 4"
+                [BEGIN, lengths_of(PUT_AHEAD, 0, sent, HEAD, 6)],
+                "{slots} slots: half of them, and the session's window of 4"
             );
             assert_eq!(
                 data,
-                data_of(PUT_AHEAD, 0, HEAD, &starts[..sent], 6),
+                data_of(PUT_AHEAD, 0, HEAD, &starts[..sent as usize], 6),
                 "{slots} slots"
             );
         });
     }
+}
+
+#[test]
+fn windows_ahead_hold_half_of_the_source_slots_and_start_none_beside_an_upload_that_waits() {
+    bench_stated(12, (SIXTEEN, LENT), |mut bench| {
+        let mut ahead = Vec::new();
+        let mut ids = vec![bench.id];
+        for name in 7..10 {
+            let named = (key(name), CacheVersion(0));
+            let begun = (bench.core).put(bench.requests, SESSION, named.0, named.1, 0, 1_000_000);
+            ids.push(begun.unwrap());
+        }
+        for id in &ids[..2] {
+            bench.id = *id;
+            assert_eq!(bench.sized(5 * 8_192), Ok(()));
+            ahead.push(bench.supplied(8_192 - 132));
+        }
+        assert_eq!(
+            ahead,
+            [4, 2],
+            "the windows of two uploads hold six of twelve slots"
+        );
+        bench.id = ids[0];
+        assert!(bench.answers(Kind::PutAuthority, 10, |_| {}));
+        bench.round(10, 8);
+        bench.id = ids[2];
+        assert_eq!(bench.sized(5 * 8_192), Ok(()));
+        assert_eq!(
+            bench.supplied(8_192),
+            0,
+            "one upload waits behind its AUTHORITY"
+        );
+        bench.id = ids[0];
+        assert!(bench.answers(Kind::PutReady, 20, |header| {
+            (header.flags, header.offset) = (PUT_AHEAD, 132);
+            (header.count, header.grant) = (6, 4);
+        }));
+        bench.id = ids[3];
+        assert_eq!(bench.sized(5 * 8_192), Ok(()));
+        assert_eq!(bench.supplied(8_192 - 132), 4, "none waits");
+    });
 }
 
 #[test]
