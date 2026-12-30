@@ -4998,8 +4998,9 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
 }
 
 /// The twin of a setup fault's end: a child that a signal ends hands over no final status, and its end reads
-/// no label in the record. The shell shows the next start a fault's end all the same, so the successor's
-/// `Starting` status carries the label `fault`. A stub child writes its `Starting` status and idles, the
+/// no label in the record. The shell shows the next start a fault's end all the same, which the case holds
+/// as the label that the second start's frames were laid out with, so the successor's `Starting` status
+/// carries the label `fault`. A stub child writes its `Starting` status and idles, the
 /// script ends it with `SIGKILL` once the record holds that status, and the next child writes its `Starting`
 /// status and idles: this successor stays in `Starting` and publishes no entry. So the reports the script
 /// read, from the supervision's first to two behind the successor's first status, one boot's with no gap in
@@ -5013,7 +5014,9 @@ fn a_child_a_signal_ends_leaves_no_entry_in_the_sealed_reports_and_owner_ended_f
         "bind::supervise::tests::a_child_a_signal_ends_leaves_no_entry_in_the_sealed_reports_and_owner_ended_fault_stays_silent",
         CHILD_DEADLINE,
         || {
+            let labels = Mutex::new(Vec::new());
             let started = |stage: &Stage, incarnation: Incarnation, ended: Option<Ended>| {
+                labels.lock().unwrap().push(ended);
                 vec![("starting", starting(stage, incarnation, ended))]
             };
             let acts = ["f=starting,b,i", "t,f=starting,b,i"].map(str::to_owned);
@@ -5038,6 +5041,7 @@ fn a_child_a_signal_ends_leaves_no_entry_in_the_sealed_reports_and_owner_ended_f
                 Err("owner-ended-fault fired 0 times on the sealed reports".to_owned())
             );
             assert_eq!(sealed.told, told_of("end 1 signal=9 label=none"));
+            assert_eq!(*labels.lock().unwrap(), [None, Some(Ended::Fault)]);
         },
     );
 }
