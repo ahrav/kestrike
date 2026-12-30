@@ -11,7 +11,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::Scope;
 use std::time::{Duration, Instant};
 
@@ -5199,25 +5199,18 @@ fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_
     }
 }
 
-const HOUR_AT_CUT: Popular = Popular {
-    popular: 1024,
-    every: 50,
-    gap: 40,
-    rolls: false,
-    through: false,
-    ttl_ms: POPULAR_TTL_MS,
-};
-
-/// The two hour-long power-cut cases share the counts from the default checkpoint writer.
-/// Each replay holds its own memory slot and releases it before waiting for the other.
-static MARKED_AT_CUT: LazyLock<(u64, u64, (u64, u64))> = LazyLock::new(|| {
-    let _turn = one_of_two_at_400_mib();
-    popular_reads(&HOUR_AT_CUT)
-});
-
 #[test]
 fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set() {
-    let (reads, missing, (first, lost)) = *MARKED_AT_CUT;
+    let _turn = one_of_two_at_400_mib();
+    let cell = Popular {
+        popular: 1024,
+        every: 50,
+        gap: 40,
+        rolls: false,
+        through: false,
+        ttl_ms: POPULAR_TTL_MS,
+    };
+    let (reads, missing, (first, lost)) = popular_reads(&cell);
     assert!(
         reads >= 5_000 && 5 * missing <= reads,
         "{missing} of {reads} reads ended Missing"
@@ -5390,11 +5383,17 @@ fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missi
 #[test]
 fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred()
  {
-    let (keyed_reads, keyed_missing, _) = {
-        let _turn = one_of_two_at_400_mib();
-        popular_reads_keyed(&HOUR_AT_CUT)
+    let _turn = one_of_two_at_400_mib();
+    let cell = Popular {
+        popular: 1024,
+        every: 50,
+        gap: 40,
+        rolls: false,
+        through: false,
+        ttl_ms: POPULAR_TTL_MS,
     };
-    let (reads, missing, _) = *MARKED_AT_CUT;
+    let (reads, missing, _) = popular_reads(&cell);
+    let (keyed_reads, keyed_missing, _) = popular_reads_keyed(&cell);
     assert!(
         reads >= 5_000 && 1_000 * missing <= reads && 120 * keyed_missing >= keyed_reads,
         "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no mark set. Over \
