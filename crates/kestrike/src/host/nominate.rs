@@ -23,7 +23,10 @@
 //!   (`enroll_standby` in the standby's wait).
 //! - AHEAD-OF-THE-FIRST-WRITE: the nomination ends by name with nothing written where the shard's record
 //!   holds another active volume than the standby's, where its owner is not the pair's other host
-//!   (PAIR-BY-LOOKUP), and where the volume's record holds a live attach entry of a third host.
+//!   (PAIR-BY-LOOKUP), and where the volume's record holds an entry of a third host that no fence
+//!   closed, by the takeover's own rule of a host beside it (`VolumeRecord::fenced`): a live attach, or
+//!   an entry that is ended with no mark. A takeover refuses beside either, so a nomination that
+//!   went on would fence the owner for a standby that refuses in every period.
 //! - ENROLLS-AS-SIGNED: a standby's own record takes the key of its attach entry only with the incarnation
 //!   its assignment signs (`OwnerLock::persist_standby`), so a standby whose entry asks another one never
 //!   enrolls. The nomination holds the key that entry takes to the incarnation its caller gives, the
@@ -154,7 +157,7 @@ pub(crate) enum Unnominated {
     Owner(Host),
     /// The shard's record holds another active volume than the standby's.
     Volume(VolumeId),
-    /// The volume's record holds a live attach entry of a host outside the pair.
+    /// The volume's record holds an entry of a host outside the pair that no fence closed.
     Third(Host),
     /// The standby's attach entry takes, or holds, a key of another incarnation than its assignment signs.
     Incarnation,
@@ -194,7 +197,8 @@ impl std::fmt::Display for Unnominated {
             ),
             Self::Third(third) => write!(
                 f,
-                "the volume's record holds a live attach entry of host {}, a host outside the pair",
+                "the volume's record holds an entry of host {}, a host outside the pair, that no fence \
+                 closed",
                 third.get()
             ),
             Self::Fence(refused) => write!(f, "the fence of the former owner: {refused:?}"),
@@ -372,7 +376,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
             .map_err(Unnominated::Records)
     };
     // PAIR-BY-LOOKUP, AHEAD-OF-THE-FIRST-WRITE: the pair is the standby and the owner the shard's record
-    // names, over this host's volume, with no third host attached.
+    // names, over this host's volume, with every third host fenced.
     let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
     let record = record.map_err(Unnominated::Records)?;
     let (owner, active) = (record.value().owner, record.value().active);
@@ -393,7 +397,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     let held = reconciler.read::<VolumeRecord>(Key::Volume(volume));
     let held = held.map_err(Unnominated::Records)?;
     let outside = |event: &&crate::failover::records::AttachmentEvent| {
-        event.host != host && event.host != owner && held.value().live(event.host).is_some()
+        event.host != host && event.host != owner && !held.value().fenced(event.host)
     };
     if let Some(third) = held.value().events.iter().find(outside) {
         return Err(Unnominated::Third(third.host));

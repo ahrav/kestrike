@@ -46,7 +46,8 @@
 //!   not that a record or a reader holds them. The
 //!   nomination ends by name with nothing written where the shard's record holds another active volume
 //!   than this host's, where its owner is not the other owner host the configuration lists, or where the
-//!   volume's record holds a live attach entry of a third host.
+//!   volume's record holds an entry of a third host that no fence closed, or where this host's attach
+//!   entry enrolls under another incarnation than its assignment signs.
 //! - WAITS-HAVE-NO-BOUND: the word waits for the pair the standby's owner enrolls and for a child that
 //!   serves with no bound of its own, at looks a quarter of a second apart. Beside a host on which no
 //!   supervised owner waits, it waits until its caller's deadline ends it.
@@ -123,8 +124,9 @@ the state directory's mappings of that instance from the running boot and the vo
 the assignment's. It then opens the configuration's \
 table and reads the shard's record and the volume's. It ends at status 1 by name, with nothing written, \
 where the shard's record holds another active volume than this host's, where its owner is not the other \
-owner host the configuration lists, where the volume's record holds a live attach entry of a third \
-host, or where this host's attach entry enrolls under another incarnation than its assignment signs, \
+owner host the configuration lists, where the volume's record holds an entry of a third host that no \
+fence closed, a live attach or an end with no mark, \
+or where this host's attach entry enrolls under another incarnation than its assignment signs, \
 which it reads once more behind its attach record. It then nominates its own host for the assignment's \
 volume through the reconciler's own functions: \
 the standby's attach record, the census slot, the designation, and the witness, which it writes as the \

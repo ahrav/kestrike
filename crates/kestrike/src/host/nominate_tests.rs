@@ -350,6 +350,41 @@ fn records_that_do_not_show_the_pair_end_the_nomination_ahead_of_its_first_write
     assert!(wrong.is_empty(), "(row, end, writes): {wrong:#?}");
 }
 
+/// AHEAD-OF-THE-FIRST-WRITE for a host outside the pair, by the takeover's own rule. Host C's attach
+/// entry is ended with no mark: a takeover refuses beside it, and the nomination ends by name with
+/// nothing written. With C's mark behind that end the entry is fenced and the nomination passes it: it
+/// ends at its next check, since D's entry would be the volume's third. A nomination that refused a live
+/// entry alone goes on in the first row and would fence the owner for a standby that refuses in every
+/// period; one that refused every entry of a third host ends on C in the second.
+#[test]
+fn a_third_host_s_entry_that_no_fence_closed_ends_the_nomination_ahead_of_its_first_write() {
+    use crate::failover::records::EventKind;
+    use crate::failover::takeover::tests::rewrite_volume;
+    let bounds = bounds_of(limits());
+    let store = served();
+    third_attaches(&store);
+    rewrite_volume(&store, |record| {
+        let (seq, _) = record.latest(c_host()).expect("C's entry");
+        let entries = record.events.iter_mut();
+        let entry = entries.filter(|entry| entry.seq == seq).next_back();
+        entry.expect("C's entry").kind = EventKind::Ended;
+    });
+    let traced = Recorder::new(&store);
+    let ended = short(&standby(&bounds), traced.clone());
+    assert!(
+        matches!(ended, Err(Unnominated::Third(third)) if third == c_host()),
+        "{ended:?}"
+    );
+    assert_eq!(writes(&traced), []);
+    rewrite_volume(&store, |record| {
+        let era = crate::failover::records::ERA;
+        (record.push(EventKind::Detach, c_host(), era)).expect("C's mark");
+    });
+    let ended = short(&standby(&bounds), traced.clone());
+    assert!(matches!(ended, Err(Unnominated::Incarnation)), "{ended:?}");
+    assert_eq!(writes(&traced), []);
+}
+
 /// Records host C's attach over `store` through the reconciler, as a zone loop records a third host's.
 fn third_attaches(store: &Shared) {
     use crate::failover::reconcile::Binding;
