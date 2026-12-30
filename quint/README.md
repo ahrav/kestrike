@@ -2004,10 +2004,14 @@ commit of the later ask alone. The action takes an attempt whose read held an
 ask. The model holds no deadline and no pause between two asks.
 
 The restart schedule alone steps `again`. Its six searches report 9,841,869
-distinct states with the step. The other schedules' counts stand. In the code
-a restart can send that further ask while a standby takes over, a reconciler
-reclaims or a handoff runs. The schedules of those three forbid it, and no
-result of them speaks for it.
+distinct states with the step. The other schedules' counts stand.
+
+What this does not say: the takeover, reclaim and handoff schedules hold no
+restart that asks twice under one attempt, so no search holds a second ask
+beside a standby's takeover, a reclaim or a transfer. Two outstanding bumps
+on one `E` occur in those schedules by `timeout` and a new restart, and one
+of them commits at most. The step would cost each of those searches one more
+request id, the takeover schedule's among them at 8,397,440 states a search.
 
 [The table](../crates/kestrike-tools/src/quint_check/tenure/again.rs) declares
 four cases, which the family lists directly ahead of the cases of a pause:
@@ -2137,19 +2141,22 @@ refuses a string of more than 20,000,000 characters. The case then fails at
 its compile with `error: error`, which the runner reports as an outcome other
 than the declared one. The family's reclaim searches stand closest to that
 limit. `tenure-reclaim-afterDecidedPreempt`, the largest of the family, is
-19,839,512 bytes of `quint compile --target json` over its case directory
-and passes, and `tenure-reclaim-ended-h3` is 19,787,139. With the three
+19,904,829 bytes of `quint compile --target json` over its case directory
+and passes. With the three
 frames of the restart state spelled out in each action
 `tenure-reclaim-ended-h3` failed at 20,053,273, and
 `tenure-reclaim-serving-h3` failed at 20,161,649 with the state of a start
 as three fields of the reclaim record. So that state stands in a variable of
 its own (`st`), the frames stand under names (`unchangedHolder`,
 `unchangedCard`, `unchangedActs`), `pauseSafety` stands apart from `safety`,
-and the steps of a pause and of a mark in doubt stand in schedules of their
-own, whose actions the instance of a reclaim case leaves out. The two fields
-that `st` holds for a mark in doubt cost the largest case 12,569 bytes. A
-change that adds a step to `reclaimStep`, a conjunct to `safety` or a field
-to the reclaim record is held to that size first.
+and the steps of a pause, of a mark in doubt, of a held listing and of a
+second attach request stand in schedules of their own, whose actions the
+instance of a reclaim case leaves out. The two fields
+that `st` holds for a mark in doubt cost the largest case 12,569 bytes, and
+the three of a held listing with the gone mark's look at it 40,217, and the
+one of a second attach request with the mark's wait 25,100. A change
+that adds a step to `reclaimStep`, a conjunct to `safety` or a field to the
+reclaim record is held to that size first.
 
 ### A fence's mark in doubt
 
@@ -2218,6 +2225,103 @@ What these checks do not say:
 - Every other schedule takes the detach, its listings and the mark in one
   step (`fenceMark`) with the mark acknowledged.
 
+### A listing held beside the one under judgment
+
+The owner's attachment listing runs on a thread of its own (`Lister` in
+`host/lane.rs`, `list` in `host/duties.rs`). A view goes out with the last
+listing the owner adopted, and the lister can adopt the next one while that
+view is out. So an owner holds two listings at once: the one its view judges
+and the one its next view will take. The reconciler's gone mark of an ended
+attach rests on the premise that its second clean listing follows the record
+read of every owner poll whose listing showed the instance. The premise has
+to cover each listing an owner holds.
+
+The listing schedule, `listStep` from `reclaimInit`, takes the reclaim of an
+attach beside these steps:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `listAgain` | While a view is out, or while the owner holds a listing for its next view, the owner adopts the current listing beside it, stamped with the owner and `E` its read saw (`st.listing`). A newer listing replaces a held one. | The lister's adoption of a listing beside a view. |
+| `viewNext` | With no view out, the held listing goes under judgment as `readListing` leaves one. | A view's submission, which takes the listing adopted ahead of it. |
+| `markGone(i)` | The mark waits until neither held listing shows the entry's instance (`heldBeside`). | The settle time between the reconciler's clean listings, which the owner's periods keep above the age of each held listing (`LISTING_HOLD_US`). |
+
+`readListing` starts a poll in this schedule only while the owner holds no
+listing for its next view. The shard record keeps its tenure.
+
+[The tables of a held listing](../crates/kestrike-tools/src/quint_check/tenure/held.rs)
+declare four cases, which the family lists directly ahead of
+`tenure-handoff-replay`. Each checks the ten properties of the reclaim
+schedule, `EndedAttachNeverRetires` among them:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-list-safety` | The properties hold over the listing schedule to `BOUND = 30`: 116,592 distinct states. The bound cuts the search, eighteen turns behind the run below. |
+| `tenure-reach-witnessTwoListingsHeld` | An owner holds two listings that show the instance of an ended entry whose detach completed. |
+| `tenure-run-goneWaitsForTheHeldListing` | The entry of `h3` ends and loses its pair. The view goes out, the lister adopts the next listing, and the detach completes. The first view keeps the volume, the next view goes out with the held listing and keeps it, and the gone mark follows. |
+| `tenure-run-goneWaitsForTheHeldListing-gone-asks-the-view-alone` | A gone mark that asks the listing under judgment alone is written behind the first view. The second view judges a listing that shows the instance of a gone entry, retires the volume and breaks `EndedAttachNeverRetires`. |
+
+What these checks do not say:
+
+- The model takes the premise and measures no time. The code bounds each
+  held listing by its age at the judgment and holds the reconciler's least
+  settle time to that age (`DETACH_SETTLE_FLOOR_US == LISTING_HOLD_US`).
+- The schedule keeps the shard record's tenure: no takeover, restart or
+  transfer steps beside a held listing, so the stamp of a held listing meets
+  no later tenure.
+- The owner holds one listing beside the one under judgment.
+- The search is cut at its bound.
+- Every other schedule starts each poll by its own listing read
+  (`readListing`) and holds no listing beside it.
+
+### A second attach request on one entry
+
+The loop asks again for the attachment of a named, enrolled standby whose
+instance a whole listing omits, on the entry the record already holds
+(`ZoneLoop::attach` in `failover/zone_loop/actuate.rs`). Such a request can
+be on its way while the record names another standby and the loop ends and
+detaches the same entry. The loop dates the first clean listing of a gone
+mark a settle time behind the latest attach or detach call for the entry
+(`ZoneLoop::release` in `failover/zone_loop/reclaim.rs`), and it sends no
+attach while its own detach of the instance settles.
+
+The asking schedule, `askStep` from `reclaimInit`, takes these steps beside
+the designation of another standby, the reclaim of the entry and the owner's
+poll and Report:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `strayDetach(i)` | The listing drops the instance of a live entry of a host other than the owner, with no detach of the loop. | A recorded instance that a whole listing omits. |
+| `attachAgain(i, lands)` | For a live, enrolled entry of the record-named standby whose instance is unlisted, the loop asks again. The request lands, or it is out (`st.asked`). The loop sends none while one is out. | `attach`, which sends `AttachVolume` on the entry the record holds. |
+| `askLands(i)`, `askLapses(i)` | The request that is out lands, whatever the entry reads by then, or ends with no attachment. | The provider's answer inside the settle time. |
+| `detachAgain(i)` | The loop detaches an ended entry again whose instance lists behind its completed detach. | The detach of an ended entry whose instance a listing shows. |
+| `markGone(i)` | The mark waits while a request of the entry is out (`askedFor`). | `release`, which waits a settle time behind the latest call for the entry. |
+
+[The tables of a second attach request](../crates/kestrike-tools/src/quint_check/tenure/asked.rs)
+declare four cases, which the family lists directly ahead of
+`tenure-handoff-replay`. Each checks the ten properties of the reclaim
+schedule, `EndedAttachNeverRetires` and `EndOrder` among them:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-ask-safety` | The properties hold over the asking schedule to `BOUND = 18`: 880,348 distinct states. The bound cuts the search, three turns behind the run below. |
+| `tenure-reach-witnessAskedBehindDetach` | An attach request is out for an entry that is ended and whose detach completed. |
+| `tenure-run-goneWaitsForTheAttachAskedAgain` | The instance of `h2` leaves the listing and the loop's second request stays out. The record names `h3` standby, the loop ends the entry of `h2`, the owner drops its pair, and the detach completes. The request lands, the loop detaches again, the gone mark follows, and the owner's poll keeps the volume. |
+| `tenure-run-goneWaitsForTheAttachAskedAgain-gone-does-not-wait` | A gone mark that does not wait is written while the request is out. The request lands, the owner's poll judges a listing that shows the instance of a gone entry, retires the volume and breaks `EndedAttachNeverRetires`. |
+
+What these checks do not say:
+
+- The model takes for granted that an attach request lands inside the
+  settle time behind its call or never, and measures no time.
+- The loop asks for the record-named standby alone. The code also asks for a
+  host that holds a census slot.
+- The schedule records no new attach and steps no takeover, restart or
+  fence. A second request beside the takeover fence's mark is not searched;
+  the mark schedule's `relist` is such a request landing late.
+- The search is cut at its bound, three turns behind the run.
+- Every other schedule asks for each entry once (`attachRequest`,
+  `lateLand`) and takes a recorded host off the listing by the loop's own
+  detach alone.
+
 ### Reclaim schedule
 
 The reclaim schedule, `reclaimStep` from `reclaimInit`, carries attaches of the
@@ -2284,12 +2388,7 @@ Rust.
   detach is requested. That cutoff is a premise: a request that lands after
   its entry's detach is outside the model. `reclaim-late-land-after-detach`
   drops the cutoff, and the instance, listed again after its gone mark,
-  retires the volume at the next poll. The zone loop also sends the request
-  again for the enrolled entry of the named standby where a whole listing
-  omits its instance beside a live owner (LISTED-STANDBY of
-  `crates/kestrike/src/failover/zone_loop/actuate.rs`). The model forbids that
-  request: it asks once for an entry, and a landed one leaves the listing by
-  a detach or a fence mark alone. No result of it speaks for that request.
+  retires the volume at the next poll.
 - `enroll(i)` records the pair of a live, landed entry, and refuses an ended
   one (`enrollRefused`). `nameStandby(h)` names any host whose newest entry is
   live and enrolled (D16). `rc.grants` records an enrollment of an entry whose
@@ -2380,12 +2479,8 @@ Rust.
   (`reattachedUnenrolledRefuses`; `reclaim-takeover-ignores-enrollment` drops
   the pair), and Report #2 grants no FB to an ended attach.
 - The owner's poll reads the listing first (`readListing`) and the record
-  after it (`pollEntries`). It holds one listing at a time (`poller`). The
-  code asks for the next listing on a thread of its own while a view that
-  holds the last one is out (`Duties::list` and `Duties::view` of
-  `crates/kestrike/src/host/duties.rs`). The model forbids that overlap, and
-  no result of it speaks for the overlap. The poll gives the first verdict of
-  this order that applies. It retires on a listing with an instance outside the owner and
+  after it (`pollEntries`), and gives the first verdict of this order that
+  applies. It retires on a listing with an instance outside the owner and
   the instances of retained entries, live or ended. It withdraws with no
   retirement when the record shows the owner's own entry ended or gone
   (`pollWithdrawn`), whether or not the listing holds the owner:
@@ -14044,14 +14139,15 @@ Abstractions:
 - A page's value is its version, so the mark's value rule, the value
   comparison of `Watermark::check`, is outside the model, as are the slot's
   digest and the file's header.
+- A slot holds a key and a version and no checkpoint presence. The code
+  writes a shard record's slot again where only that presence changed and no
+  mark rose (PRESENCE-KEPT, `note_presence`), and a crash can cut that
+  write. The model's `read` writes the file only where a mark rises, so it
+  says nothing of that write and does not say that a returned presence is
+  durable. Both images of such a slot hold the same mark.
 - The file has 64 slots and the model six, with three keys, so a raise with
   no free slot is not reached. A failing log write, which the client answers
   with `StoreError::Log` and its withdrawal, is outside the model.
-- The log also writes a shard record's slot again where the record's
-  checkpoint presence changed and its version did not (PRESENCE-KEPT,
-  `note_presence`). The model forbids that write: `read` writes for a raised
-  version alone, and a slot is a key and a version. No result of it speaks
-  for that write or for a crash inside it.
 - `acked`, `before`, `after` and `ev` are history the invariants and
   witnesses read.
 
@@ -14770,11 +14866,7 @@ host agent that takes from it. The supervisor steps as the core of
 tries and a backoff of one tick at every end. It restates the clause that a
 hand-over is finished or abandoned before the next `Starting` status, so a
 final status never replaces a successor's untaken one in the cell, and
-claims nothing of the backoff's length or of the restart grace. In the code
-a planned end of a child that ran `ROLL_LEAST_US` or longer has no backoff,
-and the tick at that end's reading starts the next incarnation
-(BACKOFF-FIRST). The model forbids that start, since one tick passes behind
-every end, and no result of it speaks for it.
+claims nothing of the backoff's length or of the restart grace.
 
 The finite instance has one volume and clock advances of 0 or 1 tick.
 `tick` advances the clock and gives the supervisor its reading: an idle
@@ -14798,7 +14890,12 @@ Abstractions:
   are a publication and the supervisor's note of it. The model holds no end
   that arrives late or twice and no status of another incarnation.
 - Every backoff is one tick, so a start's number is the tick's reading. The
-  doubling of the backoff, its cap and the streak are outside the model.
+  doubling of the backoff, its cap and the streak are outside the model. The
+  code gives a planned end of an incarnation that ran `ROLL_LEAST_US` or
+  longer a backoff of zero, so the tick at that end's reading starts the next
+  incarnation. The model holds no start at the reading of an end: its four
+  properties are checked for a start one tick behind every end, and no case
+  shows them at zero.
 - A status is its incarnation and its phase. The `Starting` publication
   always succeeds; an incarnation whose `Starting` status the cell refuses
   ends with nothing published, which `kill` covers.
