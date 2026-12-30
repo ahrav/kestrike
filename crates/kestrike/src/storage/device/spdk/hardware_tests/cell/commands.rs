@@ -3778,7 +3778,9 @@ pub(crate) fn check_report(
 /// Behind a warm or cold open with no pattern record and no takeover boundary it exits 2. One cycle is taken
 /// there: where the seam's question ([`Seam::asking`]) answers that none of the cycle's acts was sent,
 /// `checked` reads the ledger as [`Book::bare`] gives it, no entry or a header line alone, under the lock it
-/// then judges with. A look that is refused is that same refusal, and leaves the ledger's bytes as they stood.
+/// then judges with, and judges the last start over a pattern none of whose acts was sent
+/// ([`Pattern::unsent`]). A look that is refused is that same refusal, and leaves the ledger's bytes as they
+/// stood.
 pub(crate) fn checked<'p, C: Call>(
     exercise: &Exercise,
     seen: &Seen,
@@ -3824,6 +3826,11 @@ pub(crate) fn checked<'p, C: Call>(
                 Some(looked.and_then(Result::ok).ok_or_else(refused)?)
             }
             false => None,
+        };
+        // Behind that look no act of the pattern was sent, so each reader behind this line meets none.
+        let pattern = match bare {
+            Some(_) => pattern.unsent(),
+            None => pattern,
         };
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         let (pattern, changed) = super::returned::patterned(exercise, pattern)?;

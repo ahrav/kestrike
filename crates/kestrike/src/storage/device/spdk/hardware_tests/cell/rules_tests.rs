@@ -701,6 +701,60 @@ fn rule_1_accepts_a_recorded_version_or_the_unjudged_fill_alone() {
     );
 }
 
+/// Over an empty ledger rule 1 credits a hit of the pattern's first act, whose row may be lost. A pattern none of
+/// whose acts was sent has no such act, so a hit of that key and of every other reads rule 1; a miss of every key
+/// passes under both.
+#[test]
+fn rule_1_credits_no_hit_over_a_pattern_none_of_whose_acts_was_sent() {
+    let pattern = pattern();
+    let first = pattern.acts()[0];
+    let other = (first.key + 5) % KEYS;
+    let cold = opening(Opened::Cold, session(3, 6));
+    let empty = ledger_of(Vec::new());
+    let unsent = pattern.clone().unsent();
+    assert_eq!(unsent.acts(), [], "no act");
+    assert_eq!(unsent.steps().count(), 0, "no step");
+    let same = (0..KEYS).all(|key| {
+        let (class, length) = (unsent.class(key), unsent.length(key));
+        let bytes = pattern.content(key, first.version);
+        (class, length) == (pattern.class(key), pattern.length(key))
+            && unsent.intact(key, first.version, &bytes)
+    });
+    assert!(same, "the keys, their classes and their contents stay");
+    let scene = |pattern| Scene {
+        pattern,
+        ledger: &empty,
+        open: &cold,
+        clean: false,
+        event: Event::Plain,
+        peer: None,
+        boundary: None,
+    };
+    let mut answers = misses();
+    answers[first.key as usize] = hit(&pattern, first.key, first.version);
+    let credited = scene(&pattern).verdict(&answers);
+    assert_eq!(credited, None, "the first act's row may be lost");
+    assert_eq!(
+        scene(&unsent).verdict(&answers),
+        Some("1"),
+        "no act was sent"
+    );
+    let mut answers = misses();
+    answers[other as usize] = hit(&pattern, other, 1);
+    assert_eq!(scene(&pattern).verdict(&answers), Some("1"), "another key");
+    assert_eq!(scene(&unsent).verdict(&answers), Some("1"), "another key");
+    assert_eq!(
+        scene(&unsent).verdict(&misses()),
+        None,
+        "a miss of every key"
+    );
+    assert_eq!(
+        scene(&pattern).verdict(&misses()),
+        None,
+        "a miss of every key"
+    );
+}
+
 #[test]
 fn rules_4_and_7_read_the_ledgers_generation_from_every_line_but_the_opens_own_refills() {
     let pattern = pattern();

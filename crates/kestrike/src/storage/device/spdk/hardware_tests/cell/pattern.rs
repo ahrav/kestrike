@@ -32,6 +32,8 @@ pub(crate) struct Pattern {
     pub(crate) keys: u64,
     base: u64,
     former: Option<(u64, usize)>,
+    /// Whether no act of the pattern was sent: `round` then yields none.
+    unsent: bool,
     classes: Vec<Class>,
     weights: Vec<u64>,
     total: u64,
@@ -68,6 +70,7 @@ impl Pattern {
             keys,
             base: 1,
             former: None,
+            unsent: false,
             classes,
             weights: weights.to_vec(),
             total,
@@ -171,6 +174,14 @@ impl Pattern {
         content(self.seed, key, version, self.length(key))
     }
 
+    /// `unsent` is the pattern of a cycle none of whose acts was sent: `round` yields no act, and so do `steps` and `acts`, which read their acts through it, so a reader counts no version of a key as issued and no act as written or cut short, and `above` reads an empty round. The keys, their classes and their contents stay.
+    pub(crate) fn unsent(self) -> Self {
+        Self {
+            unsent: true,
+            ..self
+        }
+    }
+
     pub(crate) fn steps(&self) -> impl Iterator<Item = Act> + '_ {
         let former = self
             .former
@@ -178,7 +189,7 @@ impl Pattern {
         former.into_iter().flatten().chain(self.round(self.base))
     }
 
-    /// `round` yields all fills at `first` before any invalidation or fill at `first + 1`. Both passes visit keys in ascending order. The second pass computes each key's acts together when it reaches that key.
+    /// `round` yields all fills at `first` before any invalidation or fill at `first + 1`. Both passes visit keys in ascending order. The second pass computes each key's acts together when it reaches that key. An `unsent` pattern's round is empty.
     fn round(&self, first: u64) -> impl Iterator<Item = Act> + '_ {
         let second = first + 1;
         let act = |op, key, version| Act { op, key, version };
@@ -192,7 +203,8 @@ impl Pattern {
             };
             later.into_iter().flatten()
         });
-        fills.chain(fates)
+        let sent = (!self.unsent).then_some(fills.chain(fates));
+        sent.into_iter().flatten()
     }
 
     pub(crate) fn acts(&self) -> Vec<Act> {

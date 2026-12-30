@@ -1264,6 +1264,68 @@ fn a_hit_whose_bytes_equal_two_issued_versions_is_refused_and_a_class_of_eight_b
     );
 }
 
+/// Behind a cycle none of whose acts was sent, `judged_under` counts no version of a key as issued: a hit whose
+/// bytes equal two versions of its key resolves to no version and reads `check:1`, as every hit of such a cycle
+/// does. With the pattern's versions kept as issued, the same hit ends the judgment with an error and no result.
+#[test]
+fn a_hit_of_two_equal_versions_reads_check_1_over_a_pattern_none_of_whose_acts_was_sent() {
+    use super::super::cell::ops::Class;
+    let class = Class {
+        metadata: 0,
+        body: 1,
+    };
+    let of = |seed| Acts::new(seed, 1, vec![class], &[1]).unwrap();
+    let shared = |seed: &u64| {
+        let short = of(*seed);
+        short.fate(0) == Fate::Twice && short.content(0, 1) == short.content(0, 2)
+    };
+    let seed = (0..65_536)
+        .find(shared)
+        .expect("a seed whose one key is filled twice with one byte");
+    let short = of(seed);
+    let bytes = short.content(0, 2);
+    let header = Header::new(RUN, CYCLE, seed, 1);
+    let cold = Opening {
+        open: Opened::Cold,
+        reason_code: OPENED_COLD.to_owned(),
+        session: Some(SESSION + 2),
+        composition: Composition::Cache { named: Some(false) },
+        ..warm()
+    };
+    let judged = |pattern: &Acts| {
+        let setup = owner_setup();
+        drop(Book::create(&setup.state, &header).unwrap());
+        let (ledger, mut book) = Book::open(&setup.state, &header).unwrap().unwrap();
+        let scene = Scene {
+            pattern,
+            open: &cold,
+            clean: false,
+            event: Event::Plain,
+            peer: None,
+            start_us: None,
+        };
+        let mut call = Answers(vec![hit(bytes.clone())], SESSION + 2);
+        let held = (ledger, &mut book);
+        judged_under(
+            &scene,
+            None,
+            held,
+            Some(&mut call),
+            &mut clock_us,
+            Arm::Event,
+        )
+        .map(|(result, _, _)| result)
+    };
+    assert_eq!(
+        judged(&short),
+        Err("the hit of key 0 holds the bytes of versions 1 and 2".to_owned()),
+        "the pattern's versions as issued"
+    );
+    let result = judged(&short.clone().unsent()).expect("a result");
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(reason(&result), "check:1", "{result}");
+}
+
 fn readied(
     setup: &Setup,
     publish: super::commands::Publishing,
