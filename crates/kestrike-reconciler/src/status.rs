@@ -271,6 +271,8 @@ pub enum DirectoryRead {
     /// representation.
     Check(String),
     Succession(SuccessionRefusal),
+    /// `Left` preserves the succession rule from an earlier run's last document when that run refused the same bytes.
+    Left(String),
     /// `Unread` preserves the `io::ErrorKind` from `FileError::Io`.
     Unread(io::ErrorKind),
     Unstated,
@@ -313,7 +315,11 @@ impl DirectoryRead {
     fn version(&self) -> Option<u64> {
         match self {
             Self::Admitted(version) => Some(*version),
-            Self::Check(_) | Self::Succession(_) | Self::Unread(_) | Self::Unstated => None,
+            Self::Check(_)
+            | Self::Succession(_)
+            | Self::Left(_)
+            | Self::Unread(_)
+            | Self::Unstated => None,
         }
     }
 
@@ -325,6 +331,9 @@ impl DirectoryRead {
             Self::Check(check) => json!({ "outcome": "refused", "check": check, "sha256": sha256 }),
             Self::Succession(refusal) => {
                 json!({ "outcome": "refused", "succession": format!("{refusal:?}"), "sha256": sha256 })
+            }
+            Self::Left(rule) => {
+                json!({ "outcome": "refused", "succession": rule, "sha256": sha256 })
             }
             Self::Unread(kind) => json!({ "outcome": "unread", "kind": format!("{kind:?}") }),
             Self::Unstated => Value::Null,
