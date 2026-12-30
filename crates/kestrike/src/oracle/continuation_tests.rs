@@ -87,6 +87,9 @@ fn widened(continuation: &Continuation, verdict: Verdict) -> Verdict {
         Verdict::Inconclusive(Inconclusive::UnplacedSample { .. }) => {
             Verdict::Inconclusive(Inconclusive::UnplacedSample { op })
         }
+        Verdict::Inconclusive(Inconclusive::Republished { .. }) => {
+            Verdict::Inconclusive(Inconclusive::Republished { op })
+        }
         other => other,
     }
 }
@@ -1270,6 +1273,39 @@ fn a_hit_behind_a_retry_of_a_dropped_member_agrees_at_every_cut() {
         assert!(collapsed > 0, "the first publication collapses");
     }
     assert_eq!((histories.len(), failed), (13, 10));
+}
+
+/// A key whose captured label is published again beside a witness gets the
+/// whole check's reason at every cut, tenure cuts among them, with the
+/// capture's own identity: a publication of another key ahead of the
+/// capture is collapsed by then, so the capture's compact number is not its
+/// number in the whole history.
+#[test]
+fn an_undecided_key_names_its_capture_at_every_cut() {
+    use super::golden::RECOVERED;
+    use super::tenure_golden::CUT;
+    let timed_out = Outcome::NoInformation(super::outcome::NoInformation::TimedOut);
+    let mut s = Script::new();
+    s.publish(J, C, BODY);
+    s.untrusted_next(K);
+    let mut witnessed = s.begin_publish(K, A, BODY, None);
+    witnessed.set_version(1);
+    s.close_custody(witnessed, timed_out);
+    let captured = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    let mut again = s.begin_publish(K, A, BODY, None);
+    again.set_version(5);
+    s.close(again, Some(ACK));
+    let history = s.finish();
+    let whole = agrees_at_every_cut(&history);
+    let cut = agrees_fed(&history, |rows, cuts| {
+        fed_with_tenure_cuts(rows, cuts, true)
+    });
+    assert_eq!(cut, whole);
+    assert_eq!(
+        whole,
+        Verdict::Inconclusive(Inconclusive::Republished { op: captured })
+    );
 }
 
 /// A row placed below a declared tenure cut is malformed.

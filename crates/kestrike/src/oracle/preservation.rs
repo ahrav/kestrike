@@ -38,7 +38,9 @@
 //! replacement of a captured entry's own label is a known effect: the
 //! capture shows that a publication of that label landed, and the
 //! publication's version decides which interval invalidations cover the
-//! entry.
+//! entry. Where which of two attempts at a captured label landed decides
+//! whether another entry of the key was superseded, the account names no
+//! unknown exclusion.
 //! Acknowledged effects that remove an entry
 //! in only some legal orders, such as an invalidation or replacement that
 //! overlaps the entry's publication, or an acknowledged invalidation in the
