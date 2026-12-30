@@ -347,8 +347,9 @@ fn records_that_do_not_show_the_pair_end_the_nomination_ahead_of_its_first_write
             }
             _ => false,
         };
-        if !refused || !writes(&traced).is_empty() {
-            wrong.push((row, format!("{ended:?}"), writes(&traced)));
+        let wrote = writes(&traced);
+        if !refused || !wrote.is_empty() {
+            wrong.push((row, format!("{ended:?}"), wrote));
         }
     }
     assert!(wrong.is_empty(), "(row, end, writes): {wrong:#?}");
