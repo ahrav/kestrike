@@ -1004,18 +1004,32 @@ fn filled_state(var: Var<'_>) -> Option<State> {
 /// its open in between. Its error is the error of the plain fill's connection: that fill has sent no act and
 /// ends with exit 1, also for records that leave open what the last start armed, which end the first look with
 /// exit 2.
+/// When `state` is `Some`, `plain` requires the last start's open record to name `admitted.session`.
+/// The session check ties the arming result from `powered` to the session the fill uses for `connect`.
 ///
 /// # Errors
 ///
 /// `plain` returns an error if the last start armed `state`, if `last_start` fails, or if [`powered`] returns an
 /// error.
-fn plain(state: Option<State>, exercise: &Exercise) -> Result<(), String> {
+/// When `state` is `Some`, `plain` returns an error if the last start's open record is missing or names a session
+/// other than `admitted.session`.
+fn plain(state: Option<State>, exercise: &Exercise, admitted: &Opening) -> Result<(), String> {
     let Some(state) = state else {
         return Ok(());
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    let any_launch = Base {
+        launch: None,
+        ..base.clone()
+    };
+    let stands = opened(dir, last, &any_launch)?.map(|(open, _)| open.session);
+    if stands != Some(admitted.session) {
+        return Err(format!(
+            "start {last} holds no open record, or another than this fill admitted: the fill sent no act"
+        ));
+    }
     match powered(state, (dir, base, last))? {
         false => Ok(()),
         true => Err(format!(
@@ -1046,6 +1060,8 @@ fn plain(state: Option<State>, exercise: &Exercise) -> Result<(), String> {
 /// `FILLED` line it printed, and where the trip record is another start's or state's. It exits 2 where the
 /// standing fill does, and ahead of its connection for records that leave open what the last start armed. Where
 /// the second look of the connection it hands back finds such records, or the arming, that fill exits 1.
+/// When `filled_state(var)` returns `Some`, a missing or mismatched open record for the last start makes
+/// the plain fill exit 1 before `connect` runs (see [`plain`]).
 ///
 /// # Errors
 ///
@@ -1063,7 +1079,7 @@ where
     let state = filled_state(var);
     held_fill_at(state, fill, connect, out, &clock_us).map_err(|connect| {
         move |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-            plain(state, exercise)?;
+            plain(state, exercise, opening)?;
             connect(exercise, pattern, opening)
         }
     })
@@ -1073,8 +1089,10 @@ where
 /// it is.
 /// The caller supplies the [`filled_state`] result for the fill's words as `state`.
 ///
-/// A state directory that the fill cannot hold or list hands `connect` back as well: the plain fill makes the same
-/// two looks and refuses.
+/// When `state` is `None` or `held_state` or `last_start` returns an error, `Err(connect)` preserves the callback
+/// for [`plain`].
+/// If `state_held` or `last_open` returns `Err(reason)`, the plain fill returns `usage(&reason)` before calling
+/// `connect`.
 pub(super) fn held_fill_at<C: Call, F>(
     state: Option<State>,
     (exercise, owner): (&Exercise, u32),

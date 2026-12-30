@@ -1489,6 +1489,68 @@ fn a_plain_fill_s_second_look_takes_the_state_that_the_first_look_read() {
     }
 }
 
+/// The callback returned by `held_fill` refuses before `connect` when the last start's open record is missing or
+/// names a session other than `opening.session`, for both `segment-write` and `header-write`.
+#[test]
+fn a_plain_fill_refuses_at_its_connection_where_the_last_start_s_open_is_not_the_one_it_admitted() {
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let _ = held(&cycle, &mut rig, (state, true), |kill, _| {
+        kill.store(true, Ordering::Release);
+    });
+    let (dir, exercise) = (cycle.dir(), &cycle.exercise);
+    let name = record_name("open", 1);
+    let open = state::read(dir, &name).unwrap().unwrap();
+    let opening = Opening::parse(&open).unwrap();
+    let armed = "start 1 armed segment-write behind this fill's first look: the fill sent no act";
+    let refused =
+        "start 2 holds no open record, or another than this fill admitted: the fill sent no act";
+    let rows = [
+        ("start 2 with no open record", true, false),
+        ("start 2 with another session's open record", true, true),
+        ("start 1 alone", false, false),
+    ];
+    for (row, started, opened) in rows {
+        for word in ["segment-write", "header-write"] {
+            std::fs::remove_file(dir.join(&name)).unwrap();
+            let asked = Cell::new(0);
+            let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+                asked.set(asked.get() + 1);
+                Err::<Counting<'_>, _>("no owner".to_owned())
+            };
+            let set = [("INSTANT", word)];
+            let (var, mut out) = (words(dir, &set), Vec::new());
+            let handed = held_fill(&var, (exercise, own_euid()), connect, &mut out);
+            let Err(connect) = handed else {
+                panic!("{row}, {word}: with no open record the plain fill is due");
+            };
+            state::publish(dir, &name, open.as_bytes()).unwrap();
+            if started {
+                launched(&cycle, 2);
+            }
+            if opened {
+                opened_cold(&cycle, 2);
+                let second = state::read(dir, &record_name("open", 2)).unwrap().unwrap();
+                let second = Opening::parse(&second).unwrap();
+                assert_ne!(second.session, opening.session, "premise: {row}");
+            }
+            let why = connect(exercise, &cycle.acts, &opening).err().unwrap();
+            let expected = match (started, word) {
+                (true, _) => (0, refused),
+                (false, "segment-write") => (0, armed),
+                (false, _) => (1, "no owner"),
+            };
+            assert_eq!((asked.get(), why.as_str()), expected, "{row}, {word}");
+            let planted = [(started, "start"), (opened, "open"), (opened, "ready")];
+            for (_, kind) in planted.into_iter().filter(|(stands, _)| *stands) {
+                std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+            }
+        }
+    }
+}
+
 /// The relay is the fill's only for a state of a fill that the last start armed as a state: behind a start
 /// that armed another state, a later start than the record's writer and an arming by a crash's point, and
 /// under every other word, the fill is handed back as the plain one, with no connection made and no byte
