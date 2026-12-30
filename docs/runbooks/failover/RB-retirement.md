@@ -584,8 +584,10 @@ later record that closed either. With no such record, or where one of the reads 
   and what follows there differs by cause. A registration under an ended key waits for a serving owner, the one
   issuer of its removal. The requester is not that issuer while it is withdrawn or parked, and its own next
   tenure is (step 4's Action). So at or below `owner.registrant_max` this one registrant cause leaves the
-  Deviation for step 5, exit A's restart, with no removal in step 4, once the reads of step 5's Precondition
-  hold: the restart starts the tenure whose polls remove the registration. Until those reads exist, and above
+  Deviation for step 5, exit A's restart, with no removal in step 4, only for a request with an owner entry and once
+  the reads of step 5's Precondition hold; with no owner entry retain the volume and escalate to
+  `{escalation_owner}`. That restart starts the tenure whose polls remove the registration. Until those reads exist,
+  and above
   that count, where no tenure issues the removal, the request stands at the escalation. A holder the volume
   record does not list waits on nothing, because no code path preempts it: the serving owner's removal refuses a
   key under which a registrant holds and needs its own pair the sole holder (`EndedPreempt`), a takeover refuses
@@ -864,7 +866,10 @@ later record that closed either. With no such record, or where one of the reads 
     that open bump, and where the marker landed behind its failed write (step 2) that start refuses `persist`
     with `next` `flip`, a retained refusal, which the first case of this list rules. Once a bump commits the
     next start is a restart, and it comes with no operator act: the parked process reads the restart role at
-    its next role read and ends as a rerun (`wait` in `host/serve.rs`). Where it wraps `write`, `confirm` or
+    its next role read and ends as a rerun (`wait` in `host/serve.rs`), unless that read fails on a usable store
+    client or returns the retired role, on which the park goes on. The record at the bumped attempt shows the bump
+    alone: record the park's end only where it was observed, and refer a successor's retained refusal only on
+    evidence of that run. Where it wraps `write`, `confirm` or
     `named`, the record holds the attempt of that run's bump and the next start is a restart as well, once a role read decodes the
     shard record: while the record does not decode, as behind a `confirm` whose reread did not decode, each
     start stops at its role read (step 2). The refusal removes the local
@@ -1089,7 +1094,8 @@ later record that closed either. With no such record, or where one of the reads 
   `ended-registrant` until its polls removed every registration under an ended key. Once `RESTART_GRACE_US` plus
   `{takeover_wait}` have passed since the stop, run that scan again and reread the shard record of each other shard
   whose record named this host owner before the restart, listed or not, and of each that the second scan adds; keep
-  every read. A standby designated behind the first scan can have taken its shard over, and the record then names no
+  every read. That scan and its referrals stay due at that time, also where the request has left this step by then. A
+  standby designated behind the first scan can have taken its shard over, and the record then names no
   standby at either read. An unchanged `(g, owner, E)`
   shows no
   takeover between the reads even if `ver` rose. A takeover of the listed tenure keeps the generation and active
@@ -1102,7 +1108,8 @@ later record that closed either. With no such record, or where one of the reads 
   the listed tenure, this shows direct succession; a later takeover does not identify the write out of the listed
   tenure. Otherwise identify a takeover only on separate evidence of its write between the reads. If the reads cannot
   be compared or the evidence does not decide the change, record what was read and leave the takeover unconfirmed. The
-  host's `health` does not decide it. Where a reread shard names another owner than before and no fresh report shows
+  host's `health` does not decide it. Where a reread shard names another owner than before, or the evidence confirms a
+  takeover into the reread tenure, and no fresh report shows
   that owner's entry at the reread's tenure in service (`entries.serving` `serving`, `entries.phase` neither `held`
   nor `parked`, `entries.withheld` false, `entries.refusal` null), open
   [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard) for it.
@@ -1191,7 +1198,9 @@ later record that closed either. With no such record, or where one of the reads 
   check of `Reconciler::flip_for`). For a request that step 1 confirmed on a kept handover, show now as well, right
   before this attempt and before every retry of it, that the handover's run is still the latest run of the volume
   (step 1): any later run supersedes the handover, and the read that shows the latest run is
-  `TBD - BLOCKS EXECUTION`. The request's `(g, owner, E)` is the target that step 1 confirmed, and no
+  `TBD - BLOCKS EXECUTION`. For a request that step 1 confirmed on a restart's captured `Exit::Retire` or captured
+  parked status, where evidence now in hand shows a later run than that capture's, take that run to step 1 instead of
+  attempting or retrying the flip. The request's `(g, owner, E)` is the target that step 1 confirmed, and no
   target read from the shard record at this step stands in for it. That target is the paged request's only
   where the entry that step 1 read is the entry of the alarm's series in the firing report, which the firing
   names by writer host, writer boot and sequence; step 1 does not bind its target to that report, so the

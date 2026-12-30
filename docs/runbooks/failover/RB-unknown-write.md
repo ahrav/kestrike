@@ -467,7 +467,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   | The shard record reads | What it means | What you do |
   | --- | --- | --- |
   | this host, `attempts: 0` | no bump has landed, and one can still land | keep the volume and the marker; read `spare` in the record. With none, as on a new shard, escalate to `{escalation_owner}`; with one, open [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) |
-  | this host, `attempts: 1` | a bump landed, this start's or that of another process of its host. The parked process ends by itself, and the start behind it refuses `local` with `next` `flip` | the same; ahead of an exit B, RB-retirement asks for its proof that no owner of this tenure serves |
+  | this host, `attempts: 1` | a bump landed, this start's or that of another process of its host. The record shows that bump and not the end of the park, which the parked process reaches at a role read of its own; the start behind it refuses `local` with `next` `flip` | the same; record the park's end only where it was observed, and refer that refusal only on evidence of its run. Ahead of an exit B, RB-retirement asks for its proof that no owner of this tenure serves |
   | another host, or a later generation | the shard has moved on | this step's Deviation |
 
   A new shard has no spare, and no command of this tree ends its first two rows
@@ -504,12 +504,13 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   request ends it ahead of that read, and RB-retirement step 3 names that road beside the `confirm` of the same kind.
   Once the record names this host owner at `E + 1`, a bump committed: this start's, or that of another incarnation of
   its host. The record does not say whose, and the marker in one state directory is no proof that another incarnation
-  stopped, so RB-retirement asks for its proof on the owner before an exit B on this refusal. The park ends there,
-  also where the marker was written: the parked process reads the restart role at its next role read and ends as a
-  rerun ([RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) names the code). The restart that follows
-  reads the marker and refuses `local` with `next` `flip`, a retained refusal that RB-retirement rules, so wait for no
-  tenure from
-  it. Where the write of the local retention marker failed too (`check`
+  stopped, so RB-retirement asks for its proof on the owner before an exit B on this refusal. The park ends at a
+  role read of its own, also where the marker was written: on the restart role the parked process ends as a rerun
+  ([RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) names the code), and a read that fails on a usable
+  store client or returns the retired role keeps the park. So this record shows a bump alone: record the park's end
+  only where it was observed. The restart that follows reads the marker and refuses `local` with `next` `flip`, a
+  retained refusal that RB-retirement rules, so wait for no tenure from it, and refer that refusal only on evidence of
+  that run. Where the write of the local retention marker failed too (`check`
   `retention`, `next` `flip`), the request names the tenure the bump read and no later one
   (`Refused::retirement` in `failover/fresh.rs`), so the record of step 2 decides: while it still holds that `E`,
   open RB-retirement; once it names this host owner at `E + 1` a bump committed and the request is stale, so go
