@@ -3968,8 +3968,8 @@ fn unmanaged() -> Option<String> {
 /// the command's limit over a main process that takes the stop signal and does not end. The stop fails inside
 /// that limit with the words of a stop at its limit and calls no release. The process took the stop signal once,
 /// is the unit's main process as before and runs, so no signal ended it. The census reads the unit as live,
-/// deactivating. The case then ends its own stand-in by the process ID it read and waits for the unit's row to
-/// go.
+/// deactivating. The case then ends its own stand-in by the process ID it read, and only while the manager still
+/// names that ID as the unit's main process, and waits for the unit's row to go.
 ///
 /// The stand-in is a shell under the unit name of a run that this process alone names. Where a premise is not
 /// met, the case prints one `skipped:` line that names it and shows nothing.
@@ -4030,9 +4030,13 @@ fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_kee
     let (still, taken) = (main(&mut units), told());
     // SAFETY: signal 0 sends nothing: the call reads whether a process of this ID exists.
     let runs = unsafe { libc::kill(owner, 0) } == 0;
-    // SAFETY: `owner` is the main process that the unit of this case's own name showed, a shell that this case
-    // launched.
-    let ended = unsafe { libc::kill(owner, libc::SIGKILL) };
+    // The case signals `owner` only while the manager names that ID as the unit's main process. An ID that the
+    // unit no longer holds may name another process, and the case runs as root.
+    let ended = (still == owner).then(|| {
+        // SAFETY: the manager shows `owner` as the main process of the unit of this case's own name, a shell
+        // that this case launched.
+        unsafe { libc::kill(owner, libc::SIGKILL) }
+    });
     let began = Instant::now();
     let gone = loop {
         match units.active(&cycle, u64::MAX) {
@@ -4066,6 +4070,6 @@ fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_kee
         Ok(vec![deactivating]),
         "the unit's row behind the stop"
     );
-    assert_eq!(ended, 0, "the case ended its own stand-in");
+    assert_eq!(ended, Some(0), "the case ended its own stand-in");
     assert_eq!(gone, Ok(()), "the unit's row behind the stand-in's end");
 }
