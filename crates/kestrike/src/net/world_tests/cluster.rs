@@ -1005,11 +1005,17 @@ fn candidate(code: u8, cell: u8, client: usize, arg: u32, key: u8, slot: u8) -> 
 /// The bytes of key `key`'s object of `version`, sent to owner `owner`:
 /// a header naming all three, then a fill seeded by them.
 pub(crate) fn content(key: u8, version: u32, owner: u8, len: u32) -> Vec<u8> {
-    let mut out = vec![0xC1, key, owner];
-    out.extend(version.to_le_bytes());
+    let mut out = heading(key, version, owner).to_vec();
     let seed = u64::from(key) << 40 | u64::from(owner) << 32 | u64::from(version);
     out.extend(payload(len as usize - out.len(), seed));
     out
+}
+
+/// The header of key `key`'s object of `version`, sent to owner `owner`,
+/// which [`header`] reads back.
+fn heading(key: u8, version: u32, owner: u8) -> [u8; 7] {
+    let [a, b, c, d] = version.to_le_bytes();
+    [0xC1, key, owner, a, b, c, d]
 }
 
 /// Changes the last byte of the read `bytes`, the effect of the misread
@@ -1531,10 +1537,16 @@ impl Checker {
     }
 
     fn recorded(&self, key: u8, bytes: &[u8]) -> Option<u32> {
-        let (named, written, version) = decoded(bytes)?;
+        self.recorded_as(key, decoded(bytes), bytes.len())
+    }
+
+    /// The version of the upload of `key` that `decoded` names, the
+    /// [`decoded`] of an object of `len` bytes, when that upload went to
+    /// the owner the object names and is `len` bytes long.
+    fn recorded_as(&self, key: u8, decoded: Option<(u8, u8, u32)>, len: usize) -> Option<u32> {
+        let (named, written, version) = decoded?;
         let upload = self.keys.get(usize::from(key))?.uploads.get(&version)?;
-        (named == key && upload.owner == written && upload.len as usize == bytes.len())
-            .then_some(version)
+        (named == key && upload.owner == written && upload.len as usize == len).then_some(version)
     }
 
     /// The version of `key` a read returned, when it completed and `bytes`
@@ -1660,7 +1672,13 @@ impl Checker {
             .uploads
             .iter()
             .filter(move |(version, upload)| {
+                // Bytes that differ from an object's header, or from as much
+                // of it as they hold, are no prefix of that object, so the
+                // object is built for an upload whose header they share alone.
+                let start = heading(key, **version, upload.owner);
+                let shared = bytes.len().min(start.len());
                 bytes.len() <= upload.len as usize
+                    && bytes[..shared] == start[..shared]
                     && content(key, **version, upload.owner, upload.len)[..bytes.len()] == *bytes
             })
             .map(|(&version, upload)| (version, upload))
@@ -1765,7 +1783,10 @@ impl Checker {
                 return None;
             }
         }
-        if let Some((named, _, version)) = decoded(bytes) {
+        // The read's object is built once, and both judgments below read
+        // what it names.
+        let decoded = decoded(bytes);
+        if let Some((named, _, version)) = decoded {
             let state = &self.keys[usize::from(key)];
             if named == key
                 && !state.uploads.contains_key(&version)
@@ -1777,7 +1798,7 @@ impl Checker {
                 return None;
             }
         }
-        let Some(version) = self.recorded(key, bytes) else {
+        let Some(version) = self.recorded_as(key, decoded, bytes.len()) else {
             self.foreign(rule!("a GET returned bytes no upload of its key wrote"));
             return None;
         };
