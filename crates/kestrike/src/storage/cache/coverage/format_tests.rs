@@ -442,6 +442,10 @@ impl Store for Late {
     fn namespace(&self) -> Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 /// The fence's converting write is conditioned on the version the pass read, which is what the one race PLACEMENT

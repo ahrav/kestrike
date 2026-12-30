@@ -53,14 +53,23 @@ const PAIR: (u64, u64) = (0x5eed_0001, 0x5eed_0002);
 
 /// A storage of 64 slots over two index shards of `visible` keys under [`PAIR`], records of up to three units.
 fn two_shards(visible: [usize; 2]) -> Storage<TestPlatform> {
+    two_shards_with(visible, |_| {})
+}
+
+pub(super) fn two_shards_with(
+    visible: [usize; 2],
+    edit: impl FnOnce(&mut super::super::VolumeConfig),
+) -> Storage<TestPlatform> {
     let fills = [4, 4];
     let index = IndexConfig {
         fills: &fills,
         ..index_config(&visible, (1, 1), 1)
     };
+    let mut volume = super::super::test_volume_with(65 * super::super::super::IO_UNIT, 32, 64);
+    edit(&mut volume);
     let config = StorageConfig {
         lease_limit: 16,
-        volume: super::super::test_volume_with(65 * super::super::super::IO_UNIT, 32, 64),
+        volume,
         body_cap: 3 * super::super::super::IO_UNIT,
         ..storage_config(64)
     };
@@ -248,12 +257,13 @@ fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
         n_max: 1024,
         record_chunk_len: storage.record.chunk_len(),
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     }
 }
 
 /// The load of `entries` a slot reader decodes under `storage`'s hasher and index geometry for the reader session
 /// `reader`, with the slot's last unit torn when `tear`.
-fn decoded(
+pub(super) fn decoded(
     storage: &Storage<TestPlatform>,
     entries: &[CaptureEntry],
     reader: u64,
@@ -318,7 +328,7 @@ pub(super) fn decoded_from(
 
 /// A load that names `entries` with their fingerprints under `storage`'s hasher, routed to their destinations, as a
 /// guard that accepted them would hand it over.
-fn handed(storage: &Storage<TestPlatform>, entries: Vec<CaptureEntry>) -> SlotLoad {
+pub(super) fn handed(storage: &Storage<TestPlatform>, entries: Vec<CaptureEntry>) -> SlotLoad {
     let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
     for held in printed(storage, &entries) {
         let destination = crate::index::reduce(held.1, DESTINATIONS);
@@ -337,7 +347,10 @@ fn handed_by_shard(storage: &Storage<TestPlatform>, entries: &[CaptureEntry]) ->
 }
 
 /// `entries`, each with its key's routing fingerprint under `storage`'s hasher.
-fn printed(storage: &Storage<TestPlatform>, entries: &[CaptureEntry]) -> Vec<(CaptureEntry, u64)> {
+pub(super) fn printed(
+    storage: &Storage<TestPlatform>,
+    entries: &[CaptureEntry],
+) -> Vec<(CaptureEntry, u64)> {
     let index = storage.index().unwrap();
     let printed = entries.iter().map(|entry| {
         let mut words = [0; crate::index::LANES];
@@ -1922,10 +1935,7 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
         ),
         (
             |load| {
-                let withheld = super::super::super::recovery::delta::identity_of(
-                    &load.shards[0][0].captured()[0].0,
-                );
-                load.suffix.withheld.push(withheld);
+                load.suffix.withheld += 1;
             },
             LoadRefusal::Unrestorable,
         ),
@@ -2323,6 +2333,12 @@ fn an_overlap_across_a_mark_band_edge_refuses_before_any_table_write() {
 
 /// A storage of 512 slots over four index shards whose warm bootstrap runs four lanes of 128 slots each.
 fn many() -> Storage<TestPlatform> {
+    many_with(|_| {})
+}
+
+pub(super) fn many_with(
+    edit: impl FnOnce(&mut super::super::VolumeConfig),
+) -> Storage<TestPlatform> {
     let fills = [2, 2, 2, 2];
     let index = IndexConfig {
         fills: &fills,
@@ -2331,6 +2347,7 @@ fn many() -> Storage<TestPlatform> {
     let mut volume = super::super::test_volume_with(513 * super::super::super::IO_UNIT, 256, 512);
     volume.recovery.helpers = 4;
     volume.recovery.jobs = 8;
+    edit(&mut volume);
     let config = StorageConfig {
         lease_limit: 16,
         volume,
@@ -2794,7 +2811,7 @@ fn a_budget_one_byte_short_of_the_warm_bytes_refuses_memory() {
         relaunch(&store, whole(&entries), |storage, volume, control| {
             let assumed = volume.metadata.assumed.as_mut().unwrap();
             let payload_units = storage.pool().descriptor().geometry.payload_units();
-            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage)).unwrap();
+            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage), 0).unwrap();
             volume.budget = EngineBudget::new(bytes - usize::from(short));
             if short {
                 let before = pristine(storage);
@@ -3128,6 +3145,8 @@ fn conversion_of(
         sample,
         record: storage.record,
         max_units: u64::from(volume.max_units),
+        tail_bound: 0,
+        places: None,
         writer: volume.authority.session().get(),
     }
 }
@@ -4484,7 +4503,7 @@ fn measured(
     let payload_units = job.split.payload_units;
     let routing = (index.hasher.clone(), index.geometry.clone());
     let groups = super::groups_of(&index.geometry);
-    let bytes = super::warm_bytes(&one, payload_units, split(storage)).unwrap();
+    let bytes = super::warm_bytes(&one, payload_units, split(storage), 0).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let converted = super::convert::<false>(job);
@@ -5233,7 +5252,7 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
         let index = storage.index().unwrap();
         let groups = super::groups_of(&index.geometry);
         let coverage = fenced(&[]);
-        let bytes = super::warm_bytes(&load, payload_units, (lanes, &index.geometry)).unwrap();
+        let bytes = super::warm_bytes(&load, payload_units, (lanes, &index.geometry), 0).unwrap();
         let pieces = super::pieces(vec![chunks], lanes);
         assert_eq!(
             pieces.len(),
@@ -5261,6 +5280,8 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
                 sample: volume.recovery_sample(),
                 record: storage.record,
                 max_units: u64::from(volume.max_units),
+                tail_bound: 0,
+                places: None,
                 writer: volume.authority.session().get(),
             }));
         }
@@ -5312,7 +5333,7 @@ fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estim
         let groups = super::groups_of(&storage.index().unwrap().geometry).1;
         let estimate = |chunks: usize| {
             let load = (count, chunks, DESTINATIONS);
-            super::warm_estimate(load, count as u64, (lanes, groups, 0)).unwrap()
+            super::warm_estimate(load, count as u64, (lanes, groups, 0), 0).unwrap()
         };
         let term = estimate(chunks) - estimate(0);
         let decoded: usize = load.shards.iter().map(Vec::capacity).sum();
@@ -5337,6 +5358,8 @@ fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estim
                 sample: volume.recovery_sample(),
                 record: storage.record,
                 max_units: u64::from(volume.max_units),
+                tail_bound: 0,
+                places: None,
                 writer: SESSION,
             });
             assert!(converted.refusal.is_none(), "{:?}", converted.refusal);
@@ -6323,14 +6346,8 @@ fn other_encoding_beside_a_withheld_slot_entry(load: &mut SlotLoad) {
 }
 
 fn other_encoding_beside_a_withheld_suffix_entry(load: &mut SlotLoad) {
-    let withheld = super::super::super::recovery::delta::Identity {
-        key: [0; 32],
-        allocation: 0,
-        session: 0,
-        version: 0,
-    };
     load.suffix.other = vec![5];
-    load.suffix.withheld.push(withheld);
+    load.suffix.withheld += 1;
 }
 
 #[test]
@@ -6353,7 +6370,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         let cause = BlockHole::Content;
         lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
     }
-    let cases: [Case; 22] = [
+    let cases: [Case; 24] = [
         (
             "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
@@ -6455,6 +6472,22 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             (0, 0, 0),
         ),
         (
+            "a suffix whose standing records pass the replay's bound",
+            |load| load.suffix.crowded = Some(3),
+            false,
+            LoadRefusal::Entries,
+            Some(Limit),
+            (0, 0, 0),
+        ),
+        (
+            "a suffix whose standing records pass the replay's bound beside damage",
+            |load| (load.suffix.crowded, load.suffix.damage) = (Some(3), holes(&[3])),
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Saved),
+            (0, 0, 0),
+        ),
+        (
             "damaged suffix history",
             |load| load.suffix.damage = holes(&[3]),
             false,
@@ -6522,13 +6555,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         (
             "a withheld suffix entry beside a block that its two reads leave unread",
             |load| {
-                let withheld = super::super::super::recovery::delta::Identity {
-                    key: [0; 32],
-                    allocation: 0,
-                    session: 0,
-                    version: 0,
-                };
-                load.suffix.withheld.push(withheld);
+                load.suffix.withheld += 1;
                 (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
             },
             false,
@@ -6986,7 +7013,7 @@ fn a_stage_refused_for_memory_records_no_cause_and_overlapping_marks_record_save
         relaunch(&store, whole(&entries), |storage, volume, control| {
             let assumed = volume.metadata.assumed.as_mut().unwrap();
             let payload_units = storage.pool().descriptor().geometry.payload_units();
-            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage)).unwrap();
+            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage), 0).unwrap();
             volume.budget = EngineBudget::new(bytes - 1);
             if untrusted {
                 volume.clock = super::super::clock::Clock::new(

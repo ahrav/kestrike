@@ -192,8 +192,10 @@ impl Drop for NarrowWriter {
     }
 }
 
+/// The fixtures' shard record at `session`'s shard and generation, so a store seeded with it holds the record of the shard that session's owner announces.
 pub(crate) fn record_under(session: &crate::storage::Session) -> ShardRecord {
     ShardRecord {
+        shard: session.shard(),
         generation: session.generation(),
         ..record()
     }
@@ -1704,6 +1706,10 @@ fn misreported_commit_version_regresses() {
                 outcome => outcome,
             }
         }
+
+        fn request_us(&self) -> Option<u64> {
+            self.0.request_us()
+        }
     }
     let key = Key::Shard(shard());
     let mut creator = Client::open(Misreports(Shared::new(), 1), MemLog::default()).unwrap();
@@ -1837,6 +1843,10 @@ impl Exchange for TableExchange {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         super::store::sim::NAMESPACE
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -2654,6 +2664,10 @@ impl Store for GarblesAfterRefusal {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -4056,6 +4070,10 @@ impl Store for Grouped {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 /// A call that names page 0 twice reaches the store as two calls with one write of page 0 each, and the first pair
@@ -4522,6 +4540,10 @@ fn a_regression_inside_a_write_batch_keeps_the_earlier_results_and_withdraws() {
         }
         fn namespace(&self) -> crate::failover::records::Namespace {
             self.0.namespace()
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.0.request_us()
         }
     }
     let store = Shared::new();
@@ -5549,6 +5571,10 @@ impl Store for LosesAfterRefusal {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 /// `create_shard` judges the page it finds after a refused create against the mark the client holds, as a read
@@ -5759,6 +5785,10 @@ impl Store for UnwindingStore {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 

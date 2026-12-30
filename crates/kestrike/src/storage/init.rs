@@ -102,6 +102,8 @@ pub(crate) const RESIDENCY_CHUNK_PAGES: usize = 1024;
 pub enum InitPhase {
     Map,
     PagePolicy,
+    /// The advice that excludes the buffer arena's mapping from a fork.
+    ForkExclusion,
     Placement,
     Protect,
     Populate,
@@ -737,7 +739,7 @@ pub(crate) fn initialize<P: Platform>(
         read_ahead: config.volume().read_ahead,
         metadata_commands: config.volume().metadata_commands,
         write_join: config.volume().write_join,
-        write_cut: config.volume().write_cut,
+        pages_out: config.volume().pages_out,
         hold_full: config.volume().hold_full,
         metadata_retries: config.volume().metadata_retries,
         recovery: config.volume().recovery,

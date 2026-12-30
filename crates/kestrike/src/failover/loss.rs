@@ -69,9 +69,9 @@
 //!   lands later still makes a volume. A volume that carries the earlier token afterwards stays outside every
 //!   receipt, as a stale attempt's volume does. A failed read, several volumes under the token, and one volume that differs
 //!   from the volume the token's create makes each return [`SettleError`] and leave the receipt issued.
-//! - UNFENCED-EXIT: [`unfenced`] returns [`Decision::Provision`] for a record of `Shared` reach with no checkpoint,
-//!   cut or ancestry only when its owner reads [`HostEvidence::Lost`], and [`Decision::Hold`] for the same record
-//!   when the caller passes a hold. [`unfenced`] starts receipts with cause [`Cause::OwnerLostUnfenced`] in
+//! - UNFENCED-EXIT: [`unfenced`] returns [`Decision::Provision`] for a record of `Shared` reach with no standby,
+//!   checkpoint, cut or ancestry only when its owner reads [`HostEvidence::Lost`], and [`Decision::Hold`] for the
+//!   same record when the caller passes a hold. [`unfenced`] starts receipts with cause [`Cause::OwnerLostUnfenced`] in
 //!   receipt format [`RECEIPT_CAUSE_VERSION`],
 //!   which [`causes_written`] admits to a write; [`decide`] reads volume health alone. [`Receipt::succeeds`]
 //!   admits one change of cause, from [`Cause::OwnerLostUnfenced`] to [`Cause::Loss`], to an `Open`, unheld and
@@ -218,7 +218,7 @@ pub(crate) fn unserved(record: &ShardRecord) -> bool {
 /// The caller reads coverage page 0 and the completed replacement; this decision reads the record and the
 /// evidence alone.
 pub fn unfenced(record: &ShardRecord, owner: HostEvidence, hold: bool) -> Decision {
-    if !unserved(record) || owner != HostEvidence::Lost {
+    if !unserved(record) || record.standby.is_some() || owner != HostEvidence::Lost {
         return Decision::Retain;
     }
     match next(record) {
