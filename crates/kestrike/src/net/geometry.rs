@@ -22,6 +22,9 @@ pub(crate) const GET_WINDOW: u32 = 32;
 const _: () =
     assert!(GET_WINDOW as u64 == crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64 + 1);
 
+/// Source ports per endpoint.
+pub(crate) const FLOWS: u32 = 8;
+
 /// The most backing buffers one fragment intersects, and so the whole response buffers a network read reserves while it holds one command; a read that reads ahead reserves one more per command ahead.
 pub const BUFFERS_PER_READ: u32 = 2;
 
