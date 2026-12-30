@@ -452,6 +452,114 @@ fn an_unreadable_line_of_the_complete_listing_fails_the_network_step_ahead_of_th
     );
 }
 
+/// A line of the route listings that an index leads, as a link line is,
+/// is no line a route command prints, and the route read refuses it by
+/// that name. The complete listing holds such a line behind its routes:
+/// the release ends at the `network` step with the reader's `InvalidData`
+/// and the record kept as the bind wrote it, behind its address and ahead
+/// of every route command. The control releases beside the same listings
+/// without the line, replaces its recorded route and removes the record.
+/// A release whose read passed over the line, or refused it only as a
+/// line it could not read, fails here.
+#[test]
+fn a_line_an_index_leads_fails_a_release_at_its_network_step_ahead_of_every_route_command() {
+    let own = format!("{PREFIX_ROUTE} \n{OWN_LOCAL}");
+    let host = format!(
+        "{OWN_PREFIX}10.0.2.0/24 dev ens7 proto kernel scope link src 10.0.2.7 metric 1003 \n"
+    );
+    let control = released_beside(&own, &host, &[]);
+    assert_eq!(
+        (
+            control.answer.clone(),
+            control.kept,
+            control.route_commands()
+        ),
+        (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
+        "premise: the release beside these listings replaces its route: {:?}",
+        control.runs
+    );
+    let led = format!("{host}6: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001\n");
+    let seen = released_beside(&own, &led, &[]);
+    assert!(
+        seen.failed_ahead_of_the_routes()
+            && (seen.answer.as_ref())
+                .is_err_and(|error| error.contains("InvalidData")
+                    && error.contains("a line an index leads")),
+        "{:?} behind {:?}",
+        seen.answer,
+        seen.runs
+    );
+}
+
+/// The tool runner captures 1 MiB of a tool's standard output and stops a
+/// tool that prints more, so a route read whose two listings pass that
+/// bound fails. The complete listing holds host routes of the second
+/// interface until the route read's process has printed more than 1 MiB:
+/// the release ends at the `network` step with the run's `FileTooLarge`
+/// and the record kept as the bind wrote it, behind its address and ahead
+/// of every route command. The control's listing is one route shorter
+/// and ends inside the bound: the same release replaces its recorded
+/// route and removes the record. A runner that captured more than 1 MiB of
+/// a tool's output, or a release that went on behind the failed read,
+/// fails here.
+#[test]
+fn a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_record_kept() {
+    /// What the tool runner captures of a tool's standard output.
+    const BOUND: usize = 1 << 20;
+    /// The bytes of one filler route.
+    const LINE: usize = 36;
+    let own = format!("{PREFIX_ROUTE} \n{OWN_LOCAL}");
+    let head = format!(
+        "{OWN_PREFIX}10.0.2.0/24 dev ens7 proto kernel scope link src 10.0.2.7 metric 1003 \n"
+    );
+    // Host routes of the second interface, each of one length.
+    let filler = |count: usize| -> String {
+        (0..count)
+            .map(|at| {
+                let (first, second, third) = (at / 10_000, at / 100 % 100, at % 100);
+                format!(
+                    "10.{}.{}.{} dev ens7 scope link \n",
+                    100 + first,
+                    100 + second,
+                    100 + third
+                )
+            })
+            .collect()
+    };
+    let inside = (BOUND - own.len() - head.len()) / LINE;
+    let released = |routes: usize| {
+        let host = format!("{head}{}", filler(routes));
+        (own.len() + host.len(), released_beside(&own, &host, &[]))
+    };
+    let (printed, control) = released(inside);
+    assert!(
+        printed <= BOUND && printed + LINE > BOUND,
+        "premise: the control's two listings end inside the bound, less than one route short of \
+         it: {printed}"
+    );
+    assert_eq!(
+        (
+            control.answer.clone(),
+            control.kept,
+            control.route_commands()
+        ),
+        (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
+        "premise: the release beside listings inside the bound replaces its route"
+    );
+    let (printed, seen) = released(inside + 1);
+    assert!(
+        printed > BOUND,
+        "premise: the two listings pass the bound: {printed}"
+    );
+    assert!(
+        seen.failed_ahead_of_the_routes()
+            && (seen.answer.as_ref()).is_err_and(|error| error.contains("FileTooLarge")),
+        "{:?} behind {} command lines",
+        seen.answer,
+        seen.runs.len()
+    );
+}
+
 /// A route read whose link listing shows no device at the ENI's interface
 /// index leaves the ENI's routes in the complete listing untold from
 /// another device's, and fails the `network` step as `NotFound` ahead of

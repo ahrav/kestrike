@@ -2150,11 +2150,12 @@ fn a_restart_is_refused_where_a_start_between_it_and_its_takeover_left_an_ending
 
 /// The same history with another record of start 2's owner as the one that survives, alone and empty: the
 /// ready record behind its accepted open, the took record of an owner that held the device when it was cut,
-/// or the end record of one that ended. Each proves an entered owner of start 2 by its name and refuses the
+/// the end record of one that ended, or the loaded record of one that was cut ahead of its open record. Each
+/// proves an entered owner of start 2 by its name and refuses the
 /// restart by that name.
 #[test]
 fn a_restart_is_refused_by_each_record_that_the_owner_of_a_start_between_left() {
-    for kind in ["ready", "took", "end"] {
+    for kind in ["ready", "took", "end", "loaded"] {
         let name = format!("cell-{kind}.2");
         let restart = restart_behind(|setup| {
             started(setup, 2, SECOND_BOOT);
@@ -2469,8 +2470,9 @@ fn the_owner_s_command_takes_its_mark_from_the_word_and_refuses_self_and_a_resta
 
 /// The second host's start, its owner and `successor` take no made mark beside an instant that either of its two readers
 /// would hold, whichever variable names it: a start that took both would hold its own tenure and state a former that
-/// served. A state of the write path is held under the event arm alone, the default, and a point and a crash's instant
-/// under each arm. A stream is no held instant. The start and `successor` end with 2 there and ask for no word beyond the
+/// served. A state of the write path is held under the event arm alone, the default, and a point and a crash's instant,
+/// of a write or of a capture pass, under each arm. A stream is no held instant. The start and `successor` end with 2
+/// there and ask for no word beyond the
 /// four that name the form, the arm and the instant, where an admitted pairing takes them on to the exercise's words.
 #[test]
 fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
@@ -2506,7 +2508,15 @@ fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
     };
     let states = super::instant::Instant::ALL.map(|state| ("INSTANT", state.name()));
     let points = super::instant::Instant::POINTS.map(|point| ("POINT", point.name()));
-    let crashes = ["payload-write-outstanding", "suffix-write-outstanding"];
+    let crashes = [
+        "payload-write-outstanding",
+        "suffix-write-outstanding",
+        "walk-done",
+        "unit-written",
+        "units-verified",
+        "publish-submitted",
+        "publish-committed",
+    ];
     let crashes = crashes.map(|word| ("INSTANT", word));
     let (event, control) = (("ARM", "event"), ("ARM", "control"));
     for form in FORMS {

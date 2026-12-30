@@ -353,6 +353,8 @@ pub(super) struct Run<'r> {
     /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
     pub(super) endings: Option<&'r super::endings::Create<'r>>,
     pub(super) successor: Option<&'r super::successor::Taking>,
+    /// The tenure runs its store lane and its recovery helpers on threads of their own, as a cell's owner does.
+    pub(super) threaded: bool,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -469,6 +471,7 @@ impl Run<'_> {
             intake: &|| true,
             endings: None,
             successor: None,
+            threaded: false,
         }
     }
 }
@@ -501,7 +504,7 @@ where
         shape: &shape,
         cut: None,
     };
-    let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
+    let _inline = (!run.threaded).then(|| Flag::set(&crate::storage::INLINE_RECOVERY));
     // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
     // and the whole span since the last call.
     let (started, turned) = (Instant::now(), Pace::default());
@@ -5142,6 +5145,8 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
     };
     let (first, open) = (at("cell-gated.1", true), at("cell-open.1", false));
     assert!(first.is_some() && first < open, "{order:?}");
+    let loaded = at("cell-loaded.1", false);
+    assert!(first < loaded && loaded < open, "{order:?}");
     let opens = order
         .iter()
         .filter(|(name, _)| name == "cell-open.1")

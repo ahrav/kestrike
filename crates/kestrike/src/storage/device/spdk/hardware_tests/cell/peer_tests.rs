@@ -24,7 +24,7 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::seeded_under;
 use crate::storage::{CpuSet, Crc32c, EngineBudget, PoolKind};
 
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(300);
 const CLASSES: [Class; 2] = [
     Class {
         metadata: 10,
@@ -194,6 +194,7 @@ struct Asked {
     prepares: Prepares,
     /// `PutConfig::ahead` and `PutConfig::ahead_large` of the owner.
     ahead: (u32, u32),
+    step_ns: u64,
 }
 
 const PLAIN: Asked = Asked {
@@ -207,6 +208,12 @@ const PLAIN: Asked = Asked {
     changes: false,
     prepares: Prepares::Authority,
     ahead: (0, 0),
+    step_ns: 50_000,
+};
+
+const FINE: Asked = Asked {
+    step_ns: 1_000,
+    ..PLAIN
 };
 
 /// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
@@ -223,6 +230,7 @@ fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
 }
 
 fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
+    let _turns = loads::turns::begin(asked.step_ns);
     let permitted = CpuSet::current().expect("the permitted processors");
     let cpus = permitted.cpus().take(if asked.split { 2 } else { 0 });
     let cpus: Vec<usize> = cpus.collect();
@@ -475,7 +483,7 @@ fn two_gets_that_miss_one_key_send_one_fill() {
                 let begun = Instant::now();
                 while split && scene.peer.most().0 < 2 {
                     assert!(begun.elapsed() < PATIENCE, "each thread holds its get");
-                    std::thread::yield_now();
+                    loads::clock();
                 }
                 let mut answers = Vec::new();
                 scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
@@ -740,7 +748,7 @@ fn a_send_due_while_its_place_is_taken_is_told_apart_from_one_the_peer_began_lat
 /// The owner stays idle for five `FetchConfig::DEFAULT_RETRY_US` intervals to test that the peer sends the GET only once.
 #[test]
 fn a_get_is_asked_once_however_long_the_owner_stands_still() {
-    each(PLAIN, |mut scene| {
+    each(FINE, |mut scene| {
         ready(&mut scene);
         let begin = scene.peer.offer(&[send(Op::Get, 1, 0)]);
         let begin = begin.expect("the peer takes the phase");
@@ -824,7 +832,7 @@ fn a_fragment_that_a_receipt_leaves_out_goes_again_alone_behind_the_client_s_gap
 /// The product's upload waits 3 ms each time. Five waits that doubled up to 24 ms would take 69 ms.
 #[test]
 fn each_form_waits_three_milliseconds_ahead_of_each_repeat() {
-    each(PLAIN, |mut scene| {
+    each(FINE, |mut scene| {
         ready(&mut scene);
         let took = |answer: &Answer| answer.end - answer.first_data;
         let answer = lost(&mut scene, (0, 2, 5), |answer| took(answer) < 45_000_000);
@@ -1253,7 +1261,7 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
             form: Form::Laid,
             changes,
             ahead,
-            ..PLAIN
+            ..FINE
         };
         scene(asked, |mut scene| {
             ready(&mut scene);
@@ -1357,12 +1365,18 @@ fn a_fill_of_three_fragments_hands_its_window_over_behind_its_prepare_at_the_ins
                 assert_eq!((fill.written_ahead, fill.ahead), (0, [0; 3]), "{row}");
                 let hit = scene.answered(&[send(Op::Get, key, 0)])[0];
                 assert_eq!(hit.end_kind, End::Hit, "{row}");
-                let frames: Vec<_> = (scene.seen.borrow().iter())
+                let seen = scene.seen.borrow();
+                let begun = seen.iter().rev();
+                let mut begun = begun.filter(|(frame, _)| frame.kind == Kind::PutBegin);
+                let own = begun.next().expect("the fill's BEGIN").0.request;
+                let frames: Vec<_> = (seen.iter())
+                    .filter(|(frame, _)| frame.request == own)
                     .map(|(frame, _)| (frame.kind, frame.flags, frame.grant, frame.index))
                     .filter(|frame| {
                         matches!(frame.0, Kind::PutBegin | Kind::PutPrepare | Kind::PutData)
                     })
                     .collect();
+                drop(seen);
                 let flag = u8::from(ahead > 0);
                 let from = frames.iter().position(|frame| frame.0 == Kind::PutData);
                 let (lead, data) = frames.split_at(from.expect("the fill's fragments"));

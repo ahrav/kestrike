@@ -404,20 +404,27 @@
 //! A start is a hosted client's start: `serve` and `start-fail` call the
 //! runtime's start over the native stages and hold its [`Runtime`], a
 //! served start ends in [`Runtime::stop`], and the program has no other
-//! way to start. The start's client is the words' own, `Start::hosted`:
-//! the principal and the owner endpoint's identifier are words, the key
+//! way to start. The start's clients are the words' own, `Start::hosted`:
+//! one for each owner the `--peer` words name, the shard's owner alone or
+//! that owner and its standby, each under the `--endpoint` word given for
+//! its peer, in one slot that lists them in the words' order, so the
+//! slot's requests follow the shard's route from one owner to the other
+//! with no new start. The principal is a word, the key
 //! comes from the words' key file through the owner's loader of principal
 //! keys, with the principal as that loader's one peer, and the key's epoch
-//! is the loader's; the program holds no key, no principal and no epoch of
-//! its own. Its rig over the process's native stages lends the client's
-//! driver the port's transport, so a served start opens a session on its
-//! owner and serves the request words of the `words` module, on its
+//! is the loader's, each one value for every owner; the program holds no
+//! key, no principal and no epoch of
+//! its own. Its rig over the process's native stages lends the clients'
+//! driver the port's transport, so the driver of a served start attempts a
+//! session with each owner by itself, at the start and again inside the
+//! session policy's backoff while that owner does not answer, and the start
+//! serves the request words of the `words` module, on its
 //! starter's thread, from behind its ready line until the service
 //! manager's stop or the word `loaded-stop`: each is a line over a socket
 //! of the state directory, and each but `status`, which reads back the
 //! facts the steps left, a call of the runtime's public handle. A
 //! `start-fail` takes the same words, reads the same key file and builds
-//! the same client, and fails at its stations ahead of any session, so it
+//! the same clients, and fails at its stations ahead of any session, so it
 //! sends nothing and listens on no socket. Asked to contain,
 //! the start's supervisor writes the environment's kept native log on the
 //! error stream, inside the bound SIGNAL gives that write, and then parks
@@ -518,7 +525,7 @@ pub(crate) use trust::{UNFOLLOWED, WALKED};
 use trust::{client_record, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --endpoint is given once for each --peer, twice at the most, each for the --peer of the same place; --slots caps each client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status, loaded-stop or format-set";
@@ -653,7 +660,7 @@ const KINDS: [(&str, PoolKind); 6] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Serve,
-    /// A start that names a peer with no recorded next hop.
+    /// A start one of whose peers has no recorded next hop.
     StartFail,
 }
 
@@ -714,7 +721,8 @@ pub(crate) enum Step {
 }
 
 /// What a start's words give: the client's state directory, the mappings
-/// file, the shard its one slot declares, the client's identity, every
+/// file, the owners its one slot lists, each by a peer and an endpoint
+/// identifier, the shard that slot declares, the client's identity, every
 /// field of the dataplane's
 /// configuration and the engine budget's limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -722,20 +730,30 @@ pub(crate) struct Start {
     pub state: PathBuf,
     /// The `mappings` file of the directory `kestrike-bind` wrote.
     pub mappings: PathBuf,
+    /// The owners the client's one slot lists, each by its address and its
+    /// base port, in the order of the `--peer` words: the shard's owner
+    /// alone, or that owner and its standby. The slot's requests are
+    /// offered to the first one first, and the shard's route says which of
+    /// the two serves.
     pub peers: Vec<(Ipv4Addr, u16)>,
     /// The shard number the client's one slot declares. The words' grammar
     /// takes any number; the configuration's checks refuse zero, which is no
     /// shard number.
     pub shard: u32,
-    /// The principal the client authenticates as, and the one peer the key
-    /// file's loader is given.
+    /// The principal the client authenticates as at every owner, and the
+    /// one peer the key file's loader is given.
     pub principal: u32,
-    /// The owner endpoint's identifier, which every tag's domain names.
-    pub endpoint: u32,
+    /// Each owner endpoint's identifier, which every tag's domain of the
+    /// session with that owner names, in the order of the `--endpoint`
+    /// words: the first is the first peer's. The words' reader takes one or
+    /// two, and the configuration's checks refuse another count than the
+    /// peers'.
+    pub endpoints: Vec<u32>,
     /// The file that holds the principal's one line, in the owner's key-file
     /// form.
     pub key_file: PathBuf,
-    /// The client's request-slot cap, met against the owner's at bootstrap.
+    /// The request-slot cap of the client at each owner, met against that
+    /// owner's at bootstrap.
     pub slots: u32,
     /// The polling thread's idle sleep, in microseconds; zero is the
     /// product's value.
@@ -758,8 +776,10 @@ pub(crate) struct Start {
     /// those checks debit. Behind it come the arena's page-rounded
     /// hugepage backing and its pool records, then the heap state
     /// the pools, the wire, the station table and the burst retain, and
-    /// behind the stages the program's own client, its release board, its
-    /// polling side's storage, its source slots, its routes and its driver.
+    /// behind the stages the polling side's storage, the routes and the
+    /// driver, once, and for each owner the program's own client there: its
+    /// release board, its source slots, its request table and the engine
+    /// client's own tables.
     /// Each stage keeps its own charge behind the check. It
     /// bounds neither DPDK's own hugepage use nor uncharged allocations.
     pub budget: usize,
@@ -803,10 +823,15 @@ impl Start {
 
     /// The hosted client's configuration of these words under `credential`,
     /// the key file's key and its epoch: the words' principal for the
-    /// runtime and for its one client, the words' endpoint and slots for
-    /// that client, one slot that holds that client's endpoint under the
+    /// runtime, one client for each of the words' endpoint identifiers, in
+    /// their order, each under its identifier, the words' principal and the
+    /// words' slots and alike in every other value, one slot that lists
+    /// those clients from 0 under the
     /// words' shard number, and the program's own values for what the words
-    /// do not give. Those are a window of [`GET_WINDOW`] fragments with as many fetch
+    /// do not give. The words' peers stand in their own order, so client
+    /// `i` speaks to peer `i`; words whose peers and identifiers differ in
+    /// count are the configuration's checks' to refuse.
+    /// The program's values are a window of [`GET_WINDOW`] fragments with as many fetch
     /// boxes for each slot, the engine's two defaults by name for the fetch
     /// ladder, the program's retry times, a batch of the dataplane's, held
     /// under the words' reserve, above which the engine's client refuses a
@@ -818,8 +843,8 @@ impl Start {
     /// of the start's one budget.
     pub(crate) fn hosted(&self, credential: &Credential) -> Config {
         let batch = u32::try_from(self.batch).unwrap_or(u32::MAX);
-        let client = ClientConfig {
-            endpoint: self.endpoint,
+        let client = |&endpoint: &u32| ClientConfig {
+            endpoint,
             principal: self.principal,
             caps: Caps {
                 slots: self.slots,
@@ -859,10 +884,10 @@ impl Start {
             principal: self.principal,
             key: credential.key.clone(),
             key_epoch: credential.epoch,
-            clients: vec![client],
+            clients: self.endpoints.iter().map(client).collect(),
             slots: vec![Slot {
                 shard: self.shard,
-                endpoints: vec![0],
+                endpoints: (0..).take(self.endpoints.len()).collect(),
             }],
             // The closed set's one member: the program has no word for it.
             key_function: KeyFunction::KeyNumber,
@@ -1064,7 +1089,14 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             peers: words.each("--peer", peer)?,
             shard: words.parsed("--shard", number)?,
             principal: words.parsed("--principal", number)?,
-            endpoint: words.parsed("--endpoint", number)?,
+            // One identifier for each owner, and an owner and its standby at the most, so a third is refused here. A count of identifiers other than the peers' is the configuration's to refuse, ahead of every stage.
+            endpoints: match words.each("--endpoint", number)? {
+                endpoints if endpoints.len() <= 2 => endpoints,
+                _ => {
+                    let sentence = "--endpoint is given once for each --peer, twice at the most";
+                    return Err(sentence.to_owned());
+                }
+            },
             key_file: words.path("--key-file")?,
             slots: words.parsed("--slots", number)?,
             idle_sleep_us: words.parsed("--idle-sleep-us", number)?,

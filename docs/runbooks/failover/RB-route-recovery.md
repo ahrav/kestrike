@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 129 |
+| Revision | 130 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `record-uncompletable`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -548,7 +548,8 @@ from that reason by one conversion (`ClockClass` in `failover/report.rs`), and i
 `missing-input`, `writer-order`, `contract` or `other`. An entry of the cause `saved` or `limit`, and an entry with no
 cause, carries no class: the entry's bytes have no form for a class beside one of them, or for the cause `clock` with
 no class. The open's printed reason carries the class and the sub-reason behind `cause=Clock`; tests and library
-callers read the sub-reason, and no operator's command prints it. A bring-up held on a refusal of cause `clock`
+callers read the sub-reason, a lab build of the owner program prints it on its standard error, and no shipped command
+prints it. A bring-up held on a refusal of cause `clock`
 attempts one
 line with the reason to a sink its caller owns (`bring_up`), and no shipped caller wires that sink: the supervisor
 of owner processes ships on no tree. Outside test code `incarnate` (module `host::incarnation`) alone calls
