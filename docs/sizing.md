@@ -942,6 +942,11 @@ and keeps its place through the wait. The plan gives each put a waiting
 place, 4 on `ebs` with no stated rate, so no put ends for the count of the
 puts that wait.
 
+On a volume that starts with no checkpoint, as a fresh one does, give each put
+a deadline longer than the owner's first checkpoint pass: from that pass's
+first write until the owner's journal opens behind it, a put waits for the open,
+and it ends `Failed` when its own deadline comes first.
+
 A get's window is 32 fragments of 8,192 bytes, one more than the 31 of the
 largest object, so an owner sends a whole object ahead of the client's first
 receipt. A put's window is 32 fragments on `nvme`, a whole object
