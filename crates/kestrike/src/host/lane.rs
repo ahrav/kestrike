@@ -237,7 +237,6 @@ pub enum Done {
     },
     Certify {
         possible: PossiblyNamed,
-        end: u64,
         certified: Result<Read<ShardRecord>, WriteRefused>,
     },
     /// The gate the job carried and [`Client::transfer`]'s result, or the enrollment read's refusal with no write:
@@ -398,6 +397,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             } = *publish;
             // The tenure knows the checkpoints its set holds: a read naming a slot outside it is refused `Known`.
             let known = (read.value().checkpoint).filter(|named| possible.contains(named.slot));
+            #[cfg(test)]
+            reached(|| Some(Point::PublishSubmitted));
             let published = match loss.as_ref().is_some_and(crate::storage::LossWord::is_lost) {
                 true => Err(WriteRefused::Lost),
                 false => client.again(holds, |client| {
@@ -411,6 +412,11 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                     )
                 }),
             };
+            #[cfg(test)]
+            reached(|| {
+                let committed = published.as_ref().ok()?;
+                committed.value().checkpoint.map(Point::PublishCommitted)
+            });
             Done::Publish {
                 possible,
                 staged,
@@ -435,7 +441,6 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             });
             Done::Certify {
                 possible,
-                end,
                 certified,
             }
         }
@@ -476,6 +481,57 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
         Job::Mark => Done::Marked,
     };
     contain(run).unwrap_or(Done::Panicked)
+}
+
+/// A point of a capture pass, or of its Publish on the lane, that a test build's hook is told of.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Point {
+    /// No pass runs.
+    Idle,
+    /// The walk ended, and the encode is not dispatched.
+    WalkDone,
+    /// The stage's units below this index stand written and read back, and the write of the unit at it, which is
+    /// above 0, is not submitted.
+    UnitWritten(u32),
+    /// Every unit read back equal, and the Publish is not submitted.
+    UnitsVerified,
+    /// The lane runs the Publish, ahead of its store write.
+    PublishSubmitted,
+    /// The Publish's store write returned the committed record, which names this checkpoint.
+    PublishCommitted(crate::failover::records::NamedCheckpoint),
+}
+
+/// The hook of the pass takes the pass's point, `None` between two of them, and the checkpoint of this tenure that
+/// the duties' read names. The pass makes no transition in a turn for which the hook returns `true`. Each hook is a
+/// plain reference, so a thread with none tests one word.
+#[cfg(test)]
+pub(crate) type PassHook =
+    &'static dyn Fn(Option<Point>, Option<crate::failover::records::NamedCheckpoint>) -> bool;
+
+/// The hook of the lane runs on the lane thread and holds that thread until it returns. Its unwind ends the job as
+/// [`Done::Panicked`] (CONTAINED).
+#[cfg(test)]
+pub(crate) type LaneHook = &'static (dyn Fn(Point) + Sync);
+
+#[cfg(test)]
+thread_local! {
+    /// The owner thread's hook of its capture pass, which `Duties::capture` reads once a turn.
+    pub(crate) static PASS_HOOK: std::cell::Cell<Option<PassHook>> =
+        const { std::cell::Cell::new(None) };
+    /// The lane thread's hook. [`Lane::start`] takes it from the starting thread and hands it to the lane thread.
+    pub(crate) static LANE_HOOK: std::cell::Cell<Option<LaneHook>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Tells the lane thread's hook the point that `point` gives. A thread with no hook reads [`LANE_HOOK`] alone.
+#[cfg(test)]
+fn reached(point: impl FnOnce() -> Option<Point>) {
+    if let Some(hook) = LANE_HOOK.get()
+        && let Some(point) = point()
+    {
+        hook(point);
+    }
 }
 
 pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
@@ -858,6 +914,9 @@ where
         // The client is read in its place here and leaves it at one of the two takes below.
         const OFFERED: &str = "a client to start the lane over";
         let started = Monitors::of(client.as_ref().expect(OFFERED));
+        // An inline lane takes no hook: a hold on the submitting thread would stop the owner's turn.
+        #[cfg(test)]
+        let hook = LANE_HOOK.take();
         #[cfg(test)]
         if crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get) {
             return Ok(Self::inline(client.take().expect(OFFERED), storage));
@@ -870,6 +929,8 @@ where
         let queue = Arc::clone(&waiting);
         let handle = placed(scope, "store-lane", cpus, move || {
             let _closed = Closed(&queue);
+            #[cfg(test)]
+            LANE_HOOK.set(hook);
             // The sender drops before `_closed` marks the thread gone, so a poll that reads the mark finds the
             // channel disconnected once it is empty.
             let sender = sender;
@@ -1122,7 +1183,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
     /// `job` runs on the calling thread even when `holding` delays its completion delivery.
     fn run(&mut self, kind: Kind, job: Job) {
         let client = self.client.as_mut().expect("a live lane holds its client");
+        // The submitting thread runs the job, and a hold there would stop the owner's turn.
+        let hook = LANE_HOOK.take();
         let done = ran(job, client, self.storage);
+        LANE_HOOK.set(hook);
         if let Done::Open { opened, .. } = &done {
             let opened = opened.as_ref().map(|(_, opened)| *opened);
             self.opens.push(opened.map_err(|refused| *refused));

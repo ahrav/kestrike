@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 107 |
+| Revision | 108 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -55,11 +55,19 @@
   `zones.flags.store` in the last `status.json` (`part.owners_ended` and `part.flags.store`,
   [reading the reconciler status](README.md#reading-the-reconciler-status)), and wait where the count is above 0.
   A document whose flag reads `false` left a shard unread, and its count takes no owner of that shard: its 0
-  admits no restart, so read the count in a document whose flag reads `true`. On this tree the reconciler takes
-  no step of the fence (the item on a stopped unit above), so a restart of its unit makes no takeover later: a
-  count that stands there goes by its ticket `owner-attach-ended` ([RB-route-recovery](RB-route-recovery.md)),
-  and the restart goes on once that ticket's record holds the count with its `tick`. A restart beside a loss of half
-  the hosts of a zone leaves the rest reading `SelfSuspect` until a person acts.
+  admits no restart, so read the count in a document whose flag reads `true`. A start while the store does not
+  answer publishes nothing and exits 1 until it does, where the run that stands publishes on. On this tree the
+  reconciler takes no step of the fence (the item on a stopped unit above), so a restart of its unit makes no
+  takeover later: a count that stands there goes by its ticket `owner-attach-ended`
+  ([RB-route-recovery](RB-route-recovery.md)), and the restart goes on once that ticket's record holds the count
+  with its `tick`. Read `part.volumes.lost` in the same document: where it is above 0, `volume-lost` pages again
+  for the same volume about one tick behind the start, so tell the holder of that page ahead of the restart. A restart
+  beside a loss of half the hosts of a zone leaves the rest reading `SelfSuspect` until a person acts.
+  Ahead of the same restart, read `status.sealed` with the word `sealed`, as step 1 gives it. An exit 1 with
+  `does not verify as a status of this run's writer (Tag)`, behind a document that counts, says that the status
+  key file changed since the unit's start: the next start seals under the file's key as it stands, and a
+  verifier that holds the former key refuses every status from that start on. Wait, and take the file's change
+  to `{key_custodian}`.
 - A restart of the loop ends its deploy gate. The gate of a deploy wave stands in the memory of the process whose loop opened the deploy phase (`ZoneLoop::open_deploy`), and the loop stores nothing of it: the loop of a new process holds no open phase and no queued command, its clock starts anew, and `gate` in its `status.json` reads `null` until a deploy phase is opened ([reading the reconciler status](README.md#reading-the-reconciler-status)).
   A request that the ended gate sent stays in transit to its owner, and a restart recalls none.
   On this tree the service opens no deploy phase and passes the gate no command, so `gate` reads `null` in every document and a restart ends no wave.
@@ -276,7 +284,15 @@
     behind `init`, a host's first run behind a takeover that brought no `status.sealed` and the first run on a
     build of another sealed schema each print it under a clock that never moved, the last as
     `... does not verify as a status of this run's writer (Schema { found: <n> }), ...` with the schema of the
-    file the earlier build left. With such a line or without one, read the
+    file the earlier build left. Where the line reads
+    `... does not verify as a status of this run's writer (Tag), ...`, the status that the run before left does
+    not verify under the key file as it stands at this start: the file's key changed between the two starts, or
+    the status file is damaged. Behind a changed key a verifier that holds the former key refuses each status of
+    this run and of every run behind it as `Tag`, on any build and under a clock that never moved; those later
+    runs print no line, and the word `sealed` below exits 0. Read the journal back to that line as to a clock's,
+    and name it in the escalation, for `{key_custodian}`, with the key file's change time, which
+    `sudo stat -c %y -- <the file that status_key of {config} names>` prints with no key.
+    With such a line or without one, read the
     schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of the unit's running
     invocation, which each run prints once, ahead of the status line of the first tick whose sealed status it published,
     and the start that `--timestamp=unix` prints as `ExecMainStartTimestamp=@<seconds>`, a count of seconds since the Unix
@@ -2210,7 +2226,15 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   Leave the unit running.
 - The unit is active and its ticks printed overrun lines, with or without lines on a slow publish, and neither
   a gap line nor a line on no progress: the zone's ticks run long, and a `surveys-late` ticket names this
-  item. Record `part.surveys_late` of the last document with its `tick`. Record each
+  item. Record `part.surveys_late` of the last document with its `tick`. The member reads the run at that
+  document's tick alone: it reads 0 behind one survey in time, also where the run before it raised the ticket, so
+  take the run's length from the overrun lines of consecutive ticks. The ticket ends at the first status that
+  reads 2 or less and fires again at the third late survey behind it: a ticket that returns under the same
+  lines is the same condition, recorded once. The condition has ended where the zone's surveys came in time for
+  one hour: no overrun line in that hour, and `part.surveys_late` 0 in its documents. Where the overrun lines
+  hold `second sends: <r>` and the tick's line `tick <n>: store: ...` reads `TimedOut` at an `elapsed` of 1 s,
+  read the cause there: a store call that lost a read ran to the read's deadline, and its second sends can run
+  as long again, which the mean of `<s>` by `<c>` does not show. Record each
   line whole and, from the document whose `tick` equals that line's `<n>`, `ended_us - observed_us`,
   `overran`, `complete` and the count of shard rows. Record each line `tick <n>: store: ...` of those ticks as
   well: the absence of that line shows that every store read of the tick answered, and `complete.store` true
@@ -2354,7 +2378,8 @@ directory and the host disagree on, after a key change on one side, or a report 
   `status.json` in this step and in step F2: where that Action allows no read of `status.json`, make none,
   of it or of any other name in `{state_dir}`, and go where that Action sends. Then compare
   the host's entry in `report_keys` of `{directory_file}` with the key the host derives
-  (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a
+  (`TBD - BLOCKS EXECUTION`: no command prints a host's report key, and no step gives a file of a report that the
+  host sealed, over which `kestrike-reconciler report` ends 1 with `Tag` where the two keys differ); read the directory's `version` history for a
   key edit. On this tree the reconciler's report source answers `Unreachable` for every host, so no report reaches
   the tag check and `report-forged` cannot fire from the service.
 - **Expected invariant:** a refused report leaves in place the last report that the loop accepted from the host. It

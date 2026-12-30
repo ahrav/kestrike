@@ -19,7 +19,9 @@ use super::super::tests::{
     words,
 };
 use super::{closed, contained, undone};
-use crate::lab_tests::{BOOT, INSTANCE, identity_host, locking, mapping, record, snapshot};
+use crate::lab_tests::{
+    BOOT, INSTANCE, identity_host, locking, mapping, record, simulated, snapshot,
+};
 
 const HELD_CASE: &str = "run::ranges::tests::a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_runs_no_exit_handler";
 
@@ -226,6 +228,7 @@ impl World {
             };
             let start = Start {
                 host: &self.host,
+                built: &simulated,
                 identity: &|| Some((INSTANCE.to_owned(), BOOT.to_owned())),
                 metadata: &Unread,
                 cpus: &|| Ok((others, standing)),

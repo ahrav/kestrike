@@ -1,8 +1,8 @@
-use crate::measure::fio;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
+use crate::tools::measure_judge::held_number;
 
 use super::inputs::Inputs;
 
@@ -111,11 +111,12 @@ fn exactly<'v, const N: usize>(
     }
 }
 
+/// `bound` returns the receipt's members that the record states and the receipt's `device.word`.
 pub(super) fn bound(
     receipt: &[u8],
     samples_sha256: &str,
     held: &Held<'_>,
-) -> Result<[String; 5], String> {
+) -> Result<([String; 5], String), String> {
     let line = std::str::from_utf8(receipt)
         .ok()
         .and_then(|text| text.strip_suffix('\n'))
@@ -163,8 +164,10 @@ pub(super) fn bound(
             "the receipt is of the device {path:?}, not of KESTRIKE_CELL_DEVICE"
         ));
     }
-    if fio::device_word(path).as_ref() != Some(word) {
-        return Err("the receipt's device.word is not the word of its device.path".to_owned());
+    if held_number(word).is_none() {
+        return Err(format!(
+            "the receipt's device.word {word:?} is no /proc/self/fd/0/N of a descriptor number N"
+        ));
     }
     let span = u128::from(held.workload.volume_gib()) << 30;
     let command = [
@@ -209,7 +212,8 @@ pub(super) fn bound(
                 .to_owned(),
         );
     }
-    Ok([job, arguments, device, output, status].map(written))
+    let members = [job, arguments, device, output, status].map(written);
+    Ok((members, word.clone()))
 }
 
 /// `stated` parses one JSON object starting at the first `{` and returns separate results for
@@ -276,9 +280,8 @@ impl Collected {
         };
         match (receipt, named.zip(kept.samples_sha256.as_deref())) {
             (Ok(bytes), Some((name, digest))) => {
-                let word = fio::device_word(held.device);
-                let bound = bound(bytes, digest, held).and_then(|members| match name {
-                    Ok(Some(name)) if Some(&name) != word.as_ref() => Err(format!(
+                let bound = bound(bytes, digest, held).and_then(|(members, word)| match name {
+                    Ok(Some(name)) if name != word => Err(format!(
                         "the samples' global file name {name:?} is not the receipt's device \
                          word"
                     )),

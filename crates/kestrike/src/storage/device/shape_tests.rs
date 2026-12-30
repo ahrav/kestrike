@@ -462,9 +462,7 @@ fn an_ebs_volume_s_result_at_each_queue_and_at_no_rate_holds_48_puts_over_96_fre
 /// least maintenance work; and its row holds one class of PUTs. A rotating disk asks 48 commands: 47 slots
 /// beside the metadata command, 8 for the reads its row holds at the device, a GET for each, and 39 left; its
 /// 16 MiB back 64 read buffers and its 24 MiB 96 write buffers, of which the 32 PUTs of its row take 32, so the
-/// writes take all 39; the open writes are the 32 PUTs' commands; it funds six times the storage's least; and
-/// its small PUTs are one for each two free slots past the 64 that its 32 PUTs take, up to the 224 that 32
-/// leave of 256: 15 at 95 free slots, 16 at 96 and 224 at 1,024.
+/// writes take all 39; the open writes are the 32 PUTs' commands; it funds six times the storage's least.
 ///
 /// A rule that held every kind to `PUTS_MAX` gives the rotating disk 39 PUTs from 78 free slots on: half the
 /// free slots and half the write buffers pass the 39 slots its reads leave.
@@ -505,16 +503,19 @@ fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots
         get_bytes: None,
         puts: 32,
         small_puts,
-        open_writes: 32,
+        open_writes: 29,
         maintain: 6,
     };
     assert_eq!(HostGrant::UNSTATED.free_slots, None);
+    let all = AttachShape::facts(DeviceKind::Hdd)
+        .puts_all
+        .expect("two classes");
     let rows = [
         (None, 0),
         (Some(64), 0),
         (Some(95), 15),
         (Some(96), 16),
-        (Some(1_024), 224),
+        (Some(1_024), all - 32),
     ];
     for (free_slots, small_puts) in rows {
         for (kind, row) in [(DeviceKind::Nvme, nvme), (DeviceKind::Hdd, hdd(small_puts))] {
@@ -799,6 +800,46 @@ fn a_table_holds_6_ms_of_the_stated_operations_and_no_fewer_than_the_16_of_the_e
         Ok([192, 128, 63, 0, 128, 32]),
         "a device with no Reports takes no need: 191 slots beside the metadata command, 47 kept, 128 \
          reads, and of the 63 left the writes take all, under the 64 write buffers that 32 PUTs leave"
+    );
+}
+
+#[test]
+fn an_ebs_plan_of_172_856_operations_a_second_or_more_holds_a_write_command_for_each_slot_its_reads_leave()
+ {
+    let of = |operations, free| {
+        let stated = HostGrant::stated(DeviceKind::Ebs, Some(operations), Some(4_194_304_000));
+        let host = HostGrant {
+            clients: 2,
+            free_slots: Some(free),
+            ..stated
+        };
+        let shaped = ebs(192, &host).expect("the rate plans");
+        let counts = (shaped.puts, shaped.open_writes, shaped.write_buffers);
+        (
+            [
+                u32::from(shaped.shape.table_depth),
+                shaped.gets,
+                shaped.write_commands,
+            ],
+            counts,
+        )
+    };
+    let standing = ([179, 128, 48], (48, 49, 96));
+    let raised = ([192, 128, 61], (48, 62, 109));
+    for (operations, held) in [
+        (64_000, standing),
+        (128_000, standing),
+        (172_855, standing),
+        (172_856, raised),
+        (200_000, raised),
+        (256_000, raised),
+    ] {
+        assert_eq!(of(operations, 96), held, "{operations} operations a second");
+    }
+    assert_eq!(
+        of(256_000, 64),
+        ([192, 128, 61], (32, 62, 109)),
+        "the 32 PUTs of 64 free slots leave the writes the same 61"
     );
 }
 
@@ -1110,12 +1151,7 @@ fn a_smaller_queue_lowers_the_counts_and_keeps_the_buffers_and_the_read_ahead() 
 /// the write commands, the GETs, the large and the small PUTs, the open writes, the maintenance buffers and the
 /// maintenance work.
 ///
-/// One row is worked by hand. A rotating disk whose volume keeps 2,048 slots free asks 32 large PUTs and the 224
-/// small ones that 32 leave of 256. A driver that keeps 24 commands leaves 23 slots beside the metadata command, 8
-/// for the reads and 15 for the writes, a large PUT for each, and the rule under that queue alone gives the small
-/// class the 241 places that 15 leave. The gate's result holds 15 and 224.
-///
-/// A gate that returns the rule's result under the driver's queue as it stands fails the worked row and each of the
+/// A gate that returns the rule's result under the driver's queue as it stands fails each of the
 /// pairs this case counts, where that result's small PUTs pass the asked ones.
 #[test]
 fn under_every_shorter_queue_the_gate_s_result_holds_no_count_above_the_one_it_asked() {
@@ -1151,11 +1187,14 @@ fn under_every_shorter_queue_the_gate_s_result_holds_no_count_above_the_one_it_a
             AttachShape::derive(Some(kind), &driver(queue, row.transfer, None), CHUNK, &host);
         (asked, kept, alone)
     };
+    let all = AttachShape::facts(DeviceKind::Hdd)
+        .puts_all
+        .expect("two classes");
     let (asked, kept, alone) = gate(DeviceKind::Hdd, Some(2_048), 24);
     let (kept, alone) = (kept.expect("24 commands"), alone.expect("24 commands"));
-    assert_eq!((asked.puts, asked.small_puts), (32, 224));
-    assert_eq!((alone.puts, alone.small_puts), (15, 241));
-    assert_eq!((kept.puts, kept.small_puts), (15, 224));
+    assert_eq!((asked.puts, asked.small_puts), (32, all - 32));
+    assert_eq!((alone.puts, alone.small_puts), (15, all - 15));
+    assert_eq!((kept.puts, kept.small_puts), (15, all - 32));
     let (mut lowered, mut refused, mut passed) = (0_u32, 0_u32, 0_u32);
     for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
         let stated = [64, 66, 100, 512, 2_048, 4_096].map(Some);
@@ -1450,7 +1489,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         get_bytes: None,
         puts: 32,
         small_puts: 0,
-        open_writes: 32,
+        open_writes: 29,
         maintain: 6,
     };
     for host in [host(None, None), host(Some(500), Some(500 * MIB))] {
@@ -1473,7 +1512,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         let writes = queue - 9;
         assert_eq!(
             (lowered.write_commands, lowered.puts, lowered.open_writes),
-            (writes, writes.min(32), writes.min(32)),
+            (writes, writes.min(32), writes.min(29)),
             "{queue}"
         );
         assert!(

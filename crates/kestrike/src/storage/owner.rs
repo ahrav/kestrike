@@ -1495,7 +1495,7 @@ impl Pool {
             tables.free_slots().contains(slot),
             "slot {slot} is not free"
         );
-        tables.state.cursor_claim = slot;
+        tables.state.cursor_claim = slot as u32;
     }
 
     /// The first `count` free slots a claim placed by `fingerprint`, or by
@@ -1507,7 +1507,7 @@ impl Pool {
         let slot_count = self.descriptor().slot_count;
         let mut access = self.lock().unwrap();
         let mut tables = access.tables();
-        let cursor = tables.state.cursor_claim;
+        let cursor = tables.state.cursor_claim as usize;
         let mut copy = vec![0u64; words(slot_count)];
         let mut set = FreeSlots::attach(&mut copy, slot_count);
         for slot in 0..slot_count {

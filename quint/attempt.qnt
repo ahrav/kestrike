@@ -85,7 +85,7 @@ module suffixAttempt {
   /// A step of this module over the suffix's state, which leaves everything but the count of steps and the next id.
   action beside = all {
     S::turn < BOUND, S::turn' = S::turn + 1, S::ev' = S::ev, S::prior' = S::prior, S::dropFloor' = S::dropFloor,
-    S::sealedRecord' = S::sealedRecord, S::damagedRead' = S::damagedRead, S::phase' = S::phase, S::sameLog,
+    S::sealedRecord' = S::sealedRecord, S::drainLoss' = S::drainLoss, S::damagedRead' = S::damagedRead, S::phase' = S::phase, S::sameLog,
     S::sameMedia, S::sameRecord, S::sameGhost, S::live' = S::live, S::ever' = S::ever, S::held' = S::held,
     S::payload' = S::payload,
   }

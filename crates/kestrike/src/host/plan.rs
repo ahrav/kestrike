@@ -201,6 +201,7 @@ use crate::net::{
     SMALL_FRAGMENTS, ServeConfig,
 };
 
+use crate::storage::begin_most;
 use crate::storage::checkpoint::{
     PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block,
 };
@@ -212,10 +213,11 @@ use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, Follows, HostGrant, HostShare,
     HugepageSize, IO_UNIT, KeptBytes, KindFacts, LoadLimits, NextStart, NodeMask, PUTS_MAX,
-    PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig,
-    RecoveryLimits, ReportShare, ReservationLimits, Rest, RunBounds, SMALL_EXTENT, SMALL_UNITS,
-    ServingClock, ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig,
-    TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
+    PUTS_MOST, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US,
+    RecordConfig, RecoveryLimits, ReportShare, ReservationLimits, Rest, RunBounds, SMALL_EXTENT,
+    SMALL_UNITS, ServingClock, ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges,
+    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
+    VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -339,19 +341,37 @@ const UPLOAD_US: u64 = 600;
 /// `UPLOADS` estimates concurrent uploads at [`Rest::OWNER_REMOVES`] fills per second and [`UPLOAD_US`] microseconds per upload.
 const UPLOADS: u32 = (Rest::OWNER_REMOVES * UPLOAD_US / 1_000_000) as u32;
 const _: () = assert!(PUTS_MAX <= UPLOADS && UPLOADS == 64 && UPLOAD_US < UPLOAD_RETRY_US);
+const LOOKUP_TRIES: usize = 3;
+const LOOKUP_WORK: usize = 1024;
+const _: () = assert!(begin_most(PUTS_MOST as usize, LOOKUP_TRIES) <= LOOKUP_WORK);
 const OUTRUN: (u64, u64) = (
     Rest::OWNER_REMOVES / 2,
     Rest::OWNER_REMOVES * 2 * IO_UNIT as u64,
 );
+/// `OWNER_FILLS` models one owner's fill rate in fills per second.
+const OWNER_FILLS: u64 = 172_856;
+const FULL_UPLOADS: u32 = 2 * UPLOADS;
+const FULL: (u64, u64) = (OWNER_FILLS, OWNER_FILLS * 2 * IO_UNIT as u64);
 
-const fn uploads(follows: Follows, operations: Option<u64>, bytes: Option<u64>) -> u32 {
-    match (follows, operations, bytes) {
-        (Follows::Stated, Some(operations), Some(bytes))
-            if operations >= OUTRUN.0 && bytes >= OUTRUN.1 =>
-        {
-            UPLOADS
-        }
-        _ => u32::MAX,
+/// When `follows` is `Follows::Stated`, both rates meet their [`FULL`] thresholds, and the largest object plus [`METADATA_CAP`] fits in one fragment, the upload limit is the clients' small put places, held between [`UPLOADS`] and [`FULL_UPLOADS`].
+fn uploads(
+    follows: Follows,
+    (operations, bytes): (Option<u64>, Option<u64>),
+    shaped: &Shaped,
+    (clients, object_bytes): (usize, u64),
+) -> u32 {
+    let (Follows::Stated, Some(operations), Some(bytes)) = (follows, operations, bytes) else {
+        return u32::MAX;
+    };
+    let one_fragment = object_bytes.saturating_add(METADATA_CAP as u64) <= u64::from(FRAGMENT_LEN);
+    if one_fragment && operations >= FULL.0 && bytes >= FULL.1 {
+        let clients = u32::try_from(clients.max(1)).unwrap_or(u32::MAX);
+        let places = shaped.small_puts / clients.max(2);
+        places.saturating_mul(clients).clamp(UPLOADS, FULL_UPLOADS)
+    } else if operations >= OUTRUN.0 && bytes >= OUTRUN.1 {
+        UPLOADS
+    } else {
+        u32::MAX
     }
 }
 const RECEIVE_WHOLE: (u32, u32) = (2_048, 1_056);
@@ -372,7 +392,7 @@ const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least.
 pub(crate) const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
-const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
+pub(crate) const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// Each checkpoint unit in a capture pass consumes two I/O units of the recovery I/O share.
 const UNIT_SHARE: u64 = 2 * IO_UNIT as u64;
 
@@ -975,8 +995,8 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             max_wait_us: 30_000_000,
         },
         batch,
-        lookup_retries: 3,
-        lookup_work: 1024,
+        lookup_retries: LOOKUP_TRIES,
+        lookup_work: LOOKUP_WORK,
         request_slots: 0,
         peer_requests: 0,
         get_reserve: 1,
@@ -1210,6 +1230,7 @@ pub struct Plan {
     tick: TickConfig,
     reach: Reach,
     queue_pairs: u32,
+    short_open_writes: Option<u32>,
     /// A whole-drive `DeviceKind::Nvme` plan rejects volume names that identify a `Split`.
     local: bool,
     range: Option<(Split, Slice)>,
@@ -1496,14 +1517,12 @@ impl Plan {
             Reach::Instance | Reach::Attached => None,
         };
         let grant = HostGrant {
-            operations: config.volume_iops,
-            bytes: config.volume_bytes_per_sec,
             clients: u16::try_from(config.clients.len()).unwrap_or(u16::MAX),
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
             free_slots,
             owners: u16::from(config.owners),
-            ..HostGrant::planned(kind)
+            ..HostGrant::stated(kind, config.volume_iops, config.volume_bytes_per_sec)
         };
         let driver = DriverGrant::expected(kind, report);
         let shaped = AttachShape::derive(Some(kind), &driver, CHUNK, &grant)
@@ -1511,8 +1530,9 @@ impl Plan {
         let shape = shaped.shape;
         let uploads = uploads(
             AttachShape::facts(kind).follows,
-            config.volume_iops,
-            config.volume_bytes_per_sec,
+            (config.volume_iops, config.volume_bytes_per_sec),
+            &shaped,
+            (config.clients.len(), config.object_bytes),
         );
         let requests = Requests::of(&shaped, config.clients.len(), uploads).map_err(|words| {
             let follow = counts_follow(AttachShape::follows_stated_rate(kind));
@@ -1753,6 +1773,8 @@ impl Plan {
             .ok_or_else(|| typed(&BUDGETED, "the owner's budgets pass their type"))?;
         let planned = Self {
             shaped,
+            short_open_writes: AttachShape::short_open_writes(kind)
+                .map(|most| most.min(shaped.open_writes)),
             grant,
             tick: tick_of(&shaped, AttachShape::expected(kind, CHUNK)),
             reach,
@@ -1968,6 +1990,10 @@ impl Plan {
             validate_bytes: self.tick.validate_bytes,
             events: 2 * shape.read_ops as usize + 2,
         }
+    }
+
+    pub fn short_open_writes(&self) -> Option<u32> {
+        self.short_open_writes
     }
 
     /// The work of one storage poll of this plan's owner: as many submits and terminals as its table holds, and
