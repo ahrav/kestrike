@@ -248,7 +248,8 @@ pub enum BudgetsRefusal {
         failed: io::Error,
     },
     /// The byte counts in `standing` and `start` total more than `host` (`MemTotal` in bytes). `standing`
-    /// holds the name and the bytes of each entry whose owner runs, and `start` holds the caller's.
+    /// holds the name and the bytes of each entry the start counts, each running owner's and each ended
+    /// owner's under another name that WHAT-STANDS-COUNTS keeps, and `start` holds the caller's.
     Over {
         host: u64,
         standing: Vec<(String, u64)>,
