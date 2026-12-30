@@ -100,27 +100,26 @@ impl<'a> Datagrams<'a> for Tapped<'a> {
             }
         }
         for lease in &mut into[..count] {
+            let bytes = lease.as_ref().map(|lease| lease.bytes());
+            let Some(frame) = bytes.and_then(|bytes| parse(Crc32c::detect(), bytes, false).ok())
+            else {
+                continue;
+            };
+            let header = frame.header();
+            if header.kind != Kind::PutData {
+                continue;
+            }
+            let sound = frame.check_body(Crc32c::detect()).is_ok();
             let (key, index, times) = self.loses.get();
-            let lost = lease.as_ref().is_some_and(|lease| {
-                let frame = parse(Crc32c::detect(), lease.bytes(), false);
-                let header = frame.ok().map(|frame| frame.header());
-                header.is_some_and(|header| {
-                    (header.kind, header.key[0], header.index) == (Kind::PutData, key, index)
-                })
-            });
-            if lost && times > 0 {
+            if (header.key[0], header.index) == (key, index) && times > 0 {
                 self.loses.set((key, index, times - 1));
                 *lease = None;
-            }
-        }
-        for lease in into[..count].iter().flatten() {
-            if lease.bytes()[KIND_AT] == Kind::PutData as u8 {
-                let frame =
-                    parse(Crc32c::detect(), lease.bytes(), false).expect("a canonical frame");
-                self.parts.borrow_mut().push(Part {
-                    header: frame.header(),
-                    sound: frame.check_body(Crc32c::detect()).is_ok(),
-                    taken: self.taken,
+            } else {
+                let taken = self.taken;
+                (self.parts.borrow_mut()).push(Part {
+                    header,
+                    sound,
+                    taken,
                 });
             }
         }
@@ -1281,10 +1280,11 @@ fn a_body_whose_laid_lines_were_pushed_out_to_memory_is_stored_as_the_load_has_i
 ///
 /// Each draw reads all four keys back and fails if the owner stored a changed body. The rings lose no datagram, so the
 /// changed one of a draw reaches the owner. Where the owner stood still, a sound copy of the fragment can come in the same
-/// receive call or in a later call of the same turn. The copy then takes the place of the changed fragment, whose body
-/// the owner declines unread. A fragment that the owner took ahead of its grant can keep its place instead, and the owner
-/// declines the copy. Each draw holds the owner's counts to that. Beside such a copy a refusal is no evidence of its own,
-/// so the case draws again until the changed fragment stood alone in its turn.
+/// receive call or in a later call of the same turn. The copy of the same call takes the place of the changed fragment,
+/// whose body the owner declines unread, unless the owner took the fragment ahead of its grant, where it can keep its
+/// place. The copy of a later call can come ahead of the check of the body or behind it. Each draw holds the owner's
+/// counts to that. Beside a copy a refusal is no evidence of its own, so the case draws again until the changed fragment
+/// stood alone in its turn.
 #[test]
 fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_without_it() {
     const AT: u64 = 5_000_000;
