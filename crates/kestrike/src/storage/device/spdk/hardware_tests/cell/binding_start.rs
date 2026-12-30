@@ -41,9 +41,24 @@ pub(crate) fn kinds_subcommand(_: super::subcommands::Kinds) -> ! {
     std::process::exit(super::subcommands::LISTED)
 }
 
+/// `by_kind` returns the EBS binder for every workload kind. Its `attached` method checks the requested kind against `KIND` and reports the requested name on mismatch.
+pub(crate) fn by_kind(
+    _: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    _: &str,
+    binder: Binder,
+) -> Result<Box<dyn super::measure::Steps>, String> {
+    Ok(Box::new(binder))
+}
+
+pub(crate) fn labelled(_: &dyn Fn(&str) -> Option<std::ffi::OsString>) {}
+
 /// `quiet` is the read of the stop mark ahead of an environment. The start commit holds no proof of a quiet controller, so the start form's read is [`marked`]'s whole, and a mark of this boot refuses the start.
 pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<(), String> {
     marked(state, boot)
+}
+
+pub(crate) fn claimed(_: &Host, _: &Recorded) -> Result<(), Refused> {
+    Ok(())
 }
 
 pub(crate) const KIND: &str = "ebs";
@@ -981,6 +996,10 @@ fn parsed(text: &str) -> Result<Mappings, MappingsError> {
 
 const STATED: [&str; 3] = ["nvme.kind=", "nvme.serial=", "nvme.pci="];
 
+/// A format 5 record holds one `MARKS` line for each device it records: `nvme.mark` for its volume and `eni.mark`
+/// for its ENI.
+const MARKS: [&str; 2] = ["nvme.mark=", "eni.mark="];
+
 /// `stated_whole` returns true where the three values that a format 4 record states for its volume are well formed.
 /// `kind` is `ebs`, `nvme` or `hdd`. `serial` is 1 to 20 printable ASCII bytes with no space and no `=`, or `vol`
 /// and hexadecimal digits of any count. `pci` is two numbers of four lowercase hexadecimal digits joined by `:`.
@@ -1003,15 +1022,38 @@ fn stated_whole(kind: &str, serial: &str, pci: &str) -> bool {
 /// volume lacks one of the three, where a record of no volume holds one, and where `stated_whole` returns false.
 fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {
     let at = |line: &str| line.as_ptr().addr() - text.as_ptr().addr();
-    let format = text.lines().find(|line| *line == "format=4")?;
+    let format = (text.lines()).find(|line| matches!(*line, "format=4" | "format=5"))?;
     let version = at(format) + "format=".len();
     let mut stated: [Option<&str>; 3] = [None; 3];
-    let mut volume = false;
+    let mut marks: [Option<&str>; 2] = [None; 2];
+    let mut recorded = [false; 2];
     for line in text.lines() {
-        match STATED.iter().position(|key| line.starts_with(key)) {
-            Some(field) if stated[field].replace(line).is_some() => return None,
-            Some(_) => {}
-            None => volume |= line.starts_with("nvme."),
+        let field = STATED.iter().position(|key| line.starts_with(key));
+        let device = MARKS.iter().position(|key| line.starts_with(key));
+        match (field, device) {
+            (Some(field), _) if stated[field].replace(line).is_some() => return None,
+            (_, Some(device)) if marks[device].replace(line).is_some() => return None,
+            (None, None) => {
+                recorded[0] |= line.starts_with("nvme.");
+                recorded[1] |= line.starts_with("eni.");
+            }
+            _ => {}
+        }
+    }
+    let volume = recorded[0];
+    for (device, line) in marks.iter().enumerate() {
+        let owed = format == "format=5" && recorded[device];
+        let mark = line.map(|line| &line[MARKS[device].len()..]);
+        let whole = |mark: &str| {
+            mark.parse::<u64>()
+                .is_ok_and(|read| read.to_string() == mark)
+        };
+        let held = match mark {
+            Some(mark) => owed && whole(mark),
+            None => !owed,
+        };
+        if !held {
+            return None;
         }
     }
     let value = |field: usize| stated[field].map(|line| &line[STATED[field].len()..]);
@@ -1023,7 +1065,7 @@ fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {
         _ => return None,
     };
     let mut cuts = vec![(version, version + 1, "3")];
-    for line in stated.into_iter().flatten() {
+    for line in stated.into_iter().chain(marks).flatten() {
         let end = at(line) + line.len();
         let ending = match &text[end..] {
             rest if rest.starts_with("\r\n") => 2,
@@ -2043,6 +2085,10 @@ impl Record {
         }
     }
 
+    pub(crate) fn in_format_3(text: &str) -> Option<Option<String>> {
+        Some(format_3_of(text).map(|(converted, _)| converted))
+    }
+
     pub(crate) fn write_in_the_other_format(&self, state: &Path) {
         let path = bind::mappings_path(state);
         self.0.write(&path).unwrap();
@@ -2241,6 +2287,14 @@ pub(crate) fn label(_records: Option<&Records>) -> &'static str {
     "shared"
 }
 
+pub(crate) fn arrival_turn(_kind: &str) -> Option<(u32, usize)> {
+    None
+}
+
+pub(crate) fn body_checks(_kind: &str) -> Option<(u32, bool)> {
+    None
+}
+
 /// A type with no value: the start commit's crate plans no start, so no start-form run states a rate.
 pub(crate) enum Rated {}
 
@@ -2259,6 +2313,13 @@ pub(crate) fn granted(
     }
 }
 
+pub(crate) fn composed(
+    _var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    _bytes: &[u8],
+) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
 pub(crate) fn selected(
     _kind: &str,
     _rated: Option<&Rated>,
@@ -2274,6 +2335,79 @@ pub(crate) fn platform_on(_node: Option<u32>) -> TestPlatform {
     TestPlatform::heap(4096)
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnerTurn {
+    pub(crate) maintain: u32,
+    pub(crate) rest_us: u64,
+    pub(crate) puts: u32,
+    pub(crate) small_puts: u32,
+    pub(crate) run_waiters: u32,
+    pub(crate) run_wait_us: u64,
+    pub(crate) requests: u32,
+    pub(crate) kind: DeviceKind,
+}
+
+#[cfg(test)]
+pub(crate) fn owner_turn(_kind: &str) -> Option<OwnerTurn> {
+    None
+}
+
+#[cfg(test)]
+pub(crate) fn owner_turn_rated(
+    _kind: &str,
+    _rated: Option<&Rated>,
+) -> Result<Option<OwnerTurn>, String> {
+    Ok(None)
+}
+
+pub(crate) fn claim<'s, 'a>(
+    attempt: crate::storage::FillAttempt<'s, TestPlatform>,
+    admitted: crate::storage::Admitted,
+    (metadata, body): (Option<usize>, Option<usize>),
+    tries: usize,
+    budget: &mut crate::storage::WorkBudget,
+) -> Result<
+    crate::storage::WritableFill<'s, 'a, TestPlatform>,
+    (
+        crate::storage::FillReserveError,
+        Option<crate::storage::FillAttempt<'s, TestPlatform>>,
+    ),
+> {
+    let reserved = attempt.reserve_storage(admitted, metadata, body, tries, budget);
+    reserved.map_err(|error| (error, None))
+}
+
+#[cfg(test)]
+pub(crate) fn proves_no_run(
+    _storage: &Storage<TestPlatform>,
+    _admitted: &crate::storage::Admitted,
+) -> bool {
+    false
+}
+
+#[cfg(test)]
+pub(crate) fn maintain_work(_storage: &Storage<TestPlatform>, _multiple: u32) -> usize {
+    0
+}
+
+#[cfg(test)]
+pub(crate) fn plan_marked(
+    _config: crate::storage::StorageConfig,
+    _keys: usize,
+    _marked: (u32, (u32, u32)),
+    _kind: DeviceKind,
+) -> Result<
+    (
+        crate::storage::ValidatedConfig,
+        serde_json::Value,
+        crate::storage::Rest,
+    ),
+    String,
+> {
+    Err("this build plans no owner".to_owned())
+}
+
 pub(crate) fn tick(
     _kind: &str,
     _rated: Option<&Rated>,
@@ -2285,8 +2419,32 @@ pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32
     Ok(None)
 }
 
+pub(crate) fn read_buffer(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    Ok(None)
+}
+
 pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
     Ok(None)
+}
+
+pub(crate) fn gets(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    Ok(None)
+}
+
+pub(crate) fn paced(_kind: &str) -> u64 {
+    0
+}
+
+pub(crate) fn region(_kind: &str) -> u64 {
+    0
+}
+
+pub(crate) fn parts(_kind: &str) -> u32 {
+    1
+}
+
+pub(crate) fn share(_kind: &str) -> Option<crate::storage::HostShare> {
+    None
 }
 
 pub(crate) fn keeps(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {
@@ -2313,7 +2471,6 @@ pub(crate) fn rebounded<D: crate::storage::Disk>(
 
 pub(crate) fn compared<D: crate::storage::Disk>(
     _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
-    _arena: &crate::storage::BufferArena<TestPlatform>,
     _rated: Option<&Rated>,
 ) -> Option<(serde_json::Value, serde_json::Value)> {
     None
@@ -2391,11 +2548,9 @@ pub(crate) fn window_open<P: crate::storage::Platform, D: crate::storage::Disk>(
     true
 }
 
-#[cfg(test)]
 macro_rules! head_form {
     ($($tokens:tt)*) => {};
 }
-#[cfg(test)]
 pub(crate) use head_form;
 
 pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
@@ -2432,6 +2587,152 @@ pub(crate) fn window_ended<P: crate::storage::Platform, D: crate::storage::Disk>
 
 pub(crate) fn serving_member() -> Option<serde_json::Value> {
     None
+}
+
+pub(crate) enum Journal {}
+
+impl Journal {
+    pub(crate) fn opened<'a, R: super::owner::CellRig<'a>>(
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _plan: super::journal::Planned,
+        _hooks: (super::journal::Clock<'_>, super::journal::Admit<'_>),
+    ) -> Result<Self, super::owner::Cut> {
+        Err(super::owner::Cut::new("journal: the start form opens none"))
+    }
+
+    pub(crate) fn stopped<'a, R: super::owner::CellRig<'a>>(
+        &mut self,
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _hooks: (super::journal::Clock<'_>, super::journal::Admit<'_>),
+    ) -> Result<Option<super::journal::Ended>, super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn certify(
+        &mut self,
+        _storage: &Storage<TestPlatform>,
+    ) -> Result<(), super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn refused(&mut self, _storage: &Storage<TestPlatform>) -> super::journal::Refused {
+        match *self {}
+    }
+
+    pub(crate) fn counts(&self) -> super::journal::Counts {
+        match *self {}
+    }
+
+    pub(crate) fn acked(&mut self, _records: u64, _bytes: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn staged(&mut self, _bytes: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn record(&self) -> &crate::failover::records::ShardRecord {
+        match *self {}
+    }
+
+    pub(crate) fn stored(&self) -> super::journal::Stored {
+        match *self {}
+    }
+
+    pub(crate) fn covered(
+        &mut self,
+        _key: &[u8; 32],
+        _version: u64,
+    ) -> Result<bool, super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn beside<D: crate::storage::Disk>(
+        &mut self,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+        _starts: bool,
+    ) -> Result<(), super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn pace(&self) -> (u64, u32) {
+        match *self {}
+    }
+
+    pub(crate) fn lends<D: crate::storage::Disk>(
+        &self,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+    ) {
+        match *self {}
+    }
+
+    pub(crate) fn laid(_keys: u64, _most: u64) -> Option<(u64, u64)> {
+        None
+    }
+
+    pub(crate) fn regions() -> std::ops::RangeInclusive<u64> {
+        1..=0
+    }
+
+    pub(crate) fn share(
+        _recovery: &crate::storage::RecoveryLimits,
+        _sized: (usize, usize),
+        _paced: (u32, u64),
+    ) -> Result<Option<crate::storage::HostShare>, String> {
+        Err("journal: the start form opens none".to_owned())
+    }
+
+    pub(crate) fn planned(
+        _layout: crate::failover::records::Layout,
+        _storage: &Storage<TestPlatform>,
+        _facts: Option<&crate::storage::AttachFacts>,
+    ) -> Option<super::journal::Planned> {
+        None
+    }
+
+    pub(crate) fn members(_storage: &Storage<TestPlatform>) -> usize {
+        0
+    }
+
+    pub(crate) fn drained<'a, R: super::owner::CellRig<'a>>(
+        &mut self,
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _admit: super::journal::Admit<'_>,
+    ) -> Result<(), super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn begun<'a, R: super::owner::CellRig<'a>>(
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _laid: (
+            crate::failover::records::Layout,
+            Option<&super::journal::Stored>,
+        ),
+        _admit: super::journal::Admit<'_>,
+    ) -> Result<Self, super::owner::Cut> {
+        Err(super::owner::Cut::new("journal: the start form opens none"))
+    }
+
+    pub(crate) fn last<'a, R: super::owner::CellRig<'a>>(
+        &mut self,
+        _rig: &mut R,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, 'a, R::Disk>,
+        _admit: super::journal::Admit<'_>,
+    ) -> Result<crate::storage::warm_cycle::Captured, super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn blocks(&self, _storage: &Storage<TestPlatform>) -> Option<u64> {
+        match *self {}
+    }
+
+    pub(crate) fn region(&self) -> u64 {
+        match *self {}
+    }
 }
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {

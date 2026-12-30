@@ -477,6 +477,11 @@ fn grouped() -> Vec<ConfigError> {
         Endpoint::MissingKind(kind),
         Endpoint::ReceiveRoom { data_room: 1 },
         Endpoint::Batch,
+        Endpoint::Ring {
+            reserve: 1,
+            ring: 1,
+            batch: 1,
+        },
         Endpoint::Overflow,
     ];
     let endpoint = endpoint.into_iter().chain(packets.map(Endpoint::Receive));
@@ -507,6 +512,7 @@ fn grouped() -> Vec<ConfigError> {
             | Endpoint::MissingKind(_)
             | Endpoint::ReceiveRoom { .. }
             | Endpoint::Batch
+            | Endpoint::Ring { .. }
             | Endpoint::Overflow
             | Endpoint::Receive(_) => {}
         }
@@ -516,7 +522,7 @@ fn grouped() -> Vec<ConfigError> {
         .collect()
 }
 
-/// Each enumeration a caller passes in reads back as the member its number names: every pool kind, both page sizes and both no-IOMMU stands go through the numbering and back, each number is one no other member holds, and none is zero. The word behind the last member's, and zero, read as no member.
+/// Each enumeration a caller passes in reads back as the member its number names: every pool kind, both page sizes, both no-IOMMU stands and the key function go through the numbering and back, each number is one no other member holds, and none is zero. The word behind the last member's, and zero, read as no member.
 #[test]
 fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
     use crate::storage::HugepageSize;
@@ -1375,7 +1381,53 @@ fn the_boundary_s_counters_call_writes_its_record_and_leaves_no_note_and_the_han
     assert_eq!(stop(result.runtime, &mut report), OK);
 }
 
-/// A token that names nothing is refused by every call that takes one, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation, one above its own and one that differs from it above its low word alone. A null out-parameter is refused the same way.
+/// The rows' call allocates nothing and leaves no note. Over a shell the case made, whose polling side reports one row in its first turn and takes no note: a call with room for the row returns `OK` and writes it, this thread's count of allocations stands where it stood ahead of the call, behind one allocation of the case's own that shows the counter counts, and no note stands behind the call, so a C caller's read of the rows asks the polling thread no read of the port.
+///
+/// The case rejects a call that collects the rows' records into a vector ahead of its write, and one that reads the handle's counters through the call that leaves its note.
+#[test]
+fn the_rows_call_allocates_nothing_and_leaves_no_note() {
+    let mut made = None;
+    let stated = stated(&config());
+    let mut result = sentinel::<StartResult>();
+    let row = held(5, true);
+    let start = |config: Config| {
+        let shell = Shell::new(
+            Table::new(config.entries, config.limits()),
+            config.clients.len(),
+        );
+        made = Some(Arc::clone(&shell));
+        polled(shell, proven(), reporting(vec![row]), || {})
+    };
+    assert_eq!(start_over(&stated.record, &mut result, start), OK);
+    let shell = made.expect("the start made the shell");
+    let token = handle_of(result.runtime);
+    assert_eq!(reported(token), 1);
+
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 2];
+    let mut count = u32::MAX;
+    let counted = crate::instrument::allocations();
+    drop(std::hint::black_box(Vec::<u8>::with_capacity(1)));
+    assert_eq!(
+        crate::instrument::allocations(),
+        counted + 1,
+        "the counter counts this thread's allocations"
+    );
+    let before = crate::instrument::allocations();
+    let code = peers(token, ROW, rows.as_mut_ptr(), 2, &mut count);
+    assert_eq!(
+        crate::instrument::allocations(),
+        before,
+        "the rows' call allocated"
+    );
+    assert_eq!((code, count, rows), (OK, 1, [calls::row(&row), stood]));
+    assert!(!shell.take_note(), "the rows' call left no note");
+    assert_eq!(stop(result.runtime, &mut sentinel::<StopReport>()), OK);
+}
+
+/// A token that names nothing is refused by every call that takes one, the rows' call among them, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation, one above its own and one that differs from it above its low word alone. A null out-parameter is refused the same way.
+///
+/// The case rejects a rows' call that reads its token's generation in the low word alone, which answers the last of the four tokens.
 #[test]
 fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_written() {
     let runtime = started(proven());
@@ -1403,6 +1455,10 @@ fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_
         let mut record = Untouched::<CountersRecord>::new();
         assert_eq!(counters(token, COUNTERS, record.out()), REFUSED);
         assert!(record.untouched());
+        let mut rows = Untouched::<abi::PeerRow>::new();
+        let mut count = Untouched::<u32>::new();
+        assert_eq!(peers(token, ROW, rows.out(), 1, count.out()), REFUSED);
+        assert!(rows.untouched() && count.untouched());
     }
     assert_eq!(handle(runtime, std::ptr::null_mut()), REFUSED);
     assert_eq!(now_us(token, std::ptr::null_mut()), REFUSED);
@@ -1530,7 +1586,10 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
         let _ = released.recv();
     });
     let token = handle_of(runtime);
-    let stopping = thread::spawn(move || stop(runtime, &mut sentinel::<StopReport>()));
+    let (end, ended) = mpsc::channel();
+    let stopping = thread::spawn(move || {
+        let _ = end.send(stop(runtime, &mut sentinel::<StopReport>()));
+    });
     (at_close.recv_timeout(PROMPT)).expect("the stop closed admission and waits on its thread");
 
     let (refuse, refused) = mpsc::channel();
@@ -1558,7 +1617,9 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
         "a second stop is refused while the first waits"
     );
     assert_eq!(codes, Ok((OK, OK)), "both answered while the stop waited");
-    assert_eq!(stopping.join().expect("the stopping thread ends"), OK);
+    let ended = ended.recv_timeout(PROMPT);
+    assert_eq!(ended, Ok(OK), "the first stop returns once released");
+    stopping.join().expect("the stopping thread ends");
     again.join().expect("the second stop's thread ends");
     reading.join().expect("the reading thread ends");
 }
@@ -1926,6 +1987,27 @@ fn the_rows_call_writes_the_count_and_the_row_or_the_count_alone() {
     assert_eq!((count, rows[0]), (1, calls::row(&row)), "behind the stop");
 }
 
+/// Ahead of the first finished turn the rows' call answers a runtime that holds no row: over a polling side that reports nothing, with room for two rows and with none, it returns `OK`, writes a count of 0 and leaves each row of the array as it stood.
+///
+/// The case rejects a call that refuses a handle whose runtime has finished no turn, and one that writes an empty row into the room it was given where it holds none.
+#[test]
+fn the_rows_call_ahead_of_the_first_finished_turn_writes_a_count_of_zero_and_no_row() {
+    let runtime = started(proven());
+    let handle = handle_of(runtime);
+    let stood = sentinel::<abi::PeerRow>();
+    for capacity in [2, 0] {
+        let mut rows = [stood; 2];
+        let mut count = u32::MAX;
+        let code = peers(handle, ROW, rows.as_mut_ptr(), capacity, &mut count);
+        assert_eq!(
+            (code, count, rows),
+            (OK, 0, [stood; 2]),
+            "a capacity of {capacity}"
+        );
+    }
+    assert_eq!(stop(runtime, &mut sentinel::<StopReport>()), OK);
+}
+
 /// A caller that names two endpoints in one slot starts, and its rows show both. The record states a slot of an owner and its standby as a C caller writes it: two peers, two clients and one slot whose list holds both endpoints. Through the boundary the hosted client's start takes it over the bring-up's scripted stages and writes its runtime's token, and the rows' call then writes the count of two and a row for each endpoint, each under slot 0, not admitted and with no active session, since no owner answers there, with the place behind them as it stood. A boundary that reads one endpoint of the slot's list, or a start that refuses the record, fails here. No C program reads these rows: the case holds the calls the header's functions wrap.
 #[cfg_attr(
     miri,
@@ -1978,9 +2060,9 @@ fn a_later_client_s_refusal_has_the_number_of_its_kind_s_field() {
     assert_eq!([number(0), number(1)], [112, 112]);
 }
 
-/// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: another size of a row and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. A misplaced array is refused over a runtime that holds no row as well, where no write would follow it. The same call with every argument whole then writes the count and the row.
+/// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: a size one above a row's own, one below it and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. A misplaced array is refused over a runtime that holds no row as well, where no write would follow it. The same call with every argument whole then writes the count and the row.
 ///
-/// The case rejects a call that writes the count ahead of its checks, one that reads the array at a size it was not built for, one that takes a misplaced pointer as it is, and one that judges the array only where it holds a row to write.
+/// The case rejects a call that writes the count ahead of its checks, one that reads the array at a size it was not built for, one that takes each size from one up to a row's own, one that takes a misplaced pointer as it is, and one that judges the array only where it holds a row to write.
 #[test]
 fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
     let runtime = started_over(&config(), proven(), reporting(vec![held(4, true)]), || {});
@@ -2000,6 +2082,10 @@ fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
     let rowless = handle_of(unreported);
     let refused = [
         ("another size of a row", peers(handle, ROW + 1, at, 2, word)),
+        (
+            "one size below a row's own",
+            peers(handle, ROW - 1, at, 2, word),
+        ),
         ("a size of zero", peers(handle, 0, at, 2, word)),
         (
             "a null count",

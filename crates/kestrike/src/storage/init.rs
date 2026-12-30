@@ -102,6 +102,8 @@ pub(crate) const RESIDENCY_CHUNK_PAGES: usize = 1024;
 pub enum InitPhase {
     Map,
     PagePolicy,
+    /// The advice that excludes the buffer arena's mapping from a fork.
+    ForkExclusion,
     Placement,
     Protect,
     Populate,
@@ -405,6 +407,8 @@ impl<P: Platform> Transaction<P> {
                 table.control.init(&self.root, |_| FillControl {
                     next_serial: NextFillSerial::new(),
                     cursor: AtomicUsize::new(0),
+                    top: AtomicUsize::new(0),
+                    free: AtomicUsize::new(0),
                 });
                 table.custody.init(&self.root, |_| FillCustody {
                     record: AtomicUsize::new(NO_RECORD),
@@ -694,6 +698,8 @@ pub(crate) fn initialize<P: Platform>(
         warm_hold: std::sync::atomic::AtomicBool::new(false),
         failed_writes: super::failed_writes::FailedWrites::new(),
         holds_refused: std::sync::atomic::AtomicU64::new(0),
+        kept_units: std::sync::atomic::AtomicU64::new(0),
+        unreadable_units: std::sync::atomic::AtomicU64::new(0),
         place: super::place::PlaceLists::new(
             config.volume().slot_count,
             config.geometry().payload_units(),
@@ -734,6 +740,7 @@ pub(crate) fn initialize<P: Platform>(
         read_ahead: config.volume().read_ahead,
         metadata_commands: config.volume().metadata_commands,
         write_join: config.volume().write_join,
+        pages_out: config.volume().pages_out,
         hold_full: config.volume().hold_full,
         metadata_retries: config.volume().metadata_retries,
         recovery: config.volume().recovery,
@@ -747,6 +754,7 @@ pub(crate) fn initialize<P: Platform>(
         close: super::closing::CloseCursor::start(),
         maintain: super::maintain::MaintainCursor::start(),
         rest: Default::default(),
+        unlent: Default::default(),
         returns: super::recovery::ReturnWords::default(),
         left: std::sync::Mutex::default(),
         finalize: super::finalize::FinalizeCursor::start(),
@@ -762,7 +770,7 @@ mod tests {
     use std::ptr::NonNull;
 
     use super::super::EngineBudgetExceeded;
-    use super::super::area_listing::{areas_over, assert_on_every_area};
+    use super::super::area_listing::{PagesUnread, areas_over, assert_on_every_area};
     use super::super::blocks::{ArenaLists, BIT_WORDS, ROOT_WORDS};
     use super::super::config::{StorageConfig, ValidatedConfig};
     use super::super::extent::{ExtentRoot, RawPartition, RunNode, index_table_nodes, space_words};
@@ -1619,10 +1627,23 @@ mod tests {
             Storage::initialize_indexed(&validated, index, &placement, platform).unwrap();
         let mapped = log.ranges(Op::Map);
         assert_eq!(mapped.len(), 3, "the root, the control and the index");
-        for (name, range) in ["root", "control", "index"].into_iter().zip(mapped) {
-            assert_on_every_area(name, range, &["dd"]);
+        for (name, range) in ["root", "control", "index"].into_iter().zip(&mapped) {
+            assert_on_every_area(name, *range, &["dd"]);
+        }
+        let shares = storage.huge_shares();
+        let named: Vec<_> = (shares.iter())
+            .map(|share| (share.region, share.bytes))
+            .collect();
+        let tables = [(Region::Control, mapped[1].1), (Region::Index, mapped[2].1)];
+        assert_eq!(named, tables);
+        for share in &shares {
+            assert!(
+                matches!(share.huge, Ok(_) | Err(PagesUnread::Bounds)),
+                "{share}"
+            );
         }
         assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
+        assert_eq!(storage.huge_shares(), [], "a drained owner has no table");
     }
 
     /// Every mapping reports its bound mask and a verified page count equal

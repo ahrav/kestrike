@@ -344,6 +344,10 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v122-a-duty-exit-names-whether-its-turn-read-the-tenure-s-lapse-verified",
         b"fleet-v123-a-hold-s-row-names-the-first-report-sealed-under-it-and-a-composition-s-hold-reaches-the-agent-through-its-cell",
         b"fleet-v124-a-paused-host-s-clock-runs-on-and-a-flip-request-for-a-tenure-its-record-left-counts-apart-and-each-get-no-watch-judges-counts",
+        b"fleet-v125-a-cold-tenure-of-the-drawn-cycles-takes-the-standing-policy-and-no-capture-pass-by-time",
+        b"fleet-v125-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
+        b"fleet-v126-a-watch-counts-the-record-view-of-a-deposed-tenure-apart-from-the-serving-tenure-s-views",
+        b"fleet-v126-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -2673,6 +2677,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
             rounds: 9,
             faulted: 0,
             splits: 0,
+            deposed: oracles::DeposedViews::default(),
         },
         waits: None,
     };
@@ -2893,6 +2898,60 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         Verdict::Pass,
         "three views over eleven rounds, whose fourth period is not whole"
     );
+    let once = oracles::DeposedViews {
+        tenures: 1,
+        volume: 1,
+        shard: 2,
+        other: 0,
+        writes: 0,
+        moved: 1,
+    };
+    let beside = |deposed: oracles::DeposedViews| {
+        read_with(oracles::Views {
+            deposed,
+            ..watch.views
+        })
+    };
+    assert_eq!(
+        beside(once),
+        Verdict::Pass,
+        "one view of a deposed tenure behind a version of the volume record new to it"
+    );
+    let unviewed = oracles::DeposedViews {
+        tenures: 1,
+        ..oracles::DeposedViews::default()
+    };
+    assert_eq!(
+        beside(unviewed),
+        Verdict::Pass,
+        "a deposed tenure with no view"
+    );
+    let apart = "an untouched shard's deposed tenures made requests other than one record view each at most: one volume-record and one shard-record read, and one shard-record read more behind a version of the volume record new to the tenure";
+    let twice = beside(oracles::DeposedViews {
+        volume: 2,
+        shard: 3,
+        ..once
+    });
+    let at = "shard 1 deposed tenures 1 reads volume 2 shard 3 moved 1 other 0 writes 0".to_owned();
+    assert_eq!(
+        twice,
+        Verdict::Fail(apart, at),
+        "two views of one deposed tenure"
+    );
+    let unmoved = beside(oracles::DeposedViews { moved: 0, ..once });
+    assert_eq!(
+        unmoved.rule(),
+        Some(apart),
+        "a second shard-record read behind no new version"
+    );
+    let none_deposed = beside(oracles::DeposedViews { tenures: 0, ..once });
+    assert_eq!(
+        none_deposed.rule(),
+        Some(apart),
+        "a view of another host's duties with no deposed tenure at the sample"
+    );
+    let rewrote = beside(oracles::DeposedViews { writes: 1, ..once });
+    assert_eq!(rewrote.rule(), Some(apart), "a write of a deposed tenure");
     let wrote = Watched {
         views: oracles::Views {
             writes: 1,
@@ -3135,6 +3194,10 @@ impl Store for Unwinding {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }
 

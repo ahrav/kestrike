@@ -24,17 +24,22 @@ use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod abandoned;
+mod bad_build;
 mod baseline;
+mod cap_rolls;
 mod changed;
 mod complete;
 mod debt;
 mod detail;
 mod ended;
 mod ends;
+mod ends_beside;
 mod gate;
 mod handed;
 mod handover;
 mod histories;
+mod hits_kept;
+mod hits_waves;
 mod host_move;
 mod landed;
 mod left;
@@ -43,8 +48,12 @@ mod moves;
 mod names;
 mod operator_hold;
 mod order;
+mod outrun;
 mod own_build;
+mod own_rolls;
+mod owner_ends;
 mod pairs;
+mod pairs_onset;
 mod parked;
 mod presumed;
 mod print;
@@ -55,6 +64,7 @@ mod reopen;
 mod rule_rows;
 mod rules;
 mod send;
+mod standstill;
 mod stood;
 mod succession;
 mod sweep;
@@ -62,6 +72,7 @@ mod unhealthy;
 mod unknown_build;
 mod unsent;
 mod wait;
+mod way_back;
 mod ways_on;
 mod wide;
 
@@ -107,6 +118,7 @@ pub(crate) enum Plant {
     EndsUncompared,
     NamesByCheck,
     PairsUnread,
+    PairHoldUnread,
 }
 
 thread_local! {
@@ -202,6 +214,7 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
 }
 
 pub(crate) const ZONE: Zone = Zone(1);
+pub(crate) const LONGEST_ROLL_US: u64 = 20_000_000;
 pub(crate) const OLD: [u8; 32] = [0x0D; 32];
 pub(crate) const NEW: [u8; 32] = [0x1E; 32];
 pub(crate) const A: Color = Color(1);
@@ -242,6 +255,8 @@ pub(crate) struct World {
     pub(crate) parked: Vec<Shard>,
     pub(crate) unread: Vec<Shard>,
     pub(crate) capped: Vec<Shard>,
+    /// The reading of [`ShardFact::completable`] for each shard listed here; every other shard reads `Some(true)`.
+    pub(crate) completable: BTreeMap<Shard, Option<bool>>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
     /// Hosts still report volumes for these shards when the directory omits them from the view.
@@ -311,7 +326,8 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
             ActivatedEpoch::new(record.attempts * 2).unwrap(),
         )),
         serving: Some(Serving::Serving),
-        served: Some(10),
+        served: Some(1_000),
+        missed: Some(0),
         read_defects: Some(0),
         metadata: Some(Metadata::Open),
         retention: kept(),
@@ -373,6 +389,7 @@ impl World {
             parked: Vec::new(),
             unread: Vec::new(),
             capped: Vec::new(),
+            completable: BTreeMap::new(),
             departed: Vec::new(),
             omitted: Vec::new(),
             relist: Some,
@@ -502,11 +519,14 @@ impl World {
                     blocker,
                     enrolled: !self.unenrolled.contains(&record.shard),
                     capped: self.capped.contains(&record.shard),
+                    completable: (self.completable.get(&record.shard))
+                        .map_or(Some(true), |read| *read),
                 }
             })
             .collect();
         Observation {
             now_us: self.now_us,
+            roll_us: LONGEST_ROLL_US,
             zone: ZONE,
             directory: self.directory,
             hosts,

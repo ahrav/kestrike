@@ -21,7 +21,7 @@ const SPDK_SETTLE: Duration = Duration::from_secs(180);
 const SPDK_GRACE: Duration = Duration::from_secs(60);
 const SPDK_ANSWER: Duration = Duration::from_secs(600);
 const NO_IOMMU: &str = "--allow-no-iommu";
-const FLAGS: [&str; 17] = [
+const FLAGS: [&str; 22] = [
     "--condition",
     "--cpus",
     "--limit-s",
@@ -39,6 +39,11 @@ const FLAGS: [&str; 17] = [
     "--depth",
     "--queues",
     "--rate",
+    "--seconds",
+    "--bytes",
+    "--burst-s",
+    "--burst-bytes",
+    "--start-at-us",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +106,14 @@ pub(super) struct Point {
     pub(super) depth: u64,
     pub(super) queues: u64,
     pub(super) rate: Option<u64>,
+    pub(super) length: Option<Length>,
+    pub(super) start_at_us: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Length {
+    Seconds { all: u64, burst: u64 },
+    Bytes { all: u64, burst: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,11 +140,12 @@ pub(super) struct Asked {
     pub(super) workload: Option<PathBuf>,
     pub(super) spdk: Option<Spdk>,
     pub(super) point: Option<Point>,
+    pub(super) again: bool,
 }
 
 /// `processors` parses a CPU list such as `0-3,8`. It returns `None` for a malformed list and for a
 /// list that names a processor twice.
-pub(super) fn processors(list: &str) -> Option<Vec<u32>> {
+pub(in crate::tools) fn processors(list: &str) -> Option<Vec<u32>> {
     let read = |text: &str| {
         number("", text)
             .ok()
@@ -159,18 +173,15 @@ fn drive(word: Option<&OsString>) -> Result<(String, String), String> {
 }
 
 pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
-    let (mut drives, mut rest, mut allow_no_iommu) = (Vec::new(), Vec::new(), false);
-    let mut words = args;
-    while let Some((first, behind)) = words.split_first() {
-        if first == NO_IOMMU && !allow_no_iommu {
-            (allow_no_iommu, words) = (true, behind);
-            continue;
-        }
-        let (pair, behind) = words.split_at(words.len().min(2));
-        words = behind;
-        match first == "--drive" {
-            true => drives.push(drive(pair.get(1))?),
-            false => rest.extend_from_slice(pair),
+    let (mut drives, mut rest) = (Vec::new(), Vec::new());
+    let (mut again, mut allow_no_iommu) = (false, false);
+    let mut words = args.iter();
+    while let Some(flag) = words.next() {
+        match flag.to_str() {
+            Some("--again") if word == Word::Condition && !again => again = true,
+            Some(NO_IOMMU) if !allow_no_iommu => allow_no_iommu = true,
+            Some("--drive") => drives.push(drive(words.next())?),
+            _ => rest.extend([Some(flag), words.next()].into_iter().flatten().cloned()),
         }
     }
     let name = word.name();
@@ -214,6 +225,9 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
             .find(|made| Some(made.name()) == stated)
             .ok_or("--condition is fresh, preconditioned or sustained")?,
     };
+    if again && condition == Condition::Sustained {
+        return Err("--again takes fresh or preconditioned".to_owned());
+    }
     let list = needed("--cpus")?;
     let workload = of("--workload").map(PathBuf::from);
     let absolute = |flag: &str| {
@@ -231,6 +245,16 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
             None
         }
         "spdk" => {
+            let own = [
+                "--start-at-us",
+                "--seconds",
+                "--burst-s",
+                "--bytes",
+                "--burst-bytes",
+            ];
+            if let Some(flag) = own.into_iter().find(|flag| of(flag).is_some()) {
+                return Err(format!("{name} takes no {flag} on the road through SPDK"));
+            }
             let kind = needed("--kind")?;
             if !["ebs", "nvme", "hdd"].contains(&kind) {
                 return Err(format!("--kind {kind:?} is none of ebs, nvme and hdd"));
@@ -258,7 +282,41 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
             if size.is_some() == workload.is_some() {
                 return Err("point takes one of --size and --workload".to_owned());
             }
+            let burst = |flag: &str, all: u64| match of(flag).map(|_| counted(flag, all - 1)) {
+                Some(burst) => burst,
+                None => Ok(0),
+            };
+            let length = match (of("--seconds"), of("--bytes")) {
+                (None, None) => None,
+                (Some(_), None) => {
+                    let all = counted("--seconds", LIMIT_MAX_S)?;
+                    let burst = burst("--burst-s", all)?;
+                    Some(Length::Seconds { all, burst })
+                }
+                (None, Some(_)) if load == Load::Write && size.is_none() => {
+                    let all = counted("--bytes", u64::MAX)?;
+                    let burst = burst("--burst-bytes", all.saturating_mul(drives.len() as u64))?;
+                    Some(Length::Bytes { all, burst })
+                }
+                _ => {
+                    let why =
+                        "--bytes takes no --seconds and is of sequential writes of --workload";
+                    return Err(why.to_owned());
+                }
+            };
+            let lone = match length {
+                Some(Length::Seconds { .. }) => ["--burst-bytes"].as_slice(),
+                Some(Length::Bytes { .. }) => &["--burst-s", "--rate"],
+                None => &["--burst-s", "--burst-bytes"],
+            };
+            if let Some(flag) = lone.iter().find(|flag| of(flag).is_some()) {
+                return Err(format!("{flag} does not stand beside this length"));
+            }
             Some(Point {
+                length,
+                start_at_us: of("--start-at-us")
+                    .map(|_| counted("--start-at-us", u64::MAX))
+                    .transpose()?,
                 load,
                 size,
                 depth: counted("--depth", DEPTH_MAX)?,
@@ -279,6 +337,7 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
         workload,
         spdk,
         point,
+        again,
     })
 }
 
@@ -352,9 +411,10 @@ macro_rules! usage {
 LOST. Ahead of its first write the command refuses another serial or none, a serial that two
 controllers report or whose controller holds several namespaces, a partition, a path that is no
 block device, a drive that is read-only or takes no blocks of 4 KiB, a zoned drive, whose
-queue/zoned reads another word than none, and one whose queue/iostats is not 1. The count of
-controllers and namespaces holds at that moment and behind each run of fio: a
-namespace that has several paths is outside what the command serves.
+queue/zoned reads another word than none, one whose queue/iostats is not 1, and one that the command
+holds by a further descriptor, as where its caller left the drive open to it. The count of
+controllers and namespaces holds at that moment and behind each run of fio: a namespace that has
+several paths is outside what the command serves.
 The command opens the drive once, holds it with O_EXCL and a flock, and on the kernel's road, which
 makes each condition too, hands fio that open drive, so a path that moves meanwhile leads fio to no
 other. O_EXCL refuses a drive that is mounted or that another program opened with O_EXCL. It does not
@@ -388,7 +448,7 @@ A drive bound to a user-space driver has no path and is refused as absent.
                  that another program takes meanwhile starts no other. A rewrite of that file in
                  place is not covered.
   --record FILE  a new file, made ahead of the first write and written whole at the end, in a
-                 directory that the command may read
+                 directory that the command may read, write and search
 Conditions, made by the command:
   fresh           a discard of the whole drive, then one sequential write of the span. A drive whose
                   queue reports no discard is refused, and so is a discard that the kernel did not
@@ -419,7 +479,9 @@ It refuses one too for which the kernel has too few events of asynchronous I/O l
 on the kernel's road takes, a point of more jobs than fio runs, and one whose descriptors pass the
 limit of open files that fio inherits: each job opens its drive once, fio inherits its three
 standard streams, its program and three descriptors of each drive, and the command counts 32 more
-for what fio opens by itself. A higher ulimit -n helps there.
+for what fio opens by itself. The jobs and the three descriptors are those of the kernel's road; a
+point through SPDK is held to the same sum, though its fio takes none of them. A higher ulimit -n
+helps there.
 The record names each processor with the device queue that the kernel gives it, queue_entries, which
 are the entries of one device queue, and the most bytes that one device command carries. A drive
 that gives a processor several queues, as for reads and writes apart or for polling, is refused.
@@ -507,11 +569,13 @@ goes on at twice the queues.
 Some drives serve even and odd device queues from two halves, and the processor picks the queue.
 Where the doubled count's processors stand on queues of one parity, or on no queue more than ahead
 of it, the count is doubled again ahead of the climb's end: until they stand on both parities and on
-a queue more and read flat, or, where the list has no such count, behind two flat doublings one
-after the other, once a further queue of the list was tried or where the list has none. A doubling
-of the queues is flat where it reads under 2 percent above the doubling ahead of it, and the first
-under 2 percent above its rung. A list whose queues all have one parity can leave a further queue
-untried, and it can still read drive at the rate of one half, so name processors on queues of both.
+a queue more than the doubling ahead and read flat. Two flat doublings one after the other end the
+climb too, once a further queue of the list was tried or where no doubled count stands on one, but
+not where the whole list stands on both parities and on a queue more than the second of them. A
+doubling of the queues is flat where it reads under 2 percent above the doubling ahead of it, and
+the first under 2 percent above its rung. A list whose queues all have one parity can leave a
+further queue untried, and it can still read drive at the rate of one half, so name processors on
+queues of both.
 bound is drive for a climb that ended so: more depth and more queues raised nothing. A limit that
 the host sets on the drive, as a cgroup's io.max does, reads the same. bound is unsettled, with no
 ceiling, where ran_out names what stood in the way: processors, depth, processors and depth, or
@@ -531,10 +595,27 @@ again.
                          --load random-read|sequential-write|mixed-95-5
                          --size BYTES|--workload FILE --depth N --queues N [--rate N]
                          [--condition fresh|preconditioned|sustained] --cpus LIST --limit-s N
-                         --fio PATH --record FILE [--span BYTES] [--road kernel]
+                         --fio PATH --record FILE [--span BYTES] [--start-at-us N]
+                         [--seconds N [--burst-s N]|--bytes N [--burst-bytes N]] [--road kernel]
                          [--road spdk --kind ebs|nvme|hdd --plugin FILE --bind PROGRAM
                          --wc-manifest FILE [--allow-no-iommu]]",
             "Measures one raw point for 10 s behind 2 s of warm-up, on each named drive at the same time.
+--seconds gives the whole length in place of those two, with no warm-up, and --burst-s the first of them
+that no figure counts. --bytes gives sequential writes of --workload the objects' own bytes that each drive
+takes, and --burst-bytes the first of all drives' bytes that no figure counts. Those run ahead as a job
+of their own, and the rest starts at its end. Each queue takes whole MiB of the burst and of the rest and
+runs the whole requests that they hold. Ahead of its condition the command refuses a burst or a rest that
+gives a queue under the least region of the workload's requests, and one whose whole requests differ from
+the bytes asked by over 1 percent. settled in the record sums the counted rates over the drives and is null where a drive
+counted for under five seconds; length repeats what was asked, and the burst stands inside settled, so a record
+whose settled is null holds no burst. A point whose drives counted for
+unlike times, the shortest under nine tenths of the longest, is refused. A point whose --seconds cannot end
+inside --limit-s is refused ahead of its condition, counted from --start-at-us where it is given, and so is one
+whose --seconds less --burst-s leave under five seconds of count.
+--start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio's load does not start; a
+condition that the point makes begins at once. fio_start_us in the record is the clock's reading at fio's
+start as a process, ahead of its first request, and null where fio did not start and on the road through
+SPDK, which takes none of --start-at-us, --seconds and --bytes.
 --depth is a queue's, 1 to 256, and --queues each drive's; the drives share LIST in equal parts. The
 loads are random reads, sequential writes and a mix of 95 percent random reads and 5 percent
 sequential writes. --size is a multiple of 4 KiB up to 1 MiB, and --workload takes the object sizes
@@ -555,9 +636,10 @@ of its size, and region_bytes is the least of these regions. Without a rate one 
 sizes, size reads \"workload\", and no figure stands by size.",
             concat!(
                 "  sustained       as measure-raw sweep --help states it.
-Without --condition the record reads as-found, which is no condition for a ceiling or a share. A
-block that was never written can answer a read without the medium. A drive that was idle can serve a
-burst above the rate it holds, and the 2 s of warm-up need not spend it.
+Without --condition the record reads as-found. measure-host share reads such a point under the condition
+of the condition record that its series names beside it, and no ceiling and no share is read from the
+point alone. A block that was never written can answer a read without the medium. A drive that was idle
+can serve a burst above the rate it holds, and the 2 s of warm-up need not spend it.
 ",
                 roads!()
             )
@@ -566,8 +648,11 @@ burst above the rate it holds, and the 2 s of warm-up need not spend it.
             "condition",
             " --drive PATH=SERIAL [--drive PATH=SERIAL ...]
                              --condition fresh|preconditioned|sustained --cpus LIST --limit-s N
-                             --fio PATH --record FILE [--span BYTES]",
-            "Makes a condition on each named drive at the same time and measures no load.",
+                             --fio PATH --record FILE [--span BYTES] [--again]",
+            "Makes a condition on each named drive at the same time and measures no load. --again
+refreshes a fresh or preconditioned drive whose condition stands by one sequential write of the span, for
+fresh behind a new discard, and takes no sustained. conditioned_us in the record is the end of the last step
+in microseconds of CLOCK_MONOTONIC.",
             "  sustained       as measure-raw sweep --help states it.
 "
         ),

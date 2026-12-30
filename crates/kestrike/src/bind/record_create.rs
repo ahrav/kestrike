@@ -32,6 +32,7 @@ use std::path::Path;
 
 use super::held_directory::HeldDirectory;
 use super::mappings::{Mappings, check_record_name};
+use super::record_step::RecordStep;
 
 /// The cause a create-only record write ([`Mappings::create_bytes`], [`Mappings::create_bytes_in`]) carries
 /// where its publication found the record's name taken. The entry under the name stands as it stood, of
@@ -111,7 +112,8 @@ impl Mappings {
         bytes: &[u8],
     ) -> io::Result<()> {
         let held = directory.borrow();
-        let file = Self::published_in(held, name, bytes, true, None, left_standing)?;
+        let reached = &mut RecordStep::Create;
+        let file = Self::published_in(held, name, bytes, true, None, left_standing, reached)?;
         let installed = held.links(name, &file);
         Self::settled(directory, installed)
     }
@@ -121,7 +123,8 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> Result<File, (io::Error, Option<File>)> {
-        let published = Self::published_in(directory, name, bytes, true, None, unreplaced);
+        let reached = &mut RecordStep::Create;
+        let published = Self::published_in(directory, name, bytes, true, None, unreplaced, reached);
         let file = published.map_err(|error| (error, None))?;
         match Self::settled(directory, directory.links(name, &file)) {
             Ok(()) => Ok(file),

@@ -42,16 +42,25 @@
 //!   lowest-numbered owner host alone: on a host with an owner host numbered below it the word ends by
 //!   name ahead of every read, since the seed names its host owner under the first attach entry's key and
 //!   such a host's assignment carries another. Ahead of the owner lock it reads the
-//!   mapped volume, plans the configuration for it as a start does for a volume with no record, and opens
-//!   the configuration's table, so a configuration the plan refuses, mappings that do not read and a table
-//!   that does not open each end it with nothing removed. Under the lock it runs the reset above and, behind
+//!   host's instance and boot as `init` does, reads the mapped volume from mappings it holds to that pair,
+//!   plans the configuration for it as a start does for a volume with no record, holds the instance of the
+//!   configuration's own host to the host's, and opens
+//!   the configuration's table, and asks whether the configuration's keys have coverage pages that the
+//!   shard record's create admits (`lab_paged`), so a configuration the plan or that sizing refuses,
+//!   mappings that do not read and a table that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
+//!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, and one the locked
+//!   directory records otherwise than the plan read it), each with nothing removed. It then runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
 //!   line names. Its line states the entries removed and the seed's line. A table that already holds the
 //!   shard's record under the same owner, volume and pages is left as it is and the seed's line states that
 //!   record's version; one that holds it under another owner or volume refuses the seed, with the reset
-//!   done and the log recorded. No other word seeds: `init` and `reset` write no record of the table.
+//!   done and the log recorded, and so does one that holds the volume's record and no record of the shard,
+//!   as a seed that ended between its two creates leaves it: the word then ends `VolumeRecorded` each time,
+//!   and the cell's emptying of the table's records of the volume stands ahead of the next seed. A `run`
+//!   over such a table passes its read of the layout and then reruns, since its role read finds no record
+//!   of the shard. No other word seeds: `init` and `reset` write no record of the table.
 //! - `format-set`, with no word behind it: it prints the format set this build declares, under the SHA-256 of
 //!   the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started,
 //!   the program's executable where the program is started by that executable's path, and in the form
@@ -82,7 +91,7 @@ use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::is_az;
 use kestrike::failover::records::{Host as OwnerHost, Layout};
 use kestrike::host::config::Config;
-use kestrike::host::lab::{lab_provision, lab_seed};
+use kestrike::host::lab::{lab_mapped, lab_paged, lab_provision, lab_seed};
 use kestrike::host::plan::Plan;
 use kestrike::storage::CpuSet;
 use kestrike::storage::store::Store;
@@ -291,7 +300,14 @@ impl<S: Store + Send> Lab<'_, S> {
     /// What a seed is given, each read ahead of the owner lock, so a refusal removes nothing and a table that
     /// waits holds no owner out: the volume of the state directory's mappings, the layout a start plans from
     /// `config` for that volume, which is the layout the seed's record holds and a later `run` reads, the
-    /// configuration's own host with its instance, and the opened store.
+    /// configuration's own host with its instance, and the opened store, whose limits hold pages for the
+    /// configuration's keys.
+    ///
+    /// The host's instance and boot are read first, by the read `init` takes them from. The mappings are
+    /// held to that pair, and the instance of the configuration's own host to that instance: the seed binds
+    /// the shard's first attach to the configuration's instance, and a file that names another host's, a
+    /// copy of that host's file among them, would seed a record that this host's start refuses and that a
+    /// second seed leaves as it stands.
     fn seed(&mut self, config: &Config) -> Result<Seed<S>, u8> {
         // The seed names its host the shard's owner under the first attach entry, whose key carries
         // incarnation 1: the incarnation `init` signs on the lowest-numbered owner host alone.
@@ -304,7 +320,11 @@ impl<S: Store + Send> Lab<'_, S> {
             );
             return Err(self.ended(REFUSED, later));
         }
-        let nvme = crate::run::mapped(&config.state)
+        let Some((shown, boot)) = (self.identity)() else {
+            let unread = "reset: the host's instance or its boot cannot be read";
+            return Err(self.ended(FAILED, unread));
+        };
+        let nvme = crate::run::mapped_on(&config.state, Some((&shown, &boot)))
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
         let plan = Plan::starting(config, CpuSet::empty(), Some(&nvme)).map_err(|refused| {
             let line = format!(
@@ -317,8 +337,17 @@ impl<S: Store + Send> Lab<'_, S> {
             let unlisted = "reset: the configuration names no instance of its own host";
             return Err(self.ended(REFUSED, unlisted));
         };
+        if instance.as_str() != shown {
+            let line = format!(
+                "reset: the configuration's own host is the instance {}, and this host reads as {shown}",
+                instance.as_str()
+            );
+            return Err(self.ended(REFUSED, line));
+        }
         let store = (self.store)(config)
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
+        lab_paged(&store, config.keys_max)
+            .map_err(|refused| self.ended(REFUSED, format!("reset: {refused}")))?;
         Ok((nvme, (config.host, instance), plan.layout(), store))
     }
 
@@ -341,6 +370,15 @@ impl<S: Store + Send> Lab<'_, S> {
             Ok(locked) => locked,
             Err(status) => return status,
         };
+        // The seed's mapping refusals stand ahead of the reset's first removal, so a mapping that the seed
+        // refuses loses no local record to a seed that cannot run.
+        if let Some((nvme, ..)) = &seed
+            && let Err(refused) = lab_mapped(&lock, nvme)
+        {
+            drop(lock);
+            self.swept("reset", &swept, &config.state);
+            return self.ended(FAILED, format!("reset: {refused}"));
+        }
         let ended = provision.reset(&mut lock);
         let seeded = seed
             .filter(|_| ended.is_ok())

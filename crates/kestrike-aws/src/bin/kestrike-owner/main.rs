@@ -14,10 +14,9 @@
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
-//! The lab build recognizes thirteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `start`, `kill`, `supervised-restart`, `stop` and `nominate`. For an empty argument list, an unknown first
-//! argument, or `format-set` with trailing arguments, it
-//! writes `UNANSWERED` to standard error and exits with
+//! The lab build recognizes fourteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
+//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `nominate`. For an empty argument list, an unknown
+//! first argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
 //! both gates. The serving composition of `kestrike::host` stands
@@ -30,7 +29,8 @@
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
 //! from the qualification of a verified assignment, the cases of the word `run` and the cases of the words
-//! `supervise` and `status` and of the exercise's four words (`supervise_tests`).
+//! `supervise` and `status` (`supervise_tests`), with those of the word `launch` and of the exercise's four
+//! words.
 //! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
 //! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
 //! `reset` each load the configuration their command line names and work on the files that the lab module's
@@ -48,14 +48,21 @@
 //! qualification of the state directory's verified assignment, and serves the volume of its mappings through
 //! the incarnation function, behind the bound claim of the mapped device entry. The bound claim requires the
 //! instance mark recorded at bind time and rejects every format 4 entry before dataplane acquisition.
-//! The seventh and the eighth word, `supervise` and `status`, are the module `supervise`. `supervise` is the
-//! owner's supervisor, the command of the
+//! The seventh, the eighth and the ninth word, `supervise`, `status` and `launch`, are the module `supervise`.
+//! `supervise` is the owner's supervisor, the command of the
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
 //! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
 //! cell, reads each end through the child's process descriptor and starts the next behind it, after a
 //! backoff or, behind a planned end of a run of 50 s or longer, with no wait, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
 //! device. `status` reads the supervisor's record, prints its newest start with that start's latest phase,
-//! its newest end and the lines that start's child left in it, and opens no device.
+//! its newest end and the lines that start's child left in it, and opens no device. `launch` reads three
+//! digests and writes nothing but its three lines, to its standard output: the executable that answers it,
+//! from its own image; the digest that the newest complete start in the part of the record it examines
+//! states for the file that start's child executed when its supervisor opened it; and the file at the path
+//! the kernel names for this invocation's executable at that lookup, which it opens only where a pin of
+//! the entry shows a regular file. Each line states a digest that was read or
+//! `unread` with its cause. The first is the running supervisor's own digest only where that supervisor
+//! was started from the same file and the file was not replaced since, which the word does not show.
 //! The last four words are the module `exercise`, the commands of the exercise on a lab host pair. `start`
 //! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
 //! status 0, and ends once the supervisor's record shows its newest child serving, or waiting at the phase
@@ -67,7 +74,7 @@
 //! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
 //! gives, which acts on what its own words name, and no word checks that those name the configuration's
 //! volume or state directory; the child that `kill` ends holds its device.
-//! The thirteenth word, `nominate`, is the module `nominate`: on the standby's host of a lab pair, beside
+//! The fourteenth word, `nominate`, is the module `nominate`: on the standby's host of a lab pair, beside
 //! that host's supervised owner, it builds the standby gate from the qualification of the state directory's
 //! verified assignment, which it reads under no owner lock, opens the configuration's table and runs the
 //! nomination of its own host through the lab door. It starts no owner and opens no device.
@@ -108,7 +115,7 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 #[cfg(kestrike_lab)]
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, start, kill, supervised-restart, stop and nominate, and this command line opens with none of them";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and nominate, and this command line opens with none of them";
 
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
 /// writes `UNANSWERED` to standard error and exits with status 2.

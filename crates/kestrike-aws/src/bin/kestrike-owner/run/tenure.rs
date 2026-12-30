@@ -7,7 +7,11 @@
 //!   transport, and composes no recovery, bring-up or serving loop of its own. The gates come to it from
 //!   its caller, which built them from the qualification of a verified assignment, and the endpoint's caps
 //!   from the plan over the storage the caller initialized (`Plan::owner`). The serving values are the
-//!   plan's (`Plan::serving`), over the configured listing and the configuration's periods.
+//!   plan's (`Plan::serving`), over the configured listing and the configuration's periods. The body builds
+//!   no clock provider of its own: the judgment of a planned restart's next start and the volume's
+//!   attachment each take one of the two providers that the start built from the configuration's key
+//!   `clock` (`clock`), the fixture's fixed reading under `fixture` and a reader of the bounded-clock
+//!   daemon's segment under `segment`.
 //! - VET-COMPARES-LAYOUT: For `Role::Restart` and `Role::Fresh`, `Plan::vet` runs before the sequence's first write.
 //!   `Plan::vet` requires `shard.reach == self.reach` and `volume.layout == self.layout`.
 //! - STANDBY-WAITS: a host the records name standby, or name in no role, waits in the incarnation
@@ -30,9 +34,10 @@
 //!   lineage arm preempts the former owner's registration. Between that write and that preempt the
 //!   former owner's registration holds the reservation.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
-//!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. Behind
-//!   either stop unproven, and behind a custody that holds its driver or dropped it, the process is kept
-//!   (`hold`): no later command is issued, nothing is released and no park follows. A park therefore
+//!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. A custody
+//!   that says the connect ran and refused names that same controller: the connect returns an attach error
+//!   only where it took no handle from the stage: where the stage held one it still holds it, and where it
+//!   held none the connect kept none. A park therefore
 //!   follows two proven stops, and a parked process holds a stopped controller and a stopped port until
 //!   the body returns them to the release.
 //! - CYCLE-ENDS-THE-RUN: a store request that ended unknown or failed as unavailable ends the cycle, also
@@ -58,6 +63,11 @@
 //!   cycle. A wait that neither enrolls nor takes over calls no vetting step, so it waits on behind such
 //!   an end, and the shard's write-back behind an enrollment stands behind no step: the run reads those
 //!   ends when its incarnation returns.
+//! - TABLE-STAYS: a serving owner's session, its watermark log and its volume's records are one table's. The
+//!   reader of the reread configuration refuses a file that names another table or Region than the one the
+//!   tenure serves over ([`reread`]), so no roll ends a tenure for a start that would find no record of the
+//!   volume in the file's table. The refusal is of the reread file alone: it holds nothing of what that
+//!   table's records state, and the judgment behind it is a start's with no record.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -67,7 +77,8 @@
 //!   stand: where it did, a stopped end of the incarnation or of its park reads as the clock's fault, and a
 //!   stop that stood ahead of the failure stays a stop.
 //! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line,
-//!   the clock line and each line of the port's reset log to the one in front of standard error, which the
+//!   the clock line, the line of the connect's wait and each line of the port's reset log to the one in
+//!   front of standard error, which the
 //!   start lends the bring-up for its port. The reset log is what DPDK's log stream took while the driver's
 //!   re-initialization ran, captured in memory, whichever library wrote a line of it; each of its lines is
 //!   offered to the handoff, which can refuse one. No write of the composition's, on an incarnation that
@@ -82,6 +93,10 @@
 //!   driver's watchdog runs inside the port's service on that thread, outside the capture, and its
 //!   `Keep alive timeout` and `Trigger reset is on` lines go the same way, so a write of one waits on no
 //!   reader. The body formats no open line: the library writes each open's one line.
+//! - COUNT-APART: the thread that rereads the configuration ahead of a planned restart also makes each read of
+//!   the network card's count of packets past the bandwidth allowance, for which the card's driver holds the
+//!   calling thread. The body lends it the port's read ahead of the incarnation, so no turn of the owner makes
+//!   one. A run whose thread did not start says so once, and its owner's egress is not shaped.
 //! - STATUSES-RELAYED: a run that was given a status descriptor publishes through the incarnation
 //!   function's link with the status period, its `Starting` status first, and a relay on a thread of the
 //!   incarnation's scope takes each status of the link's cell and writes it to the descriptor as one frame
@@ -108,23 +123,26 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use kestrike::bind::supervise::{WITNESS_US, delivered, frames};
-use kestrike::bind::{FreshRecords, Metadata, NvmeBinding};
+use kestrike::bind::{FreshRecords, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::fresh::Refusals;
 use kestrike::failover::identity::Key;
 use kestrike::failover::reconcile::StandbyGate;
-use kestrike::failover::records::{EXECUTION, Execution, Host, ShardRecord, VolumeRecord};
+use kestrike::failover::records::{Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
+use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::{STATUS_US, StrayedRoll};
+use kestrike::host::duties::{NamedVersion, STATUS_US, StoppedFills, StrayedRoll};
+use kestrike::host::fencer::{Admitted, Connect, Kept};
 use kestrike::host::incarnation::{
-    Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
+    Announce, Composition, Device, Ending, Held, Opening, Serving, Single, Stopped,
 };
-use kestrike::host::lab::{LabHanded, lab_clock};
+use kestrike::host::lab::{LabHanded, LabPending};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
+use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
@@ -133,11 +151,16 @@ use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
+use kestrike::storage::device::{Exclusion, exclusion};
+use kestrike::storage::portable::Absent;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
-use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
+use kestrike::storage::{
+    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk, Storage,
+};
 
-use super::hold::hold;
-use super::lines::{kept_panic, said};
+use super::clock::Clocks;
+use super::hold::Unproven;
+use super::lines::{Counted, Last, Under, offered, said, tell};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -146,7 +169,9 @@ use super::stage::Stage;
 const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 /// The drain bound of each teardown, in microseconds of the turn clock.
 const PATIENCE_US: u64 = 30_000_000;
-/// How often a serving turn reads the store client's gain, in microseconds of the turn clock.
+/// How often a serving turn reads the store client's gain, in microseconds of the turn clock. The hook judges
+/// the period on the turn's sample, the one reading of the turn clock its turn hands it, so a read can come
+/// one turn late.
 const CHECK_US: u64 = 10_000;
 /// The longest one sleep of a park, in microseconds, so a stop request ends a park's call within it.
 const SLICE_US: u64 = 50_000;
@@ -157,9 +182,9 @@ const PARK_US: u64 = 1_000_000;
 
 /// What the start hands the body beside the dataplane: the gates, the plan and the configuration it was
 /// built from, the endpoint's caps the plan gave over the storage, the run and the label of the volume's
-/// last end, the inputs of the sequences, the store's client, the host-local records, the storage, and the
-/// process's stop flag and two handoffs, and the write end of its supervisor's status pipe where it was
-/// given one.
+/// last end, the inputs of the sequences, the store's client, the host-local records, the storage, the two
+/// clock providers the start built from the configuration's word, and the process's stop flag and two
+/// handoffs, and the write end of its supervisor's status pipe where it was given one.
 pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
@@ -176,8 +201,10 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) inputs: Inputs,
     pub(crate) client: Client<S, L>,
     pub(crate) local: FreshRecords<'l>,
-    pub(crate) metadata: &'p dyn Metadata,
     pub(crate) storage: &'p Storage<LinuxPlatform>,
+    /// The two clock providers, of the kind the configuration's key `clock` names: one for the judgment of a
+    /// planned restart's next start and one for the volume's attachment.
+    pub(crate) clocks: Clocks,
     /// The CPUs the store lane runs on, the recovery helpers' set.
     pub(crate) cpus: CpuSet,
     pub(crate) stop: &'p AtomicBool,
@@ -185,6 +212,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) err: &'p Handoff,
     /// The write end of the supervisor's status pipe, where the run was given one (STATUSES-RELAYED).
     pub(crate) status: Option<&'p File>,
+    pub(crate) unproven: &'p Unproven,
 }
 
 /// How the body's incarnation ended.
@@ -197,8 +225,11 @@ pub(crate) enum Outcome {
         left: Option<Exit>,
         /// What the run holds of its store cycle.
         cycle: Cycle,
-        /// The refusal of the connect's install, of either kind, which the fencer does not keep.
+        /// The refusal of the connect's install, of either kind. The fencer keeps an install's attach error for
+        /// the open's cause and nothing of a readiness sample that failed.
         install: Option<String>,
+        /// The cause of a refused open whose fencer timed a command out at its step's deadline, as it prints.
+        late: Option<String>,
     },
 }
 
@@ -252,6 +283,27 @@ pub(crate) enum Parking {
     Standby,
     /// The composition's stop has run: a park behind it is an exit's.
     Stopped,
+}
+
+/// The reader's judgment of the configuration file at `path`, reread while an owner serves over the table
+/// and the Region of `serving` (TABLE-STAYS): the judgment of a start with no record (`plan::judged`),
+/// behind the refusal of a file that names another table or Region. The line names the serving pair and no
+/// value of the reread file.
+pub(crate) fn reread(
+    path: &Path,
+    cpus: CpuSet,
+    mapped: &NvmeBinding,
+    serving: &(String, String),
+) -> Result<(), String> {
+    let (table, region) = serving;
+    let file = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
+    if (&file.table, &file.region) != (table, region) {
+        return Err(format!(
+            "the file names another table or Region than the serving owner's, {table} in {region}: a \
+             move to another table needs a stopped owner and a seed of that table"
+        ));
+    }
+    plan::judged(path, cpus, Some(mapped))
 }
 
 /// The step of a failed turn clock, in microseconds: each reading of one sleeps the step and counts it.
@@ -459,11 +511,114 @@ pub(crate) fn looked(
 pub(crate) fn incarnation<'b, 'e, 'l, S, L>(
     parts: Parts<'_, 'l, S, L>,
     dataplane: Dataplane<'b, 'e, LinuxPlatform>,
-    stage: &Stage<'l>,
+    stage: &'b Stage<'l>,
 ) -> (Returned<'b, 'e>, Outcome)
 where
     S: Store + Send,
     L: WatermarkLog + Send,
+{
+    let (role, install) = (Cell::new(None::<Role>), Cell::new(None::<String>));
+    let (registration, metadata, err) = (dataplane.registration, parts.local.metadata, parts.err);
+    let unconnected = |refused| ConnectError::Attach(SpdkAttachError::Authority(refused));
+    // A restart's record is read ahead of the handle's take: a read that refuses or unwinds leaves the
+    // handle with the stage for its stop.
+    let recorded =
+        || LocalSource::local(stage.lock).map_err(|_| unconnected(AdmissionError::Record));
+    let mapped = parts.mapped.clone();
+    match exclusion(mapped.kind.name(), mapped.pci) {
+        Some(Exclusion::SingleReach(reach)) => {
+            let connect = Admitted(|kept| match kept {
+                Kept::Admission(admission) => connected(stage, &install, err, |pending| {
+                    pending.install_single_fresh(metadata, registration, (admission, reach))
+                }),
+                Kept::Built(built) => {
+                    let record = recorded()?;
+                    connected(stage, &install, err, |pending| {
+                        pending.install_single_restart(registration, (record, reach, &built))
+                    })
+                }
+            });
+            let admit = Box::new(move |reach| {
+                let admitted = stage.lent(|pending| pending.admit(metadata, reach));
+                admitted.unwrap_or(Err(SpdkAttachError::Authority(AdmissionError::Binding)))
+            });
+            let single = Some(Single { mapped, admit });
+            tenure(
+                parts,
+                dataplane,
+                stage,
+                (&role, &install),
+                (connect, single),
+            )
+        }
+        Some(Exclusion::Reservations) | None => {
+            let connect = || match role.get() {
+                Some(Role::Fresh) => connected(stage, &install, err, |pending| {
+                    pending.install_fresh(metadata, registration)
+                }),
+                _ => {
+                    let record = recorded()?;
+                    connected(stage, &install, err, |pending| {
+                        pending.install_restart(registration, record)
+                    })
+                }
+            };
+            tenure(parts, dataplane, stage, (&role, &install), (connect, None))
+        }
+    }
+}
+
+fn connected<'l, D, T>(
+    stage: &Stage<'l>,
+    install: &Cell<Option<String>>,
+    err: &Handoff,
+    installed: impl FnOnce(LabPending<'l>) -> Result<T, ConnectError<D>>,
+) -> Result<T, ConnectError<D>> {
+    let Some(pending) = stage.take() else {
+        let refused = SpdkAttachError::Authority(AdmissionError::Binding);
+        return Err(ConnectError::Attach(refused));
+    };
+    let ((pairs, granted), (depth, kept)) = pending.queues();
+    said(
+        err,
+        format_args!(
+            "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \
+             keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
+        ),
+    );
+    if let Some((part, commands)) = pending.part_grant() {
+        said(
+            err,
+            format_args!(
+                "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
+                 bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
+            ),
+        );
+    }
+    let connected = installed(pending);
+    // The run's last line names either refusal of an install. The fencer keeps an install's attach error
+    // for the open's cause, and nothing of a readiness sample that failed.
+    match &connected {
+        Err(ConnectError::Unready(_, unready)) => install.set(Some(format!("{unready:?}"))),
+        Err(ConnectError::Controller(_)) => {
+            install.set(Some("the controller's readiness sample failed".to_owned()));
+        }
+        Ok(_) | Err(ConnectError::Attach(_)) => {}
+    }
+    connected
+}
+
+fn tenure<'b, 'e, 'l, S, L, C>(
+    parts: Parts<'_, 'l, S, L>,
+    mut dataplane: Dataplane<'b, 'e, LinuxPlatform>,
+    stage: &Stage<'l>,
+    (role, install): (&Cell<Option<Role>>, &Cell<Option<String>>),
+    (connect, single): (C, Option<Single<'b>>),
+) -> (Returned<'b, 'e>, Outcome)
+where
+    S: Store + Send,
+    L: WatermarkLog + Send,
+    C: Connect<SpdkDisk<'l>>,
 {
     let Parts {
         gate,
@@ -480,15 +635,17 @@ where
         inputs,
         client,
         mut local,
-        metadata,
         storage,
+        clocks,
         cpus,
         stop,
         out,
         err,
         status,
+        unproven,
     } = parts;
-    let (arena, registration) = (dataplane.arena, dataplane.registration);
+    let panics = panic_note::mark(panic_note::owner().unwrap_or(0));
+    let arena = dataplane.arena;
     let volume = inputs.holder().volume;
     let link = Link::default();
     let listed = |host: Host| config.instance(host);
@@ -501,59 +658,21 @@ where
     let turns = Turns::default();
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
-    let role = Cell::new(None::<Role>);
     let cycle = Cell::new(None::<CycleEnd>);
     let vet =
         |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
             role.set(Some(named));
             vetted(&cycle, client, |client| {
-                kestrike::host::ranges::vet(plan, client, named, volume, shard)
+                kestrike::host::ranges::vet(plan, client, (named, &config.state), volume, shard)
             })
         };
-    let install = Cell::new(None::<String>);
-    let connect = || {
-        let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
-        // A restart's record is read ahead of the handle's take: a read that refuses or unwinds leaves the
-        // handle with the stage for its stop.
-        let record = match role.get() {
-            Some(Role::Fresh) => None,
-            _ => match LocalSource::local(stage.lock) {
-                Ok(record) => Some(record),
-                Err(_) => return unconnected(AdmissionError::Record),
-            },
-        };
-        let Some(pending) = stage.take() else {
-            return unconnected(AdmissionError::Binding);
-        };
-        if let Some((asked, granted)) = pending.short_pairs() {
-            said(
-                err,
-                format_args!(
-                    "the controller granted {granted} of the {asked} queue pairs the plan asked: this owner \
-                     serves over {granted}"
-                ),
-            );
-        }
-        let connected = match record {
-            None => pending.install_fresh(metadata, registration),
-            Some(record) => pending.install_restart(registration, record),
-        };
-        // The fencer keeps neither refusal of an install: the run's last line names it.
-        match &connected {
-            Err(ConnectError::Unready(_, unready)) => install.set(Some(format!("{unready:?}"))),
-            Err(ConnectError::Controller(_)) => {
-                install.set(Some("the controller's readiness sample failed".to_owned()));
-            }
-            Ok(_) | Err(ConnectError::Attach(_)) => {}
-        }
-        connected
-    };
+    let late = Cell::new(None::<String>);
     // A waiting role's wait (STANDBY-WAITS). Its witness clock is the turn clock, read anew at each call; its
     // enrollment makes the local record durable through the owner lock; and the volume's controller is this
     // host's, since the stage attached the mapped controller under its bound claim ahead of this body.
     let mut witnessing = BootClock::default();
     let mut witness_us = || turns.turn(reading(&mut witnessing), stop, std::thread::sleep);
-    let (lock, host) = (local.lock, local.host);
+    let (lock, host, metadata) = (local.lock, local.host, local.metadata);
     let mut persist = |key: Key| lock.persist_standby(host, metadata, key);
     let mut attached = || true;
     // Whether the wait still looks for a witness: a look that returned an error is its last.
@@ -561,17 +680,20 @@ where
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
     let (hosted, reader) = Hosted::read_at_once(
-        lab_clock(),
+        clocks.restart,
         LinuxPlatform,
         Box::new(BootClock::default()),
         *dataplane.budget,
     )
-    .rereading();
-    let file = path.to_path_buf();
+    .rereading(&mut dataplane.transport);
+    let (file, serving) = (
+        path.to_path_buf(),
+        (config.table.clone(), config.region.clone()),
+    );
     let reads = std::thread::Builder::new().spawn(move || {
         let placed = cpus.apply_current();
         reader.run(|| match &placed {
-            Ok(()) => plan::judged(&file, cpus, Some(&mapped)),
+            Ok(()) => reread(&file, cpus, &mapped, &serving),
             Err(error) => Err(format!(
                 "the reader of the configuration is not placed on the recovery CPUs: {error}"
             )),
@@ -580,7 +702,9 @@ where
     if let Err(error) = reads {
         said(
             err,
-            format_args!("the reader of the configuration did not start: {error}"),
+            format_args!(
+                "the reader of the configuration did not start, and the owner's egress is not shaped: {error}"
+            ),
         );
     }
     said(
@@ -602,22 +726,23 @@ where
         },
         inputs: &inputs,
         instance: &listed,
-        execution: Execution::new([0; EXECUTION]),
+        execution: run.1.execution(),
         client,
         local: &mut local,
+        state: &config.state,
         plane: &mut listing,
         refusals: &mut refusals,
         device: Device {
             connect,
             arena,
             clock: fencing,
-            single: None,
+            single,
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut recovery,
         attachment: Attachment {
             storage,
-            clock: lab_clock(),
+            clock: clocks.attachment,
             depth: plan.depth(),
             grant: plan.grant(),
             tick: plan.tick(),
@@ -655,6 +780,12 @@ where
     let mut checked = 0_u64;
     let mut held = None::<(&'static str, Option<String>)>;
     let mut rolling = None::<StrayedRoll>;
+    let mut stopped = None::<StoppedFills>;
+    let mut told = None::<NamedVersion>;
+    let mut noted = DeviceNotes::default();
+    let mut shaped = false;
+    let mut counted = None::<Counted>;
+    let grant = plan.grant();
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -693,13 +824,20 @@ where
             };
             lane_behind(&cycle, client, start)
         };
-        // The library writes the open's line; the binary reports nothing of an open itself.
-        let opened = |_: &Opening| {};
+        // The library writes the open's line. The binary keeps the cause of a refused open whose command
+        // passed its deadline for the run's last line.
+        let opened = |opening: &Opening| {
+            if let Opening::Refused(cause @ Cause::Late(_)) = opening {
+                late.set(Some(cause.to_string()));
+            }
+        };
+        // This build keeps no restart's request to retire: the intake refuses, and the request comes back in the
+        // incarnation's end.
         incarnate(
             (gate, standby),
             composition,
             now_us,
-            (vet, lane, opened),
+            (vet, lane, opened, |_| false),
             |owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
                 if now.saturating_sub(checked) < CHECK_US {
                     return None;
@@ -711,6 +849,32 @@ where
                     if let Some(roll) = strayed {
                         said(err, format_args!("{roll}"));
                     }
+                }
+                let fills = duties.stopped_fills(owner);
+                if fills != stopped {
+                    stopped = fills;
+                    if let Some(fills) = fills {
+                        said(err, format_args!("{fills}"));
+                    }
+                }
+                if !shaped {
+                    let under = Under {
+                        bounds: owner.run_bounds(),
+                        checks: owner.body_check_threads(),
+                        operations: grant.operations,
+                        bytes: grant.bytes,
+                    };
+                    shaped = offered(out, under);
+                }
+                tell(out, &mut told, duties.named_version(owner));
+                let age = owner.authority_report().freshness_age_us;
+                counted.get_or_insert_default().take(duties.views(), age);
+                let notes = owner.device_notes();
+                if notes != noted {
+                    for line in notes.since(&noted) {
+                        said(err, line);
+                    }
+                    noted = notes;
                 }
                 if duties.start_changed(&mut held)
                     && let Some(refusal) = duties.start_refused()
@@ -735,19 +899,32 @@ where
                 let (handed, transport) = match held {
                     Held::Driver { disk, transport } => (Some(LabHanded::Driver(disk)), transport),
                     Held::Table { table, transport } => (Some(LabHanded::Table(table)), transport),
-                    Held::Transport(transport) => (stage.take().map(LabHanded::Pending), transport),
-                    Held::Volume { .. } => hold("a volume that did not quiesce keeps its driver"),
-                    Held::Owner(_) => hold("an owner that did not shut down keeps its driver"),
-                    Held::Unwound(_) => hold("a release that unwound dropped its driver unstopped"),
+                    // Behind a connect that ran and refused, as where no connect ran, the handle the stage
+                    // holds is the controller to stop: the connect returns an attach error only where it
+                    // took no handle from the stage, and a refused install hands its driver back. Where
+                    // the stage held a handle it still holds it, and where it held none the connect kept
+                    // none.
+                    Held::Transport(transport) | Held::Refused(transport) => {
+                        (stage.take().map(LabHanded::Pending), transport)
+                    }
+                    Held::Volume { .. } => {
+                        unproven.hold("a volume that did not quiesce keeps its driver")
+                    }
+                    Held::Owner(_) => {
+                        unproven.hold("an owner that did not shut down keeps its driver")
+                    }
+                    Held::Unwound(_) => {
+                        unproven.hold("a release that unwound dropped its driver unstopped")
+                    }
                 };
                 if let Some(handed) = handed
                     && let Err(cause) = stage.halt(handed)
                 {
-                    hold(&cause);
+                    unproven.hold(&cause);
                 }
                 let mut port = transport.into_port();
                 if port.stop().is_err() {
-                    hold("the port's stop stayed unproven");
+                    unproven.hold("the port's stop stayed unproven");
                 }
                 stopped_port.set(Some(port));
                 Ok::<(), Infallible>(())
@@ -756,7 +933,7 @@ where
                 // The wait's first call takes the controller no connect took to its proven stop.
                 let quiesce = || {
                     let halt = |pending| stage.halt(LabHanded::Pending(pending));
-                    quiesced(|| stage.take(), halt, |cause| hold(cause));
+                    quiesced(|| stage.take(), halt, |cause| unproven.hold(cause));
                 };
                 let look = || {
                     looked(
@@ -774,7 +951,7 @@ where
             },
         )
     });
-    let install = install.take();
+    let (install, late) = (install.take(), late.take());
     // The relay has returned: each status the cell still holds and, behind them, the final status the
     // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).
     let last_frames = |unpublished: Option<&Status>| {
@@ -788,9 +965,22 @@ where
         stopped,
         client,
         unpublished,
+        counted: last,
         ..
     } = ending;
     last_frames(unpublished.as_deref());
+    if let Some(mut counted) = counted {
+        counted.last = last.map(|(volume, puts)| {
+            let absent = volume.clock.absent;
+            Last {
+                following_reads: volume.following_sent,
+                kept_reads: volume.reads_kept,
+                undated_fills: absent.total() - absent.of(Absent::LiveDeadlinePassed),
+                journal_waits: puts.journal_waits + puts.record_waits,
+            }
+        });
+        said(err, counted);
+    }
     // The tally of the client's whole life names an end that the serving turns' gain did not
     // show: a request of the role read, of the sequence or of the park.
     let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));
@@ -801,23 +991,18 @@ where
     };
     let (exit, left) = turns.ended(exit, left);
     let outcome = Outcome::Ended {
-        cycle: Cycle::read(
-            cycle.get(),
-            tallied,
-            &exit,
-            left.as_ref(),
-            kept_panic().is_some(),
-        ),
+        cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
         exit,
         left,
         install,
+        late,
     };
     let returned = match (returned, stopped_port.take()) {
         (Some(transport), _) => Returned::Transport(transport),
         (None, Some(port)) => Returned::Port(port),
         // A stop that returned handed its port over first, so no end reaches this arm with a port at
         // large; an end that did would have no port to give the release.
-        (None, None) => hold("the incarnation's stop handed no port back"),
+        (None, None) => unproven.hold("the incarnation's stop handed no port back"),
     };
     (returned, outcome)
 }

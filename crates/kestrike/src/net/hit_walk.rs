@@ -7,14 +7,29 @@ use super::datagram::PeerId;
 use super::frame::DATA_DIGEST_LEN;
 use super::walk::{Session, Walks};
 use crate::storage::{Crc32c, HitChunk, HitFold, HitNote, HitResult, HitTaker, ReadOp};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Debug, Default)]
+pub(crate) struct Hashed {
+    tag: AtomicU64,
+    crc: AtomicU64,
+}
+
+impl Hashed {
+    pub(crate) fn read(&self) -> (u64, u64) {
+        let (tag, crc) = (&self.tag, &self.crc);
+        (tag.load(Ordering::Relaxed), crc.load(Ordering::Relaxed))
+    }
+}
 
 pub(super) const FRAGMENTS: usize = 32;
 const SESSION: u64 = 1 << 63;
 const CRCS: usize = 2;
-const DIGESTS: usize = CRCS + FRAGMENTS / 2;
 
-const _: () = assert!(DIGESTS + 2 * FRAGMENTS == crate::storage::RESULT_WORDS);
+const _: () = assert!(crate::storage::result_words(FRAGMENTS) == crate::storage::RESULT_WORDS);
 const _: () = assert!(DATA_DIGEST_LEN == 16 && crate::storage::NOTE_WORDS == 6);
+const _: () = assert!(crate::storage::CUT_EDGE == super::geometry::FRAGMENT_LEN as u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Named {
@@ -57,6 +72,11 @@ impl Named {
     }
 }
 
+/// Where the digests of a result of `count` fragments begin, behind two checksums a word.
+const fn digests_at(count: usize) -> usize {
+    crate::storage::result_words(count) - 2 * count
+}
+
 fn write(result: &mut HitResult, epoch: u32, whole: u64, crcs: &[u32], digests: &[[u8; 16]]) {
     let count = crcs.len().min(FRAGMENTS);
     result[0] = count as u64 | u64::from(epoch) << 32;
@@ -65,8 +85,9 @@ fn write(result: &mut HitResult, epoch: u32, whole: u64, crcs: &[u32], digests: 
         let high = pair.get(1).copied().unwrap_or(0);
         result[CRCS + at] = u64::from(pair[0]) | u64::from(high) << 32;
     }
+    let first = digests_at(count);
     for (at, digest) in digests.iter().take(count).enumerate() {
-        [result[DIGESTS + 2 * at], result[DIGESTS + 2 * at + 1]] = words(*digest);
+        [result[first + 2 * at], result[first + 2 * at + 1]] = words(*digest);
     }
 }
 
@@ -75,7 +96,7 @@ pub(super) struct Made<'r>(pub(super) &'r HitResult);
 
 impl Made<'_> {
     pub(super) fn count(&self) -> usize {
-        (self.0[0] as u8 as usize).min(FRAGMENTS)
+        usize::from(self.0[0] as u8)
     }
 
     pub(super) fn epoch(&self) -> u32 {
@@ -91,7 +112,31 @@ impl Made<'_> {
     }
 
     pub(super) fn digest(&self, at: usize) -> [u8; DATA_DIGEST_LEN] {
-        bytes([self.0[DIGESTS + 2 * at], self.0[DIGESTS + 2 * at + 1]])
+        let first = digests_at(self.count()) + 2 * at;
+        bytes([self.0[first], self.0[first + 1]])
+    }
+
+    pub(super) fn joined(&self, rest: Made<'_>) -> HitResult {
+        let (first, later) = (self.count(), rest.count());
+        let count = first + later;
+        let mut joined = [0; crate::storage::RESULT_WORDS];
+        let made = first > 0 && later > 0 && self.epoch() == rest.epoch();
+        if !made || count > FRAGMENTS {
+            return joined;
+        }
+        joined[0] = count as u64 | u64::from(self.epoch()) << 32;
+        joined[1] = self.whole() | rest.whole() << first;
+        let digests = digests_at(count);
+        for to in 0..count {
+            let (from, at) = if to < first {
+                (*self, to)
+            } else {
+                (rest, to - first)
+            };
+            joined[CRCS + to / 2] |= u64::from(from.crc(at)) << (32 * (to % 2));
+            joined[digests + 2 * to..][..2].copy_from_slice(&words(from.digest(at)));
+        }
+        joined
     }
 }
 
@@ -125,6 +170,8 @@ pub(crate) struct ThreadWalk {
     walks: Walks,
     job: u64,
     start: u64,
+    bare: u64,
+    told: Arc<Hashed>,
 }
 
 impl ThreadWalk {
@@ -134,7 +181,20 @@ impl ThreadWalk {
             walks: Walks::new(crc, 1, FRAGMENTS),
             job: 0,
             start: 0,
+            bare: 0,
+            told: Arc::default(),
         }
+    }
+
+    pub(crate) fn told(&self) -> Arc<Hashed> {
+        Arc::clone(&self.told)
+    }
+
+    fn tell(&self) {
+        let (tag, crc) = self.walks.hashed();
+        self.told.tag.store(tag, Ordering::Relaxed);
+        let crc = crc.saturating_add(self.bare);
+        self.told.crc.store(crc, Ordering::Relaxed);
     }
 }
 
@@ -146,8 +206,14 @@ pub(crate) struct Keyed<'k, K> {
 impl<K: DataKeys> HitFold for Keyed<'_, K> {
     fn fold(&mut self, chunk: HitChunk<'_>, result: &mut HitResult) -> u32 {
         let Self { walk, keys } = self;
+        let last = chunk.part + 1 == chunk.parts;
         let Some(note) = chunk.note else {
-            return walk.crc.checksum(chunk.bytes);
+            let sum = walk.crc.checksum(chunk.bytes);
+            walk.bare = walk.bare.saturating_add(chunk.bytes.len() as u64);
+            if last {
+                walk.tell();
+            }
+            return sum;
         };
         let named = Named::of(note);
         if chunk.part == 0 {
@@ -171,7 +237,7 @@ impl<K: DataKeys> HitFold for Keyed<'_, K> {
             walk.walks
                 .fold(op, chunk.at, chunk.bytes, &mut running, None);
         }
-        if chunk.part + 1 == chunk.parts {
+        if last {
             let range = walk.start..chunk.at + chunk.bytes.len() as u64;
             if let Some((peer, nonces)) = session {
                 keys.with_data_hash((peer, named.epoch), named.endpoint, nonces, |hash| {
@@ -186,6 +252,7 @@ impl<K: DataKeys> HitFold for Keyed<'_, K> {
                 taken.body_crcs,
                 taken.digests,
             );
+            walk.tell();
         }
         running.finish()
     }
@@ -207,6 +274,13 @@ impl DataKeys for BodyKeys {
 pub(crate) struct Hits {
     taker: HitTaker,
     walk: ThreadWalk,
+    #[cfg(test)]
+    left: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LEAVES_HITS: std::cell::RefCell<Option<Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Hits {
@@ -214,12 +288,23 @@ impl Hits {
         Self {
             taker,
             walk: ThreadWalk::new(crc),
+            #[cfg(test)]
+            left: LEAVES_HITS.with_borrow(Clone::clone),
         }
+    }
+
+    pub(crate) fn hashed(&self) -> Arc<Hashed> {
+        self.walk.told()
     }
 }
 
 impl Source for Hits {
     fn take_one(&mut self, keys: &BodyKeys) -> bool {
+        #[cfg(test)]
+        if let Some(left) = &self.left {
+            left.fetch_or(self.taker.waits(), std::sync::atomic::Ordering::AcqRel);
+            return false;
+        }
         let walk = &mut self.walk;
         self.taker.take_one_with(&mut Keyed { walk, keys })
     }

@@ -121,9 +121,12 @@ pub struct WarmReport {
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
     pub slot_superseded: u64,
     pub slot_withheld: u64,
+    /// `slot_version` identifies the loaded slot's checkpoint family version.
+    pub slot_version: Option<u32>,
     /// Entries the conversion omitted with an absent pair, with a covered `(key, version)`, or at version 0 with a
     /// key the coverage touches.
     pub omitted: u64,
+    pub omitted_places: u64,
     /// The conversion counts each entry it skips for permanent expiry.
     pub expired: u64,
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
@@ -265,7 +268,9 @@ struct WarmRecord {
     first_lsn_read: Option<ReadEnd>,
     slot_superseded: u64,
     slot_withheld: u64,
+    slot_version: Option<u32>,
     omitted: u64,
+    omitted_places: u64,
     expired: u64,
     installed: u64,
 }
@@ -348,7 +353,7 @@ impl Recorder {
         warm.suffix_tails = load.suffix.tails.len() as u32 - warm.suffix_closed;
         let behind = load.suffix.behind.iter();
         warm.suffix_behind = behind.fold(0, |sum, (_, count)| sum.saturating_add(*count));
-        warm.suffix_dropped = load.suffix.dropped.len() as u64;
+        warm.suffix_dropped = load.suffix.dropped;
         warm.suffix_unread = load.suffix.unread.len() as u64;
         warm.suffix_wide = load.suffix.wide;
         warm.first_unread_lsn = load.suffix.first_missed;
@@ -358,6 +363,7 @@ impl Recorder {
         warm.second_reads = load.second_reads;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
+        warm.slot_version = load.version;
         self.report.suffix_missed = load.suffix.missed;
         self.report.suffix_overlong = load.suffix.overlong;
     }
@@ -384,6 +390,11 @@ impl Recorder {
 
     pub(super) fn warm_converted(&mut self, omitted: u64, expired: u64) {
         (self.report.warm.omitted, self.report.warm.expired) = (omitted, expired);
+    }
+
+    pub(super) fn warm_omits_places(&mut self, members: u32) {
+        let count = &mut self.report.warm.omitted_places;
+        *count = count.saturating_add(u64::from(members));
     }
 
     /// A commit decides the warm load even when it installs zero entries.
@@ -458,7 +469,9 @@ impl Recorder {
                 suffix_overlong,
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,
+                slot_version: warm.slot_version,
                 omitted: warm.omitted,
+                omitted_places: warm.omitted_places,
                 expired: warm.expired,
                 installed: warm.installed,
                 cause,

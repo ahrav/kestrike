@@ -76,6 +76,7 @@ use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepR
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, Marks, NvmeBinding};
 use super::metadata::Metadata;
 use super::names;
+use super::owners_root::{self, RootRule};
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
 
@@ -173,20 +174,20 @@ impl VfioPosture {
             false => "carries no",
         };
         let cause = format!(
-            "one of these holds: the IOMMU class /sys/class/iommu, the mount table or \
-             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host \
-             has no guest IOMMU, and that parameter is not Y or the command gives no {word}; the \
-             host has a guest IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. \
-             The command {carried} {word}"
+            "one of these holds: the mount table cannot be read or fails its check; the IOMMU \
+             class /sys/class/iommu or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
+             could not be read; the host has no guest IOMMU, and that parameter is not Y or the \
+             command gives no {word}; the host has a guest IOMMU and the parameter reads Y; the \
+             vfio-pci driver is not loaded. The command {carried} {word}"
         );
         let remedy = format!(
-            "where a mount covers one of those entries or the mount table cannot be read, run \
-             {program} in the host's own mount namespace; otherwise load vfio-pci where it is not \
-             loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
-             until every binding of this host is released: on a host with a guest IOMMU whose \
-             parameter reads Y, set it to N; on a host without one, set it to Y and give {word} \
-             only where the host stands on the no-IOMMU allowlist, and bind nothing on any other \
-             such host"
+            "where a mount covers one of those entries or the mount table cannot be read or fails \
+             its check, run {program} in the host's own mount namespace; otherwise load vfio-pci \
+             where it is not loaded; a change of \
+             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits until every binding of \
+             this host is released: on a host with a guest IOMMU whose parameter reads Y, set it \
+             to N; on a host without one, set it to Y and give {word} only where the host stands \
+             on the no-IOMMU allowlist, and bind nothing on any other such host"
         );
         (cause, remedy)
     }
@@ -349,6 +350,11 @@ pub enum BindError {
         state_dir: PathBuf,
     },
     Marked(BootMarkRefusal),
+    /// The binder rejects a request that violates `rule` before checking devices.
+    Root {
+        state_dir: PathBuf,
+        rule: RootRule,
+    },
     /// The state directory holds an entry under the mappings record's name
     /// that is no symbolic link, and the requested bind was not performed:
     /// the refusal comes ahead of every check of a device and of every
@@ -380,7 +386,10 @@ pub enum BindError {
     /// on a driver outside the set that release may unbind, or when the
     /// driver read fails.
     Changed,
-    /// `vfio-pci` is not loaded, or the VFIO mode contradicts the guest IOMMU or the allowlist.
+    /// The mount table cannot be read or fails its check; the IOMMU class or
+    /// the parameter `enable_unsafe_noiommu_mode` cannot be read or stands
+    /// under a mount; `vfio-pci` is not loaded; or the VFIO mode contradicts
+    /// the guest IOMMU or the allowlist.
     Posture,
     /// The device's IOMMU group holds anything but the device, its member
     /// listing cannot be read, or it is missing under a guest IOMMU. Only a
@@ -497,6 +506,10 @@ impl fmt::Display for BindError {
                 write!(f, "RecordChanged {{ state_dir: \"{state_dir}\" }}")
             }
             Self::Marked(refusal) => write!(f, "Marked: {refusal}"),
+            Self::Root { state_dir, rule } => {
+                let state_dir = escaped_path(state_dir);
+                write!(f, "Root({rule:?}) {{ state_dir: \"{state_dir}\" }}")
+            }
             Self::AlreadyBound {
                 state_dir,
                 requested_volume,
@@ -582,7 +595,7 @@ impl VfioUnbind<'_> {
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
 instance and boot identity, the module manifest, the controller's PCI vendor and device ID against the \
 record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
-supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records, except that over a record of format 5 a device whose function has left its address is passed over with no question to another record, and the release still opens each given owner's state directory and reads its record, also where it asks nothing of that record; a controller on \
+supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device at an address that another given owner's record names, unless that record is of an earlier boot and either names the release's own device or the release's own device is shown at that address, except that over a record of format 5 a device whose function has left its address is passed over with no question to another record, and the release still opens each given owner's state directory and reads its record, also where it asks nothing of that record; a controller on \
 vfio-pci reports no NVMe serial, so over a record of format 4 release identifies the volume by those facts \
 alone, and over one of format 5 by the record's mark as well";
 
@@ -1372,7 +1385,8 @@ impl<K: Kernel> Binder<K> {
     fn unmarked(&self, lock: &OwnerLock) -> Result<(), BindError> {
         let boot = self.host.shown_instance_and_boot().map(|(_, boot)| boot);
         lock.unmarked_boot(boot.as_deref())
-            .map_err(BindError::Marked)
+            .map_err(BindError::Marked)?;
+        owners_root::unmarked(lock, boot.as_deref())
     }
 
     fn state(&self, bdf: &str) -> DeviceState {
@@ -1555,7 +1569,7 @@ impl<K: Kernel> Binder<K> {
     /// finishes with the work before that read. A failed start leaves the
     /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
-        IpShows::start(&self.kernel).ok()
+        IpShows::start(&self.kernel, &self.host).ok()
     }
 
     fn function(&self, bdf: &str) -> io::Result<HeldDirectory> {
@@ -1964,6 +1978,7 @@ impl<K: Kernel> Binder<K> {
             {
                 return Err(BindError::Request);
             }
+            owners_root::check(&self.host, lock, request)?;
             let checks = || -> Result<_, BindError> {
                 let controller = request
                     .device
@@ -2012,7 +2027,7 @@ impl<K: Kernel> Binder<K> {
         // Each device's lock, taken once, spans its ownership check, the
         // record's publication and its driver move, so no other owner that
         // takes the device lock records or moves the device meanwhile.
-        let _devices = bdfs
+        let devices = bdfs
             .iter()
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
@@ -2146,13 +2161,23 @@ impl<K: Kernel> Binder<K> {
                 (Ok(()), None) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
                 }) {
-                    Err(discard) if moved.is_empty() => unkept(discard),
                     Err(discard) => {
-                        let text = format!(
-                            "{discard}, in the removal of the bind's record behind: {}",
-                            error.refusal()
-                        );
-                        unkept(io::Error::new(discard.kind(), text))
+                        // If removal and the record's metadata lookup both fail, the thread retains the device
+                        // locks because an unlink may still await a directory sync.
+                        if lock.directory().link_metadata(record).is_err() {
+                            let kept = (self.state_dir.clone(), devices);
+                            UNSYNCED.with_borrow_mut(|unsynced| unsynced.push(kept));
+                        }
+                        match moved.is_empty() {
+                            true => unkept(discard),
+                            false => {
+                                let text = format!(
+                                    "{discard}, in the removal of the bind's record behind: {}",
+                                    error.refusal()
+                                );
+                                unkept(io::Error::new(discard.kind(), text))
+                            }
+                        }
                     }
                     Ok(()) => error,
                 },
@@ -2216,13 +2241,20 @@ impl<K: Kernel> Binder<K> {
     /// fails its `network` step with its record kept. The lock orders the
     /// replays and the binds that take it and is no snapshot of the host's
     /// routes. The capture reads its listings of routes and rules again until
-    /// two runs in a row
-    /// agree and hold each line of the runs before them
+    /// two runs that count agree, with no run that counts between them,
+    /// and hold each line of the runs before them
     /// ([`Kernel::start_settled_listing`]), so no one change of the
     /// route table between two of the kernel's replies hides a route from
-    /// both, and a route that leaves the table during the read refuses the
-    /// bind with `"ip"`: a route that every run of the read leaves out, and a route
-    /// that another program writes, pass the capture. An acquisition that
+    /// both. Two runs that agree and lack a route that a run of the read
+    /// before them printed, as a route that leaves the table between two
+    /// runs is, do not settle the read, which
+    /// refuses the bind with `"ip"` where no two later runs agree and hold
+    /// that route: a route that every run of the read
+    /// leaves out, one that left ahead of every run's listing of it among
+    /// them, and a route
+    /// that another program writes, pass the capture; on IPv6 the deletion
+    /// of a route that left so can still move the census and keep a run
+    /// from counting. An acquisition that
     /// fails, behind a wait of 180 seconds among others, fails the bind's
     /// `network` step ahead of the capture: the ENI is noted in no `moved`
     /// and gets no driver write.
@@ -2411,7 +2443,17 @@ impl<K: Kernel> Binder<K> {
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
                     match held.link_metadata(name) {
-                        lookup if absent(&lookup) => None,
+                        lookup if absent(&lookup) => {
+                            // The sync makes an earlier unlink in that directory durable.
+                            Mappings::sync_in(&held).map_err(|error| {
+                                let text = format!(
+                                    "no record stands in {} and that directory's sync failed: {error}",
+                                    state_dir.display()
+                                );
+                                io(io::Error::other(text))
+                            })?;
+                            None
+                        }
                         Err(lookup) => return Err(io(lookup)),
                         Ok(_) => return Err(changed(state_dir)),
                     }
@@ -2866,7 +2908,7 @@ impl<K: Kernel> Binder<K> {
         // The kernel flags no route listing whose table changed between two of its replies, so the
         // read is a settled one: `ip` runs again until two runs in a row agree and hold each line of
         // the runs before them.
-        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW))
+        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW, None))
             .and_then(|read| read.feed(&shows).finish())
             .map_err(failed)?;
         // The link listing behind the route listings shows the device at the index again, behind the

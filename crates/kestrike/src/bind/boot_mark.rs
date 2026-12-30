@@ -53,7 +53,8 @@
 //! - CREATE-ONLY: [`OwnerLock::lay_boot_mark`] writes and syncs a file that has no name and links it at the
 //!   mark's name, so the lay replaces no entry and stages none: an entry that stands at the name stays as it
 //!   stood, and the lay refuses. Behind the directory's sync the lay looks at the name once more and answers
-//!   that the mark stands only where the name links the file it laid.
+//!   that the mark stands only where the directory's own entry at the name, on the directory's mount, is the
+//!   file it laid.
 //! - REMOVES-ITS-FILE: a removal names a file, the one [`OwnerLock::lift_boot_mark`]'s own lay wrote or the
 //!   one an admission read as stale, and never unlinks the mark's name. It looks at the name and, where the
 //!   name links another file, refuses with no rename. Else it renames the entry to a name of its own
@@ -88,10 +89,11 @@ use std::fmt;
 use std::fs::{File, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::PathBuf;
 
 use super::binder::formed_boot_id;
 use super::canonical_number;
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, Misplaced};
 use super::lock::OwnerLock;
 use super::mappings::Mappings;
 use super::record_step::{RecordStep, StepWriter, step};
@@ -150,7 +152,7 @@ pub enum BootMarkRefusal {
     /// The mark's name links an entry at a lay, which stands as it stood.
     Taken,
     /// The mark's name links another file than the one a removal names or a lay laid; what stands there
-    /// stays.
+    /// stays. A lay also gives it where the file it laid has no link left at its look's comparison.
     Displaced,
     /// The named step on the mark's entry or on its directory failed.
     Step(&'static str, io::Error),
@@ -160,6 +162,9 @@ pub enum BootMarkRefusal {
     /// `Malformed`, `Unbooted` or `Step`, and no other refusal; a `Step` can stand ahead of the entry's
     /// bytes and then says nothing of the boot the entry holds.
     Aside(OsString, Box<BootMarkRefusal>),
+    /// The refusal of a mark in the directory given, which stands above the bound `owner.<k>`. Its line is the
+    /// one of the refusal beside the directory.
+    Above(PathBuf, Box<BootMarkRefusal>),
 }
 
 impl fmt::Display for BootMarkRefusal {
@@ -175,6 +180,7 @@ impl BootMarkRefusal {
         let reboot = "reboot the host before the next start";
         match self {
             Self::Aside(aside, refusal) => refusal.told(&aside.display(), f),
+            Self::Above(_, refusal) => refusal.told(entry, f),
             Self::Current => write!(
                 f,
                 "{entry} holds this boot's id: a process may have taken this state directory's device in \
@@ -250,6 +256,14 @@ fn links(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<Opt
     }
 }
 
+/// Whether `refusal` is a look that found the entry on another mount than its directory.
+fn on_another_mount(refusal: &BootMarkRefusal) -> bool {
+    let BootMarkRefusal::Step(_, error) = refusal else {
+        return false;
+    };
+    matches!(Misplaced::of(error), Some(Misplaced::OtherMount { .. }))
+}
+
 /// The first [`READ_BYTES`] bytes of `file`, read from its start whatever its offset.
 fn held(file: &File) -> io::Result<Vec<u8>> {
     let mut held = [0; READ_BYTES];
@@ -298,6 +312,24 @@ fn judged<'b>(
         Some(refusal) => Err(refusal),
         None => Ok(Some((file, boot))),
     }
+}
+
+/// Judges each mark of `directory` as [`OwnerLock::admit_boot`] does, and changes no entry.
+pub(super) fn judged_marks<'b>(
+    directory: &HeldDirectory,
+    boot: Option<&'b str>,
+) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
+    // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
+    // mark's name behind the listing is read there. One that a removal sets aside behind the listing is
+    // read only where it reaches a listed name ahead of that name's open or is back at the mark's name
+    // at the look.
+    let asides = directory.names_where(set_aside).map_err(at("listing"))?;
+    for aside in asides {
+        if let Err(refusal) = judged(directory, &aside, boot) {
+            return Err(BootMarkRefusal::Aside(aside, Box::new(refusal)));
+        }
+    }
+    judged(directory, name(), boot)
 }
 
 /// Removes the mark's entry of `directory` while it is `file` and syncs the directory (REMOVES-ITS-FILE). A
@@ -387,18 +419,7 @@ impl OwnerLock {
         &self,
         boot: Option<&'b str>,
     ) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
-        let directory = self.directory();
-        // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
-        // mark's name behind the listing is read there. One that a removal sets aside behind the listing is
-        // read only where it reaches a listed name ahead of that name's open or is back at the mark's name
-        // at the look.
-        let asides = directory.names_where(set_aside).map_err(at("listing"))?;
-        for aside in asides {
-            if let Err(refusal) = judged(directory, &aside, boot) {
-                return Err(BootMarkRefusal::Aside(aside, Box::new(refusal)));
-            }
-        }
-        judged(directory, name(), boot)
+        judged_marks(self.directory(), boot)
     }
 
     /// Lays a mark that holds `boot`, the running boot's id, and syncs the directory behind it (CREATE-ONLY).
@@ -417,9 +438,19 @@ impl OwnerLock {
     /// removal's answer. Where the removal fails too, the mark stands at its name, stands at the process's
     /// name or is gone with its removal not synced, and a mark at either name refuses the boot's later
     /// starts. Behind the directory's sync the lay looks at the name once more and answers with the mark only
-    /// where the name links the file it laid: [`BootMarkRefusal::Displaced`] where it links another file,
-    /// which stays, and `Step` where it links nothing or the look fails, behind which the lay removes its own
-    /// mark where that still stands. The lay's cleanup is a removal: behind a return of its that failed, the
+    /// where the directory's own entry at the name, on the directory's mount, is the file it laid:
+    /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays, and where
+    /// the file the lay laid has no link left at the comparison; and `Step` where the name links nothing or
+    /// the look fails. The look fails, with an error of invalid data that names the entry, for an entry that
+    /// the directory's mount does not hold: one on another mount, as a file mounted over the name is, also
+    /// where that file is the one the lay laid; one whose mount ID the kernel does not give; and one whose
+    /// mount does not read. Behind a look that found the entry on another mount the lay makes no removal, and
+    /// the name stays as it stands, with the mounted file and the entry under it. Where the entry under the
+    /// mount is the mark the lay laid, that mark refuses the boot's later starts once the mount is gone.
+    /// Behind every other refusal of the look, as behind the failed directory sync, the lay removes its own
+    /// mark where that still stands. That cleanup is a removal: it looks at the name by device and inode,
+    /// through a mount, and renames the entry to the process's name, and the kernel refuses the rename of a
+    /// mount point only in the calling thread's mount namespace. Behind a return of its that failed, the
     /// entry at the process's name can be another writer's mark, which the mark's name no longer links.
     pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
         if !formed_boot_id(boot) {
@@ -439,20 +470,26 @@ impl OwnerLock {
                 _ => BootMarkRefusal::Step("link", error),
             }
         })?;
-        // The mark stands where the directory is synced and, behind that sync, the name links the file laid.
+        // The mark stands where the directory is synced and, behind that sync, the directory's own entry at
+        // the name, on the directory's mount, is the file laid.
         let stood = Mappings::sync_in(directory)
             .map_err(at("directory sync"))
-            .and_then(
-                |()| match step(RecordStep::Probe, || directory.links(name(), &file)) {
+            .and_then(|()| {
+                match step(RecordStep::Probe, || directory.links_placed(name(), &file)) {
                     Ok(true) => Ok(()),
                     Ok(false) => Err(BootMarkRefusal::Displaced),
                     Err(error) => Err(BootMarkRefusal::Step("look", error)),
-                },
-            );
+                }
+            });
         match stood {
             Ok(()) => Ok(BootMark(file)),
             Err(refusal) => {
-                let _ = removed(directory, &file, None);
+                // Where the look saw the entry on another mount, the lay makes no removal and the name stays
+                // as it stands: a removal looks by device and inode, and the kernel refuses a rename of a
+                // mount point only in the calling thread's mount namespace.
+                if !on_another_mount(&refusal) {
+                    let _ = removed(directory, &file, None);
+                }
                 Err(refusal)
             }
         }
@@ -525,7 +562,7 @@ impl OwnerLock {
         &self,
         mark: CurrentMark,
         boot: &str,
-        proof: crate::storage::device::QuietCertificate,
+        proof: crate::storage::device::QuietProven,
     ) -> Result<(), BootMarkRefusal> {
         let _ = proof;
         let held = held(&mark.0).map_err(at("second read"))?;

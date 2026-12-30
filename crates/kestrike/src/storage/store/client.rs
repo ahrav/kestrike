@@ -38,6 +38,14 @@
 //!   first send returns [`ReadFailure::Lost`] and `*resends > 0`, the client decrements `*resends` and sends the
 //!   read once more. The client uses the second result to complete the read. Each failed send counts in the
 //!   [`Tally`].
+//! - ASK-GIVES-WAY: inside [`Client::asking`], the client sends each exact-version write through
+//!   [`Store::write_asked`]. [`Client::open`] sets `patient`. While `patient` is set, the client sends the write
+//!   once, as [`Ask::Full`]. A [`Pace::Brisk`] reply that acknowledges a commit clears `patient`. While
+//!   `patient` is clear, the client sends the write as [`Ask::Short`]. A short ask that ends [`Pace::Silent`]
+//!   sets `patient` and counts once in [`Client::silent`]; after that call returns, the client sends the same
+//!   write once more, as [`Ask::Rest`]. After a silent ask, the call returns the second ask's acknowledged
+//!   commit, and [`StoreError::Unknown`] for every other reply, because the silent ask may have moved the
+//!   version. Both asks expect one version, so at most one of them commits.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -46,7 +54,8 @@ use std::panic::{self, AssertUnwindSafe};
 use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{
-    AT_ONCE, Instance, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version, Write,
+    AT_ONCE, Ask, CallTimes, Instance, Item, Key, Outcome, Pace, ReadFailure, Refusal, Store,
+    Unavailable, Version, Write,
 };
 use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
@@ -959,6 +968,10 @@ pub struct Client<S, L> {
     watch: Option<Watch>,
     /// `beside` holds page writes during [`Client::replace_beside`] and is `None` otherwise.
     beside: Option<Beside>,
+    asking: bool,
+    again: Option<(u64, u64)>,
+    patient: bool,
+    silent: u64,
 }
 
 /// `Beside` groups page writes and their results for one [`Client::replace_beside`] call.
@@ -1000,6 +1013,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             volumes: VolumeMemo::default(),
             watch: None,
             beside: None,
+            asking: false,
+            again: None,
+            patient: true,
+            silent: 0,
         })
     }
 
@@ -1036,6 +1053,36 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The first cause that withdrew the client, [`Alarm::Clear`] while it is admitted (MONITORS-OBSERVE).
     pub fn alarm(&self) -> Alarm {
         self.alarm
+    }
+
+    /// Counts short asks that ended [`Pace::Silent`] since [`Client::open`] (ASK-GIVES-WAY). Each such ask also
+    /// counts as an unknown outcome in [`Client::outcomes`].
+    pub fn silent(&self) -> u64 {
+        self.silent
+    }
+
+    pub fn call_times(&self) -> Option<CallTimes> {
+        self.store.call_times()
+    }
+
+    pub(crate) fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
+
+    /// During `step`, the client uses ASK-GIVES-WAY for each exact-version write. The scope ends when `step`
+    /// returns or unwinds.
+    pub(crate) fn asking<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.asking, true);
+        let stepped = panic::catch_unwind(AssertUnwindSafe(|| step(&mut *self)));
+        self.asking = outer;
+        stepped.unwrap_or_else(|payload| panic::resume_unwind(payload))
+    }
+
+    pub(crate) fn again<T>(&mut self, holds: (u64, u64), step: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.again.replace(holds);
+        let stepped = panic::catch_unwind(AssertUnwindSafe(|| step(&mut *self)));
+        self.again = outer;
+        stepped.unwrap_or_else(|payload| panic::resume_unwind(payload))
     }
 
     /// Reads `key`, checks the value against the watermark and raises it.
@@ -1551,13 +1598,21 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let mut held = self.beside.take().unwrap_or_default();
         let last = held.issued.len();
         held.issued.push((key, write));
-        let outcomes = whole(self.store.write_all(&held.issued), held.issued.len());
+        let ask = self.first_ask();
+        let (outcomes, pace) = match ask {
+            Some(ask) => self.store.write_asked(&held.issued, ask),
+            None => (self.store.write_all(&held.issued), Pace::Slow),
+        };
+        let outcomes = whole(outcomes, held.issued.len());
         let mut outcomes = outcomes.into_iter();
         let (key, write) = held.issued.remove(last);
         let group = (&mut held.issued, &mut held.passed);
         self.answer(group, Some(&mut outcomes), &mut held.results);
         let outcome = outcomes.next().unwrap_or(Outcome::Unknown);
-        let judged = self.judge_one(&key, &write, outcome);
+        let judged = match ask {
+            Some(ask) => self.judge_first(&key, &write, (outcome, pace), ask),
+            None => self.judge_one(&key, &write, outcome),
+        };
         self.beside = Some(held);
         (write, judged)
     }
@@ -1730,7 +1785,20 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 client.settle_beside(adopted)
             });
         }
-        let submitted = self.submit(&read.key, &write);
+        let (write, submitted) = match self.first_ask() {
+            Some(ask) => {
+                let alone = [(read.key, write)];
+                let (outcomes, pace) = self.store.write_asked(&alone, ask);
+                let outcome = whole(outcomes, 1).pop().unwrap_or(Outcome::Unknown);
+                let [(key, write)] = alone;
+                let judged = self.judge_first(&key, &write, (outcome, pace), ask);
+                (write, judged)
+            }
+            None => {
+                let submitted = self.submit(&read.key, &write);
+                (write, submitted)
+            }
+        };
         let (Write::Create(value) | Write::Exact { value, .. }) = write;
         next.restore(value, sealed::Loan(()));
         self.adopt(read.key, submitted?, next)
@@ -2166,6 +2234,89 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             })
     }
 
+    fn ask(&self) -> Option<Ask> {
+        self.asking.then_some(match self.patient {
+            true => Ask::Full,
+            false => Ask::Short,
+        })
+    }
+
+    fn first_ask(&self) -> Option<Ask> {
+        self.ask().or(self.again.map(|_| Ask::Full))
+    }
+
+    fn judge_first(
+        &mut self,
+        key: &Key,
+        write: &Write,
+        (outcome, pace): (Outcome, Pace),
+        ask: Ask,
+    ) -> Result<Version, StoreError> {
+        match (outcome, self.again) {
+            (Outcome::Throttled, Some(holds)) => self.asked_again(key, write, holds),
+            _ if self.asking => self.judge_asked(key, write, (outcome, pace), ask),
+            _ => self.judge_one(key, write, outcome),
+        }
+    }
+
+    /// After a silent short ask, an admitted client sends the second ask (ASK-GIVES-WAY).
+    fn judge_asked(
+        &mut self,
+        key: &Key,
+        write: &Write,
+        (outcome, pace): (Outcome, Pace),
+        ask: Ask,
+    ) -> Result<Version, StoreError> {
+        if (ask, pace) != (Ask::Short, Pace::Silent) {
+            let judged = self.judge_one(key, write, outcome);
+            if judged.is_ok() && pace == Pace::Brisk {
+                self.patient = false;
+            }
+            return judged;
+        }
+        self.tally.add(key, Tallied::Unknown);
+        self.silent = self.silent.saturating_add(1);
+        self.patient = true;
+        self.admit().map_err(|_| StoreError::Unknown)?;
+        let again = [(*key, write.clone())];
+        let (outcomes, _) = self.store.write_asked(&again, Ask::Rest);
+        let outcome = whole(outcomes, 1).pop().unwrap_or(Outcome::Unknown);
+        match self.judge_one(key, write, outcome) {
+            Err(StoreError::Refused(_)) => Err(StoreError::Unknown),
+            judged => judged,
+        }
+    }
+
+    fn asked_again(
+        &mut self,
+        key: &Key,
+        write: &Write,
+        (first, longest): (u64, u64),
+    ) -> Result<Version, StoreError> {
+        let mut hold = first.max(1);
+        loop {
+            self.tally.add(key, Tallied::Unknown);
+            self.admit().map_err(|_| StoreError::Unknown)?;
+            if self.store.pause(hold).is_none() {
+                return Err(StoreError::Unknown);
+            }
+            let again = [(*key, write.clone())];
+            let (outcomes, _) = self.store.write_asked(&again, Ask::Rest);
+            let outcome = whole(outcomes, 1).pop().unwrap_or(Outcome::Unknown);
+            if outcome != Outcome::Throttled {
+                return match self.judge_one(key, write, outcome) {
+                    Err(StoreError::Refused(_)) => Err(StoreError::Unknown),
+                    judged => judged,
+                };
+            }
+            if hold >= longest {
+                self.tally.add(key, Tallied::Unknown);
+                return Err(StoreError::Unknown);
+            }
+            hold = hold.saturating_mul(2).min(longest);
+        }
+    }
+
     /// If an earlier outcome withdraws the client, the client counts each later commit in the same
     /// [`Store::write_all`] call as unknown.
     fn judge(&mut self, key: &Key, write: &Write, outcome: Outcome) -> Result<Version, StoreError> {
@@ -2309,12 +2460,16 @@ fn whole<T>(mut results: Vec<T>, asked: usize) -> Vec<T> {
     results
 }
 #[cfg(test)]
+mod again_tests;
+#[cfg(test)]
+mod ask_tests;
+#[cfg(test)]
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
 #[cfg(test)]
-mod view_pair_tests;
+test_module! { mod view_pair_tests; }
 #[cfg(test)]
-mod volume_mark_tests;
+test_module! { mod volume_mark_tests; }
 #[cfg(test)]
 mod volume_memo_tests;

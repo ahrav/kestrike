@@ -1,7 +1,11 @@
 //! Persistent authority preparation under the attachment's owner lock.
 
+use super::mappings::Unconfirmed;
+use super::record_step::RecordStep;
 use super::{HeldDirectory, Host, Imds, Mappings, Metadata, NvmeBinding, OwnerLock};
-use crate::failover::admission::{self, AdmissionError, FreshError};
+use crate::failover::admission::{
+    self, AdmissionError, FreshError, LocalEntry, LocalStep, MetadataFault, Unwritten,
+};
 use crate::failover::assignment::{self, AuthenticatedAssignment};
 use crate::failover::identity::{Incarnation, Key, is_az};
 use crate::failover::record::{Binding, LocalRecord, RECORD_BYTES, RecordError};
@@ -60,8 +64,29 @@ pub(crate) fn state_file_cause(error: AdmissionError) -> String {
         AdmissionError::AttemptConsumed => {
             "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority"
         }
-        AdmissionError::DurableWrite => {
-            "authority could not be written and synced in the state directory"
+        AdmissionError::DurableWrite(Unwritten { entry, step, cause }) => {
+            return match (entry, entry.file()) {
+                (LocalEntry::Staged | LocalEntry::Replaced, Some(file)) => {
+                    format!(
+                        "{file} in the state directory is an entry the write did not make: {cause}"
+                    )
+                }
+                _ => format!("{entry} in the state directory: its {step} failed: {cause}"),
+            };
+        }
+        AdmissionError::Metadata(fault) => {
+            let service = "the instance metadata service";
+            return match fault {
+                MetadataFault::NoAnswer(cause) => {
+                    format!("{service} gave no answer for instance-id: {cause}")
+                }
+                MetadataFault::Status(status) => {
+                    format!("{service} answered the read of instance-id with status {status}")
+                }
+                MetadataFault::NotUnderstood(cause) => {
+                    format!("{service}'s answer for instance-id does not parse: {cause}")
+                }
+            };
         }
         AdmissionError::StateDirectory => {
             return format!(
@@ -128,6 +153,9 @@ thread_local! {
     /// How many times the calling test thread has asked [`private_read_in`] for the `assignment` file. It is a
     /// count alone: nothing the reader returns depends on it.
     pub(super) static ASSIGNMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times the calling test thread has asked [`private_read_in`] for the `host.key` file, a count
+    /// alone as well.
+    pub(super) static KEY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn private_read_in(
@@ -139,6 +167,10 @@ fn private_read_in(
     #[cfg(test)]
     if name == ASSIGNMENT_NAME {
         ASSIGNMENT_READS.set(ASSIGNMENT_READS.get() + 1);
+    }
+    #[cfg(test)]
+    if name == HOST_KEY_NAME {
+        KEY_READS.set(KEY_READS.get() + 1);
     }
     Mappings::read_bytes_in(directory, OsStr::new(name), bound as u64, |meta| {
         meta.mode() & 0o777 == 0o600 && meta.uid() == owner
@@ -189,6 +221,36 @@ pub(super) fn unconfirmed_name(binding: &Binding, incarnation: Incarnation) -> S
     }
     digest.update(incarnation.get().to_le_bytes());
     format!("{UNCONFIRMED_PREFIX}{}", super::wc::hex(digest.finalize()))
+}
+
+fn unwritten(name: &str, step: LocalStep, cause: &std::io::Error) -> AdmissionError {
+    let entry = match name {
+        name if name.starts_with(REFUSAL_PREFIX) => LocalEntry::Refusal,
+        name if name.starts_with(UNCONFIRMED_PREFIX) => LocalEntry::Unconfirmed,
+        _ => match (Unconfirmed::of(cause), cause.kind()) {
+            (Some(Unconfirmed::Staging), _) | (None, std::io::ErrorKind::AlreadyExists) => {
+                LocalEntry::Staged
+            }
+            (Some(_), _) => LocalEntry::Replaced,
+            (None, _) => LocalEntry::Authority,
+        },
+    };
+    AdmissionError::DurableWrite(Unwritten {
+        entry,
+        step,
+        cause: cause.into(),
+    })
+}
+
+const fn failed_step(reached: RecordStep) -> LocalStep {
+    match reached {
+        RecordStep::Create | RecordStep::Write | RecordStep::Link => LocalStep::Write,
+        RecordStep::FileSync | RecordStep::DirectoryOpen | RecordStep::DirectorySync => {
+            LocalStep::Sync
+        }
+        RecordStep::Rename | RecordStep::Exchange => LocalStep::Rename,
+        RecordStep::Unlink | RecordStep::Probe => LocalStep::Removal,
+    }
 }
 
 fn hold_name(record: &LocalRecord) -> String {
@@ -427,13 +489,15 @@ fn checked_directory(directory: &HeldDirectory, state_dir: &Path) -> Result<u32,
     Ok(owner)
 }
 
-/// The owner of the held state directory `directory` and its verified assignment: the `host.key` and
+/// The owner of the held state directory `directory`, its host key and its verified assignment: the
+/// `host.key` and
 /// `assignment` files of that directory, read behind [`checked_directory`] over it and `state_dir`, the
-/// assignment's tag verified under the host key. The key's bytes stay in this function.
+/// assignment's tag verified under the host key. The lock's callers take the key; the read under no lock
+/// drops it.
 fn assignment_in(
     directory: &HeldDirectory,
     state_dir: &Path,
-) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
+) -> Result<(u32, [u8; 32], AuthenticatedAssignment), AdmissionError> {
     let owner = checked_directory(directory, state_dir)?;
     let key: [u8; 32] = private_read_in(directory, HOST_KEY_NAME, 32, owner)
         .map_err(|_| AdmissionError::HostKey)?
@@ -447,7 +511,7 @@ fn assignment_in(
     )
     .map_err(|_| AdmissionError::Assignment(assignment::AssignmentError::Length))?;
     let assignment = assignment::verify(&bytes, &key).map_err(AdmissionError::Assignment)?;
-    Ok((owner, assignment))
+    Ok((owner, key, assignment))
 }
 
 /// The verified assignment of the state directory `state_dir`, read under no lock, for a command that runs
@@ -474,7 +538,7 @@ pub fn lab_unlocked_assignment(
     let refused = |_| AdmissionError::StateDirectory;
     let directory = HeldDirectory::open(state_dir).map_err(refused)?;
     let canonical = fs::canonicalize(state_dir).map_err(refused)?;
-    assignment_in(&directory, &canonical).map(|(_, assignment)| assignment)
+    assignment_in(&directory, &canonical).map(|(_, _, assignment)| assignment)
 }
 
 impl OwnerLock {
@@ -497,7 +561,7 @@ impl OwnerLock {
         let Some((instance, boot)) = host.shown_instance_and_boot() else {
             return Ok(Err(AdmissionError::Instance));
         };
-        let mut mappings = self.mappings()?;
+        let mut mappings = self.entered()?;
         mappings.check_current(&instance, &boot)?;
         let binding = record.binding();
         if binding.instance != instance {
@@ -529,8 +593,9 @@ impl OwnerLock {
 
     fn write_record_file(&self, name: &str, record: &LocalRecord) -> Result<(), AdmissionError> {
         let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
-        Mappings::write_private_in(self.directory(), OsStr::new(name), &bytes)
-            .map_err(|_| AdmissionError::DurableWrite)
+        let mut reached = RecordStep::Create;
+        Mappings::write_private_reached(self.directory(), OsStr::new(name), &bytes, &mut reached)
+            .map_err(|error| unwritten(name, failed_step(reached), &error))
     }
     /// The local record: `None` for an absent file, otherwise the decoded sector of a private regular file of `owner` of at most one sector.
     ///
@@ -582,7 +647,7 @@ impl OwnerLock {
         self.check_authority_directory()
             .map_err(|_| crate::failover::restart::Local::Unreadable)?;
         let name = hold_name(record);
-        let probed = super::record_step::step(super::record_step::RecordStep::Probe, || {
+        let probed = super::record_step::step(RecordStep::Probe, || {
             self.directory().link_metadata(OsStr::new(&name))
         });
         let absent = match probed {
@@ -607,7 +672,7 @@ impl OwnerLock {
     /// If the removal fails and the probe behind it returns `NotFound`, recovery calls `write_record_file`, and calls
     /// `create_hold` at the hold's name when `write_record_file` fails.
     fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        use super::record_step::{RecordStep, step};
+        use super::record_step::step;
         self.check_authority_directory()?;
         let name = hold_name(record);
         let entry = OsStr::new(&name);
@@ -627,29 +692,31 @@ impl OwnerLock {
                 };
             }),
         };
-        removed.map_err(|_| AdmissionError::DurableWrite)
+        removed.map_err(|error| unwritten(&name, LocalStep::Removal, &error))
     }
 
     /// If `name` names an entry when `create_hold` attempts exclusive creation, `create_hold` preserves the entry
     /// and returns `AdmissionError::DurableWrite`.
     fn create_hold(&self, name: &OsStr, record: &LocalRecord) -> Result<(), AdmissionError> {
-        use super::record_step::{RecordStep, StepWriter, step};
+        use super::record_step::{StepWriter, step};
         use std::io::Write;
         let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        let mut reached = RecordStep::Create;
         let written = step(RecordStep::Create, || {
             self.directory().entry(name, flags, 0o600)
         })
         .and_then(|file| {
             StepWriter(&file).write_all(&bytes)?;
+            reached = RecordStep::FileSync;
             step(RecordStep::FileSync, || file.sync_all())
         })
         .and_then(|()| Mappings::sync_in(self.directory()));
-        written.map_err(|_| AdmissionError::DurableWrite)
+        written.map_err(|error| unwritten(UNCONFIRMED_PREFIX, failed_step(reached), &error))
     }
 
     fn unlink_hold(&self, name: &OsStr) -> std::io::Result<()> {
-        use super::record_step::{RecordStep, step};
+        use super::record_step::step;
         let directory = step(RecordStep::DirectoryOpen, || self.directory().readable())?;
         step(RecordStep::Unlink, || self.directory().unlink(name))?;
         super::record_step::sync_directory(&directory)
@@ -691,8 +758,8 @@ impl OwnerLock {
         checked_directory(self.directory(), self.state_dir())
     }
 
-    /// The state directory's owner and its verified assignment.
-    fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
+    /// The state directory's owner, its host key and the assignment that verifies under that key.
+    fn assignment(&self) -> Result<(u32, [u8; 32], AuthenticatedAssignment), AdmissionError> {
         assignment_in(self.directory(), self.state_dir())
     }
     /// The host's verified assignment: the `host.key` and `assignment` files of the held state directory, read
@@ -706,7 +773,21 @@ impl OwnerLock {
     /// `Assignment(Length)` also stands for an assignment file that cannot be read as a private regular file of
     /// the directory's owner, an absent one among them.
     pub fn verified_assignment(&self) -> Result<AuthenticatedAssignment, AdmissionError> {
-        self.assignment().map(|(_, assignment)| assignment)
+        self.keyed_assignment().map(|(_, assignment)| assignment)
+    }
+    /// The bytes of the `host.key` file beside the assignment whose tag verified under them, from the one read of
+    /// [`verified_assignment`](Self::verified_assignment). A caller inside the crate derives a host's keys from
+    /// this key, so the key it derives from is the one its assignment verified under and comes from no second
+    /// read of the file. It writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`verified_assignment`](Self::verified_assignment), with no key beside any of them.
+    pub(crate) fn keyed_assignment(
+        &self,
+    ) -> Result<([u8; 32], AuthenticatedAssignment), AdmissionError> {
+        self.assignment()
+            .map(|(_, key, assignment)| (key, assignment))
     }
     /// The lock's verified assignment with the binding of instance, volume and attachment that the admission
     /// checks admit for it, confirming the instance through `metadata`: the binding [`FreshRecords`] takes. It
@@ -725,7 +806,7 @@ impl OwnerLock {
         host: &Host,
         metadata: &dyn Metadata,
     ) -> Result<(AuthenticatedAssignment, Binding), AdmissionError> {
-        let (_, assignment) = self.assignment()?;
+        let (_, _, assignment) = self.assignment()?;
         let (binding, _) = self.binding(host, metadata, &assignment)?;
         Ok((assignment, binding))
     }
@@ -743,7 +824,7 @@ impl OwnerLock {
         host: &Host,
         metadata: &dyn Metadata,
     ) -> Result<AttachAuthority, AdmissionError> {
-        let (owner, assignment) = self.assignment()?;
+        let (owner, _, assignment) = self.assignment()?;
         self.prepare_checked(owner, host, metadata, assignment)
     }
     #[cfg(test)]
@@ -772,7 +853,7 @@ impl OwnerLock {
         key: Key,
         cas: impl FnOnce() -> Result<(), C>,
     ) -> Result<(), FreshError<C>> {
-        let (owner, assignment) = self.assignment()?;
+        let (owner, _, assignment) = self.assignment()?;
         let metadata = Imds::connect(60).map_err(|_| AdmissionError::Instance)?;
         self.fresh_checked(owner, host, &metadata, &assignment, attempt, key, cas)
     }
@@ -852,7 +933,7 @@ impl OwnerLock {
         metadata: &dyn Metadata,
         key: Key,
     ) -> Result<LocalRecord, AdmissionError> {
-        let (owner, assignment) = self.assignment()?;
+        let (owner, _, assignment) = self.assignment()?;
         let (binding, mapped) = self.binding(host, metadata, &assignment)?;
         attached(&mapped)?;
         let a = assignment.fields();
@@ -901,7 +982,7 @@ impl OwnerLock {
         {
             return Err(AdmissionError::Instance);
         }
-        let mut mappings = self.mappings().map_err(|_| AdmissionError::Volume)?;
+        let mut mappings = self.entered().map_err(|_| AdmissionError::Volume)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
@@ -1079,13 +1160,13 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         if self
             .metadata
             .get("instance-id")
-            .map_err(|_| AdmissionError::Instance)?
+            .map_err(|error| AdmissionError::Metadata(super::metadata::fault(&error)))?
             .trim()
             != instance
         {
             return Err(AdmissionError::Instance);
         }
-        let mappings = self.lock.mappings().map_err(|_| AdmissionError::Volume)?;
+        let mappings = self.lock.entered().map_err(|_| AdmissionError::Volume)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
@@ -1136,10 +1217,9 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         }
         // The cleanup acts in the directory the lock holds, also where the directory check refused the path, and
         // an absent record counts as removed only behind that directory's sync.
-        if retained.is_err()
-            && Mappings::remove_in(self.lock.directory(), OsStr::new(AUTHORITY_NAME)).is_err()
-        {
-            return Err(AdmissionError::DurableWrite);
+        if retained.is_err() {
+            Mappings::remove_in(self.lock.directory(), OsStr::new(AUTHORITY_NAME))
+                .map_err(|error| unwritten(AUTHORITY_NAME, LocalStep::Removal, &error))?;
         }
         retained
     }

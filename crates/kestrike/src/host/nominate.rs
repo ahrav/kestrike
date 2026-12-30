@@ -276,6 +276,7 @@ fn candidate(holder: &Holder) -> HostReport {
             entries_refused: None,
             other_version_frames: None,
             other_version_statuses: None,
+            unstarted_owners: None,
         },
         entries: Vec::new(),
     }

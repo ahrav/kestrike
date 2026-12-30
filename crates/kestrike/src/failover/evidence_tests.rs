@@ -1,7 +1,7 @@
 use super::bounds::Bounds;
-use super::evidence::{
-    Holding, Pair, Registrant, RegistrantDigests, Report, ReservationType, find_from,
-};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use super::evidence::RegistrantDigests;
+use super::evidence::{Holding, Pair, Registrant, Report, ReservationType, find_from};
 use super::identity::{Epoch, Exhid, Incarnation, Key};
 
 pub(super) fn bounds() -> Bounds {
@@ -459,6 +459,7 @@ fn ordered_lookups_resume_after_the_last_match_and_wrap() {
 /// `0x0102030405060708`, whose 24 bytes, the identifier and then the key least significant byte first, hash
 /// under `sha256sum` to the digest written out here. A digest of the key most significant byte first, of the
 /// key ahead of the identifier or of the identifier alone reads otherwise.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn a_pair_s_digest_is_the_sha_256_of_its_identifier_and_then_its_key_least_significant_byte_first()
 {
@@ -482,6 +483,7 @@ fn a_pair_s_digest_is_the_sha_256_of_its_identifier_and_then_its_key_least_signi
 /// holder bit on a Report that shows no reservation names none, and neither does a reservation no row holds.
 /// A read that took the own row by the whole pair would name none for the row under another key, and one that
 /// read the holder bit without the reservation's type would name a holder where none holds.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn an_open_s_registrant_digests_name_the_own_row_by_its_identifier_and_the_holder_under_a_reservation()
  {

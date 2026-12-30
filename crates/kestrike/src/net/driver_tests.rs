@@ -44,18 +44,27 @@ use crate::failover::route::HighWater;
 
 mod crowd;
 mod ended;
-mod full_volume;
+#[cfg(test)]
+test_module! { mod full_volume; }
 mod hardware_transport;
-mod invalidates;
+#[cfg(test)]
+test_module! { mod invalidates; }
 mod linked_owners;
-mod occupied;
-mod offers;
+#[cfg(test)]
+test_module! { mod occupied; }
+#[cfg(test)]
+test_module! { mod offers; }
 mod owners;
 mod purges;
+mod put_ahead_boots;
 mod questions;
+mod refused_sends;
 mod session_limits;
 mod sessions;
-mod waits;
+mod slow_owner;
+mod upload_share;
+#[cfg(test)]
+test_module! { mod waits; }
 
 pub(crate) use linked_owners::{LinkedOwners, OwnersSide, linked_owners};
 
@@ -172,6 +181,11 @@ pub(super) enum Plant {
     QuestionEachPurge,
     HolderInTheRing,
     LentKept,
+    /// A pass offers each waiting INVALIDATE, also behind one that its endpoint's transport refused in that turn.
+    EveryInvalidateOffered,
+    /// The poll touched the request slot and left it unread.
+    TouchedUnread,
+    RestedUndrained,
 }
 
 thread_local! {
@@ -235,6 +249,7 @@ struct Scene<'s, 'm> {
     coverage: Option<StoreClient<Shared, MemLog>>,
     /// What each later owner starts over, the last first: a storage of its own and its device.
     spares: Vec<(&'s Storage<TestPlatform>, Device<'s, 'm>)>,
+    later: super::OwnerConfig,
     /// The owner's address, which every owner of the scene joins, and the pool it receives into.
     address: LinkEnd<'m>,
     owner_receive: &'m PacketPool<'m>,
@@ -307,6 +322,8 @@ struct Sizes {
     retries: Option<(u64, u64)>,
     /// The client's fetch boxes, each a data buffer of the driver's receive pool.
     boxes: u32,
+    /// The client uses `4.max(asked.put.peer_puts)` source slots when `sources` is `None`.
+    sources: Option<u32>,
 }
 
 /// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`FOUR_SLOTS`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, an owner under [`FOUR_SLOTS`], the fixtures' one PUT a peer, and the fixtures' retry intervals, 3,000 microseconds for the fetch and for the upload.
@@ -324,6 +341,7 @@ const SIZES: Sizes = Sizes {
     retired: (2, 1),
     retries: None,
     boxes: 16,
+    sources: None,
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, or the fetch boxes of `sizes` where they are more, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`FOUR_SLOTS`] the storage keeps six read operation records, one for each request slot past the owner's PUT cap of two, and each other width is the fixtures' own value.
@@ -402,13 +420,13 @@ fn scene_of(
         batch: sizes.batch,
         ..SHAPE
     };
-    let sourced = 4.max(asked.put.peer_puts);
+    let sourced = (sizes.sources).unwrap_or(4.max(asked.put.peer_puts));
     let (packets, sourcing) = (
         test_arena(sizes.batch + sizes.boxes.max(24), 16384),
         arena(sourced),
     );
     let mut budget = EngineBudget::new(1 << 24);
-    let endpoint = shape.validate(packets.config()).unwrap();
+    let endpoint = shape.validate(packets.config(), 0).unwrap();
     let receive = PacketPool::new(
         &packets,
         crate::storage::PoolKind::PacketReceive,
@@ -495,6 +513,7 @@ fn scene_of(
         receive: &receive,
         coverage: Some(coverage),
         spares,
+        later: FOUR_SLOTS,
         address,
         owner_receive: &owner_receive,
         launched: 1,
@@ -726,6 +745,17 @@ pub(crate) fn linked(
     store_body: u32,
     body: impl FnOnce(Linked<'_, '_>),
 ) {
+    linked_under(FOUR_SLOTS, seed, pools, (reserve, batch), store_body, body);
+}
+
+pub(crate) fn linked_under(
+    under: super::OwnerConfig,
+    seed: u64,
+    pools: &[crate::storage::PoolSpec],
+    (reserve, batch): (u32, u32),
+    store_body: u32,
+    body: impl FnOnce(Linked<'_, '_>),
+) {
     let _sessions = crate::storage::restart_sessions();
     let (storage, buffers) = home(seed, LIMITS.body_cap.max(store_body) as usize);
     // The storages of the owners a case starts behind the first, each with the arena of its volume, and behind those arenas the controls of the devices over them, so each device's pending commands are dropped ahead of its arena.
@@ -746,7 +776,7 @@ pub(crate) fn linked(
         &storage,
         &owner_receive,
         vec![owner_end],
-        (FOUR_SLOTS, &PRINCIPALS[..1]),
+        (under, &PRINCIPALS[..1]),
         crate::entropy::fixed_draws([0xA0; 16]),
     )
     .map_err(|(refused, _)| refused)
@@ -1027,6 +1057,10 @@ impl<'m> Scene<'_, 'm> {
 
     /// Starts the next owner at the address, over a spare storage and from a boot nonce of its own: it holds no session, no object and no coverage, and serves a later tenure of the shard.
     fn launch(&mut self) {
+        self.launch_under(self.later);
+    }
+
+    fn launch_under(&mut self, config: super::OwnerConfig) {
         let (storage, device) = self.spares.pop().expect("a spare storage");
         let nonce = crate::entropy::fixed_draws([0xA0 + self.launched; 16]);
         self.launched += 1;
@@ -1035,7 +1069,7 @@ impl<'m> Scene<'_, 'm> {
             storage,
             self.owner_receive,
             vec![self.address.rejoin()],
-            (FOUR_SLOTS, &PRINCIPALS[..1]),
+            (config, &PRINCIPALS[..1]),
             nonce,
         )
         .map_err(|(refused, _)| refused)
@@ -4140,7 +4174,7 @@ fn refusal_and_table(
     let ahead = (table.held(), table.refused());
     let memory = DriverMemory {
         receive: &receive,
-        endpoint: SHAPE.validate(packets.config()).unwrap(),
+        endpoint: SHAPE.validate(packets.config(), 0).unwrap(),
         peers,
         routes,
     };
@@ -4196,7 +4230,9 @@ fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
         refusal(config, budget)
     };
     let endpoint: super::memory::ValidEndpointConfig<super::client_namespace::ClientRequest> =
-        SHAPE.validate(test_arena(65 + 24, 16384).config()).unwrap();
+        SHAPE
+            .validate(test_arena(65 + 24, 16384).config(), 0)
+            .unwrap();
     let mut budget = EngineBudget::new(1 << 24);
     let fits = (ENTRIES, SHAPE.batch);
     let slot = |endpoints| Slot {
@@ -4956,19 +4992,17 @@ fn journal_refusals(scene: &Scene<'_, '_>) -> u64 {
     owner.put_report().refused_journal
 }
 
-/// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is open from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. A get of the key behind the lift is a hit. An invalidate of the same key and interval that the caller submitted beside the first stands unsent while the first is pending; it leaves in the turn that ends the first, and the owner, its log open, records the removal and acknowledges it.
 #[test]
 fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline() {
     let stored = payload(100, 8);
     scene_with(0x34A, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
         scene.open(1);
-        hold_log(&scene);
+        open_log(&scene);
+        (scene.storage.with_suffix(|log| log.close())).expect("the capture mutex is free");
         let asked = Request::Invalidate { low: 0, high: 9 };
         let submitted_us = scene.now();
-        let deadline_us = submitted_us + 20_000;
         let declined = declined_by_the_owner(&scene);
         let first = scene.submit(key(1), asked, &[], 20_000);
-        let behind = scene.submit(key(1), asked, &[], 60_000);
         let mut seen = Vec::new();
         for _ in 0..30 {
             scene.round();
@@ -4976,45 +5010,33 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
         }
         assert!(
             matches!(scene.take(first), Taken::Pending),
-            "the invalidate has no terminal while the log is closed"
-        );
-        assert_eq!(
-            declined_by_the_owner(&scene) - declined,
-            1,
-            "the owner received one INVALIDATE under the hold and dropped it as declined"
+            "the invalidate has no terminal ahead of its deadline"
         );
         assert_eq!(
             (
-                scene.driver.admitted_us(first),
-                scene.driver.admitted_us(behind)
+                declined_by_the_owner(&scene) - declined,
+                scene.driver.admitted_us(first)
             ),
-            (Some(submitted_us), None),
-            "under the hold the first INVALIDATE left in the turn of its submit, and the second stands unsent"
+            (1, Some(submitted_us)),
+            "the INVALIDATE left in the turn of its submit, and the owner dropped it as declined"
         );
         assert!(
             seen.iter().all(|frame| frame.key != key(1)),
-            "no frame of the owner names the key under the hold"
+            "no frame of the owner names the key"
         );
-        open_log(&scene);
-        // From here the owner would remove the key, and no INVALIDATE reaches it: the key stays a hit.
         let got = scene.submit(key(1), Request::Get, &[], 10_000);
         // Rounds past the get's own deadline, so an owner that never answers it fails the assertion below and not the bound.
         let hit = end_noting(&mut scene, got, 150, &mut seen);
-        assert_eq!(hit.outcome, Outcome::Complete, "the named key is a hit");
-        assert!(
-            hit.bytes() == &stored[..],
-            "the hit gives the object's bytes"
+        assert_eq!(
+            (hit.outcome, hit.bytes() == &stored[..]),
+            (Outcome::Complete, true),
+            "the named key is a hit"
         );
         let ended = end_noting(&mut scene, first, 300, &mut seen);
         assert_eq!(
             (ended.outcome, ended.endpoint, ended.decided_us),
-            (Outcome::Expired, None, deadline_us),
+            (Outcome::Expired, None, submitted_us + 20_000),
             "only the deadline ends an invalidate the owner declined"
-        );
-        assert_eq!(
-            ended.admitted_us,
-            Some(submitted_us),
-            "the transport took the first INVALIDATE in the turn of its submit"
         );
         let answers = (seen.iter())
             .filter(|frame| matches!(frame.kind, Kind::Invalidated | Kind::Error | Kind::PutError))
@@ -5023,17 +5045,63 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             answers, 0,
             "the owner answered no INVALIDATE up to that turn, with an INVALIDATED or with an error"
         );
-        // Rounds enough to reach the second invalidate's own deadline, so an owner that never answers it fails the assertion below and not the bound.
-        let later = scene.end(behind, 500);
+        scene.drain();
+    });
+}
+
+#[test]
+fn an_invalidate_the_owner_holds_for_the_log_s_open_expires_at_its_deadline_and_its_resend_is_acknowledged_behind_the_open()
+ {
+    let stored = payload(100, 8);
+    scene_with(0x34A, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+        scene.open(1);
+        hold_log(&scene);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let submitted_us = scene.now();
+        let declined = declined_by_the_owner(&scene);
+        let first = scene.submit(key(1), asked, &[], 20_000);
+        let behind = scene.submit(key(1), asked, &[], 60_000);
+        let mut seen = Vec::new();
+        let got = scene.submit(key(1), Request::Get, &[], 10_000);
+        let hit = end_noting(&mut scene, got, 150, &mut seen);
         assert_eq!(
-            (later.outcome, later.admitted_us),
-            (Outcome::Acknowledged, Some(ended.decided_us)),
-            "the invalidate behind it leaves in the turn that ends it, and the owner, its log open, acknowledges it"
+            (hit.outcome, hit.bytes() == &stored[..]),
+            (Outcome::Complete, true),
+            "the key is a hit while its removal waits"
         );
+        let ended = end_noting(&mut scene, first, 300, &mut seen);
+        assert_eq!(
+            (ended.outcome, ended.endpoint, ended.decided_us),
+            (Outcome::Expired, None, submitted_us + 20_000),
+            "the caller's deadline ends its wait"
+        );
+        for _ in 0..30 {
+            scene.round();
+            sent_by_the_owner(&scene, &mut seen);
+        }
+        let waiting = |scene: &Scene<'_, '_>| {
+            (scene.owner.as_ref()).map(|owner| owner.unremoved_invalidations())
+        };
+        assert_eq!(
+            (
+                scene.driver.admitted_us(behind),
+                waiting(&scene),
+                declined_by_the_owner(&scene) - declined,
+                seen.iter().any(|frame| frame.kind == Kind::Invalidated)
+            ),
+            (Some(ended.decided_us), Some(1), 0, false),
+            "the second INVALIDATE leaves in the turn that ends the first and joins the pair the owner holds"
+        );
+        open_log(&scene);
+        let later = scene.end(behind, 500);
+        assert_eq!(later.outcome, Outcome::Acknowledged);
         let recorded = (scene.storage).with_suffix(|log| log.next_seq());
-        assert!(
-            matches!(recorded, Ok(records) if records > 0),
-            "the open log took the removal's record: {recorded:?}"
+        assert_eq!((recorded, waiting(&scene)), (Ok(1), Some(0)));
+        let gone = scene.submit(key(1), Request::Get, &[], 10_000);
+        assert_eq!(
+            scene.end(gone, 150).outcome,
+            Outcome::Missing,
+            "a get behind the acknowledgment reads no removed object"
         );
         scene.drain();
     });
@@ -5060,7 +5128,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         let refusals = refused_publications(&scene);
         let refused = scene.submit(key(2), put, &sent, 80_000);
         let mut seen = Vec::new();
-        let terminal = end_noting(&mut scene, refused, 700, &mut seen);
+        let terminal = end_noting(&mut scene, refused, 800, &mut seen);
         assert_eq!(
             (terminal.outcome, terminal.status, terminal.endpoint),
             (Outcome::Failed, Some(Status::Contended), Some(0)),

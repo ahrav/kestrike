@@ -4,7 +4,7 @@
 //!
 //! A position word holds [`NO_RECORD`] for a retired slot that waits on no block, the position of the suffix block a retired resident waits for, or a parked retirement's epoch marker ([`PARKED_EPOCH`]) until the service hold that retires the slot or converts the park ends that registration; a retirement that loses the capture mutex leaves the marker for a later pass. Every marker lies above every position [`reusable`](super::reusable) admits while admission is open, so a slot whose word holds one stays held.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use super::super::coverage::release;
 use super::super::device::BlockWrite;
@@ -78,11 +78,29 @@ pub(crate) struct ReturnWords {
     /// Whether the storage asks the store for a certified end. Service sets and clears it under the pool gate, and a
     /// claim refused for room sets it there while a slot is retired.
     pub(crate) asks: AtomicBool,
+    /// `presses` is true when the request reported by `asks` serves a claim.
+    pub(crate) presses: AtomicBool,
     /// Whether a retired slot awaits its return: a retirement sets it under the pool gate, and service clears it
     /// there once no slot is retired.
     pub(crate) awaited: AtomicBool,
     /// `fills` records whether an owner fill waits for room.
     pub(crate) fills: AtomicBool,
+    /// The calls of slot service in a row whose walk of the retired set covered no position. Service reads and writes
+    /// it under the pool gate.
+    pub(crate) unwalked: AtomicU8,
+    /// The evicted slots that left the order with their block certified and wait on a reader in grace, and a block at
+    /// or below that of each, which means nothing at a count of zero. Service writes both under the pool gate.
+    pub(crate) behind: AtomicU64,
+    pub(crate) behind_from: AtomicU64,
+}
+
+impl ReturnWords {
+    /// The block at or above which a removal's slot can still be on its way back though the certified end passed it, or
+    /// `None` where no evicted slot waits on a reader alone.
+    pub(crate) fn held_from(&self) -> Option<u64> {
+        let held = self.behind.load(Ordering::Relaxed) != 0;
+        held.then(|| self.behind_from.load(Ordering::Relaxed))
+    }
 }
 
 const ATOMIC: u8 = 1;

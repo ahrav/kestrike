@@ -201,6 +201,11 @@ const ELSEWHERE: &[(&str, &[Place])] = &[
                 "Words::read",
                 Side::Pattern,
             ),
+            (
+                "crates/kestrike-aws/src/bin/kestrike-owner/lab.rs",
+                "Lab::invoked",
+                Side::Pattern,
+            ),
         ],
     ),
 ];

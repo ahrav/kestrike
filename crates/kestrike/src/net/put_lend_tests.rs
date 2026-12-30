@@ -381,6 +381,41 @@ fn a_cancel_with_the_writes_out_keeps_the_packets_until_the_writes_end() {
     });
 }
 
+/// The fifth accepted fragment takes the upload past its window before cancellation.
+#[test]
+fn an_upload_cancelled_past_its_window_leaves_no_packet_in_its_lane_and_the_next_one_publishes() {
+    fn body(mut scene: Scene<'_, '_>) {
+        let object = payload(45_000, 4115);
+        let (at, serial, answer) = ready(&mut scene, &object);
+        let first = 8192 - answer.offset as usize;
+        for index in 0..5 {
+            let frame = piece(&mut scene, at, serial, (&object, first), index);
+            let taken = base(&put(&mut scene, &frame));
+            assert_eq!(taken, Some(index + 1), "fragment {index}");
+        }
+        assert!(leased(&scene) > 0, "premise: the lane holds packets");
+        let stop = scene.frame(PEER, Kind::PutCancel, at, NAME, cancel(serial));
+        scene.inject(PEER, &stop);
+        scene.turns(20);
+        assert_eq!((scene.live(), leased(&scene)), (0, 0));
+        assert_eq!(errors(&scene.replies(PEER)), [Status::Cancelled]);
+        let next = payload(SMALL, 4116);
+        let (at, serial, answer) = ready_from(&mut scene, PEER, request(1, 2), &next);
+        let first = 8192 - answer.offset as usize;
+        let mut published = 0;
+        for index in 0..2 {
+            let frame = piece(&mut scene, at, serial, (&next, first), index);
+            published += results(&put(&mut scene, &frame));
+        }
+        scene.turns(10);
+        published += results(&scene.replies(PEER));
+        assert_eq!((published, leased(&scene)), (1, 0));
+        assert_eq!(scene.fetch(NAME), next);
+    }
+    scene_roomy(OWNER, &PRINCIPALS, body);
+    super::put_tests::scene_with(OWNER, &PRINCIPALS, body);
+}
+
 /// A PUT DATA frame of the version before this build's, authentic under the peer's key and cut as the READY
 /// names, is refused at the version check: the owner counts it dropped for its version, answers nothing and
 /// takes no packet. The same fragments under this build's version then publish the object.
@@ -420,12 +455,6 @@ fn a_fragment_of_the_version_before_is_dropped_at_the_version_check_and_stores_n
     });
 }
 
-/// The upload of 45,000 bytes has six fragments under a window of four. The owner holds each claimed place, and
-/// the case settles the first window's four checks in the order 3, 2, 1, 0 and the last two in the order 5, 4,
-/// so each verdict but the last of a window comes back ahead of an earlier fragment's. The ACK behind each
-/// window's checks names the base the window's last fragment gives, 4 and then 6, the upload publishes once,
-/// and a GET returns the object. An owner that counted a fragment's checksum at its verdict's arrival, or that
-/// moved its base at a verdict above it, would end the upload or publish other bytes.
 #[test]
 fn verdicts_of_one_upload_that_come_back_crossed_publish_its_object_once() {
     scene_roomy(OWNER, &PRINCIPALS, |mut scene| {

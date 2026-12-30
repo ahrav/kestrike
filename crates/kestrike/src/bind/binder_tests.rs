@@ -3355,7 +3355,7 @@ fn a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error() {
 
 /// Whether the binder's kernel saw no driver write and no neighbor change, and
 /// its state directory holds no record.
-fn without_effects(binder: &Binder<FakeKernel>) -> bool {
+pub(super) fn without_effects(binder: &Binder<FakeKernel>) -> bool {
     untouched(binder) && neighbors_untouched(binder) && !mappings_path(&binder.state_dir).exists()
 }
 
@@ -8288,7 +8288,7 @@ fn boot_id(fixture: &Fixture, boot: &str) {
     fixture.file("proc/sys/kernel/random/boot_id", &format!("{boot}\n"));
 }
 
-fn bind_beside(
+pub(super) fn bind_beside(
     binder: &Binder<FakeKernel>,
     (volume, eni): (bool, bool),
     others: &[std::path::PathBuf],
@@ -9481,5 +9481,104 @@ fn a_release_whose_directory_sync_failed_keeps_its_device_lock_until_a_later_rel
         asked.ends_with(&[RecordStep::DirectoryOpen, RecordStep::DirectorySync]),
         "{asked:?}"
     );
-    assert_eq!(taken(), Ok(()), "behind the sync that answered");
+    let freed = super::fixture::device_acquired_once_free(&locks, BDF);
+    assert_eq!(
+        freed.map(drop).map_err(|error| error.kind()),
+        Ok(()),
+        "behind the sync that answered"
+    );
+}
+
+/// Rejects a bind that trusts another owner's absent record with no sync of that owner's directory: an unlink
+/// there that no sync followed can come back behind a power cut, beside this bind's record of the device.
+#[test]
+fn a_bind_beside_another_owner_s_absent_record_syncs_that_directory_and_refuses_where_the_sync_fails()
+ {
+    use super::record_step::{Scripted, scripted_run};
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let others = [fixture.root.join("owner-2")];
+    fs::create_dir_all(&others[0]).unwrap();
+    let other = fs::metadata(&others[0]).unwrap();
+    let fails = Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: other.dev(),
+        inode: other.ino(),
+    };
+    let fails = [(RecordStep::DirectorySync, fails)];
+
+    let bind = || bind_beside(&binder, (true, false), &others);
+    let (refused, reached) = scripted_run(&fails, |_| {}, bind);
+    assert!(
+        matches!(&refused, Err(BindError::Mappings(MappingsError::Io(error)))
+            if error.kind() == io::ErrorKind::Other),
+        "an absent record behind a sync that failed admits no bind: {refused:?}"
+    );
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::DirectorySync, Some(fails[0].1))),
+        "the other directory's sync is the bind's last record step"
+    );
+    assert!(!mappings_path(&fixture.state_dir()).exists(), "no record");
+    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
+
+    let (bound, reached) = scripted_run(&[], |_| {}, bind);
+    bound.expect("the bind behind the sync that answered");
+    let asked: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+    let first = |step: RecordStep| asked.iter().position(|asked| *asked == step);
+    assert!(
+        first(RecordStep::DirectorySync) < first(RecordStep::Create),
+        "the other directory's sync stands ahead of the record's first step: {asked:?}"
+    );
+}
+
+/// Rejects a failed bind whose rollback unlinked its record, failed the directory's sync and gave its device
+/// locks back: another owner could then record a device beside a record that a power cut brings back.
+#[test]
+fn a_bind_s_rollback_whose_directory_sync_failed_keeps_its_device_locks_until_a_release_s_sync_answers()
+ {
+    use super::record_step::{Scripted, scripted_run};
+    let (fixture, metadata) = with_secondary();
+    let binder = new_binder(&fixture);
+    binder.kernel.fail.replace(Some("ena/unbind=0000:00:06.0"));
+    let locks = fixture.device_locks();
+    let taken = |bdf: &str| {
+        DeviceLock::acquire(&locks, bdf)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let kept = Err(io::ErrorKind::WouldBlock);
+    let sync = RecordStep::DirectorySync;
+    let fails = [(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
+
+    let bind = || bind_eni(&binder, Some(VOLUME), &metadata);
+    let (failed, _) = scripted_run(&fails, |_| {}, bind);
+    let unlinked = !mappings_path(&fixture.state_dir()).exists();
+    let at_mappings = matches!(
+        failed,
+        Err(BindError::Step {
+            step: "mappings",
+            ..
+        })
+    );
+    assert!(at_mappings && unlinked, "{failed:?}, unlinked {unlinked}");
+    assert_eq!(
+        [taken(BDF), taken(ENI_BDF)],
+        [kept, kept],
+        "behind the removal whose sync failed"
+    );
+
+    let released = binder.release_found(&[]).0;
+    assert!(matches!(released, Ok(None)), "{released:?}");
+    let freed = |bdf: &str| {
+        super::fixture::device_acquired_once_free(&locks, bdf)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    assert_eq!(
+        [freed(BDF), freed(ENI_BDF)],
+        [Ok(()), Ok(())],
+        "behind the release whose sync answered"
+    );
 }

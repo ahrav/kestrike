@@ -34,6 +34,7 @@ use crate::storage::device::DeviceStatus;
 
 const STALE: &str = "owner-report-stale";
 const LAG: &str = "suffix-flush-lag";
+const CLOSED: &str = "serving-window-closed";
 /// No firing.
 const QUIET: [&str; 0] = [];
 
@@ -555,11 +556,50 @@ fn the_page_fires_one_status_period_behind_its_number_for_both_stalls_and_for_no
         );
         let shorter = played.sealed_ahead + last + 1;
         let fired = |catalog, reports| fired_over(catalog, &played.driver, reports);
-        assert_eq!(fired(&shipped, shorter), QUIET, "{stall:?}");
-        assert_eq!(fired(&shipped, shorter + 1), [STALE], "{stall:?}");
+        assert_eq!(fired(&shipped, shorter), [CLOSED], "{stall:?}");
+        assert_eq!(fired(&shipped, shorter + 1), [STALE, CLOSED], "{stall:?}");
         let whole = listed(&played.driver.fired(&shipped));
-        assert_eq!(whole, [STALE], "{stall:?}");
-        assert_eq!(fired(&planted, shorter), [STALE], "{stall:?}");
+        assert_eq!(whole, [STALE, CLOSED], "{stall:?}");
+        assert_eq!(fired(&planted, shorter), [STALE, CLOSED], "{stall:?}");
+    }
+}
+
+#[test]
+fn a_window_that_closes_and_opens_again_inside_a_minute_tickets_each_time_and_pages_never() {
+    let shipped = catalog();
+    let ticketed = [CLOSED];
+    for stall in [Stall::Silent, Stall::Failing] {
+        let short = WINDOW_US / STATUS_US - 1;
+        let long = WINDOW_US / STATUS_US + 5;
+        let (driver, (closed, opened)) = tenure(4, |tenure| {
+            tenure.statuses(2);
+            let spell = |tenure: &mut Tenure<'_, '_>, statuses| {
+                tenure.set_stall(Some(stall));
+                let stalled = tenure.statuses(statuses);
+                tenure.set_stall(None);
+                let behind =
+                    (tenure.statuses(4).into_iter()).filter(|entry| entry.refusal.is_none());
+                assert!(behind.count() > 0, "{stall:?}: the window opens again");
+                (stalled, tenure.driver.sealed.len())
+            };
+            let opened = (stall == Stall::Silent).then(|| spell(tenure, short));
+            ([long, long].map(|statuses| spell(tenure, statuses)), opened)
+        });
+        if let Some((stalled, sealed)) = opened {
+            assert!(stalled.iter().all(|entry| entry.refusal.is_none()));
+            assert_eq!(fired_over(&shipped, &driver, sealed), QUIET);
+        }
+        for (at, (stalled, sealed)) in closed.iter().enumerate() {
+            let last = stalled.last().expect("a status of the stall");
+            let read = (last.serving, last.refusal);
+            assert_eq!(read, (Some(State::Serving), Some(stall.refusal())));
+            assert!(last.report_age_us.is_some_and(|age| age < number()));
+            assert_eq!(
+                fired_over(&shipped, &driver, *sealed),
+                ticketed.repeat(at + 1),
+                "{stall:?}: the window's closing {at}"
+            );
+        }
     }
 }
 
@@ -589,9 +629,12 @@ fn a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page() {
     }
     let at_number = (number / STATUS_US) as usize;
     let through = sealed_ahead + at_number;
-    assert_eq!(fired_over(&shipped, &driver, through), QUIET);
-    assert_eq!(fired_over(&shipped, &driver, through + 1), [STALE, LAG]);
-    assert_eq!(listed(&driver.fired(&shipped)), [STALE, LAG]);
+    assert_eq!(fired_over(&shipped, &driver, through), [CLOSED]);
+    assert_eq!(
+        fired_over(&shipped, &driver, through + 1),
+        [STALE, CLOSED, LAG]
+    );
+    assert_eq!(listed(&driver.fired(&shipped)), [STALE, CLOSED, LAG]);
 }
 
 /// The lag of a block that waits is one status period older on each status. Each status of the stall reads one
@@ -639,7 +682,10 @@ fn a_process_that_stood_still_past_the_number_pages_once_and_spends_its_tenure_s
     assert!(age.is_some_and(|age| age > number), "{age:?}");
     let shipped = catalog();
     assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), QUIET);
-    assert_eq!(fired_over(&shipped, &driver, sealed_stopped), [STALE]);
+    assert_eq!(
+        fired_over(&shipped, &driver, sealed_stopped),
+        [STALE, CLOSED]
+    );
     let served = (resumed.serving, resumed.tenure, resumed.refusal);
     assert_eq!(served, (Some(State::Serving), stopped.tenure, None));
     let age = resumed.report_age_us;
@@ -649,7 +695,7 @@ fn a_process_that_stood_still_past_the_number_pages_once_and_spends_its_tenure_s
     assert_eq!(read, (stopped.tenure, Some(Refusal::ReportTimeout)));
     let age = last.report_age_us;
     assert!(age.is_some_and(|age| age > number), "{age:?}");
-    assert_eq!(listed(&driver.fired(&shipped)), [STALE]);
+    assert_eq!(listed(&driver.fired(&shipped)), [STALE, CLOSED, CLOSED]);
 }
 
 /// A tenure that recorded a cause ahead of the stop names that cause on the late page. Its device stalls for one
@@ -680,9 +726,16 @@ fn the_late_page_behind_a_stop_names_the_cause_its_tenure_recorded_ahead_of_the_
         assert_eq!(read, late, "{stall:?}: the first status behind the stop");
         let age = stopped.report_age_us;
         assert!(age.is_some_and(|age| age > number), "{stall:?}: {age:?}");
-        assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), QUIET);
-        assert_eq!(fired_over(&shipped, &driver, sealed_stopped), [STALE]);
-        assert_eq!(listed(&driver.fired(&shipped)), [STALE], "{stall:?}");
+        assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), [CLOSED]);
+        assert_eq!(
+            fired_over(&shipped, &driver, sealed_stopped),
+            [STALE, CLOSED, CLOSED]
+        );
+        assert_eq!(
+            listed(&driver.fired(&shipped)),
+            [STALE, CLOSED, CLOSED],
+            "{stall:?}"
+        );
         let recorded = stalled.last().expect("a status of the stall");
         let read = (recorded.refusal, recorded.report_age_us);
         let closed = (Some(stall.refusal()), Some(WINDOW_US));
@@ -723,7 +776,10 @@ fn a_block_that_waits_across_a_stop_tickets_late_and_spends_its_tenure_s_ticket(
     let lag = stopped.suffix.flush_lag_us;
     assert!(lag.is_some_and(|lag| lag > ticket), "{lag:?}");
     assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), QUIET);
-    assert_eq!(fired_over(&shipped, &driver, sealed_stopped), [STALE, LAG]);
+    assert_eq!(
+        fired_over(&shipped, &driver, sealed_stopped),
+        [STALE, CLOSED, LAG]
+    );
     let durable = Backlog {
         blocks: Gauge::known(0, 8),
         flush_lag_us: Some(0),
@@ -733,5 +789,8 @@ fn a_block_that_waits_across_a_stop_tickets_late_and_spends_its_tenure_s_ticket(
     assert_eq!(last.tenure, stopped.tenure, "one tenure throughout");
     let lag = last.suffix.flush_lag_us;
     assert!(lag.is_some_and(|lag| lag > ticket), "{lag:?}");
-    assert_eq!(listed(&driver.fired(&shipped)), [STALE, LAG]);
+    assert_eq!(
+        listed(&driver.fired(&shipped)),
+        [STALE, CLOSED, CLOSED, LAG]
+    );
 }

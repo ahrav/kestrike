@@ -10,13 +10,17 @@ use crate::storage::{CpuSet, Crc32c};
 use super::checker::Checker;
 use super::checker_tests::{body, job, keyed, packet, sealed, within};
 use super::checkers::{BodyCheckers, Checkers};
-use super::job::{Job, Verdict, pass};
+use super::job::{Job, Verdict};
 use super::worker::Empty;
 
 fn last_two() -> Vec<usize> {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let cpus: Vec<usize> = permitted.cpus().collect();
     cpus[cpus.len().saturating_sub(2)..].to_vec()
+}
+
+fn owes(set: &BodyCheckers<'static, u32>) -> Vec<u64> {
+    set.owes().collect()
 }
 
 #[test]
@@ -34,7 +38,7 @@ fn a_push_goes_to_the_checker_that_owes_the_fewer_bytes_and_each_place_comes_bac
             leases.push((lease, len));
             assert!(set.push(hold, pushed).is_ok(), "place {place}");
             if place == 2 && threads == 0 {
-                assert_eq!(set.owes(), [8392]);
+                assert_eq!(owes(&set), [8392]);
             }
         }
         set.publish();
@@ -66,7 +70,7 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
     let one = || Checker::start(1, None, &ring).expect("an inline checker starts");
     let mut set: BodyCheckers<'static, u32> = Checkers::over(vec![one(), one()]);
     let mut refused = None;
-    for (place, len, owes) in [
+    for (place, len, expected) in [
         (0, 8192, [8192, 0]),
         (1, 100, [8192, 100]),
         (2, 100, [8192, 100]),
@@ -74,7 +78,7 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
         let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
         let pushed = job(place, 1, &lease, &hold);
         refused = set.push(hold, pushed).err();
-        assert_eq!(set.owes(), owes, "behind place {place}");
+        assert_eq!(owes(&set), expected, "behind place {place}");
     }
     let refused = refused.expect("both checkers of one slot hold a job");
     set.publish();
@@ -84,13 +88,61 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
     let pushed = job(3, 1, &lease, &hold);
     assert!(set.push(hold, pushed).is_ok());
     set.publish();
-    assert_eq!(set.owes(), [2048, 100], "the first checker owed nothing");
+    assert_eq!(owes(&set), [2048, 100], "the first checker owed nothing");
     assert_eq!(set.take().map(|verdict| verdict.place), Some(1));
     assert_eq!(set.take().map(|verdict| verdict.place), Some(3));
     assert_eq!(set.take().map(|verdict| verdict.place), None);
 }
 
-/// Four jobs of 8,192 bytes go out with none taken: by the bytes owed the first and the third to one checker and the second and the fourth to the other. `end` returns four verdicts, each place once and each passed, and every buffer is free once the leases drop. A set that ended one checker alone would return two verdicts.
+/// The second checker owes the fewest bytes and has both slots taken, so place 3 goes past it to the first. A set that tried the checker with the fewest bytes alone would hand it back.
+#[test]
+fn a_push_passes_over_a_full_checker_that_owes_the_fewest_bytes() {
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(8, 1).unwrap();
+    let one = || Checker::start(2, None, &ring).expect("an inline checker starts");
+    let mut set: BodyCheckers<'static, u32> = Checkers::over(vec![one(), one()]);
+    for (place, len, expected) in [
+        (0, 8192, Some([8192, 0])),
+        (1, 100, Some([8192, 100])),
+        (2, 100, Some([8192, 200])),
+        (3, 100, Some([8292, 200])),
+        (4, 100, None),
+    ] {
+        let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
+        let pushed = job(place, 1, &lease, &hold);
+        let accepted = set.push(hold, pushed).is_ok();
+        assert_eq!(
+            accepted.then(|| owes(&set)),
+            expected.map(Vec::from),
+            "place {place}"
+        );
+    }
+    set.publish();
+    let places: Vec<u32> = set.end().iter().map(|verdict| verdict.place).collect();
+    assert_eq!(places, [0, 3, 1, 2]);
+}
+
+#[test]
+fn an_upload_s_fragment_goes_to_the_checker_that_owes_the_fewest_bytes_of_hits_and_uploads() {
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(8, 1).unwrap();
+    let one = || Checker::start(4, None, &ring).expect("an inline checker starts");
+    let mut set: BodyCheckers<'static, u32> = Checkers::over(vec![one(), one()]);
+    set.hits_owe([1_000, 0].into_iter());
+    for (place, len, expected) in [
+        (0, 600, [0, 600]),
+        (1, 500, [0, 1_100]),
+        (2, 300, [300, 1_100]),
+    ] {
+        let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
+        let pushed = job(place, 1, &lease, &hold);
+        assert!(set.push(hold, pushed).is_ok(), "place {place}");
+        assert_eq!(owes(&set), expected, "behind place {place}");
+    }
+    assert_eq!(set.owed(), 1_400, "the hits' bytes are no upload's");
+}
+
+/// With two checkers, each owes two 8,192-byte jobs, so `end` must collect verdicts from both to return all four.
 #[test]
 fn the_end_of_two_threads_returns_the_verdict_of_every_job_out() {
     let ring = keyed(&KEY, 1);
@@ -107,7 +159,7 @@ fn the_end_of_two_threads_returns_the_verdict_of_every_job_out() {
         assert!(set.push(hold, pushed).is_ok(), "place {place}");
     }
     if cpus.len() == 2 {
-        assert_eq!(set.owes(), [2 * 8192, 2 * 8192]);
+        assert_eq!(owes(&set), [2 * 8192, 2 * 8192]);
     }
     let rest = set.end();
     assert!(rest.iter().all(|verdict| verdict.passed));
@@ -118,16 +170,13 @@ fn the_end_of_two_threads_returns_the_verdict_of_every_job_out() {
     assert_eq!(pool.report().free, 8);
 }
 
-/// The second of two threads panics in its first pass. Place 0 goes to the first thread and comes back, so the next take begins at the second. Place 1, of 8,192 bytes, goes to the first thread, which owes nothing, and place 2 to the second, which then owes less. The set reads failed, the take resumes the thread's panic with both jobs still out, and the set's drop frees their buffers. A set that read its first thread alone would not read failed, and one that passed over an ended thread would leave place 2 out with no verdict.
 #[test]
 fn a_thread_of_two_that_panics_fails_the_set_and_resumes_its_panic_in_take() {
     let ring = keyed(&KEY, 1);
     let pool = test_pool(4, 1).unwrap();
     let cpu = *last_two().last().expect("a permitted CPU");
     let planted = |_: &BodyKeys, _: &Job<u32>| -> Verdict<u32> { panic!("planted in the pass") };
-    // SAFETY: the checker keeps each job's hold until this case takes its verdict or drops the set.
-    let checked = |keys: &BodyKeys, job: &Job<u32>| unsafe { pass(keys, job) };
-    let first = Checker::started(4, cpu, &ring, checked, Empty).expect("the first starts");
+    let first = Checker::start(4, Some(cpu), &ring).expect("the first starts");
     let second = Checker::started(4, cpu, &ring, planted, Empty).expect("the second starts");
     let mut set: BodyCheckers<'static, u32> = Checkers::over(vec![first, second]);
     let mut leases = Vec::new();
@@ -147,7 +196,7 @@ fn a_thread_of_two_that_panics_fails_the_set_and_resumes_its_panic_in_take() {
     assert_eq!(back, Some(0));
     push(&mut set, 1, 8192);
     push(&mut set, 2, 100);
-    assert_eq!(set.owes(), [8192, 100]);
+    assert_eq!(owes(&set), [8192, 100]);
     within("the second thread's end", || set.failed());
     let resumed = catch_unwind(AssertUnwindSafe(|| set.take().map(|verdict| verdict.place)));
     let payload = resumed.expect_err("a take that reaches the ended thread with its job out");
@@ -156,4 +205,43 @@ fn a_thread_of_two_that_panics_fails_the_set_and_resumes_its_panic_in_take() {
     drop(set);
     drop(leases);
     assert_eq!(pool.report().free, 4);
+}
+
+#[test]
+fn each_checking_thread_of_an_owner_s_thread_carries_that_owner_s_index_in_its_name() {
+    let named = |calling: &str| {
+        let started = || {
+            let cpus = last_two();
+            let ring = keyed(&KEY, 1);
+            let set: BodyCheckers<'static, u32> =
+                Checkers::start(4, &cpus, &ring).expect("the set starts");
+            let names = std::fs::read_dir("/proc/self/task").expect("the process's tasks");
+            let names = names
+                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok());
+            let names: Vec<String> = names.map(|name| name.trim_end().to_owned()).collect();
+            assert!(set.end().is_empty());
+            (names, cpus.len())
+        };
+        let thread = std::thread::Builder::new().name(calling.to_owned());
+        thread
+            .spawn(started)
+            .expect("the thread starts")
+            .join()
+            .expect("it ends")
+    };
+    for owner in ["2", "3"] {
+        let (names, threads) = named(&format!("owner-{owner}"));
+        let own = format!("body-check-{owner}");
+        assert_eq!(
+            names.iter().filter(|name| **name == own).count(),
+            threads,
+            "{names:?}"
+        );
+    }
+    let (names, threads) = named("main-of-one");
+    let plain = names.iter().filter(|name| *name == "body-check").count();
+    assert!(
+        plain >= threads,
+        "one owner's threads keep their name: {names:?}"
+    );
 }

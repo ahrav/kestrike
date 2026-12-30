@@ -22,6 +22,7 @@ use super::checks::{IdentityPart, recorded_identity};
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, identify_pages, namespace_handle};
 use super::limits::{LimitsError, NamespaceFacts, Slice};
+use crate::bind::fixture::device_acquired_once_free;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
 use crate::native::{ArenaRegistration, Environment, Watchdog, registration_tests};
 use crate::storage::{PoolKind, ReservationCommand};
@@ -29,7 +30,7 @@ use crate::storage::{PoolKind, ReservationCommand};
 pub(super) const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 8,
     queue_pairs: 1,
-    timeout_io_us: 1_000_000,
+    timeout_io_us: Some(1_000_000),
     timeout_admin_us: 1_000_000,
     slice: None,
 };
@@ -852,6 +853,38 @@ fn an_attach_holds_a_slice_s_base_to_the_atomic_unit_each_boundary_s_period_and_
     }
 }
 
+#[test]
+fn an_attach_registers_the_timeout_callback_only_where_its_configuration_names_a_threshold() {
+    for (timeout_io_us, registered) in [(Some(1_000_000), 1), (None, 0)] {
+        let recorded = RECORDED[1];
+        let bdf = format!("scripted:report-{registered}");
+        SCRIPT.take();
+        script_recorded(&bdf, &recorded, 1 << 21);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let config = SpdkConfig {
+            timeout_io_us,
+            ..CONFIG
+        };
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let disk = configure_binding(
+            &recorded.binding(&bdf, 1 << 30),
+            &mut registration,
+            config,
+            limits,
+        );
+        let disk = disk.expect("the attach stands");
+        let calls = calls();
+        let count = |named| calls.iter().filter(|&&call| call == named).count();
+        assert_eq!(
+            (count(Call::AllocQpair), count(Call::RegisterTimeout)),
+            (1, registered),
+            "{timeout_io_us:?}: {calls:?}"
+        );
+        stop(disk, registration);
+    }
+}
+
 /// A volatile write cache restricts EBS slice attachment to base zero.
 #[test]
 fn a_device_whose_profile_does_not_derive_takes_a_slice_at_base_zero_alone() {
@@ -998,7 +1031,7 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
         disk.detach(&registration_tests::undone(registration))
             .is_ok()
     );
-    DeviceLock::acquire(&locks, bdf).expect("detach released the lock");
+    device_acquired_once_free(&locks, bdf).expect("detach released the lock");
 }
 
 /// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`, and the device's `vendor` and `device`
@@ -1441,7 +1474,9 @@ fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_and_st1_re
             ),
             (_, other) => (false, other.err()),
         };
-        let lock = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), &bdf);
+        // The take stands right behind a release of the same lock, and the kernel ends a lock with the last
+        // reference to its open file: a listing of this process's descriptors can hold one past the drop.
+        let lock = device_acquired_once_free(&host.under_root(Path::new(DEVICE_LOCKS)), &bdf);
         if !held
             || attached().contains(&bdf)
             || lock.is_err()
@@ -1730,7 +1765,7 @@ fn a_record_without_a_table_row_or_against_the_volume_id_serial_rule_is_refused_
         if error != Some(SpdkAttachError::Identity(part))
             || !calls().is_empty()
             || attached().contains(&bdf)
-            || DeviceLock::acquire(&locks, &bdf).is_err()
+            || device_acquired_once_free(&locks, &bdf).is_err()
         {
             wrong.push(format!("{name}: {error:?} {:?}", calls()));
         }
@@ -1818,6 +1853,56 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
         EBS_ATTACH[2..],
         "the baseline's native call order of an ebs attach"
     );
+    stop(disk, registration);
+}
+
+#[test]
+fn an_owner_alone_on_an_nvme_drive_spreads_its_commands_over_both_pairs_from_the_first() {
+    use super::disk_tests::Kind::{Read, Write};
+    use super::pairs_tests::{pick, submit_at};
+    let bdf = "scripted:nvme-alone";
+    SCRIPT.take();
+    script_recorded(bdf, &RECORDED[1], 1 << 21);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let config = SpdkConfig {
+        queue_depth: 8,
+        queue_pairs: 2,
+        ..CONFIG
+    };
+    let mut disk = configure_binding(
+        &RECORDED[1].binding(bdf, 1 << 30),
+        &mut registration,
+        config,
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .unwrap();
+    let mut pages = vec![0u8; 8 * 4096];
+    let len = u32::try_from(pages.len()).unwrap();
+    disk.mark_verified(DmaRange::new(NonNull::from(&mut pages[..]).cast(), 0, len));
+    let pairs = SCRIPT.with_borrow(|script| script.live_pairs.clone());
+    let sent: Vec<usize> = (0..8)
+        .map(|token| {
+            let (kind, lane) = match token % 4 {
+                0 | 1 => (Read, None),
+                _ => (Write, Some((token as u32, 1))),
+            };
+            disk.write_lane(lane);
+            let taken = submit_at(&mut disk, kind, (token, 2 * token), &mut pages);
+            assert_eq!(taken, Ok(()));
+            SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 2]));
+            assert!(pick(&mut disk, 4).is_empty());
+            let sent = SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair);
+            pairs.iter().position(|&pair| pair == sent).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [0, 1, 0, 1, 0, 1, 0, 1],
+        "two reads and the first writes of two fills by turns, each beside those that are out"
+    );
+    SCRIPT.with_borrow_mut(|script| script.finished.clear());
+    assert_eq!(pick(&mut disk, 8).len(), 8);
     stop(disk, registration);
 }
 
@@ -2435,7 +2520,10 @@ fn an_inspection_of_an_attached_address_refuses_behind_its_free_device_lock_with
         (refused.err(), order, kept),
         (Some(SpdkAttachError::AlreadyAttached), vec![], true)
     );
-    drop(DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock"));
+    drop(
+        device_acquired_once_free(&locks, bdf)
+            .expect("the refused connect released the device lock"),
+    );
 }
 
 #[test]
@@ -3062,6 +3150,7 @@ fn the_scripted_namespace_accessors_take_the_handle_of_the_last_successful_looku
 #[test]
 fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_controller_grants() {
     use crate::storage::QueueGrant;
+    const WHOLE: u32 = 131_072;
     let rows = [
         (
             1,
@@ -3069,6 +3158,7 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             1024,
             1024,
             896,
+            WHOLE,
             "nvme: 1,024 entries keep 128 of completion headroom",
         ),
         (
@@ -3077,6 +3167,7 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             1024,
             1024,
             896,
+            WHOLE,
             "nvme: the controller's largest queue is the ask",
         ),
         (
@@ -3085,15 +3176,17 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             1024,
             256,
             192,
+            WHOLE,
             "nvme: a queue of 256 keeps 64, as without the ask",
         ),
-        (1, 64, 1024, 64, 48, "nvme: a queue of 64 keeps 16"),
+        (1, 64, 1024, 64, 48, WHOLE, "nvme: a queue of 64 keeps 16"),
         (
             0,
             4096,
             256,
             256,
             192,
+            WHOLE,
             "ebs: the connect keeps the layer's default",
         ),
         (
@@ -3102,10 +3195,30 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             256,
             256,
             192,
-            "hdd: the connect keeps the layer's default",
+            65_536,
+            "hdd: the row's 47 commands of four parts and one long write of four are 192: 256 entries",
+        ),
+        (
+            3,
+            256,
+            256,
+            256,
+            192,
+            65_536,
+            "hdd: a controller that grants 256 entries holds the attach's 7 x 4 + 4 parts and more",
+        ),
+        (
+            3,
+            24,
+            256,
+            24,
+            18,
+            262_144,
+            "hdd: a queue of 24 holds 18, under the 32 parts, so each command stays one transfer",
         ),
     ];
-    for (case, (row, largest, asked, entries, commands, why)) in rows.into_iter().enumerate() {
+    for (case, row) in rows.into_iter().enumerate() {
+        let (row, largest, asked, entries, commands, part, why) = row;
         SCRIPT.take();
         let bdf = format!("0000:ab:16.{case}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
@@ -3138,9 +3251,13 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             entries,
             commands,
             pairs: 1,
+            part,
         };
         let stated = disk.attach_facts().unwrap().identify.queue();
         assert_eq!(stated, Some(granted), "{why}");
+        let said = disk.attach_facts().unwrap().part_grant();
+        let owed = (row == 3).then_some((part, commands));
+        assert_eq!(said, owed, "{why}: the kind that sends parts says its part");
         assert_eq!(
             disk.geometry().queue_depth,
             CONFIG.queue_depth,
@@ -3769,7 +3886,7 @@ fn spdk_attach_error_connect() {
     assert_eq!(calls().last(), Some(&Call::Connect));
     assert!(!attached().contains(bdf));
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
-    DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock");
+    device_acquired_once_free(&locks, bdf).expect("the refused connect released the device lock");
 }
 
 /// The refusal of the restart's attach over `setup` under the fixture's local record.
@@ -4109,7 +4226,7 @@ fn a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_
     );
     assert!(!attached().contains(bdf));
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
-    DeviceLock::acquire(&locks, bdf).expect("the refused attach released the device lock");
+    device_acquired_once_free(&locks, bdf).expect("the refused attach released the device lock");
 }
 
 #[test]
@@ -4288,7 +4405,12 @@ fn a_mapped_attach_handed_the_held_claim_of_its_entry_attaches_and_holds_the_loc
         "the running driver holds the claim's lock"
     );
     stop(disk, registration);
-    assert_eq!(second(), Ok(()), "the detach released the lock");
+    let released = device_acquired_once_free(&locks, bdf);
+    assert_eq!(
+        released.map(drop).map_err(|error| error.kind()),
+        Ok(()),
+        "the detach released the lock"
+    );
     assert!(!attached().contains(bdf));
 }
 
@@ -4365,7 +4487,10 @@ fn a_mapped_attach_holds_the_mark_of_a_handed_claim_to_the_record_s_mark_ahead_o
                 assert_eq!((error, refused), (binding, true), "{what}");
                 assert_eq!(calls(), Vec::<Call>::new(), "{what}: the native calls");
                 assert!(!attached().contains(bdf), "{what}");
-                assert!(free(), "{what}: the refusal released the claim's lock");
+                assert!(
+                    device_acquired_once_free(&locks, bdf).is_ok(),
+                    "{what}: the refusal released the claim's lock"
+                );
             }
             Ok(disk) => {
                 assert!(!refused, "{what}: attached, {:?}", calls());
@@ -4427,7 +4552,10 @@ fn a_mapped_attach_refuses_a_function_whose_mark_changed_behind_its_handed_claim
                 assert_eq!((error, refused), (instance, true), "{what}");
                 assert_eq!(calls(), Vec::<Call>::new(), "{what}: the native calls");
                 assert!(!attached().contains(bdf), "{what}");
-                assert!(free(), "{what}: the refusal released the claim's lock");
+                assert!(
+                    device_acquired_once_free(&locks, bdf).is_ok(),
+                    "{what}: the refusal released the claim's lock"
+                );
             }
             Ok(disk) => {
                 assert!(!refused, "{what}: attached, {:?}", calls());
@@ -4487,7 +4615,10 @@ fn a_restart_attach_holds_the_function_at_the_recorded_address_to_the_record_s_m
                 assert_eq!((error, refused), (instance, true), "{what}");
                 assert_eq!(calls(), Vec::<Call>::new(), "{what}: the native calls");
                 assert!(!attached().contains(bdf), "{what}");
-                assert!(free(), "{what}: the refusal released the device lock");
+                assert!(
+                    device_acquired_once_free(&locks, bdf).is_ok(),
+                    "{what}: the refusal released the device lock"
+                );
             }
             Ok(disk) => {
                 assert!(!refused, "{what}: attached, {:?}", calls());

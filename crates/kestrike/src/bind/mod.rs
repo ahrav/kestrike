@@ -126,11 +126,16 @@
 //!   an `ip` of iproute2
 //!   6.2.0 or newer alone: a bind refuses an older one ahead of its first
 //!   other `ip` process and a release ahead of its first driver write. A
+//!   bind that names an ENI also needs an `ip` that prints the kernel's
+//!   message for an absent proxy entry, which the version does not show:
+//!   with another `ip` no next hop is shown absent, and each bind that
+//!   resolves a next hop is refused. A
 //!   release that clears the record of an earlier boot starts no `ip`
 //!   and meets no floor, under its own checks. A
-//!   bind reads its capture's address listing and the two listings of each
+//!   bind reads its capture's address listing, the two listings of each
 //!   neighbor read, the proxy entries
-//!   of every device and the ordinary entries of the ENI's, and
+//!   of every device and the ordinary entries of the ENI's, and the
+//!   entries that such a read's lookups of its next hops print, and
 //!   a release reads each of its two link listings, in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
@@ -417,6 +422,8 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+#[cfg(test)]
+mod lent_entry_tests;
 mod listing;
 #[cfg(test)]
 mod listing_tests;
@@ -439,6 +446,7 @@ mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
+mod mark_guard;
 #[cfg(test)]
 mod marked_directory_tests;
 mod metadata;
@@ -462,8 +470,13 @@ mod other_format_tests;
 mod owner_budgets;
 #[cfg(test)]
 mod owner_budgets_tests;
+mod owners_root;
+#[cfg(test)]
+mod owners_root_tests;
 #[cfg(test)]
 mod peer_station_tests;
+#[cfg(test)]
+mod proxy_lookup_tests;
 #[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
@@ -516,6 +529,8 @@ mod round_trip_tests;
 mod route_listing_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
+#[cfg(test)]
+mod ruled_read_tests;
 #[cfg(test)]
 mod ruled_record_tests;
 #[cfg(test)]
@@ -605,12 +620,15 @@ pub(crate) use held_directory::{
 pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use held_memory::ScratchStart;
-pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing, apart};
+pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
+#[cfg(test)]
+pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, step as removal_step};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
 pub use host::{
-    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of,
+    Census, Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
+    serial_of,
 };
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
@@ -624,7 +642,7 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::swept_name;
 pub use lock::{
     DEVICE_LOCKS, DeviceLock, DirectoryLockRefusal, LOCK_NAME, LockNameRefusal, LockOwnerRefusal,
-    OverflowUserRefusal, OwnerLock, path_still_names,
+    OverflowUserRefusal, OwnerLock, Unlent, path_still_names,
 };
 pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;
@@ -641,13 +659,21 @@ pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
+pub use mark_guard::{Custody, Unguarded, guarded};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
-#[cfg(any(test, feature = "measure"))]
-pub(crate) use owner_budgets::node_of;
-pub use owner_budgets::{BudgetsRefusal, Counted, NodePages, OwnerBudgets, Seat, Seating};
+pub use owner_budgets::{
+    BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, PORT_HEAP, PROBE_HEAP,
+    Seat, Seating, Short, node_of, share,
+};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use owners_root::recorded_owners;
+pub(crate) use owners_root::recorded_volumes;
+pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
+#[cfg(test)]
+pub(crate) use replay_control::ahead_of;
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub(crate) use tool::{Word, idle, raw};
 pub use wc::{
@@ -661,4 +687,54 @@ pub fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Optio
     let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
     let spelled = digits.first().is_some_and(u8::is_ascii_digit);
     (spelled && number.to_string().as_bytes() == digits).then_some(number)
+}
+
+/// The host agent of a supervisor's process (`supervise::agent`), for a supervisor whose one read
+/// (`supervise::keyed`) returned `assignment`, verified under its host's key: the agent's constructor over
+/// this build's gate and `time`, with its other inputs as that constructor takes them.
+///
+/// The gate is a local of this function and goes to that one call (HOST-GATE of `host::gate`): a lab build
+/// makes it from the assignment's qualification, and a build without the lab cfg, which compiles this
+/// function for its tests alone, takes the fixture's gate behind the same verified assignment. Nothing else
+/// of the shell holds, takes or returns a gate.
+///
+/// What the gate's caller owes, as `host::gate` states it of a lab build's qualification, and what this
+/// caller does with each of the two. That the key is this host's own: the read took it under the owner lock
+/// from the state directory the supervisor holds, and verified the assignment under it (ONE-READ of
+/// `supervise::keyed`). That the assignment names the running instance and the volume a sequence serves:
+/// the assignment names the instance the supervision's configuration names for the attachment and the
+/// volume the directory's mappings record binds (AS-INTENDED of `supervise::keyed`), and the premise has no
+/// further object here, since this caller runs no sequence behind the gate, admits no attach by it, and
+/// writes no ownership, durability or fencing state: the gate reaches this constructor alone. The instance
+/// the host shows of itself, where it shows one, is compared with nothing here and is sealed as report
+/// data. A reader compares it with the assignment's instance or with the volume's listed attachment, which
+/// it takes from another source: the report's entries name no instance. That the instance is the running
+/// one is a child's admission to confirm.
+///
+/// # Errors
+///
+/// The constructor's.
+#[cfg(any(test, kestrike_lab))]
+fn supervised_agent(
+    assignment: &crate::failover::assignment::AuthenticatedAssignment,
+    time: &crate::host::time_namespace::Source<'_>,
+    host: (crate::failover::records::Host, [u8; 16], u64),
+    (watch, keys): (
+        crate::failover::detect::host::WatchBounds,
+        crate::host::agent::Keys,
+    ),
+    report: (
+        crate::failover::report::Writer,
+        crate::failover::report::BuildIdentity,
+        Option<crate::failover::attachments::InstanceId>,
+    ),
+) -> Result<crate::host::agent::Agent, crate::host::agent::Unbuilt> {
+    #[cfg(kestrike_lab)]
+    let gate = crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment));
+    #[cfg(not(kestrike_lab))]
+    let gate = {
+        let _ = assignment;
+        crate::host::HostGate::qualified()
+    };
+    crate::host::agent::Agent::new((&gate, time), host, watch, keys, report)
 }

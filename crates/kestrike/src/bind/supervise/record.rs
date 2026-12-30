@@ -1,10 +1,7 @@
 //! The record files of a supervised volume, in its state directory: the supervisor's record, to which the
-//! shell appends one line for each start, each end, each status that is a child's first, changes its phase
-//! or is a `Withdrawn` one under another withdrawal label than the child's last `status` line, and each
-//! line of its child's standard output that is no open line, and one where it stopped reading that output
-//! at its bound; the open file, which holds the newest open line the child printed; and the registrant file,
-//! which holds the newest registrant line the child printed, the line of an accepted open that names the
-//! owner's registrant by three digests (`host::incarnation::REGISTRANT`). A registrant line is no open
+//! shell appends; the open file, which holds the newest open line the child printed; and the registrant
+//! file, which holds the newest registrant line the child printed, the line of an accepted open that names
+//! the owner's registrant by three digests (`host::incarnation::REGISTRANT`). A registrant line is no open
 //! line, so it goes into the record as every such line does, and into its file beside that.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
@@ -12,7 +9,22 @@
 //! wait that returned the end, then the kind's own fields:
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
-//!   or `none` where the process table did not show it; `command=`, its command line to the line's end.
+//!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256, as 64 lowercase
+//!   hexadecimal digits, of the bytes the supervisor read from the file the child's process executed when
+//!   the supervisor's helper thread opened it, the kernel's link of the process, behind the spawn and
+//!   beside the shell's loop, or `unread` where the shell took no digest inside 1 s of the spawn's return
+//!   (`IMAGE_WAIT` of `shell`): the image could not be read, the child had ended ahead of the open, the
+//!   read was still out at that bound, the shell had not offered the read by that bound, an earlier
+//!   start's read was still out at this start, or the helper thread had not started; `command=`, its
+//!   command line to the line's end. A child that ends behind the open does not read `unread` for that
+//!   reason. The file is the program of the command line only where that program had not replaced itself
+//!   by a further exec ahead of the open: where it had, once or more than once, the line states, under
+//!   the first program's command line, the digest of the image the process ran at the open. The digest is
+//!   of the bytes that were read: bytes of the file that another hand changes behind the open are not
+//!   excluded. The digest's field stands in that one place: the
+//!   command line's text neither supplies a digest nor invalidates the field's. A line that an earlier
+//!   build wrote holds no such field, and reads as a start whose digest is `unread`. A reader of the build
+//!   before the field stops at `pid=` and ignores the field.
 //! - `status`: `phase=`, the phase of a status the child wrote to its status pipe, and for the phase
 //!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where it holds one. Each
 //!   is the name of the label's variant in the report's label table, which holds no other text for it.
@@ -84,6 +96,7 @@ use super::super::tool::{Word, raw};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
+use crate::version::DIGEST;
 
 /// The name of the supervisor's record in the state directory.
 pub const RECORD_NAME: &str = "supervisor";
@@ -249,7 +262,8 @@ impl Record {
     }
 
     /// The `start` line of the child `pid` the shell started as `incarnation` with `command`, whose process
-    /// started in the clock tick `started`.
+    /// started in the clock tick `started` and ran the image of the SHA-256 `image` when the shell read it,
+    /// `None` where the shell took no digest of that image inside its bound.
     ///
     /// # Errors
     ///
@@ -258,11 +272,16 @@ impl Record {
         &mut self,
         incarnation: Incarnation,
         at_us: u64,
-        (pid, started): (u32, Option<u64>),
+        (pid, started, image): (u32, Option<u64>, Option<[u8; 32]>),
         command: &[OsString],
     ) -> io::Result<()> {
         let started = started.map_or_else(|| "none".to_owned(), |tick| tick.to_string());
-        let mut fields = format!("pid={pid} started={started} command=").into_bytes();
+        let image = image.map_or_else(
+            || "unread".to_owned(),
+            |digest| digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        );
+        let mut fields =
+            format!("pid={pid} started={started} {DIGEST}{image} command=").into_bytes();
         for (at, word) in command.iter().enumerate() {
             if at > 0 {
                 fields.push(b' ');
@@ -292,6 +311,17 @@ impl Record {
             _ => format!("phase={phase:?}"),
         };
         self.append("status", incarnation, at_us, fields.as_bytes())
+    }
+
+    pub(super) fn counts(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        reports_late: Option<u32>,
+    ) -> io::Result<()> {
+        let late = reports_late.map_or_else(|| "none".to_owned(), |late| late.to_string());
+        let fields = format!("reports_late={late}");
+        self.append("counts", incarnation, at_us, fields.as_bytes())
     }
 
     /// The `end` line of the child of `incarnation`, whose wait returned `waited` at `at_us`, under `label`.
@@ -367,6 +397,12 @@ impl Record {
         whole.push(b'\n');
         replaced(&self.state, OsStr::new(REGISTRANT_NAME), &whole)
     }
+
+    /// The state directory the record holds (HELD-STATE): the directory whose lock this supervisor took, in
+    /// which the shell's one read takes the owner lock.
+    pub(super) fn state(&self) -> &HeldDirectory {
+        &self.state
+    }
 }
 
 /// Replaces the entry `name` of the state directory `state` with `whole` through the record writer's staged
@@ -430,8 +466,10 @@ fn appending(file: &File) -> io::Result<()> {
 /// The record files of the state directory `state` that stand, each opened for writing, for a reset to
 /// empty behind its removals: the supervisor's record, the open file and the registrant file. Each name is read through the held
 /// directory with no link followed, and `kept` names the files a reset keeps, by device and inode, each with
-/// the words a refusal names it by. The device, the inode and the link count are those of the opened file,
-/// which is the file [`emptied_in_place`] empties.
+/// the words a refusal names it by. Each is opened held to the state directory's mount
+/// (`HeldDirectory::regular_placed`), so a file mounted at one of the names, which adds no link and can stand
+/// on the directory's own device, is refused and not emptied. The device, the inode and the link count are
+/// those of the opened file, which is the file [`emptied_in_place`] empties.
 ///
 /// A reset takes and reads no lock of a supervisor: that lock is the state directory's (ONE-SUPERVISOR),
 /// and a reset runs under the owner lock, which an owner holds for its whole run. So a reset runs with no
@@ -440,7 +478,8 @@ fn appending(file: &File) -> io::Result<()> {
 /// # Errors
 ///
 /// As text for the caller's operator, with no file emptied: an entry under one of the three names that cannot
-/// be read or opened, that is no regular file, that is a file of `kept` under another name, or that has
+/// be read or opened, one that stands on another mount than the state directory or whose mount cannot be
+/// read among them, that is no regular file, that is a file of `kept` under another name, or that has
 /// more than one link, since a second name of a file that is emptied in place would lose its bytes.
 pub(crate) fn reset_files(
     state: &HeldDirectory,
@@ -464,7 +503,7 @@ pub(crate) fn reset_files(
                  reset empties records alone; nothing is removed"
             ));
         }
-        let file = state.regular(name.as_ref(), true).map_err(|error| {
+        let file = state.regular_placed(name.as_ref(), true).map_err(|error| {
             format!(
                 "supervisor's records: the entry {name:?} does not open, and nothing is removed: {error}"
             )

@@ -142,6 +142,10 @@ struct Behind<'w, S> {
 }
 
 impl<S: Store> Store for Behind<'_, S> {
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
@@ -721,6 +725,10 @@ impl BackedWrites {
 }
 
 impl Store for BackedWrites {
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }

@@ -1503,6 +1503,10 @@ impl Store for BehindFirstVolumeRead {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 #[test]
@@ -1563,6 +1567,10 @@ impl Store for RacedBump {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -2387,7 +2395,7 @@ fn a_takeover_whose_connect_meets_a_held_device_lock_refuses_live_queues_behind_
         })
     );
     assert_eq!(connects.get(), 1, "one connect");
-    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert!(matches!(fencer.release(), Release::Refused));
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 }
 
@@ -3115,6 +3123,10 @@ fn post_commit_log_and_reply_regressions_retain_the_volume_on_restart() {
                 Outcome::Committed(_) => Outcome::Committed(Version::FIRST),
                 result => result,
             }
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.0.request_us()
         }
     }
     for log_failure in [false, true] {
@@ -5705,6 +5717,10 @@ impl Store for Interleaved {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

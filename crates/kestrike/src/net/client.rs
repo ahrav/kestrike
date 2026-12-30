@@ -155,8 +155,15 @@ pub enum ClientError {
     Batch,
     /// A session cap lies outside the wire's range: slots in `1..=MAX_SLOT_CAP`, window in `1..=MAX_WINDOW`.
     Caps,
-    /// The receive pool holds fewer data buffers than the fetch core promises, a control reserve smaller than the device ring plus one batch, or a data room shorter than a complete protocol datagram.
-    Pool,
+    /// The receive pool holds fewer data buffers than the fetch core promises (`data_cap` below `boxes`), a control reserve smaller than the device ring plus one batch (`reserve` below `ring + batch`), or a data room shorter than a complete protocol datagram (`data_room` below [`MAX_DATAGRAM`]). The six values are what the three bounds read, so a reader tells which bound failed and by how much. `ring` is the transport's [`rx_ring`](Datagrams::rx_ring), which no configuration states: a started port reports it.
+    Pool {
+        data_cap: u32,
+        boxes: u32,
+        reserve: u32,
+        ring: u32,
+        batch: u32,
+        data_room: u32,
+    },
 }
 
 /// A refused initialization: why, and the transport it was given. The initializer read the transport's receive ring size and nothing else of it, so the caller holds it as it stood before the call. It may own a started port, which the caller reuses or stops.
@@ -194,10 +201,6 @@ pub enum GetRefused {
     /// The receive buffers the GET's window needs are reserved by other requests or held leases.
     ReceivePressure,
     /// Every request slot, this peer's share of them, or every wire slot below the session's slot cap is live, or the release board issued its last wire generation.
-    ///
-    /// GETs and uploads share this client's request slots and session slot cap, so the client's live uploads can fill its request slots, causing its GET to fail locally until an upload retires.
-    ///
-    /// [`OwnerConfig::get_reserve`](super::owner::OwnerConfig::get_reserve) reserves slots in the owner's request table for GETs. This client's uploads and GETs both admit into every slot below the session's slot cap, so the application bounds its concurrent uploads to keep slots free for its GETs.
     RequestPressure,
     /// The active session's tenure is not the shard route's Bound tenure: the route is a Candidate, Conflict
     /// or Dark, is Bound to another tenure, or the shard routes hold no route for the shard.
@@ -303,6 +306,7 @@ pub struct Client<'m, D> {
     refused_retry_us: Option<u64>,
     /// Whether the upload core takes the next contested lone send: a poll with one send left after any bootstrap frame while both the fetch and upload cores may have a frame due. Each contested poll flips it, so the two cores take those sends in turn.
     lone_send_to_upload: bool,
+    get_waits: bool,
     /// The last request field that an invalidate call took, 0 before the first.
     invalidate_request: u64,
     /// The client retains up to [`INVALIDATED_INBOX`] INVALIDATED acknowledgments until [`Client::take_invalidated`] consumes them.
@@ -400,13 +404,21 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             {
                 return Err(ClientError::Caps);
             }
-            let pool = memory.receive.report();
-            if memory.receive.data_cap() < config.fetch.boxes
-                || u64::from(memory.receive.control_reserve())
-                    < u64::from(transport.rx_ring()) + u64::from(config.batch)
-                || (pool.data_room as usize) < MAX_DATAGRAM
+            let (data_cap, reserve) = (memory.receive.data_cap(), memory.receive.control_reserve());
+            let (ring, data_room) = (transport.rx_ring(), memory.receive.report().data_room);
+            let boxes = config.fetch.boxes;
+            if data_cap < boxes
+                || u64::from(reserve) < u64::from(ring) + u64::from(config.batch)
+                || (data_room as usize) < MAX_DATAGRAM
             {
-                return Err(ClientError::Pool);
+                return Err(ClientError::Pool {
+                    data_cap,
+                    boxes,
+                    reserve,
+                    ring,
+                    batch: config.batch,
+                    data_room,
+                });
             }
             let nonce = nonce_from(nonce).map_err(ClientError::Entropy)?;
             let mut staged = *budget;
@@ -460,6 +472,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             refused_retry_us: None,
             refused: AdmissionRefusals::default(),
             lone_send_to_upload: true,
+            get_waits: false,
             invalidate_request: 0,
             invalidated: VecDeque::with_capacity(INVALIDATED_INBOX),
         })
@@ -660,12 +673,15 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         if !self.routable() {
             return Err(GetRefused::Unrouted);
         }
-        self.fetch
+        let admitted = self
+            .fetch
             .fetch(&mut self.requests, session, key, limits, now_us)
             .map_err(|pressure| match pressure {
                 FetchPressure::Receive => GetRefused::ReceivePressure,
                 FetchPressure::Identity(_) => GetRefused::RequestPressure,
-            })
+            });
+        self.get_waits = admitted == Err(GetRefused::RequestPressure);
+        admitted
     }
 
     /// Starts an upload of `key` at cache `version` under the active session, ending by `now_us + wait_us`; its BEGIN names `version`. Uploads and GETs share this client's request table.
@@ -676,7 +692,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// `NoSession` without an active owner session, `Unrouted` as for [`get`](Self::get), and `RequestPressure` when the session's slot cap, the request table or the wire generations refuse the request.
+    /// `NoSession` without an active owner session, `Unrouted` as for [`get`](Self::get), and `RequestPressure` when live uploads fill the session's upload share, or when the session's slot cap, the request table or the wire generations refuse the request.
     pub fn put(
         &mut self,
         key: [u8; 32],
@@ -688,9 +704,23 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         if !self.routable() {
             return Err(PutRefused::Unrouted);
         }
+        if self.uploads_hold_their_share() {
+            return Err(PutRefused::RequestPressure);
+        }
         self.upload
             .put(&mut self.requests, session, key, version, now_us, wait_us)
             .map_err(|_| PutRefused::RequestPressure)
+    }
+
+    pub(super) fn has_upload_share(&self) -> bool {
+        (self.sessions.active(OWNER)).is_some_and(|session| self.upload.share(session.epoch) > 0)
+    }
+
+    fn uploads_hold_their_share(&self) -> bool {
+        self.sessions.active(OWNER).is_some_and(|session| {
+            self.upload
+                .holds_share(&self.requests, session, self.get_waits)
+        })
     }
 
     /// The client sends an INVALIDATE for `key`'s versions `low..=high` under the active owner session and returns the request field when the transport takes the frame. The client sends the frame once; retrying is the caller's. The INVALIDATE or its INVALIDATED can be lost on the link or dropped at this client's full inbox, and an owner that retires this client's session, whose authority ends or whose device is lost drops each INVALIDATED it has not sent, so the caller resends with a new `invalidate` call, which returns a new request field, until [`Client::take_invalidated`] returns an [`Invalidated`] carrying that request. An owner's full reply ring loses no INVALIDATED of a session that is still this client's active one at the owner: the owner keeps the answer and offers it to the ring again once the ring has room.
@@ -802,23 +832,38 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.upload.first(&self.requests, id)
     }
 
+    #[inline]
+    pub(crate) fn rest_put(&mut self, id: RequestId, tag: u32) -> bool {
+        self.upload.rest(&self.requests, id, tag)
+    }
+
+    #[inline]
+    pub(crate) fn drain_rested(&mut self, each: impl FnMut(u32)) {
+        self.upload.drain_rested(each);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn put_idle(&self, id: RequestId, supplied: u32) -> bool {
+        self.upload.idle(&self.requests, id, supplied)
+    }
+
     /// Upload `id`'s fill serial, cumulative receipt base and grant.
     #[cfg(test)]
-    pub(super) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {
+    pub(crate) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {
         self.upload.receipt(&self.requests, id)
     }
 
     /// The request ID carried by upload `id`'s frames; `id` is the
     /// request-table handle.
-    #[cfg(test)]
-    pub(super) fn put_wire(&self, id: RequestId) -> Option<u64> {
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn put_wire(&self, id: RequestId) -> Option<u64> {
         self.requests.upload(id).map(|upload| upload.wire())
     }
 
     /// The request ID carried by GET `id`'s frames; `id` is the
     /// request-table handle.
-    #[cfg(test)]
-    pub(super) fn get_wire(&self, id: RequestId) -> Option<u64> {
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn get_wire(&self, id: RequestId) -> Option<u64> {
         self.requests.fetch(id).map(|fetch| fetch.wire())
     }
 
@@ -887,6 +932,17 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     /// The transport's first take of a GET frame for `id` records the poll's `now_us`.
     pub(crate) fn first_taken_us(&self, id: RequestId) -> Option<u64> {
         self.fetch.first_taken_us(&self.requests, id)
+    }
+
+    /// `drain_touched` calls `each` once per distinct touched slot, in ascending slot order.
+    #[inline]
+    pub(crate) fn drain_touched(&mut self, each: impl FnMut(u16)) {
+        self.fetch.drain_touched(each);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_next(&self, id: RequestId) -> bool {
+        self.fetch.holds_next(&self.requests, id)
     }
 
     /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
@@ -1474,6 +1530,10 @@ impl<D> Client<'_, D> {
     pub(super) fn sessions_mut(&mut self) -> &mut Sessions {
         &mut self.sessions
     }
+
+    pub(super) fn reread(&mut self, read: fn(u16) -> u16) {
+        self.upload.reread(read);
+    }
 }
 
 impl<D> Client<'_, D> {
@@ -1780,7 +1840,8 @@ impl<'m> Inbox<'_, 'm> {
                 let had_active = self.sessions.active(OWNER).is_some();
                 match self.sessions.on_ready(frame) {
                     Ok((_, None, _)) if had_active => Taken::Accepted,
-                    Ok((_, replaced, ready)) => {
+                    Ok((session, replaced, ready)) => {
+                        self.upload.owner_takes(session, &frame.header());
                         *self.state = SessionState::Active;
                         *self.bootstrap = None;
                         self.routes.ready(ready.shard, ready.tenure, self.binder());
@@ -2077,11 +2138,9 @@ fn send_staged<'a, D: Datagrams<'a>>(
         }
     };
     let piece = |at: usize| {
-        at.checked_sub(fetched)
-            .and_then(|at| staged[at].2)
-            .and_then(|slot| slots.get(usize::from(slot)))
-            .and_then(SourceSlot::piece)
-            .map(|piece| (&header_tags[at], piece))
+        let slot = at.checked_sub(fetched).and_then(|at| staged[at].2)?;
+        let slot = slots.get(usize::from(slot))?;
+        Some((&header_tags[at], slot.piece()?, slot.resends()))
     };
     let (mut done, mut reached) = (0, 0);
     while done < frames.len() {
@@ -2096,18 +2155,23 @@ fn send_staged<'a, D: Datagrams<'a>>(
                 payload: [Payload::EMPTY, Payload::EMPTY],
             };
             let mut datagrams = [EMPTY; SEND_CHUNK];
+            let mut resends = [0; SEND_CHUNK];
             let (mut count, mut at) = (0, done);
             while count < SEND_CHUNK && at < frames.len() {
                 let end = cut(at);
                 let datagram = &mut datagrams[count];
                 datagram.header = frames[at..end].as_flattened();
-                if let Some((header_tag, piece)) = piece(at) {
+                if let Some((header_tag, piece, resend)) = piece(at) {
                     datagram.payload = [Payload::Inline(header_tag), Payload::Retained(piece)];
+                    resends[count] = resend;
                 }
                 (count, at) = (count + 1, end);
             }
             reached = at;
-            (transport.send(&datagrams[..count]), count)
+            (
+                transport.send_counted(&datagrams[..count], &resends[..count]),
+                count,
+            )
         };
         match sent {
             Ok(0) => {
@@ -2141,17 +2205,18 @@ fn send_staged<'a, D: Datagrams<'a>>(
 fn send_one<'a, D: Datagrams<'a>>(
     transport: &mut D,
     frames: &[[u8; HEADER_LEN]],
-    piece: Option<(&[u8; TAG_LEN], SourceRange<'_, 'a>)>,
+    piece: Option<(&[u8; TAG_LEN], SourceRange<'_, 'a>, u8)>,
 ) -> Result<usize, DatagramError> {
+    let resend = piece.as_ref().map_or(0, |(_, _, resend)| *resend);
     let datagram = Outgoing {
         peer: OWNER,
         header: frames.as_flattened(),
         payload: match piece {
-            Some((header_tag, piece)) => [Payload::Inline(header_tag), Payload::Retained(piece)],
+            Some((header_tag, piece, _)) => [Payload::Inline(header_tag), Payload::Retained(piece)],
             None => [Payload::EMPTY, Payload::EMPTY],
         },
     };
-    transport.send(std::slice::from_ref(&datagram))
+    transport.send_counted(std::slice::from_ref(&datagram), &[resend])
 }
 
 fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header) -> Taken {

@@ -129,6 +129,31 @@ impl Doubled {
             at_connect: None,
         }
     }
+
+    /// A double whose drivers state `limits`.
+    pub(super) fn limited(limits: ReservationLimits) -> Self {
+        Self {
+            limits,
+            ..Self::new()
+        }
+    }
+
+    /// The double of a rig whose driver's stop is never proven.
+    pub(super) fn unproven_at_stop() -> Self {
+        Self {
+            unstopped: Unstopped::AtStop,
+            ..Self::new()
+        }
+    }
+
+    /// A double over this one's registry whose stop reads as this one's.
+    pub(super) fn again(&self) -> Self {
+        Self {
+            registry: Rc::clone(&self.registry),
+            unstopped: self.unstopped,
+            ..Self::new()
+        }
+    }
 }
 
 pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
@@ -858,7 +883,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(record(&setup, "cell-gated.1"), start);
     assert_eq!(record(&setup, "cell-open.1"), open);
     let expected = serde_json::json!({
-        "form": 1, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
+        "form": 2, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
@@ -1597,6 +1622,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let read = tree.iter().find(|(path, _)| path == "owner.rs");
     assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
     let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
+    // The takeover's adapter hands on its inner adapter's driver behind a look at the driver's queue and cap.
+    let roomed = "{letdisk=self.inner.gated(rig)?;roomy(rig,disk,self.ends)}";
     let (mut starts, mut forwards) = (0, 0);
     let (mut restarts, mut inner_restarts) = (0, 0);
     let (mut freshes, mut inner_freshes) = (0, 0);
@@ -1606,7 +1633,7 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
         let text = tokens(source).concat();
         assert_eq!(text.matches(".start_by(").count(), 0, "{path}");
         starts += text.matches("fngated(").count();
-        forwards += text.matches(forward).count();
+        forwards += text.matches(forward).count() + text.matches(roomed).count();
         restarts += text.matches("fnrestart(").count();
         inner_restarts += text
             .matches("{self.inner.restart(rig,local,held,storage)}")
@@ -1618,21 +1645,21 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (freshes, inner_freshes),
-        (5, 3),
-        "the fresh start: the trait's, the device adapter's, and the three adapters that hand on their inner \
+        (7, 5),
+        "the fresh start: the trait's, the device adapter's, and the five adapters that hand on their inner \
          adapter's"
     );
     assert_eq!(
         (restarts, inner_restarts),
-        (5, 3),
-        "the restart's start: the trait's, the device adapter's, and the three adapters that hand on their \
+        (7, 5),
+        "the restart's start: the trait's, the device adapter's, and the five adapters that hand on their \
          inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (5, 3),
-        "the trait's method, the device adapter's, and the recording, the reading and the returned owner's \
-         adapters', which hand on their inner adapter's"
+        (7, 5),
+        "the trait's method, the device adapter's, and the recording, the reading, the returned owner's, \
+         the held history's and the takeover's adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
@@ -1640,7 +1667,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
         "\n}\n",
     );
     let adapted = "fngated(&mutself,rig:&mutSpdk<'a,'l>)->Result<Capped<SpdkDisk<'l>>,Refused>{\
-                   rig.start_gated()}";
+                   letdepth=rig.depth;rig.depth=depth.saturating_add(self.spare);\
+                   letstarted=rig.start_gated();rig.depth=depth;started}";
     assert_eq!(direct.matches(adapted).count(), 1, "{direct}");
     let admission = "letmappings=(rig.lock.0.mappings()).map_err(|error|format!(\"\"))?;\
                      letalone=|mapped:&crate::bind::NvmeBinding|{\
@@ -5725,9 +5753,7 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
     );
 }
 
-/// The reading a tenure validates ahead of its recovery is the recovery's start: the incarnation takes no reading
-/// of its own between that one and its sequence. Of the clock's readings the first two, the preflight's and the
-/// recovery's entry, come ahead of the driver's start, and the third finds the driver started.
+/// The driver starts between the third and fourth clock readings.
 #[test]
 fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_driver_started() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -5745,7 +5771,7 @@ fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_drive
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     let seen = seen.borrow();
-    assert_eq!(seen[..3], [0, 0, 1], "{seen:?}");
+    assert_eq!(seen[..4], [0, 0, 0, 1], "{seen:?}");
 }
 
 /// A waiting role takes no reading of the turn clock behind the recovery's entry reading: with a clock that

@@ -2,7 +2,7 @@
 //! absent, and what it reports of a write that failed.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
@@ -16,7 +16,9 @@ use super::{
 };
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
-use crate::bind::{DeviceKind, Host, Mappings, OwnerLock, PROCFS_USER, identity_reach};
+use crate::bind::{
+    DeviceKind, HeldDirectory, Host, Mappings, OwnerLock, PROCFS_USER, identity_reach,
+};
 use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::failover::admission::{AdmissionError, admit};
@@ -27,6 +29,8 @@ use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::KeyError;
+use crate::storage::store::sim::Shared;
+use crate::storage::store::{FileLog, Watermark};
 
 /// The instance and the volume of the sample mappings.
 const INSTANCE: &str = "i-0123456789abcdef0";
@@ -760,13 +764,19 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
 /// A reset empties the supervisor's record and the open file in place and counts neither as removed: each
 /// keeps its name and its inode, so a supervisor that holds the record appends on from its new end, and a
 /// state directory that holds neither gains neither. The registrant file is emptied in place as the open
-/// file is, and a reset makes none. The one file a reset makes is the session's watermark log, last, with
-/// the bytes of a log's first record, and the next reset counts it among its removals. Ahead of the first removal each of the two names is held
+/// file is, and a reset makes none. The one file a reset makes is the session's watermark log, last: it is
+/// loaded and held to the empty watermark under one link, where a log that held a mark would start a session
+/// that refuses the table's first records as older than its watermark, and a read that fails fails the
+/// case. The next reset counts the log among its removals. Ahead of the first removal each of the two names is held
 /// to a regular file with one link that is no kept file: under the key file's own file at the open file's
 /// name, under a record that has a second name, and under a directory at the record's name, the reset ends
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
 /// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
-/// links, and one that emptied a file with a second name would lose the bytes that name holds.
+/// links, and one that emptied a file with a second name would lose the bytes that name holds. Each of the
+/// three is opened held to the state directory's mount: with that comparison failed at the first name,
+/// through the bind module's seam, the reset ends with the line of the supervisor's records and nothing is
+/// removed or emptied, where a reset that opened the files by their names alone would carry the failure on
+/// to the store directory's entries and end with their line. No file mount is made by the case.
 #[test]
 fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
  {
@@ -784,14 +794,10 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
     let stand = |path: &Path| fs::exists(path).unwrap();
     assert_eq!((stand(&record), stand(&open)), (false, false));
     assert!(!stand(&registrant), "a reset makes no registrant file");
-    let first = rig.files.path("first-log");
-    let recorded =
-        crate::storage::store::FileLog::new(first.clone()).and_then(|mut log| log.seed());
-    recorded.expect("a log's first record");
     assert_eq!(
-        fs::read(rig.state.path("watermark")).ok(),
-        fs::read(&first).ok(),
-        "the reset's last act is the session's log, at its first record"
+        looked(&rig),
+        Ok((Watermark::default(), 1)),
+        "the reset's last act is the session's log, at the empty watermark"
     );
 
     let mut supervisor = fs::OpenOptions::new();
@@ -824,6 +830,15 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
     assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
 
     fs::write(store.join("watermark"), b"a record").unwrap();
+    let before = rig.entries();
+    crate::bind::UNREAD.set(Some(libc::EIO));
+    let unplaced = provision.reset(&mut lock);
+    let unplaced = unplaced.expect_err("a mount that cannot be compared");
+    let opening =
+        "supervisor's records: the entry \"supervisor\" does not open, and nothing is removed: ";
+    assert!(unplaced.starts_with(opening), "{unplaced}");
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
     fs::remove_file(&open).unwrap();
     fs::hard_link(&keys, &open).unwrap();
     let before = rig.entries();
@@ -1548,6 +1563,7 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "supervisor",
         "open",
         "registrant",
+        "report",
         "kill",
         "witness",
         "nominate-watermark",
@@ -1827,6 +1843,327 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     fs::remove_file(&twice_path).unwrap();
     assert_eq!(rig.entries(), before, "a refusal writes nothing");
     assert!(!fs::exists(state.join("bind.lock")).unwrap(), "no lock");
+}
+
+/// A key file under an owner's name in another configuration's state directory is refused. With a second
+/// private directory that holds the owner lock's file, a `keys` path at its `report`, its `open` and its
+/// `supervisor`, the three names that directory's supervisor replaces or appends to, is refused as
+/// standing in another owner's state directory, and the file that stands there keeps its bytes; so is a
+/// name there that ends in a period, and a plain name no owner uses is admitted there. The same names in a
+/// directory that holds no lock file are admitted. A path that runs through a link under `report` there is
+/// refused as running through an entry, as it is through the own state directory, the link stands, and the
+/// same link in the directory with no lock file is a path like any other. A path through a directory
+/// there whose name ends in the record writer's displaced suffix, which no owner uses there and no command
+/// removes, is refused the same way, since the name is reserved as a staging name is, and is admitted in
+/// the directory with no lock file.
+/// A path at or below that directory's store directory,
+/// under the store's name in either ASCII case, is refused the same way, since that configuration's reset
+/// removes the store's files, and the same path below a directory with no lock file is admitted. The
+/// configuration's own state directory is not taken for another's: a path through a directory there under
+/// the store's name in another case is refused as running through an entry of the own state directory,
+/// by the fixture's own path, with and without the own lock's file. An
+/// admission that held a name to the configuration's
+/// own state directory alone would admit each of them, and the other directory's supervisor would write
+/// over the key file; one that looked for the lock's file in the key file's own directory alone would admit
+/// a file below the store directory; one that read a path's entries against the own state directory alone
+/// would admit the path through the link, which the other supervisor's next install replaces; and one that
+/// read no entry of the own state directory in that walk would admit the path through the cased directory,
+/// with the lock's file as without it.
+#[test]
+fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let own = rig.files.path("principals.1");
+    let (path, config) = rig.configured("owner.conf", &own, &[]);
+    let with_keys = |keys: PathBuf| {
+        let config = Config {
+            keys,
+            ..config.clone()
+        };
+        Provision::admitted(&path, &config, &host).err()
+    };
+    let other = Scratch::new("provision-other-state");
+    let apart = Scratch::new("provision-no-state");
+    fs::write(other.path("bind.lock"), b"").unwrap();
+    for name in ["report", "open", "supervisor"] {
+        let stands = other.path(name);
+        fs::write(&stands, b"another configuration's key file").unwrap();
+        let refused = with_keys(stands.clone());
+        assert_eq!(refused, Some(Unplaced::Elsewhere(Place::Keys)), "{name}");
+        let kept = fs::read(&stands).unwrap();
+        assert_eq!(kept, b"another configuration's key file", "{name}");
+        assert_eq!(with_keys(apart.path(name)), None, "{name}");
+    }
+    let spelled = with_keys(other.path("principals.1."));
+    assert_eq!(spelled, Some(Unplaced::Elsewhere(Place::Keys)));
+    assert_eq!(with_keys(other.path("principals.1")), None);
+    // A path that runs through an entry under an owner's name there, a link to a private directory, is
+    // refused as it is through the own state directory. The same link in the directory with no lock file
+    // is a path like any other, and each link stands.
+    let files = rig.files.path("");
+    fs::remove_file(other.path("report")).unwrap();
+    for held in [&other, &apart] {
+        symlink(&files, held.path("report")).unwrap();
+    }
+    let through = fs::canonicalize(other.path("")).unwrap().join("report");
+    assert_eq!(
+        with_keys(other.path("report").join("principals.1")),
+        Some(Unplaced::Through(Place::Keys, through))
+    );
+    assert_eq!(with_keys(apart.path("report").join("principals.1")), None);
+    for held in [&other, &apart] {
+        let linked = fs::read_link(held.path("report")).unwrap();
+        assert_eq!(linked, files, "the link stands");
+    }
+    // A directory under a displaced name of the record writer, with no record of that name beside it.
+    for held in [&other, &apart] {
+        let displaced = held.path("archive.displaced");
+        fs::DirBuilder::new().mode(0o700).create(displaced).unwrap();
+    }
+    let through = fs::canonicalize(other.path("")).unwrap();
+    assert_eq!(
+        with_keys(other.path("archive.displaced").join("principals.1")),
+        Some(Unplaced::Through(
+            Place::Keys,
+            through.join("archive.displaced")
+        ))
+    );
+    let admitted = with_keys(apart.path("archive.displaced").join("principals.1"));
+    assert_eq!(admitted, None, "a displaced name beside no lock file");
+    for store in ["soak-store", "Soak-Store"] {
+        for held in [&other, &apart] {
+            for dir in [held.path(store), held.path(store).join("below")] {
+                fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+            }
+        }
+        for below in ["principals.1", "below/principals.1"] {
+            let refused = with_keys(other.path(store).join(below));
+            let elsewhere = Some(Unplaced::Elsewhere(Place::Keys));
+            assert_eq!(refused, elsewhere, "{store}/{below}");
+            let admitted = with_keys(apart.path(store).join(below));
+            assert_eq!(admitted, None, "{store}/{below}");
+        }
+    }
+    // The configuration's own state directory is no other configuration's: a directory there under the
+    // store's name in another case is no store directory where the scratch directory folds no case, which
+    // the absent lowercase name shows, and a path through it runs through an entry under an owner's name
+    // of the own state directory, with the own lock's file beside it as without it.
+    let cased = rig.state.path("Soak-Store");
+    fs::DirBuilder::new().mode(0o700).create(&cased).unwrap();
+    let folds = fs::exists(rig.state.path("soak-store")).unwrap();
+    assert!(!folds, "the scratch directory folds no case");
+    let own = fs::canonicalize(rig.state.path("")).unwrap();
+    let through = Some(Unplaced::Through(Place::Keys, own.join("Soak-Store")));
+    assert_eq!(
+        with_keys(cased.join("principals.1")),
+        through,
+        "no lock file"
+    );
+    fs::write(rig.state.path("bind.lock"), b"").unwrap();
+    assert_eq!(
+        with_keys(cased.join("principals.1")),
+        through,
+        "a lock file"
+    );
+}
+
+/// PLACES-BEFORE-LOCK: another configuration's lock file is looked up through a descriptor of its directory,
+/// so a state directory whose own path fits a path's limit is told whatever the lock's name adds to that
+/// path. Under a directory of 4,086 bytes the path of `report` fits, and the path of the lock's file, 4,096
+/// bytes, does not: a look by that path ends in `ENAMETOOLONG`. An admission that took that error for no
+/// lock file would admit a key file and a configuration at `report`, which that directory's supervisor
+/// replaces, and a path through a link at `open`, which its next open replaces. With no lock file in the
+/// directory each of the three is admitted, and with one a plain name there stays admitted. The file at
+/// `report` keeps its bytes and the link stands.
+#[test]
+fn a_lock_file_whose_path_passes_a_path_s_limit_still_tells_another_state_directory() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let other = Scratch::new("provision-long-state");
+    let mut long = fs::canonicalize(other.path("")).unwrap();
+    while long.as_os_str().len() < 4_086 {
+        // Each directory costs its name and one separator, and none is left a separator alone.
+        let left = 4_086 - long.as_os_str().len();
+        let name = match left - 1 {
+            256 => 254,
+            name => name.min(255),
+        };
+        long.push("d".repeat(name));
+    }
+    (fs::DirBuilder::new().recursive(true).mode(0o700))
+        .create(&long)
+        .unwrap();
+    assert_eq!(long.as_os_str().len(), 4_086);
+    let (report, link, plain) = (long.join("report"), long.join("open"), long.join("k"));
+    fs::write(&report, b"another configuration's file").unwrap();
+    let files = rig.files.path("");
+    symlink(&files, &link).unwrap();
+    let through = link.join("k");
+    let keys_at = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        Provision::admitted(&path, &config, &host).err()
+    };
+    let configured_at = |at: &Path| Provision::admitted(at, &config, &host).err();
+    for keys in [&report, &through, &plain] {
+        assert_eq!(keys_at(keys), None, "no lock file: {}", keys.display());
+    }
+    assert_eq!(configured_at(&report), None, "no lock file");
+    // The lock's file is made through a descriptor of its directory, as an owner makes it: its path is one
+    // byte past a path's limit, and a look by that path says so.
+    let held = HeldDirectory::open(&long).unwrap();
+    let made = libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY;
+    drop(held.entry(OsStr::new("bind.lock"), made, 0o600).unwrap());
+    let by_path = fs::symlink_metadata(long.join("bind.lock")).unwrap_err();
+    assert_eq!(by_path.raw_os_error(), Some(libc::ENAMETOOLONG));
+    assert_eq!(keys_at(&report), Some(Unplaced::Elsewhere(Place::Keys)));
+    assert_eq!(
+        configured_at(&report),
+        Some(Unplaced::Elsewhere(Place::Configuration))
+    );
+    assert_eq!(
+        keys_at(&through),
+        Some(Unplaced::Through(Place::Keys, link.clone()))
+    );
+    assert_eq!(keys_at(&plain), None, "a plain name beside the lock file");
+    let kept = fs::read(&report).unwrap();
+    assert_eq!(kept, b"another configuration's file");
+    assert_eq!(fs::read_link(&link).unwrap(), files, "the link stands");
+}
+
+/// PLACES-BEFORE-LOCK: a look for another configuration's lock file that fails otherwise than by finding
+/// nothing refuses the place. A directory holds a regular lock file, and the read of that file's metadata
+/// behind its open is scripted to fail with `EIO`, which is the look the admission itself makes: through
+/// a descriptor of the directory, by the lock's name. A key file at `report` is refused at its directory,
+/// a key path through a link at `open` at the whole path, and a key file below `soak-store` at the
+/// directory that holds the store, each behind at least one scripted read. A plain name in the same
+/// directory needs no look: it is admitted under the same script, which is asked for no read. An
+/// admission that took a failed look for no lock file would admit all three places.
+#[test]
+fn a_look_for_another_configuration_s_lock_file_that_fails_refuses_the_place() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let other = Scratch::new("provision-unread-lock");
+    let dir = fs::canonicalize(other.path("")).unwrap();
+    fs::write(dir.join("bind.lock"), b"").unwrap();
+    symlink(rig.files.path(""), dir.join("open")).unwrap();
+    let store = dir.join("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    // The refusal of a key file at `keys`, and the count of the reads of the lock file's metadata that
+    // the script failed meanwhile. The script is taken off ahead of every assertion.
+    let keys_at = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        let failed = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&failed);
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            let lock = asked == "fstat" && opened.to_string() == "bind.lock";
+            lock.then(|| {
+                counted.set(counted.get() + 1);
+                libc::EIO
+            })
+        })));
+        let refused = Provision::admitted(&path, &config, &host).err();
+        crate::bind::STAND_IN_READ.set(None);
+        (refused, failed.get())
+    };
+    let through = dir.join("open").join("principals.1");
+    let places = [
+        (dir.join("report"), dir.clone()),
+        (through.clone(), through),
+        (store.join("principals.1"), dir.clone()),
+    ];
+    for (keys, at) in places {
+        let (refused, failed) = keys_at(&keys);
+        let above = Some(Unplaced::Above(Place::Keys, at));
+        assert_eq!(refused, above, "{}", keys.display());
+        assert!(failed > 0, "{}: no read was scripted", keys.display());
+    }
+    assert_eq!(keys_at(&dir.join("k")), (None, 0), "a plain name");
+}
+
+/// PLACES-BEFORE-LOCK: the owner lock's name is no name of a configuration's file outside its own state
+/// directory. An entry under that name tells a state directory, so a key file admitted under it would,
+/// once `init` wrote it, make its own directory read as another configuration's: an admission that looked
+/// for an entry there alone admits the name while nothing stands under it and refuses the unchanged
+/// configuration at every later command. The name is refused for the key file and for the configuration, in
+/// any ASCII case, where nothing stands under it and where a file does, in words of its own, with nothing
+/// written and no lock taken. And an entry of any kind tells a state directory: beside a regular file, a
+/// directory or a link that names nothing under the lock's name, an owner's name, a path through a link
+/// under one and a path below a directory named as the store are refused, and with nothing under the lock's
+/// name each is a place like any other. An admission that took a regular file alone for the lock's file
+/// would admit each beside the directory and beside the link, where that directory's supervisor, which
+/// writes its record without the owner lock, appends to a key file named `supervisor`; one whose look
+/// followed the link, which names nothing, would find no entry beside it and admit each as well.
+#[test]
+fn the_lock_s_name_is_no_file_s_name_and_an_entry_of_any_kind_under_it_tells_a_state_directory() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let keys_at = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        let refused = Provision::admitted(&path, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let configured_at = |at: &Path| {
+        let refused = Provision::admitted(at, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let words = |place: &str| {
+        Some(format!(
+            "the name of {place} is the owner lock's name, \"bind.lock\", which tells a state directory \
+             wherever an entry stands under it, so no file of a configuration carries it"
+        ))
+    };
+    let apart = Scratch::new("provision-no-state");
+    let files = rig.files.path("");
+    for under in ["file", "directory", "link", "nothing"] {
+        let dir = Scratch::new("provision-lock-name");
+        let lock = dir.path("bind.lock");
+        match under {
+            "file" => fs::write(&lock, b"").unwrap(),
+            "directory" => fs::create_dir(&lock).unwrap(),
+            "link" => symlink("names-nothing", &lock).unwrap(),
+            _ => {}
+        }
+        symlink(&files, dir.path("open")).unwrap();
+        let store = dir.path("soak-store");
+        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        for keys in [
+            dir.path("report"),
+            dir.path("supervisor"),
+            dir.path("open").join("principals.1"),
+            store.join("principals.1"),
+        ] {
+            let refused = keys_at(&keys).is_some();
+            assert_eq!(refused, under != "nothing", "{under}: {}", keys.display());
+        }
+    }
+    let before = rig.entries();
+    for name in ["bind.lock", "Bind.Lock"] {
+        let named = apart.path(name);
+        assert_eq!(keys_at(&named), words("the principal key file"), "{name}");
+        assert_eq!(configured_at(&named), words("the configuration"), "{name}");
+        fs::write(&named, b"a key file that stands").unwrap();
+        assert_eq!(keys_at(&named), words("the principal key file"), "{name}");
+        assert_eq!(
+            fs::read(&named).unwrap(),
+            b"a key file that stands",
+            "{name}"
+        );
+        fs::remove_file(&named).unwrap();
+    }
+    assert_eq!(rig.entries(), before, "a refusal writes nothing");
+    assert!(!fs::exists(rig.state.path("bind.lock")).unwrap(), "no lock");
 }
 
 /// PLACES-BEFORE-LOCK: a key path whose last component is a link is refused by the admission both commands
@@ -2347,4 +2684,81 @@ fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_
         "(whether the provision opened the displaced name's file for data, control: whether the watch \
          reports a read of the file)"
     );
+}
+
+/// The watermark the log of the rig's state directory holds, with that file's links.
+fn looked(rig: &Rig) -> Result<(Watermark, u64), String> {
+    let log = FileLog::new(rig.state.path("watermark"));
+    let looked = log.and_then(|log| log.looked());
+    looked.map_err(|error| error.to_string())
+}
+
+/// A rig whose state directory holds a supervisor's record of one line and a local record, with the
+/// provision of its configuration.
+fn reset_rig() -> (Rig, Provision) {
+    let rig = Rig::new();
+    fs::write(rig.files.path("principals.1"), b"a key file").unwrap();
+    let (provision, _) = rig.provision();
+    fs::write(rig.state.path("supervisor"), b"start volume=vol-0a\n").unwrap();
+    fs::write(rig.state.path("authority"), b"a local record").unwrap();
+    (rig, provision)
+}
+
+/// The log's first record is the reset's last act, and its failure is the reset's. With the log's create
+/// failing, the reset ends with the log's error behind every removal and behind the emptying in place: the
+/// local record is gone, the supervisor's record is empty, no log stands, and the session's next open is
+/// refused. A reset that dropped the error would end well over a directory no session opens, and one that
+/// wrote the log ahead of the emptying in place would end here with the supervisor's record as it stood.
+#[test]
+fn a_reset_that_cannot_create_its_log_ends_with_that_error_behind_each_removal_and_emptying() {
+    let (rig, provision) = reset_rig();
+    let mut lock = rig.lock();
+    let outcomes = [(RecordStep::Create, Scripted::Errno(libc::EIO))];
+    let (ended, _) = scripted_run(&outcomes, |_| {}, || provision.reset(&mut lock));
+    let ended = ended.expect_err("the log's create failed");
+    let opening = "owner store: the watermark log's first record: ";
+    assert!(ended.starts_with(opening), "{ended}");
+    let stands = |name: &str| fs::exists(rig.state.path(name)).unwrap();
+    assert_eq!((stands("watermark"), stands("authority")), (false, false));
+    let emptied = "the record is emptied ahead of the log";
+    assert_eq!(
+        fs::read(rig.state.path("supervisor")).unwrap(),
+        b"",
+        "{emptied}"
+    );
+    let nvme = sample(None).nvme.expect("the sample's controller");
+    let refused = crate::host::owner_store::opened(&mut lock, &nvme, Shared::new()).map(drop);
+    let unlogged = "owner store: the state directory holds no watermark log";
+    assert!(refused.is_err_and(|text| text.starts_with(unlogged)));
+}
+
+/// What a standing log shows, and what an error of the reset's last act leaves. The log is renamed into its
+/// place ahead of its directory's sync. With that sync failing, the last one a reset over this directory
+/// reaches, the reset ends with the log's error, and the log stands at the empty watermark: the session's
+/// next open succeeds over it. Every removal and the emptying in place stand ahead of the log, so they are
+/// done: the local record is gone and the supervisor's record is empty. The error therefore says that the
+/// record was not written or was written and not confirmed, and a reset that dropped it would end well.
+#[test]
+fn a_reset_whose_log_is_renamed_and_not_synced_ends_with_the_error_over_a_log_that_opens() {
+    let (first, provision) = reset_rig();
+    let (ended, reached) = scripted_run(&[], |_| {}, || provision.reset(&mut first.lock()));
+    assert_eq!(ended, Ok(1), "the local record");
+    let synced = |(step, _): &&(RecordStep, Option<Scripted>)| *step == RecordStep::DirectorySync;
+    let syncs = reached.iter().filter(synced).count();
+    assert_eq!(reached.last(), Some(&(RecordStep::DirectorySync, None)));
+
+    let (rig, provision) = reset_rig();
+    let mut lock = rig.lock();
+    let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass); syncs - 1];
+    outcomes.push((RecordStep::DirectorySync, Scripted::Errno(libc::EIO)));
+    let (ended, _) = scripted_run(&outcomes, |_| {}, || provision.reset(&mut lock));
+    let ended = ended.expect_err("the sync behind the log's rename failed");
+    let opening = "owner store: the watermark log's first record: ";
+    assert!(ended.starts_with(opening), "{ended}");
+    assert_eq!(looked(&rig), Ok((Watermark::default(), 1)));
+    assert!(!fs::exists(rig.state.path("authority")).unwrap());
+    assert_eq!(fs::read(rig.state.path("supervisor")).unwrap(), b"");
+    let nvme = sample(None).nvme.expect("the sample's controller");
+    let opened = crate::host::owner_store::opened(&mut lock, &nvme, Shared::new()).map(drop);
+    assert_eq!(opened, Ok(()), "the log that stands opens");
 }

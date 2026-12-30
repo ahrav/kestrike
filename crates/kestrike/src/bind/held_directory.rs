@@ -106,6 +106,8 @@ thread_local! {
     pub(crate) static UNEXAMINED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// Setting `UNREAD` to `Some(errno)` makes the next mount comparison in [`HeldDirectory::placed`] on this thread fail with that errno.
     pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `MOUNTED` to `Some((file, directory))` makes the next [`HeldDirectory::mounts`] on this thread answer those two mount IDs with no `statx`, so the next mount comparison in [`HeldDirectory::placed`] answers an entry on another mount where they differ.
+    pub(crate) static MOUNTED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
     /// Setting `UNCOMPARED` to `Some(errno)` makes the next comparison of a reopened file with its pin on this thread fail with that errno.
     pub(crate) static UNCOMPARED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
@@ -492,6 +494,10 @@ impl HeldDirectory {
     /// `mounts` propagates `statx` errors and returns `Unsupported` if the kernel omits the mount ID or
     /// inode for either descriptor.
     pub(crate) fn mounts(&self, other: &File) -> io::Result<(u64, u64)> {
+        #[cfg(test)]
+        if let Some(scripted) = MOUNTED.take() {
+            return Ok(scripted);
+        }
         let directory = self.place()?.mount;
         Ok((Place::of(other)?.mount, directory))
     }

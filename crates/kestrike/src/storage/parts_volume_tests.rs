@@ -77,7 +77,6 @@ fn begins() -> Vec<u64> {
         .collect()
 }
 
-/// The free run of each part and the rule of the placement worked apart from the allocator.
 struct Rule {
     runs: Vec<(u64, u64, u64)>,
 }
@@ -181,14 +180,14 @@ fn warm_load(
     let capture = live.capture_lock().expect("the capture lock");
     let reserve = [restored.len() as u64];
     let mut lane = tables
-        .lanes(live, &capture, SLOTS, &reserve)
+        .lanes(live, &capture, SLOTS, &reserve, None)
         .next()
         .expect("one lane");
     for binding in &restored {
         lane.install(binding, WRITER).expect("premise: the install");
     }
     let folds = vec![lane.done()];
-    if tables.fold_lanes(live, &capture, folds, Some(WRITER)) {
+    if tables.fold_lanes(live, &capture, folds, None) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     drop(capture);
@@ -342,10 +341,6 @@ fn an_open_record_sends_the_next_one_to_another_part() {
     assert_eq!(out(&storage), [0; 8]);
 }
 
-/// The first three records take parts 6, 5 and 4, the longest runs at the highest starts. The stop leaves the
-/// units below part 4 free, one stretch of the bitmap across three edges, and the units of part 7 behind part 6's
-/// record. The warm load keeps the eight parts and cuts the stretch into the runs of parts 0 to 3, so the records
-/// behind it go on by the rule.
 #[test]
 fn new_records_go_round_the_parts_behind_a_load_and_behind_a_warm_load() {
     let (first, second) = (storage(UNITS, 8), storage(UNITS, 8));
@@ -380,28 +375,35 @@ fn the_configured_parts_reach_the_allocator_from_a_payload_of_48_gib() {
 }
 
 #[test]
-fn validation_admits_one_part_or_eight_and_one_part_on_a_volume_that_joins() {
+fn validation_admits_one_part_or_eight_and_one_part_on_a_volume_that_places_in_address_order() {
     let refused = [
-        (0, 0),
-        (2, 0),
-        (4, 0),
-        (12, 0),
-        (16, 0),
-        (32, 0),
-        (64, 0),
-        (8, 4096),
+        (0, 0, false),
+        (2, 0, false),
+        (4, 0, false),
+        (12, 0, false),
+        (16, 0, false),
+        (32, 0, false),
+        (64, 0, false),
+        (64, 4096, true),
+        (8, 4096, false),
     ];
-    for (parts, write_join) in refused {
+    for (parts, write_join, best_fit) in refused {
         let mut config = config(UNITS, parts);
-        config.volume.write_join = write_join;
+        (config.volume.write_join, config.volume.best_fit) = (write_join, best_fit);
         let refused = ConfigError::PayloadParts {
             payload_parts: parts,
         };
         assert_eq!(config.validate().err(), Some(refused), "{parts} parts");
     }
-    for (parts, write_join) in [(1, 0), (8, 0), (1, 262_144)] {
+    let admitted = [
+        (1, 0, false),
+        (8, 0, false),
+        (1, 262_144, false),
+        (8, 131_072, true),
+    ];
+    for (parts, write_join, best_fit) in admitted {
         let mut config = config(UNITS, parts);
-        config.volume.write_join = write_join;
+        (config.volume.write_join, config.volume.best_fit) = (write_join, best_fit);
         assert!(
             config.validate().is_ok(),
             "{parts} parts, join {write_join}"

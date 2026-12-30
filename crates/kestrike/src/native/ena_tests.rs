@@ -469,17 +469,15 @@ fn the_public_stop_of_a_stopped_port_gives_its_proof_and_writes_no_register() {
     }
 }
 
-/// The placement comes from the probe's one low-latency report and its entry size, the push prefix two descriptors shorter; a regular placement, a missing size, two probes or a descriptor fallback prove nothing.
+/// When every probe report specifies low-latency placement and the same entry size, `llq` sets `push` to `entry` minus two descriptors (32 bytes). A descriptor fallback changes the prefix, so `llq` returns `None`.
 #[test]
-fn llq_placement_is_read_from_one_probe_report() {
+fn llq_placement_is_read_from_probe_reports_that_agree() {
     let probe = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n";
-    assert_eq!(
-        llq(probe),
-        Some(Llq {
-            entry: 128,
-            push: 96
-        })
-    );
+    let attached = Some(Llq {
+        entry: 128,
+        push: 96,
+    });
+    assert_eq!(llq(probe), attached);
     let large = probe.replace("128B", "256B");
     assert_eq!(
         llq(&large),
@@ -490,7 +488,13 @@ fn llq_placement_is_read_from_one_probe_report() {
     );
     assert_eq!(llq("Placement policy: Regular\n"), None);
     assert_eq!(llq("Placement policy: Low latency\n"), None);
-    assert_eq!(llq(&format!("{probe}{probe}")), None);
+    assert_eq!(llq(&format!("{probe}{probe}")), attached, "two functions");
+    assert_eq!(llq(&format!("{probe}{probe}{probe}")), attached);
+    assert_eq!(llq(&format!("{probe}{large}")), None, "two sizes");
+    let regular = probe.replace("Low latency", "Regular");
+    assert_eq!(llq(&format!("{probe}{regular}")), None);
+    let bare = format!("{probe}Placement policy: Low latency\n");
+    assert_eq!(llq(&bare), None, "a report with no entry size");
     assert_eq!(llq(""), None);
     let fallback = format!(
         "[ENA_COM: ena_com_config_llq_info]Default llq num descs before header is not supported, performing fallback, default: 0x2, supported: 0x1, used: 0x1\n{probe}"
@@ -693,7 +697,7 @@ fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
 }
 
-/// Over a linked ENA driver without the statistics mark a start's line names the mark, what the driver predates and the install script's build. The line is a notice and speaks of no counter: the port reads its allowance counters over every driver the build links. Over a driver with the mark there is no line. A line that said the port reads no allowance counter, or stood over a driver that defines the mark, fails here. That the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_exceeded`, ask no mark is held by reading them: a port with no device reads none whatever they ask.
+/// Over a linked ENA driver without the statistics mark a start's line names the mark, what the driver predates and the install script's build. The line is a notice and speaks of no counter: the port reads its allowance counters over every driver the build links. Over a driver with the mark there is no line. A line that said the port reads no allowance counter, or stood over a driver that defines the mark, fails here. That the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_read`, ask no mark is held by reading them: a port with no device reads none whatever they ask.
 #[test]
 fn a_start_s_line_names_the_statistics_mark_only_over_a_driver_without_it() {
     assert_eq!(
@@ -1079,6 +1083,34 @@ fn a_failed_function_reset_refuses_the_attach_time_start() {
     assert_eq!(dir.command(), 0x0402, "bus mastering stays off");
     assert!(Port::stop(&mut port).is_ok());
     assert_eq!(supervisor.requests(), 0);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+fn a_lost_port_of_the_environment_refuses_the_attach_time_start_of_another() {
+    let env = Environment::detached();
+    let arena = super::mock::arena();
+    let mut registration = ready(&env, arena);
+    let dir = Dir::new(0x0402, Some(true));
+    let mut port = restartable(&dir, &mut registration, false, Arc::new(Recorder::new()))
+        .sharing(env.registrations());
+    let device = port.device_lease().unwrap().device();
+    let receive = super::mock::mempool(arena, PoolKind::PacketReceive, device);
+    assert_eq!(
+        port.start(&receive, &registration),
+        Err(PortError::NotReady),
+        "control: a configured port, on a thread with no lcore"
+    );
+    env.registrations().lose("0000:7b:00.0");
+    env.registrations().lose("0000:7a:00.0");
+    assert_eq!(
+        port.start(&receive, &registration),
+        Err(PortError::LostPort("0000:7b:00.0")),
+        "the first lost port is the one named"
+    );
 }
 
 /// A driver re-initialization that fails leaves the reset port needing a fresh stop proof, so the attach-time start refuses it `State` as it refuses the reset port before the re-initialization ran: it would otherwise start a driver whose re-initialization failed, or ran with a placement the low-latency check refused.

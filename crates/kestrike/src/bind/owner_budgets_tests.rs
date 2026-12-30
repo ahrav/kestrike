@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
@@ -8,9 +9,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use super::fixture::Fixture;
+use super::fixture::{Fixture, owner_dir};
 use super::host::Host;
-use super::owner_budgets::{BudgetsRefusal, Counted, NodePages, OwnerBudgets, Seating, TABLE_LOCK};
+use super::owner_budgets::{
+    BudgetsRefusal, Counted, NodePages, OwnerBudgets, Seating, Short, TABLE_LOCK, share,
+};
 use super::replay_control;
 
 const A: &str = "/etc/kestrike-owner/a.conf";
@@ -49,6 +52,7 @@ fn seated(
         standing: AWAY,
         controller,
         arena: ARENA,
+        checks: 0,
         bind: &unbound,
     };
     OwnerBudgets::enter(host, locks, Path::new(owner), 1, &seating)
@@ -65,6 +69,7 @@ fn enter(
         standing: AWAY,
         controller: None,
         arena: ARENA,
+        checks: 0,
         bind: &unbound,
     };
     OwnerBudgets::enter(host, locks, Path::new(owner), bytes, &seating)
@@ -171,6 +176,8 @@ fn kind(refused: BudgetsRefusal) -> (&'static str, ErrorKind) {
         BudgetsRefusal::Over { .. } => ("over", ErrorKind::Other),
         BudgetsRefusal::Processors { .. } => ("processors", ErrorKind::Other),
         BudgetsRefusal::Bind { failed, .. } => ("bind", failed.kind()),
+        BudgetsRefusal::Kept { .. } => ("kept", ErrorKind::Other),
+        BudgetsRefusal::Owners { .. } => ("owners", ErrorKind::Other),
     }
 }
 
@@ -241,10 +248,18 @@ fn a_start_waits_for_the_table_s_lock_up_to_its_bound() {
         standing: AWAY,
         controller: None,
         arena: ARENA,
+        checks: 0,
         bind: &unbound,
     };
-    let waited =
-        OwnerBudgets::enter_within(&fixture.host, &locks, Path::new(B), 1, &seating, bound);
+    let waited = OwnerBudgets::enter_within(
+        &fixture.host,
+        &locks,
+        Path::new(B),
+        1,
+        &seating,
+        None,
+        bound,
+    );
     let refused =
         waited.expect_err("a start that reads the table beside the lock's holder is admitted");
     assert_eq!(kind(refused), ("table", ErrorKind::TimedOut));
@@ -269,6 +284,7 @@ fn an_owner_s_name_is_escaped_into_one_line_and_an_empty_or_overlong_one_is_refu
         standing: AWAY,
         controller: None,
         arena: ARENA,
+        checks: 0,
         bind: &unbound,
     };
     let kept = OwnerBudgets::enter(&fixture.host, &locks, owner, 7, &seating);
@@ -499,6 +515,7 @@ fn a_start_weighs_a_node_by_the_bytes_of_its_entries_and_not_by_their_number() {
             standing: AWAY,
             controller: Some(CONTROLLER),
             arena: ARENA,
+            checks: 0,
             bind: &unbound,
         };
         let entry = OwnerBudgets::enter(host, &locks, Path::new(owner), bytes, &seating);
@@ -649,6 +666,7 @@ fn a_start_takes_the_processor_its_thread_stands_on_where_it_is_free_and_on_the_
             standing,
             controller,
             arena: ARENA,
+            checks: 0,
             bind: &unbound,
         };
         let entry = OwnerBudgets::enter(host, &locks, Path::new(owner), 1, &seating);
@@ -749,6 +767,7 @@ fn a_start_that_no_free_processor_meets_or_that_is_permitted_one_is_refused_with
         standing: 1,
         controller: None,
         arena: ARENA,
+        checks: 0,
         bind: &bind,
     };
     let refused = OwnerBudgets::enter(first, &locks, Path::new(C), 1, &seating);
@@ -799,6 +818,7 @@ fn a_start_permitted_192_processors_takes_one_below_the_environment_s_limit_and_
             standing: 191,
             controller: None,
             arena: ARENA,
+            checks: 0,
             bind: &bind,
         };
         OwnerBudgets::enter(host, &locks, Path::new(owner), 1, &seating)
@@ -909,6 +929,7 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
         standing: AWAY,
         controller: None,
         arena: ARENA,
+        checks: 0,
         bind: &bind,
     };
     let over = OwnerBudgets::enter(host, &locks, Path::new(A), 9_000, &seating);
@@ -926,6 +947,7 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
         standing: AWAY,
         controller: None,
         arena: ARENA,
+        checks: 0,
         bind: &|_| Err(io::Error::from(ErrorKind::PermissionDenied)),
     };
     let refused = OwnerBudgets::enter(host, &locks, Path::new(B), 1, &refusing);
@@ -948,6 +970,7 @@ fn a_bind_whose_memory_policy_the_kernel_refused_seats_the_owner_and_its_seat_sa
         standing: AWAY,
         controller: None,
         arena: ARENA,
+        checks: 0,
         bind: &|_| Ok(Some(io::Error::from_raw_os_error(libc::EPERM))),
     };
     let a = OwnerBudgets::enter(host, &locks, Path::new(A), 1, &seating);
@@ -1074,6 +1097,7 @@ fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_pr
         standing: 3,
         controller: None,
         arena: ARENA,
+        checks: 0,
         bind: &unbound,
     };
     let restarted = OwnerBudgets::enter(&fixture.host, &locks, Path::new(A), 1_000, &restart)
@@ -1330,7 +1354,7 @@ fn the_file_beside_an_entry_holds_the_longest_directory_the_native_library_takes
     for length in lengths {
         pool.push(OsStr::from_bytes(&vec![0xff; length]));
     }
-    fs::create_dir_all(&pool).unwrap();
+    owner_dir(&pool).unwrap();
     let a = enter(&fixture.host, &locks, A, 1_000).expect("the first owner");
     let start = scratch.lock.held_start(&pool).unwrap();
     let dir = start.directory().expect("the longest directory");
@@ -1398,6 +1422,12 @@ fn an_ended_owner_s_entry_counts_against_another_owner_s_start_and_not_against_i
     );
     let other = enter(&fixture.host, &locks, B, 5_000).expect_err("another owner's start");
     assert!(other.to_string().contains(&counted), "{other}");
+    pages(&fixture.host, 0, "1000");
+    let ten: Vec<u32> = (0..10).collect();
+    let process = |bytes| OwnerBudgets::admits(&fixture.host, &locks, 2, bytes, &process(&ten));
+    process(1_596).expect("5,000 and 2 times 1,596 are 8,192");
+    let several = process(1_597).expect_err("the start of a process of two other owners");
+    assert!(several.to_string().contains(&counted), "{several}");
     let next = enter(&fixture.host, &locks, A, 5_000).expect("the killed owner's own next start");
     assert_eq!(
         names(&locks),
@@ -1460,4 +1490,849 @@ fn a_line_that_names_an_owner_s_directory_counts_while_a_start_directory_below_i
         owner.display()
     );
     assert!(refused.to_string().contains(&counted), "{refused}");
+}
+
+fn process<'a>(permitted: &'a [u32]) -> Seating<'a> {
+    Seating {
+        permitted,
+        standing: AWAY,
+        controller: None,
+        arena: ARENA,
+        checks: 3,
+        bind: &unbound,
+    }
+}
+
+fn unseated_process(owner: u8, owners: u8, permitted: usize, free: usize, held: &str) -> String {
+    let limit = spdk_sys::RTE_MAX_LCORE;
+    format!(
+        "owner {owner} of this start's {owners} owners takes 5 processors of its share, for its thread, its \
+         recovery helpers and its 3 checking threads; the host's running owners leave {free} of the share's \
+         {permitted} permitted processors free, {free} of them below {limit}, the native environment's limit \
+         on a core's number, below which the owner's thread takes its own;{held} this owner has not \
+         started"
+    )
+}
+
+#[test]
+fn a_process_of_three_owners_is_refused_ahead_of_its_first_entry_below_five_free_processors_a_share()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    pages(host, 0, "12");
+    let two = process(&[0, 1]);
+    let whole = OwnerBudgets::admits(host, &locks, 3, 1, &two).expect_err(
+        "a judgment that holds each owner to its own entry admits the process, and its third owner is \
+         refused behind two starts",
+    );
+    assert_eq!(whole.to_string(), unseated_process(0, 3, 1, 1, ""));
+    assert!(matches!(
+        whole,
+        BudgetsRefusal::Owners {
+            owners: 3,
+            short: Short::Processors {
+                owner: 0,
+                free: 1,
+                ..
+            }
+        }
+    ));
+    assert_eq!(names(&locks), [TABLE_LOCK], "the judgment makes no entry");
+    OwnerBudgets::admits(host, &locks, 1, 1, &two)
+        .expect("one owner on two processors runs no checking thread, as its own start does");
+    let fifteen: Vec<u32> = (0..15).collect();
+    let fourteen = OwnerBudgets::admits(host, &locks, 3, 1, &process(&fifteen[..14]));
+    let fourteen = fourteen.expect_err("the third share holds four");
+    assert_eq!(fourteen.to_string(), unseated_process(2, 3, 4, 4, ""));
+    let whole = process(&fifteen);
+    OwnerBudgets::admits(host, &locks, 3, 1, &whole).expect("three shares of five");
+    let _a = seated(host, &locks, A, &fifteen, None).expect("a running owner");
+    let beside =
+        OwnerBudgets::admits(host, &locks, 3, 1, &whole).expect_err("fourteen are left free");
+    let held = format!(" {A} holds processor 14,");
+    assert_eq!(beside.to_string(), unseated_process(2, 3, 5, 4, &held));
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+    let entered = [B, C].map(|owner| seated(host, &locks, owner, &[0, 1], None));
+    let [second, third] = entered.map(|entered| entered.map(drop).map_err(kind));
+    assert_eq!(
+        (second, third),
+        (Ok(()), Ok(())),
+        "each owner's own entry admits two on two processors"
+    );
+}
+
+/// The processors that three owners' threads and checking threads take as each enters the table under the
+/// permitted set `of` gives it.
+fn polled(of: impl Fn(u8) -> Vec<u32>) -> Vec<u32> {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    pages(host, 0, "9");
+    let mut entries = Vec::new();
+    for (index, owner) in (0..).zip([A, B, C]) {
+        let own = of(index);
+        let entry = asking(host, &locks, owner, (&own, AWAY), 3);
+        entries.push(entry.expect("the owner enters"));
+    }
+    let taken = entries.iter().flat_map(|entry| {
+        let checks = entry.seat().checks().iter().copied();
+        checks.chain([entry.seat().processor()])
+    });
+    taken.collect()
+}
+
+#[test]
+fn three_owners_poll_and_check_on_twelve_processors_of_fifteen_under_one_set_and_under_shares() {
+    let fifteen: Vec<u32> = (0..15).collect();
+    let apart = |taken: Vec<u32>| taken.into_iter().collect::<BTreeSet<u32>>().len();
+    assert_eq!(apart(polled(|_| fifteen.clone())), 12);
+    assert_eq!(apart(polled(|index| share(&fifteen, 3, index))), 12);
+}
+
+/// Owner 0 of three has the share 0, 3, 6, 9 and 12. The running owner polls on 14 and checks on 11, 12 and 13, so the
+/// share holds four processors for the owner's five threads.
+#[test]
+fn a_process_of_several_owners_leaves_out_the_processors_that_a_running_owner_s_check_file_names() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    pages(host, 0, "12");
+    let fifteen: Vec<u32> = (0..15).collect();
+    let a = asking(host, &locks, A, (&fifteen, AWAY), 3).expect("a running owner");
+    assert_eq!(seats(&a), (14, vec![11, 12, 13], (0..11).collect()));
+    let judged = || OwnerBudgets::admits(host, &locks, 3, 1, &process(&fifteen));
+    let refused = judged().expect_err("a judgment by the entries alone counts five for owner 0");
+    let held =
+        format!(" {A} holds processor 14, the body checks of running owners hold processors [12],");
+    assert_eq!(refused.to_string(), unseated_process(0, 3, 5, 4, &held));
+    drop(a);
+    judged().expect("an ended owner's check file holds no processor");
+}
+
+/// Owner 0 of two has processor 2 and five that lie at the native environment's limit or above it. The running owner
+/// polls on 4 and checks on 2.
+#[test]
+fn a_process_of_several_owners_is_refused_where_its_one_core_is_a_running_owner_s_check_processor()
+{
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    pages(host, 0, "11");
+    let a = asking(host, &locks, A, (&[0, 2, 4], AWAY), 1).expect("a running owner");
+    assert_eq!(seats(&a), (4, vec![2], vec![0]));
+    let limit = spdk_sys::RTE_MAX_LCORE;
+    let permitted: Vec<u32> = [2, 3].into_iter().chain(limit..limit + 10).collect();
+    let judged = || OwnerBudgets::admits(host, &locks, 2, 1, &process(&permitted));
+    let refused = judged().expect_err("a count of five clear processors holds no core");
+    assert!(
+        matches!(
+            refused,
+            BudgetsRefusal::Owners {
+                owners: 2,
+                short: Short::Processors {
+                    owner: 0,
+                    permitted: 6,
+                    free: 5,
+                    cores: 0,
+                    ref checks,
+                    ..
+                }
+            } if *checks == [2]
+        ),
+        "{refused}"
+    );
+    drop(a);
+    judged().expect("processor 2 is clear once its owner ended");
+}
+
+/// Owner 0 of two has the processors 0, 2, 4, 6, 8 and 10. An ended owner whose files stand polled on 2, and a running
+/// owner checks on 10.
+#[test]
+fn a_process_of_several_owners_takes_the_processor_of_an_ended_owner_whose_files_stand() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    pages(host, 0, "11");
+    drop(asking(host, &locks, B, (&[1, 2], AWAY), 0).expect("the owner that ends"));
+    fs::write(locks.join("budgets.0.held"), b"/pool/\xff/0\n").unwrap();
+    let a = asking(host, &locks, A, (&[9, 10, 13], AWAY), 1).expect("a running owner");
+    assert_eq!(seats(&a), (13, vec![10], vec![9]));
+    let counted = OwnerBudgets::counted(&locks).unwrap();
+    let counted: Vec<_> = (counted.iter())
+        .map(|entry| (entry.processor, entry.ended))
+        .collect();
+    assert_eq!(counted, [(Some(2), true), (Some(13), false)]);
+    let twelve: Vec<u32> = (0..12).collect();
+    OwnerBudgets::admits(host, &locks, 2, 1, &process(&twelve))
+        .expect("0, 2, 4, 6 and 8 are clear");
+}
+
+#[test]
+fn the_shares_of_a_permitted_set_part_it_whole_and_each_holds_a_core_the_environment_takes() {
+    let host: Vec<u32> = (0..192).collect();
+    for owners in 1..=8 {
+        let shares: Vec<Vec<u32>> = (0..owners)
+            .map(|index| share(&host, owners, index))
+            .collect();
+        let mut all: Vec<u32> = shares.concat();
+        all.sort_unstable();
+        assert_eq!(all, host, "{owners} shares part the set");
+        let least = shares.iter().map(Vec::len).min();
+        assert_eq!(
+            least,
+            Some(192 / usize::from(owners)),
+            "{owners} even shares"
+        );
+        for own in &shares {
+            let cores = own.iter().filter(|core| **core < 128).count();
+            assert!(cores >= 16, "{owners} owners: {own:?}");
+        }
+    }
+    assert_eq!(share(&[9, 3, 3, 7], 2, 0), [3, 9]);
+    assert_eq!(share(&[9, 3, 3, 7], 2, 1), [7]);
+    assert!(share(&host, 2, 2).is_empty(), "no third share of two");
+    assert!(share(&host, 0, 0).is_empty());
+}
+
+#[test]
+fn a_process_is_judged_on_the_bytes_of_all_its_owners_beside_the_running_ones() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    pages(host, 0, "12");
+    let _a = enter(host, &locks, A, 2_000).expect("a running owner");
+    let twenty: Vec<u32> = (0..20).collect();
+    let every = process(&twenty);
+    OwnerBudgets::admits(host, &locks, 3, 2_064, &every)
+        .expect("2,000 and 3 times 2,064 are 8,192");
+    let over = OwnerBudgets::admits(host, &locks, 3, 2_065, &every).expect_err("three bytes above");
+    assert_eq!(
+        over.to_string(),
+        format!(
+            "the host reports 8192 bytes of memory, fewer than the 8195 bytes the budgets of its owners \
+             admit: {A} 2000 bytes, this start's 3 owners 2065 bytes each"
+        ),
+        "a judgment of one owner's bytes admits 2,000 and 2,065"
+    );
+    assert!(matches!(
+        over,
+        BudgetsRefusal::Owners {
+            owners: 3,
+            short: Short::Memory {
+                host: 8_192,
+                bytes: 2_065,
+                ..
+            }
+        }
+    ));
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+}
+
+#[test]
+fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_refused_with_the_node()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let twenty: Vec<u32> = (0..20).collect();
+    topology(host, &[(0, &twenty[..10]), (1, &twenty[10..])]);
+    pages(host, 0, "9");
+    pages(host, 1, "3");
+    let every = process(&twenty);
+    OwnerBudgets::admits(host, &locks, 3, 1, &every)
+        .expect("one arena on node 1 and two on node 0");
+    let four = OwnerBudgets::admits(host, &locks, 4, 1, &every).expect_err("a fourth arena");
+    assert_eq!(
+        four.to_string(),
+        "the arenas of this start's 4 owners ask 6 free 2 MiB hugepages of node 1, which reports 3: each \
+         owner's arena stands whole on one node, and no node with a free processor holds the pages of one \
+         arena more",
+        "a judgment of the pages of all nodes together admits four arenas of three pages on nine"
+    );
+    let mut nodes = Vec::new();
+    let mut entries = Vec::new();
+    for (index, (owner, left)) in (0..).zip([(A, (1, "0")), (B, (0, "3")), (C, (0, "0"))]) {
+        let own = share(&twenty, 3, index);
+        let entry = seated(host, &locks, owner, &own, None).unwrap();
+        nodes.push(entry.seat().node());
+        pages(host, left.0, left.1);
+        entries.push(entry);
+    }
+    assert_eq!(
+        nodes,
+        [Some(1), Some(0), Some(0)],
+        "the owners' entries stand where the judgment counted their arenas"
+    );
+    pages(host, 0, "6");
+    fs::remove_file(
+        host.sys
+            .join("devices/system/node/node1/hugepages/hugepages-2048kB/free_hugepages"),
+    )
+    .unwrap();
+    drop(entries);
+    let unread =
+        OwnerBudgets::admits(host, &locks, 2, 1, &every).expect_err("a count that is gone");
+    assert_eq!(
+        unread.to_string(),
+        "the arenas of this start's 2 owners ask 3 free 2 MiB hugepages of node 1, whose count of free 2 MiB \
+         hugepages does not read"
+    );
+}
+
+#[test]
+fn a_process_is_judged_on_the_pages_of_its_arenas_its_drive_s_holder_and_the_environment_s_heap_together()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let twenty: Vec<u32> = (0..20).collect();
+    topology(host, &[(0, &twenty)]);
+    let every = process(&twenty);
+    let one = "";
+    let holder = "1 for the thread that holds the drive, ";
+    for (owners, arenas, holder, heap, heap_pages, asked) in [
+        (1, 3, one, 2_596_224, 2, 5),
+        (2, 6, holder, 3_218_240, 2, 9),
+        (4, 12, holder, 4_462_272, 3, 16),
+    ] {
+        pages(host, 0, &asked.to_string());
+        OwnerBudgets::admits(host, &locks, owners, 1, &every).expect("every page asked is free");
+        pages(host, 0, &(asked - 1).to_string());
+        let short = OwnerBudgets::admits(host, &locks, owners, 1, &every)
+            .expect_err("the arenas fit, and one page is missing beside them");
+        assert_eq!(
+            short.to_string(),
+            format!(
+                "this start's {owners} owners ask {asked} free 2 MiB hugepages of the host, {arenas} for their \
+                 arenas, {holder}and {heap_pages} for the {heap} bytes of the native environment's heap, \
+                 1974208 for its probe and 622016 for each owner's port, and the host's nodes report {}",
+                asked - 1
+            )
+        );
+    }
+}
+
+#[test]
+fn the_page_of_the_thread_that_holds_the_drive_is_asked_of_node_0_beside_the_arenas_there() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let twenty: Vec<u32> = (0..20).collect();
+    topology(host, &[(0, &twenty)]);
+    let every = process(&twenty);
+    pages(host, 1, "100");
+    pages(host, 0, "7");
+    OwnerBudgets::admits(host, &locks, 2, 1, &every)
+        .expect("two arenas of three pages and the holder's page");
+    pages(host, 0, "6");
+    let short = OwnerBudgets::admits(host, &locks, 2, 1, &every)
+        .expect_err("the holder's page leaves the second arena five less three");
+    assert_eq!(
+        short.to_string(),
+        "the arenas of this start's 2 owners and the page of the thread that holds the drive ask 7 free 2 MiB \
+         hugepages of node 0, which reports 6: each owner's arena stands whole on one node, and no node \
+         with a free processor holds the pages of one arena more"
+    );
+}
+
+#[test]
+fn an_entry_grows_by_the_bytes_its_owner_keeps_mapped_and_a_later_start_counts_them() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let line = |name: &str| fs::read_to_string(locks.join(name)).unwrap();
+    let mut a = enter(host, &locks, A, 999).expect("the owner that keeps bytes");
+    let _b = enter(host, &locks, B, 2_000).expect("its sibling");
+    a.grow(host, &locks, 1).expect("one byte kept");
+    assert_eq!(line("budgets.0"), format!("1000 \"3\" {A}\n"));
+    let start = enter(host, &locks, C, 5_193).expect_err("1,000, 2,000 and 5,193 are 8,193");
+    assert_eq!(
+        start.to_string(),
+        format!(
+            "the host reports 8192 bytes of memory, fewer than the 8193 bytes the budgets of its owners \
+             admit: {A} 1000 bytes, {B} 2000 bytes, this start's {C} 5193 bytes"
+        ),
+        "an entry that keeps its first line admits the start"
+    );
+    let kept = a
+        .grow(host, &locks, 5_193)
+        .expect_err("the same sum by a second growth");
+    assert_eq!(
+        kept.to_string(),
+        format!(
+            "the host reports 8192 bytes of memory, fewer than the 8193 bytes of its owners' budgets and of \
+             the 5193 bytes that {A} keeps mapped behind its end: {A} 1000 bytes, {B} 2000 bytes"
+        )
+    );
+    assert_eq!(kind(kept), ("kept", ErrorKind::Other));
+    assert_eq!(line("budgets.0"), format!("1000 \"3\" {A}\n"));
+    a.grow(host, &locks, 5_192)
+        .expect("a sum at the host's memory");
+    assert_eq!(line("budgets.0"), format!("6192 \"3\" {A}\n"));
+    let counted = OwnerBudgets::counted(&locks).unwrap();
+    let bytes: Vec<u64> = counted.iter().map(|owner| owner.bytes).collect();
+    assert_eq!(bytes, [6_192, 2_000]);
+    assert_eq!(names(&locks), ["budgets.0", "budgets.1", TABLE_LOCK]);
+}
+
+#[test]
+fn a_held_entry_binds_its_thread_to_the_entry_s_processor() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let a = enter(&fixture.host, &locks, A, 1).expect("the entry");
+    let asked = RefCell::new(Vec::new());
+    let taken = |processor: u32| {
+        asked.borrow_mut().push(processor);
+        Ok(None)
+    };
+    assert!(matches!(a.rebind(&taken), Ok(None)));
+    assert_eq!(*asked.borrow(), [3]);
+    let policy = |_: u32| Ok(Some(io::Error::from_raw_os_error(libc::EPERM)));
+    let said = a
+        .rebind(&policy)
+        .expect("a bind whose policy the kernel refused");
+    assert!(said.is_some_and(|line| line.contains("the kernel refused MPOL_LOCAL")));
+    let failed = |_: u32| Err(io::Error::from_raw_os_error(libc::EINVAL));
+    let refused = a.rebind(&failed).expect_err("a bind that failed");
+    assert_eq!(kind(refused), ("bind", ErrorKind::InvalidInput));
+}
+
+fn asking(
+    host: &Host,
+    locks: &Path,
+    owner: &str,
+    (permitted, standing): (&[u32], u32),
+    checks: usize,
+) -> Result<OwnerBudgets, BudgetsRefusal> {
+    let seating = Seating {
+        permitted,
+        standing,
+        controller: None,
+        arena: ARENA,
+        checks,
+        bind: &unbound,
+    };
+    OwnerBudgets::enter(host, locks, Path::new(owner), 1, &seating)
+}
+
+type Seats = (u32, Vec<u32>, Vec<u32>);
+
+fn seats(entry: &OwnerBudgets) -> Seats {
+    let seat = entry.seat();
+    (
+        seat.processor(),
+        seat.checks().to_vec(),
+        seat.recovery().to_vec(),
+    )
+}
+
+fn alone(checks: &[u32]) -> String {
+    let threads = checks.len();
+    format!("body checks: {threads} of {threads} threads on processors of their own, {checks:?}")
+}
+
+fn shared(processor: u32, whose: &str) -> String {
+    format!(
+        "body checks: 0 of 2 threads on processors of their own; one thread runs on processor \
+         {processor}, which the check file of {whose} names as well"
+    )
+}
+
+#[test]
+fn owners_of_a_local_drive_under_one_set_of_eight_take_check_processors_that_do_not_meet_while_the_set_holds_them()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted = [0, 1, 2, 3, 4, 5, 6, 7];
+    topology(host, &[(0, &permitted)]);
+    let start = |owner: &str| asking(host, &locks, owner, (&permitted, AWAY), 2);
+    let a = start(A).expect("the first of eight");
+    let b = start(B).expect("five free processors that no check file names");
+    assert_eq!(seats(&a), (7, vec![5, 6], vec![0, 1, 2, 3, 4]));
+    assert_eq!(seats(&b), (4, vec![2, 3], vec![0, 1]));
+    assert_eq!(a.seat().said()[1..], [alone(&[5, 6])]);
+    assert_eq!(b.seat().said()[1..], [alone(&[2, 3])]);
+    assert_eq!((a.seat().shares(), b.seat().shares()), (None, None));
+    let lines = ["budgets.0.checks", "budgets.1.checks"];
+    let lines = lines.map(|name| fs::read_to_string(locks.join(name)).unwrap());
+    assert_eq!(lines, ["5 6\n", "2 3\n"]);
+    let c = start(C).expect("two free processors that no check file names");
+    assert_eq!(seats(&c), (1, vec![6], vec![0]));
+    assert_eq!(c.seat().shares(), Some(A));
+    assert_eq!(c.seat().said()[1..], [shared(6, A)]);
+    let d = start(D).expect("one free processor that no check file names");
+    assert_eq!(seats(&d), (0, vec![5], vec![2, 3, 6]));
+    assert_eq!(
+        d.seat().said()[1..],
+        [
+            shared(5, A),
+            "the owner's recovery processors [2, 3, 6] are body-check processors of running owners: its \
+             free processors hold no other"
+                .to_owned()
+        ]
+    );
+    let e = start(E).expect("four free processors, each a check processor");
+    assert_eq!(seats(&e), (3, vec![6], vec![2, 5]));
+    assert_eq!(e.seat().shares(), Some(format!("{A}, {C}").as_str()));
+    assert_eq!(
+        e.seat().said()[1],
+        format!(
+            "the owner's processor 3 is a body-check processor of {B}: each free processor this start \
+             can take is one that a running owner's check file names"
+        )
+    );
+    assert_eq!(
+        names(&locks).len(),
+        11,
+        "five entries, five check files and the table's lock"
+    );
+}
+
+#[test]
+fn an_owner_of_two_nodes_takes_its_check_processors_on_its_own_node_first() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted = [0, 1, 2, 3, 4, 5, 6, 7];
+    topology(host, &[(0, &[0, 1, 2, 3]), (1, &[4, 5, 6, 7])]);
+    let a = asking(host, &locks, A, (&permitted, 1), 3).expect("the first of eight");
+    assert_eq!(
+        seats(&a),
+        (1, vec![2, 3, 7], vec![0, 4, 5, 6]),
+        "a choice by the highest processor alone gives the owner 5, 6 and 7"
+    );
+    let b = asking(host, &locks, B, (&permitted, AWAY), 2).expect("node 1 holds no entry's bytes");
+    assert_eq!(
+        seats(&b),
+        (6, vec![4, 5], vec![0]),
+        "processor 7 is the first owner's check processor, and 4 and 5 stand on the owner's node"
+    );
+    assert_eq!(b.seat().node(), Some(1));
+}
+
+#[test]
+fn an_owner_permitted_too_few_processors_starts_with_fewer_check_threads_and_says_how_many() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let two = asking(host, &locks, A, (&[0, 1], AWAY), 2).expect("two permitted processors");
+    assert_eq!(seats(&two), (1, vec![], vec![0]));
+    assert_eq!(
+        two.seat().said()[1..],
+        [
+            "body checks: 0 of 2 threads: no processor is free for one beside the owner's and the one of \
+          its recovery helpers"
+        ]
+    );
+    assert_eq!(
+        names(&locks),
+        ["budgets.0", TABLE_LOCK],
+        "an owner that takes no check processor links no file"
+    );
+    let three = asking(host, &locks, B, (&[4, 5, 6], AWAY), 2).expect("three permitted processors");
+    assert_eq!(seats(&three), (6, vec![5], vec![4]));
+    assert_eq!(
+        three.seat().said()[1..],
+        [
+            "body checks: 1 of 2 threads on processors of their own, [5]: no further processor is free \
+          beside the owner's and the one of its recovery helpers",
+            "no check file stands beside the entry of /etc/kestrike-owner/a.conf: this start knows the \
+          named body-check processors alone"
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(locks.join("budgets.1.checks")).unwrap(),
+        "5\n"
+    );
+    let none = asking(host, &locks, C, (&[8, 9, 10], AWAY), 0).expect("a kind that asks no thread");
+    assert_eq!(seats(&none), (10, vec![], vec![8, 9]));
+    assert_eq!(none.seat().said().len(), 1, "{:?}", none.seat().said());
+    assert_eq!(
+        names(&locks).len(),
+        5,
+        "three entries, one check file and the lock"
+    );
+}
+
+#[test]
+fn an_owner_that_asks_one_check_thread_runs_it_on_a_processor_of_its_own_or_runs_none() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted = [0, 1, 2, 3, 4];
+    let start = |owner: &str| asking(host, &locks, owner, (&permitted, AWAY), 1);
+    let a = start(A).expect("the first of five");
+    let b = start(B).expect("three free processors that no check file names");
+    let c = start(C).expect("one free processor that no check file names");
+    assert_eq!(seats(&a), (4, vec![3], vec![0, 1, 2]));
+    assert_eq!(seats(&b), (2, vec![1], vec![0]));
+    assert_eq!(seats(&c), (0, vec![], vec![1, 3]));
+    assert_eq!(c.seat().shares(), None);
+    assert_eq!(
+        c.seat().said()[1..],
+        [
+            "body checks: 0 of 1 threads: no processor is free for one beside the owner's and the one of \
+          its recovery helpers",
+            "the owner's recovery processors [1, 3] are body-check processors of running owners: its \
+          free processors hold no other"
+        ]
+    );
+    assert_eq!(
+        names(&locks).len(),
+        6,
+        "three entries, two check files and the lock"
+    );
+}
+
+fn earlier_beside(name: &[u8]) -> Option<u32> {
+    earlier_number(name.strip_suffix(b".held")?)
+}
+
+#[test]
+fn a_check_file_is_no_entry_to_a_build_that_writes_none_and_such_a_build_s_owner_names_no_check_processor()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted = [0, 1, 2, 3, 4, 5, 6, 7];
+    let a = asking(host, &locks, A, (&permitted, AWAY), 2).expect("the first of eight");
+    assert_eq!(names(&locks), ["budgets.0", "budgets.0.checks", TABLE_LOCK]);
+    let listed = |rule: fn(&[u8]) -> Option<u32>| -> Vec<String> {
+        let listed = names(&locks).into_iter();
+        listed
+            .filter(|name| rule(name.as_bytes()).is_some())
+            .collect()
+    };
+    assert_eq!(
+        (listed(earlier_number), listed(earlier_beside)),
+        (vec!["budgets.0".to_owned()], vec![]),
+        "a standalone-entry build lists the entry alone and takes the check file for no file beside it"
+    );
+    let entry = fs::read_to_string(locks.join("budgets.0")).unwrap();
+    assert_eq!(earlier_read(&entry), Some(((A.to_owned(), 1), Some(7))));
+
+    let line = format!("2000 \"6\" {B}\n");
+    assert!(earlier_read(&line).is_some());
+    fs::write(locks.join("budgets.1"), &line).unwrap();
+    let other = File::open(locks.join("budgets.1")).unwrap();
+    other.lock().unwrap();
+    let c = asking(host, &locks, C, (&permitted, AWAY), 2);
+    let c = c.expect("beside a running owner of each build, the second with no check file");
+    assert_eq!(
+        seats(&c),
+        (4, vec![2, 3], vec![0, 1]),
+        "processors 7 and 6 are owners' own and 5 is a check processor of the first"
+    );
+    assert_eq!(
+        c.seat().said()[1..],
+        [
+            alone(&[2, 3]),
+            format!(
+                "no check file stands beside the entry of {B}: this start knows the named body-check \
+                 processors alone"
+            )
+        ]
+    );
+    drop((a, c, other));
+}
+
+#[test]
+fn an_ended_owner_s_check_processors_are_free_and_its_check_file_is_removed_wherever_it_stands() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted = [0, 1, 2, 3, 4, 5, 6, 7];
+    let start = |owner: &str| asking(host, &locks, owner, (&permitted, AWAY), 2);
+    drop(start(A).expect("the owner that ends"));
+    assert_eq!(
+        names(&locks),
+        ["budgets.0", "budgets.0.checks", TABLE_LOCK],
+        "an ended owner's files stand until the next start"
+    );
+    let b = start(B).expect("every processor is free again");
+    assert_eq!(seats(&b), (7, vec![5, 6], vec![0, 1, 2, 3, 4]));
+    assert_eq!(b.seat().said().len(), 2, "{:?}", b.seat().said());
+    // `start(D)` removes both unlocked check files and preserves the locked `budgets.1` entry.
+    let line = format!("2000 \"4\" {C}\n");
+    fs::write(locks.join("budgets.1"), &line).unwrap();
+    let other = File::open(locks.join("budgets.1")).unwrap();
+    other.lock().unwrap();
+    fs::write(locks.join("budgets.1.checks"), "2 3\n").unwrap();
+    fs::write(locks.join("budgets.9.checks"), "1\n").unwrap();
+    let d = start(D).expect("an unlocked check file names no processor");
+    assert_eq!(seats(&d), (3, vec![1, 2], vec![0]));
+    assert_eq!(
+        names(&locks),
+        [
+            "budgets.0",
+            "budgets.0.checks",
+            "budgets.1",
+            "budgets.2",
+            "budgets.2.checks",
+            TABLE_LOCK
+        ]
+    );
+    drop((b, d, other));
+}
+
+#[test]
+fn a_check_file_that_does_not_link_or_an_entry_that_is_not_made_ends_the_start_with_the_table_as_it_was()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let a = asking(host, &locks, A, (&[0, 1, 2, 3], AWAY), 2).expect("the first owner");
+    let stood = names(&locks);
+    let taken = locks.join("budgets.1.checks");
+    let bind = |_: u32| fs::write(&taken, "9\n").map(|()| None);
+    let seating = Seating {
+        permitted: &[4, 5, 6, 7],
+        standing: AWAY,
+        controller: None,
+        arena: ARENA,
+        checks: 2,
+        bind: &bind,
+    };
+    let refused = OwnerBudgets::enter(host, &locks, Path::new(B), 1, &seating);
+    let refused = refused.expect_err("a name the check file cannot take");
+    let said = refused.to_string();
+    assert!(said.contains("entry budgets.1.checks: "), "{said}");
+    assert_eq!(kind(refused), ("table", ErrorKind::AlreadyExists));
+    fs::remove_file(&taken).unwrap();
+    assert_eq!(
+        names(&locks),
+        stood,
+        "a start whose check file did not link makes no entry"
+    );
+
+    let entry = locks.join("budgets.1");
+    let act = replay_control::ahead_of("budgetsSummed", move || fs::write(&entry, "").unwrap());
+    let refused = asking(host, &locks, B, (&[4, 5, 6, 7], AWAY), 2);
+    let refused = refused.expect_err("an entry at the start's own number");
+    drop(act);
+    assert_eq!(kind(refused), ("table", ErrorKind::AlreadyExists));
+    fs::remove_file(locks.join("budgets.1")).unwrap();
+    assert_eq!(
+        names(&locks),
+        stood,
+        "a start whose entry was not made leaves no check file"
+    );
+    let b = asking(host, &locks, B, (&[4, 5, 6, 7], AWAY), 2).expect("the table as it was");
+    assert_eq!(seats(&b), (7, vec![5, 6], vec![4]));
+    drop((a, b));
+}
+
+#[test]
+fn the_check_file_stands_in_the_table_whole_and_locked_ahead_of_the_entry_while_the_start_holds_the_table_s_lock()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    drop(enter(host, &locks, A, 1).expect("the start that makes the lock's entry"));
+    let (table, seen) = (locks.clone(), std::rc::Rc::new(RefCell::new(None)));
+    let saw = std::rc::Rc::clone(&seen);
+    let act = replay_control::ahead_of("budgetsSummed", move || {
+        let held = |name: &str| {
+            let file = File::options().write(true).open(table.join(name)).unwrap();
+            matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+        };
+        let line = fs::read_to_string(table.join("budgets.0.checks")).unwrap();
+        let locked = (held(TABLE_LOCK), held("budgets.0.checks"));
+        *saw.borrow_mut() = Some((names(&table), line, locked));
+    });
+    let a = asking(host, &locks, A, (&[0, 1, 2, 3, 4, 5, 6, 7], AWAY), 2);
+    drop(act);
+    let a = a.expect("the first of eight");
+    assert_eq!(
+        seen.borrow_mut().take(),
+        Some((
+            vec!["budgets.0.checks".to_owned(), TABLE_LOCK.to_owned()],
+            "5 6\n".to_owned(),
+            (true, true)
+        )),
+        "a start that chooses its check processors behind its entry or behind the table's lock"
+    );
+    assert_eq!(seats(&a), (7, vec![5, 6], vec![0, 1, 2, 3, 4]));
+}
+
+#[test]
+fn a_locked_check_file_reads_by_its_first_line_and_one_of_another_first_line_refuses_the_start() {
+    let long = format!("5\n{}\n", "l".repeat(4_096));
+    let refused: [(&str, &[u8]); 13] = [
+        ("an empty file", b""),
+        ("no line feed", b"5 6"),
+        ("an empty line", b"\n"),
+        ("two spaces between two processors", b"5  6\n"),
+        ("a space behind the last processor", b"5 6 \n"),
+        (
+            "a processor of another spelling than its canonical decimal",
+            b"05 6\n",
+        ),
+        ("a processor beyond 32 bits", b"4294967296\n"),
+        ("processors in falling order", b"6 5\n"),
+        ("a processor named twice", b"5 5\n"),
+        ("a word", b"five\n"),
+        ("a later line with no line feed", b"5 6\nlater"),
+        ("a later line with a control byte", b"5 6\nla\tter\n"),
+        ("a file above its bound", long.as_bytes()),
+    ];
+    for (row, text) in refused {
+        let (fixture, locks) = host("MemTotal: 8 kB\n");
+        let _a = enter(&fixture.host, &locks, A, 1).expect("the first owner");
+        fs::write(locks.join("budgets.0.checks"), text).unwrap();
+        let beside = File::open(locks.join("budgets.0.checks")).unwrap();
+        beside.lock().unwrap();
+        let refused = enter(&fixture.host, &locks, B, 1).expect_err(row);
+        let said = refused.to_string();
+        assert_eq!(kind(refused), ("table", ErrorKind::InvalidData), "{row}");
+        assert!(
+            said.contains("entry budgets.0: ") && said.contains("budgets.0.checks"),
+            "{row}: {said}"
+        );
+        assert_eq!(
+            names(&locks),
+            ["budgets.0", "budgets.0.checks", TABLE_LOCK],
+            "{row}"
+        );
+    }
+    let taken: [(&str, &str, u32); 3] = [
+        ("one processor", "2\n", 1),
+        ("two processors", "1 2\n", 0),
+        (
+            "a first line of processors and later lines",
+            "1 2\nlater 7\n\nlines\n",
+            0,
+        ),
+    ];
+    for (row, text, free) in taken {
+        let (fixture, locks) = host("MemTotal: 8 kB\n");
+        let _a = enter(&fixture.host, &locks, A, 1).expect("the first owner");
+        fs::write(locks.join("budgets.0.checks"), text).unwrap();
+        let beside = File::open(locks.join("budgets.0.checks")).unwrap();
+        beside.lock().unwrap();
+        let b = enter(&fixture.host, &locks, B, 1).expect(row);
+        assert_eq!(
+            b.seat().processor(),
+            free,
+            "{row}: processor 3 is the first owner's own, and the start takes the highest that the file leaves"
+        );
+    }
+}
+
+/// A volume of 4,194,304,000 stated bytes a second asks one body-check thread whatever operations it states,
+/// so two owners of ordinary such volumes can stand under one permitted set.
+#[test]
+fn two_owners_of_fast_ebs_volumes_under_one_permitted_set_check_on_processors_apart_or_the_second_runs_no_thread()
+ {
+    let asked =
+        crate::storage::AttachShape::body_checkers(super::DeviceKind::Ebs, Some(4_194_304_000));
+    assert_eq!(asked, 1);
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let six = [0, 1, 2, 3, 4, 5];
+    let a = asking(host, &locks, A, (&six, AWAY), asked).expect("the first of six");
+    let b = asking(host, &locks, B, (&six, AWAY), asked).expect("four free processors");
+    assert_eq!(seats(&a), (5, vec![4], vec![0, 1, 2, 3]));
+    assert_eq!(
+        seats(&b),
+        (3, vec![2], vec![0, 1]),
+        "a second owner that polls on 4 or checks on 4 shares the first owner's check processor"
+    );
+    drop((a, b));
+    let four = [0, 1, 2, 3];
+    let c = asking(host, &locks, C, (&four, AWAY), asked).expect("the first of four");
+    let d = asking(host, &locks, D, (&four, AWAY), asked).expect("two free processors");
+    assert_eq!(seats(&c), (3, vec![2], vec![0, 1]));
+    assert_eq!(seats(&d), (1, vec![], vec![0]));
+    assert_eq!(d.seat().shares(), None);
+    assert_eq!(
+        d.seat().said()[1..],
+        [
+            "body checks: 0 of 1 threads: no processor is free for one beside the owner's and the one of \
+          its recovery helpers"
+        ]
+    );
 }

@@ -225,6 +225,21 @@ pub fn verify_argv(
     argv
 }
 
+pub(super) fn temporal_argv(
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    main: &str,
+    property: &str,
+    step: Option<&str>,
+) -> Vec<OsString> {
+    let mut argv = verify_argv(quint, directory, port, main, property, step);
+    if let Some(flag) = argv.iter_mut().skip(1).find(|arg| *arg == "--invariant") {
+        *flag = "--temporal".into();
+    }
+    argv
+}
+
 pub fn replay_argv(test: &str) -> Vec<OsString> {
     target_replay_argv(&["--lib"], test)
 }

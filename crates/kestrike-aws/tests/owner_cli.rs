@@ -83,13 +83,13 @@ mod refusal {
 
     /// A default build asked to serve, to initialize, for its format set or for nothing exits 2 with the
     /// refusal alone on standard error and nothing on standard output, and the empty state directory it was
-    /// started in, and named, stays empty. The fourteen command lines a lab build answers, `init --config FILE`,
+    /// started in, and named, stays empty. The fifteen command lines a lab build answers, `init --config FILE`,
     /// `reset --config FILE`, `reset --config FILE fresh`, `retire --config FILE --shard ID --volume ID`,
     /// `abandon --config FILE --shard ID --volume ID --others N`,
     /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`,
-    /// `supervise --config FILE`, `status --config FILE`, `format-set`, `start --config FILE -- BIND-PROGRAM`,
-    /// `kill --config FILE`, `supervised-restart --config FILE`, `stop --config FILE` and
-    /// `nominate --config FILE`, are
+    /// `supervise --config FILE`, `status --config FILE`, `launch --config FILE`, `format-set`,
+    /// `start --config FILE -- BIND-PROGRAM`, `kill --config FILE`, `supervised-restart --config FILE`,
+    /// `stop --config FILE` and `nominate --config FILE`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -108,7 +108,7 @@ mod refusal {
             "--takeover",
             "unsettled",
         ];
-        let invocations: [&[&str]; 21] = [
+        let invocations: [&[&str]; 22] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
@@ -122,6 +122,7 @@ mod refusal {
             ],
             &["supervise", "--config", named],
             &["status", "--config", named],
+            &["launch", "--config", named],
             &["format-set"],
             &["start", "--config", named, "--", "/bin/true"],
             &["kill", "--config", named],
@@ -220,19 +221,31 @@ mod refusal {
 
     /// The search fails for an executable that holds a name of the table's client: over bytes that hold one
     /// name between others it answers that name, over bytes that hold all three it answers each, and over
-    /// bytes that hold each name cut short by its last byte it answers none.
+    /// bytes that hold each name cut short by its last byte it answers none. The bytes and the names are
+    /// written out here and not taken from [`TABLE_NAMES`], so an entry of that list that is spelled
+    /// otherwise than the client spells it fails the case. The signing name and the suffix of the endpoint's
+    /// host are held to the client crate's own: its DynamoDB class and the host its configuration builds.
     #[test]
     fn the_search_of_an_executable_finds_each_name_of_the_table_s_client_its_bytes_hold() {
         let violation = "an executable that holds a name of the table's client";
-        for name in TABLE_NAMES {
-            let bytes = [&b"\x7fELF\0ahead\0"[..], name.as_bytes(), b"\0behind"].concat();
-            assert_eq!(table_names(&bytes), [name], "{violation}: {name}");
+        let samples: [(&[u8], &str); 3] = [
+            (b"\x7fELF\0ahead\0DescribeTable\0behind", "DescribeTable"),
+            (b"\x7fELF\0ahead\0dynamodb\0behind", "dynamodb"),
+            (b"\x7fELF\0ahead\0amazonaws.com\0behind", "amazonaws.com"),
+        ];
+        for (bytes, name) in samples {
+            assert_eq!(table_names(bytes), [name], "{violation}: {name}");
         }
-        let all = TABLE_NAMES.join("\0");
-        assert_eq!(table_names(all.as_bytes()), TABLE_NAMES, "{violation}");
-        let cut: Vec<&str> = TABLE_NAMES.map(|name| &name[..name.len() - 1]).to_vec();
-        let none = Vec::<&str>::new();
-        assert_eq!(table_names(cut.join("\0").as_bytes()), none);
+        let all = b"DescribeTable\0dynamodb\0amazonaws.com";
+        let each = ["DescribeTable", "dynamodb", "amazonaws.com"];
+        assert_eq!(table_names(all), each, "{violation}");
+        let cut = b"DescribeTabl\0dynamod\0amazonaws.co";
+        assert_eq!(table_names(cut), Vec::<&str>::new());
+        let class = kestrike_aws::DYNAMODB;
+        let endpoint =
+            kestrike_aws::Config::new(class, "us-east-1").expect("the class in a Region");
+        assert_eq!(class.name, "dynamodb");
+        assert_eq!(endpoint.host(), "dynamodb.us-east-1.amazonaws.com");
     }
 
     /// The check of the refusal fails for a program that answers: one that prints a form line on standard
