@@ -1364,6 +1364,7 @@ impl Plan {
             AttachShape::suffix_gathered(kind),
         );
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
+        let owners = mapped.map_or(1, owners_of);
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         let asked = mapped.map_or(0, |entry| {
             AttachShape::body_checkers(entry.kind, config.volume_bytes_per_sec)
@@ -1487,6 +1488,7 @@ impl Plan {
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
             write_cut: shaped.read_buffer_bytes,
+            pages_out: AttachShape::pages_out_of(kind, owners),
             payload_parts,
             best_fit: AttachShape::facts(kind).best_fit,
             hold_full: AttachShape::facts(kind).hold_full,
@@ -2416,6 +2418,11 @@ impl Composes for Next {
             file.dropped();
         }
     }
+}
+
+fn owners_of(mapped: &NvmeBinding) -> u8 {
+    let named = Split::of(&mapped.volume).filter(|_| AttachShape::splits(mapped.kind));
+    named.map_or(1, |(_, split)| split.count())
 }
 
 fn receive(shaped: &Shaped, grant: &HostGrant, row: &KindFacts) -> u32 {

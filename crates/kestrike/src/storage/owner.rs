@@ -308,6 +308,7 @@ pub struct Storage<P: Platform> {
     pub(super) write_join: u32,
     /// `write_cut` bounds the bytes of one write command of a record that leaves as lists; 0 leaves the bound at the largest write command.
     pub(super) write_cut: u32,
+    pub(super) pages_out: u32,
     pub(super) hold_full: bool,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,

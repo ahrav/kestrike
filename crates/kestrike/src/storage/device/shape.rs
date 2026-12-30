@@ -874,6 +874,19 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn pages_out_of(kind: DeviceKind, owners: u8) -> u32 {
+        const AT_THE_DRIVE: u32 = 4;
+        let Some(most) = Self::facts(kind).pages_out else {
+            return 0;
+        };
+        let owners = if owners == 0 { 1 } else { owners as u32 };
+        match AT_THE_DRIVE / owners {
+            0 => 1,
+            share if share > most => most,
+            share => share,
+        }
+    }
+
     /// `bytes` gives the configured volume throughput in bytes per second.
     pub(crate) const fn body_checkers(kind: DeviceKind, bytes: Option<u64>) -> usize {
         const CARRIED_ALONE: u64 = 2_980_000_000;
@@ -1654,6 +1667,15 @@ mod tests {
             );
             assert_eq!(row, (pairs, entries), "{kind}");
         }
+    }
+
+    #[test]
+    fn the_owners_of_one_drive_keep_four_joined_commands_out_and_each_one_to_three() {
+        let owners = [1, 2, 3, 4, 8];
+        let pages = |kind| owners.map(|owners| AttachShape::pages_out_of(kind, owners));
+        assert_eq!(pages(DeviceKind::Nvme), [3, 2, 1, 1, 1]);
+        assert_eq!(pages(DeviceKind::Ebs), [0; 5]);
+        assert_eq!(pages(DeviceKind::Hdd), [0; 5]);
     }
 
     #[test]
