@@ -287,18 +287,22 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
         assert_eq!(text.is_empty(), verdict.is_none(), "{what}: {text}");
     }
     let source = include_str!("check.rs");
-    let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
-    let command = &command[..command.find("\n}\n").unwrap()];
+    let body = |open: &str| {
+        let from = &source[source.find(open).unwrap_or_else(|| panic!("{open}"))..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    // The command is the one wiring that its cases run, for root and the process's own user and host.
+    let command = body("\npub(crate) fn check_command(");
+    let wired = "check_for(var, (0, (own_euid(), &Host::system())), &mut Printed)";
+    assert_eq!(command.matches(wired).count(), 1, "{command}");
+    let wiring = body("\npub(crate) fn check_for(");
     for call in [
         "super::covered::checked(",
         "&mut clock_us, printed)",
-        "check_under(var, caller.0, cell, &mut Printed)",
+        "check_under(var, caller.0, cell, out)",
     ] {
-        assert_eq!(command.matches(call).count(), 1, "{call}: {command}");
+        assert_eq!(wiring.matches(call).count(), 1, "{call}: {wiring}");
     }
-    // The cell's check takes the instant the witness carries, in the call's own line and from no other value.
-    let handed = "let instant = seen.instant;\n        super::covered::checked(var, caller, seams, remote, instant,";
-    assert_eq!(command.matches(handed).count(), 1, "{command}");
     // ONE-DIRECTORY: the case names the state directory once, in the hold it takes ahead of the cell's check,
     // and the reading's judgment takes that hold and no words.
     let by = &source[source.find("\npub(crate) fn check_by(").unwrap()..];

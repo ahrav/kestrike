@@ -43,6 +43,7 @@ use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -68,7 +69,7 @@ use super::contained;
 use super::handle::LeftBehind;
 use super::handle::{Handle, PortRead, Recoveries, Shell};
 use super::lock::{Ending, Report};
-use super::trust::{client_inventory, elsewhere, owned, pinned, private, trust};
+use super::trust::{client_record, elsewhere, owned, pinned, private, trust};
 use super::worded::{Worded, short_of};
 use crate::bind::{
     BootMarkRefusal, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock,
@@ -659,7 +660,7 @@ where
         })
     })?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the rig's return and so of every stage.
-    client_inventory(&mappings)
+    client_record(&guard, &mappings)
         .map_err(|cause| refused(format!("{:?}: {cause}", config.mappings)))?;
     Ok(Rig {
         stages,
@@ -1525,12 +1526,20 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
         }
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.transport.borrow_mut().egress_exceeded()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         self.transport.borrow_mut().send(batch)
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        self.transport.borrow_mut().send_counted(batch, resends)
     }
 }
 
@@ -1628,13 +1637,21 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
         self.transport.reclaim();
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.transport.egress_exceeded()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.send_counted(batch, &[])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
         self.tally.offered += batch.len() as u64;
-        let taken = self.transport.send(batch)?;
+        let taken = self.transport.send_counted(batch, resends)?;
         self.tally.taken += taken as u64;
         Ok(taken)
     }

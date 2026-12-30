@@ -3,6 +3,7 @@ use super::rules::{handoff, logged};
 use super::*;
 use crate::failover::records::VolumeState;
 use crate::failover::report::Restart;
+use crate::failover::sim::on_threads;
 
 const SEEDS: u64 = 160;
 const STEPS: usize = 28;
@@ -749,7 +750,9 @@ fn shrunk(shape: Shape, steps: Vec<Timed>, found: String) -> (Vec<Timed>, String
 /// `run` answers `pair.kept` and `pair.successor` from one `observation`, so a gate and its successor share one clock.
 #[test]
 fn a_successor_made_from_a_gate_s_record_behind_any_tick_answers_as_that_gate_from_then_on() {
-    for seed in 0..SEEDS {
+    let _memory = crate::host::plan::tests::holding_mib(530);
+    on_threads(SEEDS as usize, |seed| {
+        let seed = seed as u64;
         let (shape, steps) = history(seed);
         let mut seen = Seen::default();
         if let Some(found) = run(shape, &steps, &mut seen) {
@@ -764,21 +767,26 @@ fn a_successor_made_from_a_gate_s_record_behind_any_tick_answers_as_that_gate_fr
             !scripted || seen.reopens > 0,
             "seed {seed}: the scripted halt has no reopen over it"
         );
-    }
+    });
 }
 
 #[test]
 fn a_gate_latches_the_reason_halted_only_where_its_open_presumed_the_halt() {
+    let _memory = crate::host::plan::tests::holding_mib(520);
     let (mut presumed, mut read) = (Vec::new(), Vec::new());
-    for seed in 0..SEEDS {
+    let runs = on_threads(SEEDS as usize, |seed| {
+        let seed = seed as u64;
         let (shape, steps) = history(seed);
         let mut seen = Seen::default();
         assert_eq!(run(shape, &steps, &mut seen), None, "seed {seed}");
-        let latched = match shape.presumed {
+        (shape.presumed, seen.latched)
+    });
+    for (halted, reasons) in runs {
+        let latched = match halted {
             true => &mut presumed,
             false => &mut read,
         };
-        latched.extend(seen.latched);
+        latched.extend(reasons);
     }
     assert!(presumed.contains(&Reason::Halted), "{presumed:?}");
     for reason in [Reason::StoreRegression, Reason::Takeover] {

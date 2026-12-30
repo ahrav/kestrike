@@ -117,6 +117,10 @@ impl Store for Paged {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 type PageDuties<'w> = Duties<'w, Paged, MemLog, TestPlatform>;
@@ -1623,11 +1627,8 @@ fn an_entry_held_after_an_idle_turn_is_written_on_the_next_turn() {
     });
 }
 
-/// When a listing and an INVALIDATE share a turn, the pending listing completion keeps the invalidation held. The
-/// page write acknowledges the invalidation after listing adoption. Releasing the listing completion before the
-/// next view is due isolates the listing's effect.
 #[test]
-fn a_page_write_waits_for_the_adoption_of_a_listing() {
+fn a_page_write_goes_out_on_the_turn_of_a_listing_and_acknowledges_beside_it() {
     const WINDOW_US: u64 = 8 * ROUND_US;
     staged(|mut stage| {
         let plane = Plane(Box::new(Listing::new(&Events::default())));
@@ -1637,37 +1638,39 @@ fn a_page_write_waits_for_the_adoption_of_a_listing() {
             |_, _, _| {},
             |owner, now| {
                 let idle = duties.plane.is_some() && duties.lane.outstanding() == 0;
-                if duties.open == Open::Opened
+                let begins = duties.open == Open::Opened
                     && listing.is_none()
                     && idle
-                    && now + 2 * WINDOW_US < duties.view_at
-                {
+                    && now + 2 * WINDOW_US < duties.view_at;
+                let issued = probe.requests();
+                if begins {
                     let held = entry(key_on(0, pages(owner), 0));
                     hold(owner, held);
                     duties.listing_at = now;
                     duties.lane.inline_mut().hold();
-                    listing = Some((now, probe.requests()));
+                    listing = Some(now);
                 }
                 let exit = duties.turn(owner, now);
                 exclusive(&duties);
-                let Some((at, issued)) = listing else {
+                let Some(at) = listing else {
                     return exit;
                 };
-                if now < at + WINDOW_US {
-                    assert!(duties.plane.is_none(), "the listing is unadopted");
+                assert!(duties.plane.is_none(), "the listing is unadopted");
+                if begins {
                     assert_eq!(
                         probe.requests(),
-                        issued,
-                        "a page request beside an unadopted listing"
+                        issued + 1,
+                        "the page's request goes out on the turn of the listing"
                     );
+                }
+                if now == at + WINDOW_US {
                     assert_eq!(owner.held_invalidations(), 1);
-                } else {
-                    while duties.lane.inline_mut().release() {}
+                    assert!(duties.lane.inline_mut().release());
                 }
                 if !duties.acknowledged().is_empty() {
-                    assert!(duties.plane.is_some(), "the listing was adopted first");
                     return Some(Exit::Stopped);
                 }
+                assert!(now <= at + 2 * WINDOW_US, "the write is acknowledged");
                 exit
             },
         );
@@ -1827,6 +1830,10 @@ impl Store for Timed {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -2045,7 +2052,7 @@ fn throttled_whole(pairs: u64) {
 
 #[test]
 fn one_page_write_in_a_hundred_throttled_leaves_a_thousand_acknowledged_invalidates_a_second() {
-    let _turn = crate::host::plan::tests::one_of_two_at_400_mib();
+    let _memory = crate::host::plan::tests::holding_mib(670);
     let run_us = 30_000_000;
     let paced = paced(
         64,

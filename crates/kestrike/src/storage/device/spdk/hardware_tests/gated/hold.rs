@@ -35,11 +35,13 @@
 //!   reading replays it. The record's writer is the cycle's first tenure, and the cell's tenure records are
 //!   the evidence of which tenure that is: a command begins the record only where no earlier start of the
 //!   run and cycle entered a tenure ([`preceded`]). The cell's owner writes its other records of a start, the
-//!   open, ready, took and end records and an armed gated owner's endings record, only behind that start's
-//!   tenure record, so one of them that stands with no tenure record is of a tenure whose record is gone, and
-//!   counts as an entered tenure too ([`ran`]). With no record behind an earlier entered tenure, that
-//!   tenure's record is lost or was never begun, and the two are not told apart: the command is refused, and
-//!   no reading replays a record whose writer stands behind an earlier entered tenure.
+//!   open, ready, took and end records, an armed gated owner's endings record, its recording disk's four, a
+//!   gated owner's instant, successor, returned, gated and status records and the fixture owner's hold record
+//!   ([`OWNED`]), only behind that start's tenure record, so one of them that stands with no tenure record is
+//!   of a tenure whose record is gone, and counts as an entered tenure too ([`ran`]). With no record behind an
+//!   earlier entered tenure, that tenure's record is lost or was never begun, and the two are not told apart:
+//!   the command is refused, and no reading replays a record whose writer stands behind an earlier entered
+//!   tenure.
 //! - ONE-HOLD: An armed record ([`Writes::arm`]) holds the first write of its tenure that the record's
 //!   instant names ([`Hold::takes`]), and no other. With that write in hand the wrapper reads the write's
 //!   range through the inner driver into the write's own buffer, so the bytes the range held are known and
@@ -105,7 +107,7 @@ use serde_json::{Value, json};
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::{LIFECYCLE, told};
 use super::super::cell::exercise::{
-    OWNER_LOCK, SCAN_ENTRIES, budgeted, entered, ordinals, record_name,
+    OWNED, OWNER_LOCK, SCAN_ENTRIES, budgeted, entered, ordinals, record_name,
 };
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger;
@@ -261,17 +263,13 @@ impl Header {
     }
 }
 
-/// `preceded` is the lowest start below `ordinal` that entered a tenure of `base`'s run and cycle, by the
-/// cell's owner records in `dir` ([`ran`]), or `None` where no start below it did. The cell's owner
-/// publishes its tenure record ahead of its first device step, so a start that left none of an owner's
-/// records passed no write to the device, and the lowest start that left one is the cycle's first tenure.
-/// The records are the cell's own: this reads them and writes no entry of its own.
+/// `tenures` lists, from the lowest, the starts below `ordinal` whose owner entered a tenure, by the names of the
+/// cell's owner records in `dir`: the tenure record and those of [`OWNED`].
 ///
 /// # Errors
 ///
-/// The reason, where the directory's owner records do not list, and as [`ran`] for a start below
-/// `ordinal`: such an entry states a tenure this cycle cannot place.
-pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u64>, String> {
+/// The reason, where the directory's owner records do not list.
+pub(super) fn tenures(dir: &Path, ordinal: u64) -> Result<Vec<u64>, String> {
     let mut below = Vec::new();
     for kind in ["tenure"].into_iter().chain(OWNED) {
         let listed = ordinals(dir, kind);
@@ -280,23 +278,36 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
     }
     below.sort_unstable();
     below.dedup();
-    for start in below {
-        if ran(dir, start, base)? {
-            return Ok(Some(start));
-        }
-    }
-    Ok(None)
+    Ok(below)
 }
 
-/// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
-/// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
-/// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
-/// return; and the endings record, which a gated owner whose start's words arm it creates behind its open
-/// record, at the first fill or invalidation it ends. An entry at such a name counts by its presence alone,
-/// whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the same five beside
-/// the tenure record. The list is not every record that an owner alone writes: the gated start's record
-/// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
-const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
+/// `preceded` is the lowest start below `ordinal` that entered a tenure of `base`'s run and cycle, by the
+/// cell's owner records in `dir` ([`tenures`]), or `None` where no start below it did. The cell's owner
+/// publishes its tenure record ahead of its first device step, so a start that left none of an owner's
+/// records passed no write to the device, and the lowest start that left one is the cycle's first tenure.
+/// The records are the cell's own: this reads them and writes no entry of its own.
+///
+/// # Errors
+///
+/// The reason, as [`tenures`] and [`lowest`].
+pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u64>, String> {
+    lowest(dir, base, &tenures(dir, ordinal)?)
+}
+
+/// `lowest` is the first of the starts `listed`, which [`tenures`] named. The listing saw a record that only an
+/// entered owner writes, so the start counts, also where that entry has left its name since.
+///
+/// # Errors
+///
+/// The reason, where the tenure record of that start does not read or is not the run's and cycle's: such an entry
+/// states a tenure this cycle cannot place.
+pub(super) fn lowest(dir: &Path, base: &Base, listed: &[u64]) -> Result<Option<u64>, String> {
+    let Some(&first) = listed.first() else {
+        return Ok(None);
+    };
+    entered(dir, first, base)?;
+    Ok(Some(first))
+}
 
 /// `left` is the name of the first record of [`OWNED`] at which an entry stands in `dir` for the start
 /// `ordinal`, or `None` where none stands. It looks each name up and opens no entry, so an entry of any
@@ -319,7 +330,8 @@ pub(crate) fn left(dir: &Path, ordinal: u64) -> Result<Option<String>, String> {
 
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
-/// the name of one of the records of [`OWNED`], which only an owner that entered its tenure writes. The cell's
+/// the name of one of the records of [`OWNED`], which only an owner that entered its tenure writes: a gated
+/// owner, the record of its last status among its own, or, for the hold record, the fixture owner. The cell's
 /// owner publishes its tenure record first, under the owner lock, and each of those records behind it, so
 /// such an entry with no tenure record is what stands of a tenure whose own record is gone: the device may
 /// hold that tenure's writes as it may behind a tenure record. An entry of any kind at such a name counts,
@@ -2701,7 +2713,7 @@ impl<W> Recording<W> {
     }
 }
 
-fn recapped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
+pub(super) fn recapped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
     Capped::new(disk, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
 }
 

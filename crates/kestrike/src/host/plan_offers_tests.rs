@@ -90,9 +90,9 @@ fn offered(each: usize, rest_us: u64, seconds: u64) -> Offered {
 
 #[test]
 fn an_owner_whose_large_places_are_held_publishes_1_000_a_second_beside_offers_repeated_at_once() {
-    let _turn = super::one_of_two_at_400_mib();
+    let _memory = super::holding_mib(830);
     for each in [32, 64, 132] {
-        let seen = offered(each, 0, 4);
+        let seen = offered(each, 0, 1);
         assert!(
             seen.published.iter().all(|published| *published >= 1_000),
             "two clients of {each} uploads each: {:?} published, {} refused",

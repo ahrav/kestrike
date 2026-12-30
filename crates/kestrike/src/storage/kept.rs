@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::allocation::AllocationId;
 use super::layout::IO_UNIT;
+use super::prefetch::hint_read;
 
 /// The most bytes of a record's last unit that the storage keeps in memory.
 pub(crate) const KEPT_MAX: usize = 128;
@@ -17,12 +18,17 @@ const BUSY: u64 = 1 << 63;
 const REFUSED: u64 = VALID | BUSY;
 const STATE: u64 = VALID | BUSY;
 
-/// `kept_len` returns the final unit's record byte count when the extent has at least two units and the count is
+/// Whether a record in one extent of `units` units can have a kept tail: a hit on a single unit reads it whole.
+pub(crate) fn keeps(units: u32) -> bool {
+    units >= 2
+}
+
+/// `kept_len` returns the final unit's record byte count when the extent [`keeps`] a tail and the count is
 /// in `1..=KEPT_MAX`.
 pub(crate) fn kept_len(record_len: u64, units: u32) -> Option<u8> {
     let ahead = u64::from(units.checked_sub(1)?) * IO_UNIT as u64;
     let last = record_len.checked_sub(ahead)?;
-    (units >= 2 && (1..=KEPT_MAX as u64).contains(&last)).then_some(last as u8)
+    (keeps(units) && (1..=KEPT_MAX as u64).contains(&last)).then_some(last as u8)
 }
 
 /// The kept-bytes table of a pool. Readers and writers synchronize through each place's atomic tag independently
@@ -40,6 +46,16 @@ impl Kept<'_> {
     #[inline(always)]
     fn valid(id: AllocationId, len: u8) -> u64 {
         u64::from(id.incarnation()) | u64::from(len) << LEN_SHIFT | VALID
+    }
+
+    /// When `slot` has a place, `hint` issues read-prefetch hints at its first, middle, and last word addresses.
+    #[inline(always)]
+    pub(crate) fn hint(&self, slot: usize) {
+        if let Some(place) = self.place(slot) {
+            for word in [0, PLACE_WORDS / 2, PLACE_WORDS - 1] {
+                hint_read(std::ptr::from_ref(&place[word]).cast());
+            }
+        }
     }
 
     /// `len` returns the kept byte count only for a valid tag matching `id`'s incarnation.

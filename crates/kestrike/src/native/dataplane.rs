@@ -41,6 +41,7 @@
 //! MAC the inventory recorded.
 
 use std::cell::Cell;
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
@@ -51,7 +52,7 @@ use super::burst::Unproven;
 use super::dma::DmaReport;
 use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport, identified};
 use super::ena_reset::{DeviceRegisters, reset_behind};
-use super::env::{Environment, PciAddress};
+use super::env::{Environment, PciAddress, Registrations};
 use super::mempool::PacketMempool;
 use super::pci::{BUS_MASTER, Command};
 use super::registration::{ArenaRegistration, DeviceStopped};
@@ -60,7 +61,7 @@ use super::wire::Station;
 use crate::bind::{ENA_PCI, EniBinding, Host, Mappings, MappingsError, VFIO, WcError, WcManifest};
 
 /// Source ports per endpoint, from its base port.
-pub const SOURCE_PORTS: u16 = 8;
+pub const SOURCE_PORTS: u16 = crate::net::FLOWS as u16;
 
 /// What one role records when its port starts. The port's MTU is the
 /// path's within the VPC, whose ENIs carry 9001-byte frames.
@@ -72,8 +73,6 @@ pub struct StartupReport {
     pub instance: String,
     pub eni: String,
     pub bdf: String,
-    /// The ENI's allowance-exceeded counters at start, where the driver exposes them.
-    pub allowances: Option<[u64; 5]>,
     /// The host's supported-configuration arithmetic from
     /// [`envelope::check`](crate::net::envelope::check), printed on its own line after the measured values.
     /// [`start_port`] leaves it `None` for the caller to set.
@@ -134,8 +133,7 @@ impl fmt::Display for StartupReport {
             )?;
         }
         writeln!(f)?;
-        writeln!(f, "native {}", spdk_sys::PINS)?;
-        write!(f, "allowances {:?}", self.allowances)?;
+        write!(f, "native {}", spdk_sys::PINS)?;
         if let Some(configuration) = &self.configuration {
             write!(f, "\n{configuration}")?;
         }
@@ -197,6 +195,55 @@ fn allowed(mappings: &Mappings) -> impl Iterator<Item = (&str, PciAddress)> {
 /// The PCI devices the inventory recorded: the volume's controller, when present, then the ENI.
 pub fn allowed_devices(mappings: &Mappings) -> Vec<PciAddress> {
     allowed(mappings).map(|(_, address)| address).collect()
+}
+
+pub(super) const POOLS: [&CStr; 3] = [c"kestrike-hdr", c"kestrike-pay", c"kestrike-rx"];
+
+pub fn owner_pools(owner: u8) -> [CString; 3] {
+    POOLS.map(|pool| {
+        let mut name = pool.to_bytes().to_vec();
+        name.extend_from_slice(format!(".{owner}").as_bytes());
+        CString::new(name).expect("a pool's name and digits hold no NUL")
+    })
+}
+
+/// `owners_devices` returns the controller address from `drive`, then one network function address from each
+/// record of `owners`, in order.
+///
+/// # Errors
+///
+/// `owners_devices` propagates errors from `current`, `current_eni` and `marked_eni`. It returns `Inventory`
+/// with `"drive"` when `drive` lacks a controller, with `"role"` when `drive` holds a network function or a
+/// record of `owners` holds a controller, with `"shared"` when two records hold the same address, and with
+/// `"address"` when a recorded address fails to parse.
+pub fn owners_devices(
+    host: &Host,
+    drive: &Mappings,
+    owners: &[Mappings],
+) -> Result<Vec<PciAddress>, DataplaneError> {
+    current(host, drive)?;
+    let controller = drive.nvme.as_ref();
+    let controller = controller.ok_or(DataplaneError::Inventory("drive"))?;
+    if drive.eni.is_some() {
+        return Err(DataplaneError::Inventory("role"));
+    }
+    let mut recorded = vec![controller.bdf.as_str()];
+    for owner in owners {
+        let function = current_eni(host, owner)?;
+        if owner.nvme.is_some() {
+            return Err(DataplaneError::Inventory("role"));
+        }
+        marked_eni(host, owner)?;
+        recorded.push(function.eni.bdf.as_str());
+    }
+    let mut devices = Vec::with_capacity(recorded.len());
+    for (at, bdf) in recorded.iter().enumerate() {
+        if recorded[..at].contains(bdf) {
+            return Err(DataplaneError::Inventory("shared"));
+        }
+        devices.push(pci_address(bdf).ok_or(DataplaneError::Inventory("address"))?);
+    }
+    Ok(devices)
 }
 
 /// This host's station at base port `port` and each peer's at its base
@@ -384,13 +431,54 @@ pub fn attach_port<'e>(
     supervisor: Arc<dyn Supervisor>,
     read: &mut PortReading,
 ) -> Result<EnaPort<'e>, DataplaneError> {
+    let (shared, probe) = (env.registrations(), env.probe_log());
+    attach_port_in(
+        shared,
+        probe,
+        registration,
+        host,
+        mappings,
+        rx_buffers,
+        supervisor,
+        read,
+    )
+}
+
+/// Callers can use the environment's [`Registrations`] and probe log to attach the port from another thread.
+///
+/// # Errors
+///
+/// As for [`attach_port`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the attach's arguments and the two parts of the environment that a second thread borrows"
+)]
+pub fn attach_port_in<'e>(
+    shared: &'e Registrations,
+    probe: &str,
+    registration: &mut ArenaRegistration<'_>,
+    host: &Host,
+    mappings: &Mappings,
+    rx_buffers: u32,
+    supervisor: Arc<dyn Supervisor>,
+    read: &mut PortReading,
+) -> Result<EnaPort<'e>, DataplaneError> {
     let eni = &current_eni(host, mappings)?.eni;
     let config = EnaConfig {
         mac: eni.mac,
         rx_buffers,
     };
-    EnaPort::attach(env, registration, host, &eni.bdf, config, supervisor, read)
-        .map_err(DataplaneError::Port)
+    EnaPort::attach_in(
+        shared,
+        probe,
+        registration,
+        host,
+        &eni.bdf,
+        config,
+        supervisor,
+        read,
+    )
+    .map_err(DataplaneError::Port)
 }
 
 /// Proves the attached ENA's write-combining mapping, starts the port over `receive`, and reports.
@@ -420,7 +508,6 @@ pub fn start_port(
         instance: mappings.instance.clone(),
         eni: eni.id.clone(),
         bdf: port.bdf().to_owned(),
-        allowances: port.allowances(),
         configuration: None,
     })
 }

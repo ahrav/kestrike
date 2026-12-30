@@ -367,19 +367,12 @@ fn the_report_reads_its_two_io_figures_from_the_share_and_the_record_reads_them_
 #[test]
 fn the_report_carries_each_recorded_value_in_its_own_field() {
     use super::super::device::DeviceStatus;
-    use super::super::record::RecordIdentity;
     use super::super::recovery::LoadCause;
     use super::super::recovery::checkpoint::{Damage, ReadEnd, SlotLoad, UnitDamage};
     use super::super::recovery::delta::BlockHole;
     use super::super::recovery::delta_replay::Hole;
     use super::report::WarmReport;
 
-    let identity = RecordIdentity {
-        key: [0; 32],
-        allocation: 0,
-        session: 0,
-        version: 0,
-    };
     let hole = Hole {
         lsn: 0,
         cause: BlockHole::Chunk,
@@ -399,7 +392,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     };
     load.suffix.tails = [vec![hole; 4], vec![closed; 18]].concat();
     load.suffix.behind = vec![(0, 12), (1, 7)];
-    load.suffix.dropped = vec![identity; 5];
+    load.suffix.dropped = 5;
     load.suffix.unread = vec![0; 6];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
     load.suffix.wide = 20;
@@ -468,6 +461,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 slot_withheld: 10,
                 slot_version: Some(21),
                 omitted: 11,
+                omitted_places: 0,
                 expired: 18,
                 installed: 12,
                 cause,
