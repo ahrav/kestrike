@@ -2182,6 +2182,64 @@ fn a_component_that_is_not_found_ends_the_walk_only_as_the_last_one_left() {
     }
 }
 
+/// PLACES-BEFORE-LOCK: in the device lock directory a configuration's own path and its key file are refused
+/// under a name that the owners' budget table takes for an entry or for a file beside one, since the
+/// table's scan unlinks such an entry once it reads its owner as ended. Over a host whose root holds a
+/// device lock directory, a key file named `budgets.7`, `budgets.7.held` or `budgets.7.checks` there is
+/// refused in the refusal's own words, and so is a configuration that stands under the first. A key file
+/// named `budgets.x`, `budgets.07` or `budgets.lock` there, none of which the scan takes for an entry, is
+/// admitted, and so is one under each of the three refused names in another directory. An admission with
+/// no rule for that directory admits all three names there, and one that refused the spelling wherever it
+/// stood would refuse them in the other directory as well.
+#[test]
+fn a_name_of_the_budget_table_is_refused_for_a_configuration_s_files_in_the_device_lock_directory()
+{
+    let rig = Rig::new();
+    let root = Scratch::new("provision-locks-root");
+    let host = Host {
+        root: root.path(""),
+        ..Host::system()
+    };
+    let locks = root.path("run/kestrike-bind");
+    let mut private = fs::DirBuilder::new();
+    private.recursive(true).mode(0o700).create(&locks).unwrap();
+    let own = rig.files.path("principals.1");
+    let (path, config) = rig.configured("owner.conf", &own, &[]);
+    let refused = |path: &Path, config: &Config| {
+        let refused = Provision::admitted(path, config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let with_keys = |keys: PathBuf| {
+        let config = Config {
+            keys,
+            ..config.clone()
+        };
+        refused(&path, &config)
+    };
+    let line = |place: &str| {
+        Some(format!(
+            "the name of {place} in the device lock directory is one the owners' budget table takes for an \
+             entry or for a file beside one, and the table's scan removes such an entry once its owner has \
+             ended"
+        ))
+    };
+    for name in ["budgets.7", "budgets.7.held", "budgets.7.checks"] {
+        let keys = line("the principal key file");
+        assert_eq!(with_keys(locks.join(name)), keys, "{name}");
+        assert_eq!(with_keys(rig.files.path(name)), None, "{name} elsewhere");
+    }
+    for name in ["budgets.x", "budgets.07", "budgets.lock"] {
+        assert_eq!(with_keys(locks.join(name)), None, "{name}");
+    }
+    let conf = locks.join("budgets.7");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    let mut file = options.open(&conf).unwrap();
+    io::Write::write_all(&mut file, rig.text(&own, &[]).as_bytes()).unwrap();
+    let loaded = Config::load(&conf).expect("the loader accepts the configuration there");
+    assert_eq!(refused(&conf, &loaded), line("the configuration"));
+}
+
 /// PLACES-BEFORE-LOCK: the admission both commands take holds the key file's name to the staging name the
 /// record writer stages the file under, looked up through a descriptor of the key file's directory as the
 /// write creates it. A name of 252 to 255 bytes, which the directory holds and whose staging name it does
