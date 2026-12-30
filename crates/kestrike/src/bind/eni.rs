@@ -106,12 +106,24 @@
 //! the same: a device that is up with IPv6 enabled can take one, and
 //! holds the kernel's `multicast ff00::/8` in the local table once its
 //! link is ready. On a host with
-//! IPv6, where the IPv6 listing holds no witness and the namespace no
-//! address, the capture therefore reads, behind the three programs' end, the
+//! IPv6 the capture therefore reads, behind the three programs' end, the
 //! kernel's own listing of the routes of every IPv6 table, `ipv6_route`
 //! (see `settled_table`), which no table's name narrows and which rests
-//! on the state of no one device. Where that listing holds a route, or
-//! cannot be read, the capture refuses with `"tables"`, as beside an
+//! on the state of no one device, on every capture. It is the capture's
+//! second view of the device's IPv6 routes: the tool's listing can lack
+//! a route with no change on the host, since the kernel's dump prints
+//! the siblings of a multipath route as one record and goes on behind
+//! the last of them, past a route that stands between two of them, and
+//! the kernel's own listing prints each route as a line of its own. A
+//! line of that listing on the device that is none of the kernel's own
+//! entries for it (see `kernel_line6`) refuses with `"routes"`, as a
+//! line outside the listing's form of ten fields does; a listing that
+//! cannot be read, of which no two readings under a still census agree,
+//! or that is larger than the bound of a mount table refuses with
+//! `"ipv6_route"`, whatever the tool's listing shows. Where the IPv6
+//! listing holds no witness and the namespace no address, that listing
+//! also decides whether the witness is asked: where it holds a route,
+//! the capture refuses with `"tables"`, as beside an
 //! address; where it holds nothing but the entries the kernel lists for
 //! the roots of its tables (see `null_entry6`), the namespace holds no IPv6 route for
 //! a listing to have left out, and the capture asks no witness of the
@@ -259,7 +271,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::host::{Census, Host, Kernel, Started, SysfsKernel, batch};
+use super::host::{Census, Host, Kernel, MOUNT_TABLE_BYTES, Started, SysfsKernel, batch};
 use super::identity::Mounts;
 use super::listing;
 use super::metadata::Metadata;
@@ -403,7 +415,12 @@ fn route_census(net: &Path) -> io::Result<[u32; 7]> {
 }
 
 /// The text of `table`, `ipv6_route` or `if_inet6` under `proc/thread-self/net`, from two listings that agree, each between two
-/// equal reads of [`route_census`]. The kernel resumes either listing at each `read` call by a count of the records
+/// equal reads of [`route_census`], and each behind a call of `judged` of its own, which fails the read where the
+/// table is not to be opened, as [`Host::shown_table`] judges the mounts ahead of each listing's open. Two
+/// listings agree where their lines are equal, a line of ten fields, a route's of `ipv6_route`, without its
+/// seventh field, the route's reference count, which use of the route moves with no change of the table; the
+/// later listing's text is returned as the kernel printed it. A listing is read to `MOUNT_TABLE_BYTES`, the
+/// bound of a mount table, and a larger one fails the read. The kernel resumes either listing at each `read` call by a count of the records
 /// it has returned, over the whole route table or within one bucket of the address table, so a record deleted
 /// between two calls keeps a later record, present throughout, out of the listing, in the route table at any size
 /// above one call's page and in the address table wherever a call ends, and one added lists a record twice. An
@@ -420,22 +437,45 @@ fn route_census(net: &Path) -> io::Result<[u32; 7]> {
 ///
 /// # Errors
 ///
-/// The error of opening the table, `NotFound` for a host without IPv6 included. Otherwise an error of another kind
-/// when a read fails, `rt6_stats` is missing or malformed, or no two listings under a still census agreed.
-fn settled_table(net: &Path, table: &str) -> io::Result<String> {
+/// The error of opening the table, `NotFound` for a host without IPv6 included, and the error of `judged`.
+/// Otherwise an error of another kind
+/// when a read fails, a listing is larger than its bound, `rt6_stats` is missing or malformed, or no two listings under a still census agreed.
+fn settled_table(
+    net: &Path,
+    table: &str,
+    judged: impl Fn() -> io::Result<()>,
+) -> io::Result<String> {
     // Once the table opens, a missing census is a failure to verify, not a host without IPv6.
     let census = || route_census(net).map_err(|error| io::Error::other(error.to_string()));
+    // A line of ten fields is a route's, and counts without its seventh, the route's reference count.
+    fn counted(line: &str) -> Vec<&str> {
+        let mut fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        match fields.len() {
+            10 => drop(fields.remove(6)),
+            _ => fields = vec![line],
+        }
+        fields
+    }
     let mut still: Option<String> = None;
     for _ in 0..TABLE_LISTINGS {
+        judged()?;
         // The kernel starts the listing at the first `read`, so the open may precede the census.
-        let mut listing = fs::File::open(net.join(table))?;
+        let listing = fs::File::open(net.join(table))?;
         let before = census()?;
         let mut text = String::new();
-        listing.read_to_string(&mut text)?;
+        listing
+            .take(MOUNT_TABLE_BYTES + 1)
+            .read_to_string(&mut text)?;
+        if u64::try_from(text.len()).is_ok_and(|read| read > MOUNT_TABLE_BYTES) {
+            return Err(io::Error::other(
+                "the table is larger than the bound of a listing",
+            ));
+        }
         if census()? != before {
             continue;
         }
-        if still.as_ref() == Some(&text) {
+        let agrees = |still: &String| still.lines().map(counted).eq(text.lines().map(counted));
+        if still.as_ref().is_some_and(agrees) {
             return Ok(text);
         }
         still = Some(text);
@@ -466,6 +506,58 @@ fn null_entry6(line: &str) -> bool {
         && fields[3] == "00"
         && fields[5] == "ffffffff"
         && fields[8] == "00200200"
+}
+
+/// The lines of `table`, a listing of `ipv6_route` under `proc/thread-self/net`, each as its ten fields in the
+/// order [`null_entry6`] names, cut at ASCII white space; `None` where a line holds another count of fields, which
+/// no reader of the table takes for a route or for none.
+fn table6(table: &str) -> Option<Vec<[&str; 10]>> {
+    (table.lines())
+        .map(|line| {
+            line.split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .try_into()
+                .ok()
+        })
+        .collect()
+}
+
+/// Whether `line`, a line of `ipv6_route` on the device, reads as an entry the kernel keeps of its own for the
+/// device, the entries [`kernel_entry6`] admits in the tool's listing: `fe80::/64` at the metric 256 with the flags
+/// `00000001`, beside a link-local address; the device's one link-local address `link_local`, whole, at the metric
+/// 0 with the flags `80200001`, those of a local entry; and `ff00::/8` at the metric 256 with the flags
+/// `00000001`. Each has no source and no next hop. The line holds no protocol and no table, so the check holds a
+/// line to the shape of an entry the kernel makes again on the returned device; it does not show who wrote the
+/// route.
+fn kernel_line6(line: &[&str; 10], link_local: Option<Ipv6Addr>) -> bool {
+    let [
+        destination,
+        length,
+        source,
+        source_length,
+        hop,
+        metric,
+        _,
+        _,
+        flags,
+        _,
+    ] = *line;
+    let none = |address: &str| address.len() == 32 && address.bytes().all(|digit| digit == b'0');
+    let own = |address: &str| {
+        let address = u128::from_str_radix(address, 16).ok().map(Ipv6Addr::from);
+        address.is_some() && address == link_local
+    };
+    none(source)
+        && source_length == "00"
+        && none(hop)
+        && match (destination, length, metric, flags) {
+            ("fe800000000000000000000000000000", "40", "00000100", "00000001") => {
+                link_local.is_some()
+            }
+            (address, "80", "00000000", "80200001") => address.len() == 32 && own(address),
+            ("ff000000000000000000000000000000", "08", "00000100", "00000001") => true,
+            _ => false,
+        }
 }
 
 /// The `if_inet6` scope bits of host, link and site addresses. An address
@@ -946,8 +1038,11 @@ pub enum EniError {
     /// route listing with no route outside the main table in a
     /// network namespace that holds an IPv6 address, or, on a host with
     /// IPv6, in one that holds none while the kernel's own listing of its IPv6
-    /// routes holds a route or
-    /// cannot be read (`"tables"`), an IPv4 rule that holds, as a word behind
+    /// routes holds a route (`"tables"`), on a host with IPv6 a line of
+    /// that listing on the device that is none of the kernel's own entries
+    /// for it, or a line of it outside its form of ten fields (`"routes"`),
+    /// or such a listing that cannot be read or settled or passes its bound
+    /// (`"ipv6_route"`), an IPv4 rule that holds, as a word behind
     /// its priority, the device's name, a word of one of its altnames or
     /// one of its IPv4 addresses, or an IPv6 rule outside its row or one
     /// whose `iif` or `oif` is, whole, the device's name or one of its
@@ -1486,8 +1581,9 @@ impl Host {
     /// The [`settled_table`] of `table` under `proc/thread-self/net`, read where no
     /// mount [covers](Self::kernel) the table or the census that settles
     /// it. The cover check is a snapshot of the mount table taken ahead of
-    /// the opens of the table and of the census, so a mount placed between
-    /// that check and an open is not judged.
+    /// each listing's opens of the table and of the census, so a mount
+    /// placed between two listings fails the later one, and a mount placed between
+    /// a check and its open is not judged.
     ///
     /// # Errors
     ///
@@ -1496,12 +1592,14 @@ impl Host {
     /// or the census or the mount table cannot be read.
     fn shown_table(&self, table: &str) -> io::Result<String> {
         let net = self.task_net();
-        let text = self.mount_table()?;
-        let mounts = Mounts::of(&text, self)?;
-        for entry in [table, "rt6_stats"] {
-            self.shown(&mounts, &net.join(entry))?;
-        }
-        settled_table(&net, table)
+        let judged = || {
+            let text = self.mount_table()?;
+            let mounts = Mounts::of(&text, self)?;
+            [table, "rt6_stats"]
+                .into_iter()
+                .try_for_each(|entry| self.shown(&mounts, &net.join(entry)).map(drop))
+        };
+        settled_table(&net, table, judged)
     }
 
     /// The reading a capture's IPv6 program is held to
@@ -1587,15 +1685,15 @@ impl Host {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(_) => return Err(EniError::Unverifiable("ipv6_route")),
         };
-        let v6_default = v6_table.is_some_and(|table| {
-            table.lines().any(|line| {
-                let fields: Vec<&str> = line.split_ascii_whitespace().collect();
-                fields.len() == 10
-                    && fields[0] == "0".repeat(32)
-                    && fields[1] == "00"
-                    && fields[9] == netdev
-            })
-        });
+        let v6_default = match &v6_table {
+            Some(table) => {
+                // A line outside the table's form reads as no route and as none absent.
+                let lines = table6(table).ok_or(EniError::Unverifiable("ipv6_route"))?;
+                let zero = "0".repeat(32);
+                (lines.iter()).any(|line| line[0] == zero && line[1] == "00" && line[9] == netdev)
+            }
+            None => false,
+        };
         if default || v6_default {
             return Err(EniError::Management);
         }
@@ -1619,8 +1717,11 @@ impl Host {
     /// IPv4 route listings shows them to be of every table, or none of the
     /// IPv6 route listing in a network namespace that holds an IPv6
     /// address, or, on a host with IPv6, that holds none and whose IPv6
-    /// route table the kernel lists a route in or cannot be read
-    /// (`"tables"`), or the host's uevent
+    /// route table the kernel lists a route in
+    /// (`"tables"`), the kernel's IPv6 route table holds a line on the
+    /// device that is none of the kernel's own entries for it, or a line
+    /// outside its form (`"routes"`), or cannot be read on a host with
+    /// IPv6 (`"ipv6_route"`), or the host's uevent
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
@@ -1703,9 +1804,10 @@ impl Host {
     /// The one pass of [`net_state_from`](Self::net_state_from): the
     /// device's sysfs entries, the IPv6 address table and the `ip`
     /// listings, each read by the name `netdev`, and behind them, on a host
-    /// with IPv6, where the IPv6 listing holds no witness of its tables
-    /// in a network namespace with no IPv6 address, the kernel's IPv6 route
-    /// table, which decides whether that witness is asked.
+    /// with IPv6, the kernel's IPv6 route
+    /// table, the second view of the device's IPv6 routes, which also
+    /// decides whether a witness of its tables is asked of an IPv6 listing
+    /// that holds none in a network namespace with no IPv6 address.
     fn net_state_pass(
         &self,
         shows: IpShows<'_>,
@@ -2115,18 +2217,30 @@ impl Host {
         // the main table, the capture refuses as beside a narrowed listing. A namespace with no
         // IPv6 address can hold an IPv6 route all the same, of this device among them. The kernel's own
         // listing of the routes of every IPv6 table takes no table's name, so on a host with IPv6, where
-        // no witness stands and the namespace holds no address, that listing decides, read here, behind
-        // the three programs' end: with a route in it, or unread, the witness is asked; with nothing but the
+        // no witness stands and the namespace holds no address, that listing decides: with a route in it
+        // the witness is asked; with nothing but the
         // entries the kernel keeps at its tables' roots, the namespace holds no IPv6 route for a listing
         // to have left out, and no witness is asked of the IPv6 listing.
-        let routed6 = || {
-            ipv6 && match self.shown_table("ipv6_route") {
-                Ok(table) => table.lines().any(|line| !null_entry6(line)),
-                Err(_) => true,
-            }
-        };
-        if !witnessed || (!witnessed6 && (addressed6 || routed6())) {
+        if !witnessed {
             return Err(EniError::Unverifiable("tables"));
+        }
+        // The tool's listing can lack a route of the device with no change on the host: the kernel's dump
+        // prints the siblings of a multipath route as one record and goes on behind the last of them, past
+        // a route that stands between two of them, and every run lacks that route alike. The kernel's own
+        // listing prints each route as a line of its own, so on a host with IPv6 it is read on every
+        // capture, here, behind the three programs' end: a line on the device has to be one of the
+        // kernel's own entries for it, as each route of the device in the tool's listing has to be.
+        if ipv6 {
+            let table = (self.shown_table("ipv6_route"))
+                .map_err(|_| EniError::Unverifiable("ipv6_route"))?;
+            let lines = table6(&table).ok_or(EniError::Unverifiable("routes"))?;
+            if (lines.iter()).any(|line| line[9] == netdev && !kernel_line6(line, link_local)) {
+                return Err(EniError::Unverifiable("routes"));
+            }
+            let routed6 = table.lines().any(|line| !null_entry6(line));
+            if !witnessed6 && (addressed6 || routed6) {
+                return Err(EniError::Unverifiable("tables"));
+            }
         }
         Ok(NetState {
             mtu,

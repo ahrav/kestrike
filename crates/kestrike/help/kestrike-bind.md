@@ -539,7 +539,7 @@ bind takes its IPv6 listing as of every table only where one route of
 it stands in another table than main,
 where the network namespace holds an IPv6 address, and, on a
 host with IPv6, where it holds none and the kernel's own listing of its
-IPv6 routes, `/proc/net/ipv6_route`, cannot be read or holds a route: a
+IPv6 routes, `/proc/net/ipv6_route`, holds a route: a
 line other than the one the kernel lists for the root of a table that
 holds no route to `::/0`, whose
 destination and source read zero at the prefix length zero, whose
@@ -553,6 +553,31 @@ namespace with no IPv6 address whose kernel listing reads as root lines
 alone, or as empty, and on a host without IPv6, a bind asks no route
 outside the main table of its IPv6 listing; its other checks of it
 stand.
+
+On a host with IPv6 a bind reads that listing of the kernel's,
+`/proc/net/ipv6_route`, on every capture, behind its three `ip`
+programs, and holds the ENI's IPv6 routes against it as well as against
+the listing of `ip`. The kernel's dump, which `ip` prints, can leave a
+route out of every run on a host that nothing changes: it gives the
+next hops of a multipath route as one record and goes on behind the
+last of them, past a route of the same prefix and metric that stands
+between two of them, and by a reading of the kernel's source a
+multipath record that fits no reply ends the dump as complete on some
+kernels. The kernel's own listing prints each route as a line of its
+own. A line of it on the ENI that is none of the three entries the
+kernel makes again on the returned interface refuses the bind with
+`routes`: `fe80::/64` at the metric 256 beside a link-local address,
+the local entry of that one address, and `ff00::/8` at the metric 256,
+each with no source and no next hop. A line of another count of fields
+than ten refuses with `routes` as well. The bind takes two readings of
+the listing that agree, a line's reference count apart, under still
+counts of `/proc/net/rt6_stats`, all seven of them, and judges the
+mounts over the listing and the counts ahead of each reading; where the
+listing cannot be read, no two of six readings agree under still
+counts, or a reading is larger than 64 MiB, the bind refuses with
+`ipv6_route`, whatever the listings of `ip` show. On a link whose
+traffic moves a count between the readings, as neighbor discovery
+moves the third, a bind can so be refused and is run again.
 
 A bind that takes an ENI, and a release that restores an ENI,
 first judge the host's names files of `ip`, ahead of their first
