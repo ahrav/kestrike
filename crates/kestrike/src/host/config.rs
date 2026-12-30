@@ -32,6 +32,8 @@
 //! - STORE-PACED: the key `store_call_us` is the least time, in microseconds, that a lab build gives each request of
 //!   its file store, at most the file's `store_deadline_us`. A file without the key gives none. A build without the
 //!   lab cfg opens no such store and refuses the key by its name.
+//! - PERIOD-ABOVE-SERVICE: `report_period_us` is at least [`DEVICE_REPORT_PERIOD_FLOOR_US`], twice the service of
+//!   one Report ([`REPORT_SERVICE_US`]).
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -54,7 +56,9 @@ use crate::failover::bounds::{Bounds, BoundsError, PAIR_CAP_MIN};
 #[cfg(kestrike_lab)]
 use crate::failover::records::VolumeId;
 use crate::failover::zone_loop::config::{DETACH_SETTLE_FLOOR_US, window_reaches};
-use crate::storage::{ReservationLimits, ReservationLimitsError};
+use crate::storage::{REPORT_SERVICE_US, ReservationLimits, ReservationLimitsError};
+
+pub const DEVICE_REPORT_PERIOD_FLOOR_US: u64 = 2 * REPORT_SERVICE_US;
 
 /// The most bytes a configuration file or a principal key file holds.
 pub const FILE_BYTES: u64 = 64 << 10;
@@ -294,6 +298,11 @@ pub enum ConfigError {
     Bounds(&'static [Key], BoundsError),
     PairCap(Key),
     WindowSettle(Key),
+    DeviceReportPeriod {
+        key: Key,
+        value: u64,
+        floor: u64,
+    },
     /// The reservation limits and the bounds disagree on one of these two keys. One key of the file feeds both
     /// sides of each, so no file reaches this refusal: it holds the loader to passing both constructors the
     /// same two values.
@@ -632,8 +641,9 @@ impl Config {
     /// zero, then `Rates` for one rate without the other; then `Limits` and `Bounds` from their constructors,
     /// each with the keys it was handed; `PairCap`, naming `registrant_max`, for bounds whose pair cap is
     /// below `PAIR_CAP_MIN`; `WindowSettle`, naming `window_us`, for a window that reaches the detach settle
-    /// floor (`window_reaches`); and `Periods` from its constructor, with the keys it was handed. No file
-    /// returns `Disagree`.
+    /// floor (`window_reaches`); `DeviceReportPeriod`, naming `report_period_us`, for a period below
+    /// [`DEVICE_REPORT_PERIOD_FLOOR_US`]; and `Periods` from its constructor, with the keys it was handed. No
+    /// file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
@@ -752,6 +762,13 @@ impl Config {
         }
         if window_reaches(window_us, DETACH_SETTLE_FLOOR_US) {
             return Err(ConfigError::WindowSettle(Key::Field("window_us")));
+        }
+        if report_period_us < DEVICE_REPORT_PERIOD_FLOOR_US {
+            return Err(ConfigError::DeviceReportPeriod {
+                key: Key::Field("report_period_us"),
+                value: report_period_us,
+                floor: DEVICE_REPORT_PERIOD_FLOOR_US,
+            });
         }
         agreed(limits, &bounds)?;
         let periods = Periods::new(&bounds, view_us, listing_us, deadlines)
