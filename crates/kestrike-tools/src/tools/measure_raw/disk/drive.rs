@@ -344,6 +344,18 @@ pub(super) struct Controller {
     pub(super) io_queues: u64,
 }
 
+/// Why `retake` holds no drive: a later look can find one that is `Absent`, and none that is `Changed`.
+pub(super) enum Away {
+    Absent(String),
+    Changed(String),
+}
+
+impl From<String> for Away {
+    fn from(reason: String) -> Away {
+        Away::Absent(reason)
+    }
+}
+
 impl Drive {
     /// `HELD` counts the descriptors of one drive that a child prepared by `handed` inherits: the
     /// pin, the `O_EXCL` claim and the `flock`.
@@ -422,13 +434,15 @@ impl Drive {
     }
 
     /// `retake` can reacquire the same drive after its block-device name changes by matching its
-    /// serial, namespace ID, and PCI address.
+    /// serial, namespace ID, and PCI address. A drive that it holds and that reads otherwise than the one
+    /// let go is `Away::Changed`.
     pub(super) fn retake(
         &mut self,
         host: &Host,
-        address: &str,
+        first: &Controller,
         cutoff: Instant,
-    ) -> Result<(), String> {
+    ) -> Result<(), Away> {
+        let address = &first.address;
         let blocks = host.root.join("sys/block");
         let unread = |error: io::Error| format!("{blocks:?} does not read: {error}");
         for entry in fs::read_dir(&blocks).map_err(unread)? {
@@ -450,22 +464,24 @@ impl Drive {
                 ..self.facts.clone()
             };
             if now.facts != then || now.bytes != self.bytes {
-                return Err(format!(
+                return Err(Away::Changed(format!(
                     "{path:?} came back changed: {then:?} of {} bytes then, {:?} of {} now",
                     self.bytes, now.facts, now.bytes
-                ));
+                )));
             }
-            let at = now.controller()?.address;
-            if at != address {
-                return Err(format!("{path:?} came back at {at} and not at {address}"));
+            let controller = now.controller()?;
+            if controller != *first {
+                return Err(Away::Changed(format!(
+                    "{path:?} came back changed: {first:?} then, {controller:?} now"
+                )));
             }
             *self = now;
             return Ok(());
         }
-        Err(format!(
+        Err(Away::Absent(format!(
             "no block device of serial {:?} stands at {address}",
             self.facts.serial
-        ))
+        )))
     }
 
     pub(super) fn queues(&self, cpus: &[u32]) -> Result<Vec<u64>, String> {

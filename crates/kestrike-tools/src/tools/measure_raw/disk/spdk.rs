@@ -16,7 +16,7 @@ use super::super::bounded::until;
 use super::super::state;
 use super::asked::{MIB, REBOOT, Spdk};
 use super::command::{own_s, stated};
-use super::drive::{Controller, Drive, Host};
+use super::drive::{Away, Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
 use crate::measure::input;
 use crate::measure::sha256;
@@ -49,6 +49,8 @@ const UNSTOPPED: [&str; 6] = [
 ];
 pub(super) const NOTICES: [&str; 2] = ["owner lock: ", "identity: asked again "];
 pub(super) const IN_USE: [&str; 2] = ["identity: in-use ", "Identity(OpenFile("];
+/// The whole standard output of a release that gave the recorded function back.
+pub(super) const RELEASED: &str = "released\n";
 pub(super) const REFUSALS: [&str; 3] = [
     "identity: kind-model ",
     "identity: kind-pci ",
@@ -90,6 +92,8 @@ enum Answer {
     InUse,
     Silent,
     Unknown(u32),
+    /// A release ended well and did not say that it gave the recorded function back.
+    Skipped,
 }
 
 pub(super) struct Seats<'c> {
@@ -263,21 +267,35 @@ impl Seat {
         if asked.allow_no_iommu {
             command.arg("--allow-no-iommu");
         }
-        self.answered(command, asked.answer)
+        self.answered(command, asked.answer).map(drop)
     }
 
+    /// A release exits 0 too where the recorded PCI function has left the host, whatever stands at its
+    /// address, so its verdict is read. It holds up to the binder's own look at that function.
     fn release(&self, asked: &Spdk) -> Result<(), Told> {
         let mut command = Command::new(&asked.bind);
         command.args(["--release", "--volume", &self.volume]);
-        self.answered(command, asked.answer)
+        let said = self.answered(command, asked.answer)?;
+        match said == RELEASED {
+            true => Ok(()),
+            false => {
+                let why = format!("the binder gave back no drive: {:?}", said.trim_end());
+                Err((Answer::Skipped, why))
+            }
+        }
     }
 
-    fn answered(&self, mut command: Command, within: Duration) -> Result<(), Told> {
+    /// `answered` returns the binder's standard output behind an exit of 0.
+    fn answered(&self, mut command: Command, within: Duration) -> Result<String, Told> {
         command.arg("--state-dir").arg(&self.state);
         let started = Started::new(command, &self.state, "kestrike-bind", LOG_ROOM_BYTES);
         let mut binder = started.map_err(|reason| (Answer::Silent, reason))?;
         let unseen = match exited_within(&mut binder.child, within, None) {
-            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) if status.success() => {
+                let said = input::file(Path::new(&pinned(&binder.out)), RECORD_MAX_BYTES);
+                let said = said.map(|said| String::from_utf8_lossy(&said).into_owned());
+                return Ok(said.unwrap_or_else(|unread| unread));
+            }
             Ok(Some(status)) => {
                 let said = binder.log().unwrap_or_else(|unread| unread);
                 let own = said.split("; ").find(|line| !opens(line, &NOTICES));
@@ -461,7 +479,7 @@ impl<'c> Seats<'c> {
                     seat.stands = Stands::Unknown(id);
                     reason
                 }
-                Answer::InUse | Answer::Silent => {
+                Answer::InUse | Answer::Silent | Answer::Skipped => {
                     format!("kestrike-bind gives no answer on the drive: {reason}")
                 }
             });
@@ -590,25 +608,34 @@ impl<'c> Seats<'c> {
             if let Err((answer, reason)) = released {
                 let state = &seat.state;
                 left.push(format!("the release of {state:?} failed: {reason}"));
-                if let Answer::Unknown(id) = answer {
-                    seat.stands = Stands::Unknown(id);
+                let ended = match answer {
+                    Answer::Unknown(id) => Some(Stands::Unknown(id)),
+                    Answer::Skipped => Some(Stands::Unheld),
+                    Answer::Refused | Answer::InUse | Answer::Silent => None,
+                };
+                if let Some(stands) = ended {
+                    seat.stands = stands;
                     continue;
                 }
             }
             let mut absent = String::new();
             let cutoff = Instant::now() + self.asked.grace;
             let back = until(cutoff, &|| false, || {
-                match drive.retake(self.host, &seat.controller.address, cutoff) {
-                    Ok(()) => Ok(Some(())),
-                    Err(reason) => {
+                match drive.retake(self.host, &seat.controller, cutoff) {
+                    Ok(()) => Ok(Some(true)),
+                    Err(Away::Absent(reason)) => {
                         absent = reason;
                         Ok(None)
+                    }
+                    Err(Away::Changed(reason)) => {
+                        absent = reason;
+                        Ok(Some(false))
                     }
                 }
             });
             let (serial, state) = (&drive.facts.serial, &seat.state);
             seat.stands = match (back, seat.recorded()) {
-                (Ok(Some(())), _) => {
+                (Ok(Some(true)), _) => {
                     returned = true;
                     Stands::Kernel
                 }

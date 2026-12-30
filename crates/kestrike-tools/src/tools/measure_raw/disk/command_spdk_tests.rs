@@ -3,7 +3,9 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use super::super::super::drive::Drive;
-use super::super::super::spdk::{EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started};
+use super::super::super::spdk::{
+    EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, RELEASED, Started,
+};
 use super::*;
 use crate::process::Interrupt;
 use crate::restart::{Start, case_id, started_again};
@@ -58,6 +60,7 @@ if [ -n "$release" ]; then
       exit 1 ;;
     *) restore ;;
   esac
+  echo "${verdict:-released}"
   exit 0
 fi
 [ -e "$state/mappings" ] && { echo "kestrike-bind: AlreadyBound" >&2; exit 1; }
@@ -506,6 +509,62 @@ fn a_drive_that_comes_back_late_is_waited_for() {
     asked.spdk.as_mut().expect("the road through SPDK").grace = Duration::from_secs(20);
     done(&cell.host, Word::Point, &asked, Instant::now()).expect("the drive comes back");
     assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("kernel"));
+}
+
+/// Each drive stands at the place of the bound one with its serial and its namespace, under a grace of
+/// 60 s that a changed drive does not use up.
+#[test]
+fn a_returned_drive_that_reads_otherwise_ends_the_wait_and_is_not_held_again() {
+    let changed = |path: &str, text: &str| {
+        format!("returning='echo \"{text}\" > \"$dir/bound$minor/{path}\"'\n")
+    };
+    let halved = "returning='truncate -s 1073741824 \"$dir/drive$minor\"'\n".to_owned();
+    for (behavior, now) in [
+        (halved, "of 1073741824 now"),
+        (
+            changed("queue/write_cache", "write back"),
+            "write_cache: \"write back\"",
+        ),
+        (changed("device/model", "Another"), "model: \"Another\""),
+        (changed("device/queue_count", "5"), "io_queues: 4 } now"),
+    ] {
+        let cell = seated("measure-raw-changed");
+        cell.write("binder-behavior", &behavior);
+        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        let begun = Instant::now();
+        let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err(now);
+        let took = begun.elapsed();
+        assert!(took < Duration::from_secs(30), "{now}: {took:?}");
+        let named = refusal.contains("came back changed") && refusal.contains(now);
+        assert!(named, "{now}: {refusal}");
+        let record = cell.record();
+        assert_eq!(*of(&record, "exit"), Value::Integer(1));
+        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
+    }
+}
+
+/// The drive that stands behind the release has every fact of the bound one, so the binder's verdict
+/// alone tells the two apart.
+#[test]
+fn a_release_that_gives_the_bound_function_not_back_holds_no_drive_of_equal_facts() {
+    let left = "skipped the controller 0000:31:00.0, whose PCI function has left the host";
+    for said in [
+        format!("{left}, and removed the record"),
+        format!("{left} and whose address another PCI function holds, and removed the record"),
+        "cleared the record of the earlier boot b".to_owned(),
+        "release".to_owned(),
+    ] {
+        let cell = seated("measure-raw-skipped");
+        cell.write("binder-behavior", &format!("verdict='{said}'\n"));
+        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(&said);
+        let reason = format!("failed: the binder gave back no drive: {said:?}");
+        assert!(refusal.ends_with(&reason), "{refusal}");
+        assert!(cell.at("dev/drive0").exists(), "a drive stands there");
+        let record = cell.record();
+        assert_eq!(*of(&record, "exit"), Value::Integer(1));
+        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
+    }
 }
 
 #[test]
@@ -1106,7 +1165,14 @@ fn a_drive_held_at_another_address_is_not_the_one_that_was_bound() {
     let mut cell = seated("measure-raw-address");
     cell.host.hold = swapped_under_the_hold;
     let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-    ran(&cell, Word::Point, "spdk", &line).expect_err("another drive");
+    let begun = Instant::now();
+    let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err("another drive");
+    assert!(begun.elapsed() < Duration::from_secs(30), "{refusal}");
+    let moved = "address: \"0000:99:00.0\"";
+    assert!(
+        refusal.contains("came back changed") && refusal.contains(moved),
+        "{refusal}"
+    );
     assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("unheld"));
 }
 
@@ -1408,6 +1474,9 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
         "Self::Identity(error) => write!(f, \"identity: {error}\"),",
     );
     holds(&program, "format!(\"kestrike-bind: {error}\\n\")");
+    assert_eq!(RELEASED, "released\n");
+    holds(&program, "Released::Restored => \"released\".to_owned(),");
+    holds(&program, "|verdict| format!(\"{verdict}\\n\")");
     for notice in NOTICES {
         holds(&program, &format!("\"kestrike-bind: {notice}"));
     }

@@ -364,8 +364,11 @@ A local disk is bound by its serial and a volume name made of it, an EBS volume 
 The bind takes the place of the command's hold. Ahead of fio the command compares the bind's record
 with the marked drive; it reads no counters and no identity around a rung. Behind the last rung it
 releases the drive, waits up to 60 s for its block device, which can carry another name, and holds
-and checks it again. Where it cannot, it exits 1: stands reads bound where the state directory may
-still hold the bind, whatever driver the drive is on, or unheld where no bind is on record any more.
+and checks it again. A look that holds a drive of other facts, or of another size, model, address or
+count of I/O queues, ends that wait. A release that ends well without the word released, as where
+kestrike-bind skipped a function that had left the host, gives back no drive, and the command takes none.
+Where it cannot, it exits 1: stands reads bound where the state directory may still hold the bind,
+whatever driver the drive is on, or unheld where no bind is on record any more.
 fio is not killed on this road, since a killed process on a host with no IOMMU leaves the drive able
 to write to memory that it no longer owns. At the run's own bound, at --limit-s and at a signal fio
 gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound, records the process
