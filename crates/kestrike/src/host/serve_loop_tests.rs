@@ -623,6 +623,33 @@ pub(crate) struct Shorted<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) arena: &'w BufferArena<TestPlatform>,
 }
 
+impl<'w, D: crate::storage::Disk> Shorted<'w, D> {
+    /// Hands the bring-up to [`settle`](crate::host::incarnation::settle) under a qualified gate, with a client of
+    /// `store` of its own and the checkpoint that the load was given. It panics where the settlement keeps more of the
+    /// custody than the driver.
+    pub(crate) fn settled(
+        self,
+        link: &crate::host::link::Link,
+        store: &Shared,
+    ) -> crate::host::incarnation::Settled<'w, 'w, 'w, TestPlatform, D, Mux<'w>> {
+        let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+        let settled = crate::host::incarnation::settle(
+            &HostGate::qualified(),
+            self.unbrought,
+            &mut store_client(store),
+            self.given,
+            &mut recovery,
+            (&link.status, std::num::NonZeroU32::MIN),
+            (|| self.rounds.round(), 1_000_000),
+        );
+        assert!(
+            matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
+            "the settled start releases its custody down to the driver"
+        );
+        settled
+    }
+}
+
 /// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
 /// Bring-up uses `link` for handover and `holder_of(identity.host)` as the holder. `body` takes the `Live` stage or
 /// the [`Shorted`] bring-up.

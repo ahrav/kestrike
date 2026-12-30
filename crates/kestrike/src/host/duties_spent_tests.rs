@@ -11,8 +11,8 @@ use crate::host::fallback::{Fallback, Held};
 use crate::host::incarnation::Fell;
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
-use crate::host::recover_tests::own_holds;
-use crate::host::serve::loop_tests::staged_over;
+use crate::host::recover_tests::{Identity, own_holds};
+use crate::host::serve::loop_tests::{staged_over, staged_unsettled_as};
 use crate::host::serve::tests::warm_volume_at;
 use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
@@ -553,61 +553,25 @@ struct SettledRestart {
     handed: Option<crate::host::link::Status>,
 }
 
-/// The restart uses `store`'s record, `media`, and reservation table `registry`, and hands the bring-up that ended
-/// short of `Live` to [`settle`](crate::host::incarnation::settle) with the checkpoint the tenure's warm source
-/// names. It panics if the bring-up reaches `Live`.
+/// The owner's restart over `store`'s record, `media` and the reservation table `registry`, settled where its bring-up
+/// ended short of `Live`. It panics if the bring-up reaches `Live`.
 fn restart_settled(
     (store, registry, media): (&Shared, &crate::storage::gate_fixture::Control, &Media),
 ) -> SettledRestart {
-    use crate::host::serve::tests::{Wire, attachment, endpoint, inline, restarted, turns, unread};
-    use crate::storage::gate_fixture::{Ticking, arena_with};
-    let (arena, clock) = (arena_with(16, 9), Ticking::default());
-    let (tenure, control) = restarted((store, registry, media), &arena, &clock);
-    let given = tenure.warm().map(crate::storage::WarmSource::named);
-    let (volume, wire, link) = (storage(1), Wire::new(), crate::host::link::Link::default());
-    let receive = wire.pool();
-    let mut budget = crate::storage::EngineBudget::new(1 << 26);
-    let mut ticks = turns(&control);
-    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
-    let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
-    let gate = HostGate::qualified();
-    let settled = inline(|| {
-        let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
-        let brought = crate::host::serve::bring_up(
-            (&gate, &Source::INITIAL),
-            tenure,
-            attached,
-            ended,
-            &mut budget,
-            None,
-            &mut ticks,
-            unread(&link),
-        );
-        let Err(unbrought) = brought else {
+    let link = crate::host::link::Link::default();
+    let over = ((store.clone(), media.clone()), registry.clone());
+    staged_unsettled_as(Identity::owner(), over, &link, |staged| {
+        let Err(shorted) = staged else {
             panic!("the bring-up reached Live");
         };
-        let handing = (&link.status, std::num::NonZeroU32::MIN);
-        let bounded = (&mut ticks, u64::MAX);
-        crate::host::incarnation::settle(
-            &gate,
-            unbrought,
-            &mut client,
-            given,
-            &mut status,
-            handing,
-            bounded,
-        )
-    });
-    assert!(
-        matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
-        "the settlement releases the custody down to its driver"
-    );
-    SettledRestart {
-        exit: settled.exit,
-        cause: settled.cause.to_string(),
-        fallback: settled.fallback,
-        handed: link.status.take(),
-    }
+        let settled = shorted.settled(&link, store);
+        SettledRestart {
+            exit: settled.exit,
+            cause: settled.cause.to_string(),
+            fallback: settled.fallback,
+            handed: link.status.take(),
+        }
+    })
 }
 
 /// The certified end and the reserved end of the record's last suffix.
