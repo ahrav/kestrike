@@ -3059,3 +3059,10 @@ pub(crate) fn init(config: &Config, files: &Path, host: &Host, lock: &OwnerLock)
     let (ended, _) = provision.each(lock, signs, draws());
     ended.unwrap_or_else(|refused| panic!("init: {refused}"))
 }
+
+pub(crate) fn reset(config: &Config, files: &Path, host: &Host, lock: &mut OwnerLock) {
+    let provision = Provision::admitted(&files.join("owner.conf"), config, host);
+    let provision = provision.unwrap_or_else(|refused| panic!("the places: {refused}"));
+    let removed = provision.reset(lock);
+    removed.unwrap_or_else(|refused| panic!("reset: {refused}"));
+}
