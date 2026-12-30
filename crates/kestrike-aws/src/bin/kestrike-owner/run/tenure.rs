@@ -90,6 +90,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use kestrike::bind::supervise::frames;
+use kestrike::bind::supervise::page::{Exchange, OWNER_LOOK, Request};
 use kestrike::bind::{FreshRecords, Metadata, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
@@ -118,8 +119,11 @@ use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
+use kestrike::storage::device::page_reading::{Ask, Step};
 use kestrike::storage::store::{Client, Store, WatermarkLog};
-use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
+use kestrike::storage::{
+    BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, StatisticsHandle, Storage,
+};
 
 use super::hold::Unproven;
 use super::lines::{kept_panic, said, tell};
@@ -372,6 +376,143 @@ pub(crate) fn park(
     }
 }
 
+/// An answer of the page ask on its way to the helper: the request's `ID`, and its lines or `None` for a
+/// request that ended with no answer.
+type Answer = (String, Option<String>);
+
+/// The hook's side of the page ask (PAGES-IN-TURN): the requests the helper hands on, the answers it takes,
+/// the request the ask holds open, and the ask with a boot clock of its own.
+pub(crate) struct Paging<'w> {
+    /// Set by the helper behind each request it handed on; a turn that takes the request clears it.
+    waiting: &'w AtomicBool,
+    requests: mpsc::Receiver<Request>,
+    answers: mpsc::Sender<Answer>,
+    /// The `ID` of the request the ask holds open.
+    asked: Option<String>,
+    /// The ask, from the first request behind a connect that held.
+    ask: Option<Ask>,
+    clock: BootClock,
+}
+
+impl Paging<'_> {
+    /// Whether the ask holds a request open: the hook's test of its own value.
+    pub(crate) fn asked(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// One turn of the ask on the owner's thread: it takes a request the helper handed on where none is
+    /// open, runs one step of the ask over `service`, the driver's service call, and offers the answer the
+    /// step left to the helper. The offer never waits: the channel holds each answer until the helper takes
+    /// it, and one that the helper's end left behind is dropped. `paged` holds the statistics handle of a
+    /// connect that held; a request with no such handle gets no answer.
+    pub(crate) fn turn(&mut self, paged: &Cell<Option<StatisticsHandle>>, service: impl FnMut()) {
+        let request = match self.asked {
+            Some(_) => None,
+            None => {
+                self.waiting.store(false, Ordering::Relaxed);
+                self.requests.try_recv().ok()
+            }
+        };
+        if self.ask.is_none() {
+            self.ask = paged.take().map(Ask::new);
+        }
+        self.asked = self
+            .asked
+            .take()
+            .or(request.as_ref().map(|request| request.id.clone()));
+        let clock = &mut self.clock;
+        let step = self.ask.as_mut().map_or(Step::Unanswered, |ask| {
+            ask.step(request.as_ref(), service, || reading(clock))
+        });
+        let answer = match step {
+            Step::Answered(lines) => Some(lines),
+            Step::Unanswered => None,
+            Step::Idle | Step::Open => return,
+        };
+        if let Some(id) = self.asked.take() {
+            let _ = self.answers.send((id, answer));
+        }
+    }
+}
+
+/// The helper of the page ask, on its own thread: the owner's side of the page exchange `served`, which
+/// does every read and write of the exchange's files. Each [`OWNER_LOOK`] it looks for a request, hands
+/// one on to the hook and sets `waiting`, and hands on no other until the hook's answer to it came; it
+/// writes each answer it is handed and returns once the hook's sender dropped, behind the answers the
+/// channel still held.
+fn page_helper(
+    served: &Exchange,
+    waiting: &AtomicBool,
+    requests: &mpsc::SyncSender<Request>,
+    answers: &mpsc::Receiver<Answer>,
+) {
+    let mut handed = false;
+    loop {
+        match answers.recv_timeout(OWNER_LOOK) {
+            // An answer that cannot be written leaves its word with none, which the word says at its end.
+            Ok((id, lines)) => {
+                let _ = lines.map(|lines| served.answer(&id, &lines));
+                handed = false;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if !handed
+            && let Some(request) = served.take()
+            && requests.try_send(request).is_ok()
+        {
+            waiting.store(true, Ordering::Relaxed);
+            handed = true;
+        }
+    }
+}
+
+/// Starts the helper of the page ask on a thread of `threads`, placed on the recovery CPUs `cpus` as the
+/// status relay is, over the state directory `state`, and returns the hook's side. Where the helper does
+/// not start, is not placed or refuses the exchange's directory, this thread says so in one line on `err`,
+/// no request is ever handed on, and the owner answers no page.
+fn paging<'scope, 'env>(
+    threads: &'scope std::thread::Scope<'scope, 'env>,
+    (cpus, state): (CpuSet, &'env Path),
+    waiting: &'env AtomicBool,
+    err: &Handoff,
+) -> Paging<'env> {
+    let (handing, requests) = mpsc::sync_channel(1);
+    let (answers, handed) = mpsc::channel();
+    let (placed, placement) = mpsc::sync_channel(1);
+    let started = std::thread::Builder::new().spawn_scoped(threads, move || {
+        let placing = cpus.apply_current();
+        let placing =
+            placing.map_err(|error| format!("is not placed on the recovery CPUs: {error}"));
+        let begun = placing.and_then(|()| {
+            Exchange::begin(state).map_err(|error| format!("refuses its directory: {error}"))
+        });
+        let _ = placed.send(begun.as_ref().map(drop).map_err(Clone::clone));
+        if let Ok(served) = begun {
+            page_helper(&served, waiting, &handing, &handed);
+        }
+    });
+    match started.map(|_| placement.recv()) {
+        Err(error) => said(
+            err,
+            format_args!("the page helper did not start and no page is answered: {error}"),
+        ),
+        Ok(Ok(Err(refused))) => said(
+            err,
+            format_args!("the page helper {refused}, and no page is answered"),
+        ),
+        Ok(_) => {}
+    }
+    Paging {
+        waiting,
+        requests,
+        answers,
+        asked: None,
+        ask: None,
+        clock: BootClock::default(),
+    }
+}
+
 /// Runs one incarnation over `dataplane` to its one exit and returns the port for the release beside the
 /// outcome: the transport as the incarnation returned it, or the port its stop took and stopped
 /// (ONE-COMPOSITION, STOP-ORDER).
@@ -429,6 +570,8 @@ where
         };
     let install = Cell::new(None::<String>);
     let late = Cell::new(None::<String>);
+    // The statistics handle of a connect that held, which the page ask reads its driver through.
+    let paged = Cell::new(None::<StatisticsHandle>);
     let connect = || {
         let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
         // A restart's record is read ahead of the handle's take: a read that refuses or unwinds leaves the
@@ -472,7 +615,8 @@ where
             Err(ConnectError::Controller(_)) => {
                 install.set(Some("the controller's readiness sample failed".to_owned()));
             }
-            Ok(_) | Err(ConnectError::Attach(_)) => {}
+            Ok((disk, _)) => paged.set(Some(disk.statistics())),
+            Err(ConnectError::Attach(_)) => {}
         }
         connected
     };
@@ -584,6 +728,7 @@ where
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
+    let waiting = AtomicBool::new(false);
     let ending = std::thread::scope(|threads| {
         if let Some(mut pipe) = status {
             let cell = &link.status;
@@ -613,6 +758,9 @@ where
             }
         }
         let _publishing = publishing;
+        // The helper runs for as long as this side stands, which the scope's body drops at its end, behind
+        // the incarnation's return and where it unwinds (PAGES-IN-TURN).
+        let mut paging = paging(threads, (cpus, &config.state), &waiting, err);
         let lane = |client: &mut Option<Client<S, L>>| {
             let start = |client: &mut Option<Client<S, L>>| {
                 Lane::start(gate, threads, client, storage, cpus)
@@ -632,6 +780,9 @@ where
             now_us,
             (vet, lane, opened),
             |owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
+                if paging.asked() || waiting.load(Ordering::Relaxed) {
+                    paging.turn(&paged, || owner.service_disk());
+                }
                 if now.saturating_sub(checked) < CHECK_US {
                     return None;
                 }

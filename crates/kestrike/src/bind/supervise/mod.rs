@@ -23,6 +23,9 @@
 //! - `agent` is the host agent of the supervisor's process, built behind that read: it takes the statuses
 //!   of the volume's cell and seals them into a host report each status period.
 //! - `report` is the report file of the state directory ([`REPORT_NAME`]), which holds the latest seal.
+//! - [`page`] is the page exchange of the state directory: the request and answer files by which the lab
+//!   word `page` asks the owner that serves on its host for one reading of the volume's statistics page.
+//!   The supervisor's shell reads and writes none of them.
 //!
 //! What the shell keeps to: it holds, takes and returns no gate, since the one gate of its agent is a local
 //! of the function of the binder's module file that calls the agent's constructor (ONE-AGENT of `agent`;
@@ -41,6 +44,7 @@ pub mod frames;
 mod keyed;
 #[cfg(test)]
 mod keyed_tests;
+pub mod page;
 mod reader;
 #[cfg(test)]
 mod reader_tests;
