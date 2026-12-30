@@ -303,7 +303,8 @@ fn git_revision(top: &Path, environ: &Environ) -> Result<Text, Fault> {
 }
 
 /// `imported` rejects a symbolic link at `path`. For other paths, `imported` reads the receipt
-/// through [`hit_gate::read_file`] and parses the bytes as UTF-8 JSON.
+/// once through [`hit_gate::read_file`], parses the bytes as UTF-8 JSON, and returns the parsed
+/// receipt with the SHA-256 of those bytes.
 ///
 /// # Errors
 ///
@@ -312,7 +313,7 @@ fn git_revision(top: &Path, environ: &Environ) -> Result<Text, Fault> {
 /// with the reason `<count> more bytes do not fit in memory`, as a crash of
 /// [`Crash::no_room`]. A symbolic link or a
 /// [`hit_gate::read_file`] refusal produces a `Refusal` fault.
-fn imported(path: &OsStr) -> Result<Value, Fault> {
+fn imported(path: &OsStr) -> Result<(Value, String), Fault> {
     let shown = Text::from_os(path);
     let sentence = |reason: String| text!("unreadable ", shown, ": ", reason);
     let unreadable = |reason: String| Fault::from(Crash::new(sentence(reason)));
@@ -334,7 +335,8 @@ fn imported(path: &OsStr) -> Result<Value, Fault> {
     let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(decoded(&bytes, error)))?;
     let parsed = json::try_parse(text)
         .map_err(|unfit| Fault::from(Crash::no_room(sentence(unfit.to_string()))))?;
-    parsed.map_err(|error| unreadable(error.to_string()))
+    let parsed = parsed.map_err(|error| unreadable(error.to_string()))?;
+    Ok((parsed, python::hexdigest(&bytes)))
 }
 
 type Asked = (String, Text, Option<Text>, PathBuf, Option<OsString>, bool);
@@ -361,6 +363,9 @@ pub(super) struct Judged {
     pub records: Vec<Value>,
     pub refusals: Vec<Refused>,
     pub receipt: Value,
+    /// The SHA-256 of the receipt file that the judgment imported, of the bytes it parsed, and
+    /// `None` where it derived the receipt from the evidence.
+    pub saved: Option<String>,
     /// The names the lane's run passed, each list under the target that reported it, as the
     /// receipt derived from the evidence beside an imported one reads them. The receipt
     /// itself lists the names under no target. Empty where the judgment derived no such
@@ -412,9 +417,11 @@ pub(super) fn judged(
     let mut scanned = Vec::new();
     let mut fallback = None;
     let mut passed = Passed::new();
+    let mut saved = None;
     let receipt = match receipt_path {
         Some(path) => {
-            let mut receipt = imported(path)?;
+            let (mut receipt, digest) = imported(path)?;
+            saved = Some(digest);
             if let Some(gap) = receipt_shape_gap(&receipt) {
                 imported_refusals.push(unbound(text!(
                     "the imported receipt has no receipt's shape: ",
@@ -503,6 +510,7 @@ pub(super) fn judged(
             records: Vec::new(),
             refusals: Vec::new(),
             receipt,
+            saved,
             passed,
         });
     }
@@ -531,6 +539,7 @@ pub(super) fn judged(
         records,
         refusals: all,
         receipt,
+        saved,
         passed,
     })
 }

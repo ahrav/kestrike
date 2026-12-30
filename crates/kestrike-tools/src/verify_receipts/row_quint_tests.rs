@@ -480,6 +480,7 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
         records: records.iter().map(|id| held(id)).collect(),
         refusals,
         receipt: Value::Null,
+        saved: None,
         passed: Vec::new(),
     };
     let missing = "the control m-mutant-drop has no ok outcome";
@@ -956,6 +957,7 @@ fn a_first_shard_mismatch_runs_from_credit_s_refusals_to_a_written_receipt() {
         records,
         refusals,
         receipt,
+        saved: None,
         passed: Vec::new(),
     };
     let scratch = Scratch::new("row-quint-first-shard-run");
@@ -1002,6 +1004,8 @@ fn a_first_shard_mismatch_runs_from_credit_s_refusals_to_a_written_receipt() {
             started: "2026-01-01T00:00:00Z",
             seconds: 0.0,
             commit: COMMIT,
+            evidence: "stored",
+            lane_receipt: lane.saved.as_deref(),
         },
     );
     written.map_err(said).expect("the receipt is written");

@@ -5567,7 +5567,12 @@ controls, by the rule of `TMPDIR`: a receipt in or below a directory that
 another user owns or can write is exit 2, and so is a receipt whose
 directory, at the run's end, no longer stands where the run checked it: a
 directory that was moved, with a link left at its old name, takes no
-receipt. `--mutant` first judges the same
+receipt. A receipt's `run` names the judged commit, says in `evidence`
+whether the judged lane run was `stored` or one from a `clean-tree`, and
+holds in `lane_receipt_sha256` the digest of the lane's saved receipt as the
+judgment read it, `null` where it read none. Its `key` holds none of the
+three, so two judgments of one stored lane run leave equal keys: two
+receipts with one such digest count as one lane run. `--mutant` first judges the same
 evidence live, then applies the row's
 one-line mutant in a scratch copy and reruns the selection's tests through
 `reproduce-test`: exit 1 is then the row's own check rejecting the mutant

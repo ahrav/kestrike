@@ -613,7 +613,7 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
             },
             reported: None,
         };
-        live(&run, arm, Some(stored), &[], false)
+        live(&run, arm, Some(stored), &[], false).map(|(verdict, _)| verdict)
     };
     let absent = evidence.join("absent");
     let accepting = Between(|_, _| Ok(None));
@@ -731,7 +731,7 @@ fn a_verdict_of_a_stored_run_is_held_to_the_digest_of_the_record_that_row_read()
     };
     let ended = |bound: fn(&str, &Path) -> Result<Option<String>, Fault>, mutated: bool| {
         live(&run, &Between(bound), Some(evidence), &[], mutated)
-            .map(|verdict| (verdict.outcome.exit(), verdict.detail))
+            .map(|(verdict, _)| (verdict.outcome.exit(), verdict.detail))
             .map_err(|refused| refused.reason().to_string())
     };
     let leaves = |commit: &str, evidence: &Path| {
@@ -1154,7 +1154,7 @@ fn a_judgment_asks_the_arm_s_search_and_says_whether_the_run_stood_in_a_clean_co
     };
     let stated = |stored: Option<&Path>| {
         live(&run, &Stating, stored, &[], false)
-            .map(|verdict| (verdict.outcome.exit(), verdict.detail))
+            .map(|(verdict, _)| (verdict.outcome.exit(), verdict.detail))
             .map_err(|refused| refused.reason().to_string())
     };
     let stored = Scratch::new("row-search-stored");

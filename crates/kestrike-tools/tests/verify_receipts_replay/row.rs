@@ -31,10 +31,11 @@
 //! the Git directory's own. A stand-in Git first on the search path passes each call on to
 //! Git, and can send the command a signal while it adds a scratch copy.
 
+use std::any::Any;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use kestrike_tools::python::hexdigest;
@@ -1502,14 +1503,23 @@ fn served(
     (code, stdout, stderr)
 }
 
-/// `ran` builds the case's checkout and the lane run's evidence, and runs `row` on them with
-/// the stand-ins of Git, of Cargo and of the compiler first on the search path, a home
-/// directory and a temporary directory of the case's own, a step summary named in the work
-/// directory, which no run writes, and a workflow run's id that names a place in the receipts'
-/// directory, where no rerun may make its run directory, and the variables that [`CALLER`]
-/// lists for the case's stand-in value.
+/// A case's fixture as [`laid`] leaves it, in the scratch directory `scratch`, with the head of
+/// its checkout. The directory is removed when the fixture is dropped.
+struct Laid {
+    scratch: PathBuf,
+    head: String,
+    _removed: Box<dyn Any>,
+}
+
+/// `ran` lays the case's fixture and runs `row` on it once, by [`laid`] and [`row_over`].
 pub(super) fn ran(case: &Case) -> Ran {
-    let (scratch, _removed) = CommandLine.scratch();
+    row_over(case, &laid(case))
+}
+
+/// `laid` builds the case's checkout and the lane run's evidence, with the lane's receipt step
+/// behind it, and the stand-ins of Git, of Cargo and of the compiler.
+fn laid(case: &Case) -> Laid {
+    let (scratch, removed) = CommandLine.scratch();
     let [top, work, out, tmp, home] =
         ["checkout", "work", "out", "tmp", "home"].map(|name| scratch.join(name));
     for directory in [&top, &work, &out, &tmp, &home, &work.join("bin")] {
@@ -1831,6 +1841,26 @@ pub(super) fn ran(case: &Case) -> Ran {
             false => executable(&place, text),
         }
     }
+    Laid {
+        scratch,
+        head,
+        _removed: removed,
+    }
+}
+
+/// `row_over` runs `row` over the case's fixture with the stand-ins of Git, of Cargo and of the
+/// compiler first on the search path, a home
+/// directory and a temporary directory of the case's own, a step summary named in the work
+/// directory, which no run writes, and a workflow run's id that names a place in the receipts'
+/// directory, where no rerun may make its run directory, and the variables that [`CALLER`]
+/// lists for the case's stand-in value.
+fn row_over(case: &Case, laid: &Laid) -> Ran {
+    let scratch = &laid.scratch;
+    let [top, work, out, tmp, home, git_directory, apart] =
+        ["checkout", "work", "out", "tmp", "home", "git", "apart"].map(|name| scratch.join(name));
+    let path = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
+    let directory = path(&work.join("e").join(""));
+    let hosted = row_selection::shared(case.standin).is_some();
     let placed = |text: &str| {
         text.replace("{out}", &path(&out))
             .replace("{top}", &path(&top))
@@ -1987,7 +2017,7 @@ pub(super) fn ran(case: &Case) -> Ran {
         code,
         stdout: String::from_utf8(stdout).expect("the report is UTF-8"),
         stderr: String::from_utf8(stderr).expect("the standard error is UTF-8"),
-        head,
+        head: laid.head.clone(),
         receipt,
     }
 }
@@ -2005,7 +2035,9 @@ const OUTCOMES: [&str; 4] = ["credited", "mismatch", "tool-failure", "incomplete
 /// standard error, names the lane run it judged as a stored one or its own from a clean tree,
 /// and leaves the case's receipt: the row, the run's mode, the judge's words, the digests of
 /// the row's statement file and mutant target at the commit, the verifier's name with a
-/// digest, the report's outcome and detail, and the head as the judged commit. A report's
+/// digest, the report's outcome and detail, the head as the judged commit, the report's word
+/// for the lane run, and a digest of the lane's saved receipt, which an incomplete run can
+/// lack. A report's
 /// detail holds one line and no word that opens with `/`. A report of a tool failure or of
 /// an incomplete run ends its detail at the code, as `<subject>: <job> <code>`, and says the
 /// case's text in that detail with what the run says beside it.
@@ -2044,6 +2076,8 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
         let words = judge_of(case.row).join(r#"", ""#);
         let command = format!(r#"["scripts/tool.sh", "verify-receipts", "{words}"]"#);
         let tool = member(key, "tool");
+        let run_of = member(&receipt, "run");
+        let identity = text(member(run_of, "lane_receipt_sha256"));
         let mode = if case.mutated { "mutant" } else { "live" };
         holds &= named("outcome") == case.leaves
             && case.leaves == outcome
@@ -2055,7 +2089,9 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
             && named("inputs") == inputs
             && text(member(tool, "name")) == "verify-receipts"
             && text(member(tool, "sha256")).len() == 64
-            && text(member(member(&receipt, "run"), "commit")) == run.head
+            && text(member(run_of, "commit")) == run.head
+            && text(member(run_of, "evidence")) == evidence
+            && (identity.len() == 64 || case.exit == 3 && identity == "null")
             && text(member(&report, "receipt")).ends_with("/out/r.json");
     }
     (!holds).then(|| format!("{} ({}): {run:?}", case.name, case.shows))
@@ -3364,6 +3400,33 @@ fn two_runs_of_one_row_at_one_commit_hold_equal_keys() {
             assert!(matches!(member(run, "seconds"), Value::Float(_)), "{run:?}");
         }
     }
+}
+
+/// A row's receipt binds the lane run that it judged. The fixture of a credited record is laid
+/// once and judged twice: both runs are credited with equal keys, and the `run` of each says
+/// `stored` and holds the digest that the case itself takes of the lane receipt saved in the
+/// evidence, so whoever compares the two receipts sees one lane run under two equal keys. No
+/// key holds the digest. The case refuses a digest made anew for each judgment, one of the
+/// evidence's path, and one that stands in the key.
+#[test]
+fn two_judgments_of_one_stored_lane_run_name_that_one_run() {
+    let case = CASES.iter().find(|case| case.said == CREDITED);
+    let case = case.expect("the table holds a credited record");
+    let laid = laid(case);
+    let runs = [row_over(case, &laid), row_over(case, &laid)];
+    let saved = fs::read(laid.scratch.join("work/e/receipt.json")).expect("the lane's receipt");
+    let saved = hexdigest(&saved);
+    let keys = runs.each_ref().map(|run| {
+        assert_eq!(difference(case, run), None);
+        let receipt = run.receipt.as_deref().expect("the run leaves its receipt");
+        let receipt = json::parse(receipt).expect("a receipt is JSON");
+        let named = |name: &str| text(member(member(&receipt, "run"), name));
+        assert_eq!(named("evidence"), "stored");
+        assert_eq!(named("lane_receipt_sha256"), saved);
+        json::line(member(&receipt, "key"))
+    });
+    assert_eq!(keys[0], keys[1]);
+    assert!(!keys[0].contains(&saved), "{}", keys[0]);
 }
 
 /// The comparison tells a run from the case it does not hold: another exit, another text,

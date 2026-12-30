@@ -120,6 +120,7 @@ fn a_row_of_the_loom_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         records: records.iter().map(|id| held(id)).collect(),
         refusals,
         receipt: Value::Null,
+        saved: None,
         passed: Vec::new(),
     };
     let own = judge(Selection::Record("route-binds"));

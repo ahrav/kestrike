@@ -206,8 +206,9 @@ fn a_place_under_a_directory_another_user_can_write_is_refused_and_left() {
 
 /// A receipt is one object of `key` and `run`: the key holds the row, the mode, the judge's
 /// words, the inputs, the tool with the verifier's digest, the outcome and the detail, and the
-/// run the start, the seconds and the commit. A row's id or a detail that holds an absolute
-/// path is refused ahead of the write.
+/// run the start, the seconds, the commit, the word of the judged lane run and the digest of
+/// its saved receipt, which is `null` where the judgment read none. A row's id or a detail
+/// that holds an absolute path is refused ahead of the write.
 #[test]
 fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
     let scratch = Scratch::new("row-receipt");
@@ -239,6 +240,8 @@ fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
         started: "s",
         seconds: 1.5,
         commit: "c",
+        evidence: "clean-tree",
+        lane_receipt: None,
     };
     written(&place, &receipt).expect("a receipt");
     let text = fs::read_to_string(&*place).expect("the receipt reads");
@@ -254,7 +257,10 @@ fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
     );
     assert_eq!(key, wanted);
     let run = json::line(receipt.get("run").expect("a run"));
-    assert_eq!(run, r#"{"started": "s", "seconds": 1.5, "commit": "c"}"#);
+    assert_eq!(
+        run,
+        r#"{"started": "s", "seconds": 1.5, "commit": "c", "evidence": "clean-tree", "lane_receipt_sha256": null}"#
+    );
     assert!(
         text.ends_with("}\n") && text.starts_with("{\n  \"key\": {"),
         "{text}"
@@ -300,6 +306,8 @@ fn a_receipt_s_directory_that_moved_behind_a_link_at_its_old_name_takes_no_recei
         started: "s",
         seconds: 1.5,
         commit: "c",
+        evidence: "stored",
+        lane_receipt: None,
     };
     written(&take(), &receipt).expect("a receipt where nothing moved");
     assert!(out.join("r.json").is_file());
@@ -356,6 +364,8 @@ fn a_closed_directory_that_comes_to_hold_the_receipt_s_place_takes_no_receipt() 
         started: "s",
         seconds: 1.5,
         commit: "c",
+        evidence: "stored",
+        lane_receipt: None,
     };
     fs::remove_dir(&evidence).expect("the evidence directory is taken away");
     std::os::unix::fs::symlink(&out, &evidence).expect("a link stands in its place");
@@ -390,6 +400,8 @@ const RECEIPT: Receipt<'static> = Receipt {
     started: "s",
     seconds: 1.5,
     commit: "c",
+    evidence: "stored",
+    lane_receipt: None,
 };
 
 /// `mounted` reads identities as a host does on which the closed tree of the case below is

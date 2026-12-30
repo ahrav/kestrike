@@ -302,7 +302,7 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
     let shown = path.display();
     let read = || {
         let read = imported(path.as_os_str());
-        read.map(|read| matches!(read, Value::Object(_)))
+        read.map(|(read, _)| matches!(read, Value::Object(_)))
             .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
