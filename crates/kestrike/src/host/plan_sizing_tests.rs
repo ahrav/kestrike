@@ -1020,14 +1020,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
          the same tenure, and no cell lost a key.",
     );
     page.states(
-        "So each failed view costs one view period of reads, 50 ms at a `view_us` of 50,000, and an outage of the \
-         table costs its own length and up to a view period more.",
+        "So a lone failed view costs little more than 1 ms of reads, a second one behind it a view period, 50 ms \
+         at a `view_us` of 50,000, and an outage of the table costs its own length and up to a view period more.",
     );
     page.states(
-        "Through 60 s in which one view in ten failed, the window closed in 109 stretches of 50.00 ms and the owner \
-         completed 194,805 of 214,285 GETs, 9 in 100 fewer; at one view in a hundred, 212,320. In an outage of 5 s \
-         whose calls failed at once it completed 48 of 17,857 GETs, published 3 of the 72 changes it was offered, \
-         and gave its first hit 29 ms behind the outage's end.",
+        "Through 60 s in which one view in ten failed, the owner served nothing for 1.01 ms behind each failure and \
+         completed all but 483 of 214,285 GETs. Under a `view_us` of 2,500,000, where one view in four failed, it \
+         completed all but 23. In an outage of 5 s it served nothing for 5,015 ms,",
     );
     page.states(
         "a start of 430 pages at 301 write units a page write took 17.02 s beside 28 owners that were offered 5 \
