@@ -1095,7 +1095,7 @@ impl AttachShape {
     pub(crate) const fn new_delta_region(
         kind: DeviceKind,
         (operations, bytes): (Option<u64>, Option<u64>),
-        pass_ns: u64,
+        (pass_ns, pass_units): (u64, u64),
         volume_bytes: u64,
     ) -> u64 {
         let blocks = Self::journal_blocks(kind, operations, bytes);
@@ -1107,7 +1107,9 @@ impl AttachShape {
         while at < Self::REGIONS.len() {
             let next = Self::REGIONS[at];
             let fits = next as u128 * super::super::IO_UNIT as u128 <= room;
-            if next > region && lets > region as u128 && fits {
+            let writes = 2 * pass_units as u128 * Self::PASS_WRITES as u128;
+            let costs = matches!(kind, DeviceKind::Nvme) && writes > region as u128;
+            if next > region && (lets > region as u128 || costs) && fits {
                 region = next;
             }
             at += 1;
@@ -1226,6 +1228,8 @@ impl AttachShape {
     pub(crate) const OWNER_BLOCKS: u64 = 7_300;
 
     pub(crate) const REGION_SHARE: u64 = 64;
+
+    pub(crate) const PASS_WRITES: u64 = 4;
 
     pub(crate) const HALF_READ_S: u64 = 3;
 
@@ -1716,8 +1720,9 @@ mod tests {
     fn a_new_volume_holds_the_least_of_three_regions_that_two_passes_do_not_fill() {
         const EBS: DeviceKind = DeviceKind::Ebs;
         const FAST: Option<u64> = Some(4_000_000_000);
-        let region =
-            |kind, rates, pass_ns| AttachShape::new_delta_region(kind, rates, pass_ns, 64 << 30);
+        let region = |kind, rates, pass_ns| {
+            AttachShape::new_delta_region(kind, rates, (pass_ns, 0), 64 << 30)
+        };
         let edges = [
             (EBS, (None, None), 2_482_575_758, (16_384, 65_536)),
             (EBS, (Some(3_667), None), 2_482_575_758, (16_384, 65_536)),
@@ -1765,6 +1770,27 @@ mod tests {
     }
 
     #[test]
+    fn a_new_local_volume_takes_a_region_of_which_half_outweighs_four_of_its_passes() {
+        const GIB: u64 = 1 << 30;
+        let rows = [
+            (DeviceKind::Nvme, 64 * GIB, 8_192, 65_536),
+            (DeviceKind::Nvme, 64 * GIB, 8_193, 262_144),
+            (DeviceKind::Nvme, 64 * GIB, u64::MAX, 262_144),
+            (DeviceKind::Nvme, 64 * GIB - 1, u64::MAX, 65_536),
+            (DeviceKind::Hdd, 64 * GIB, u64::MAX, 65_536),
+            (DeviceKind::Ebs, 64 * GIB, u64::MAX, 16_384),
+        ];
+        let stated = (Some(256_000), Some(4_000_000_000));
+        for (kind, bytes, units, region) in rows {
+            let found = AttachShape::new_delta_region(kind, stated, (0, units), bytes);
+            assert_eq!(
+                found, region,
+                "{kind} of {bytes} bytes, {units} units a pass"
+            );
+        }
+    }
+
+    #[test]
     fn a_new_volume_gives_a_region_above_its_kind_s_least_at_most_a_64th_of_its_bytes() {
         const GIB: u64 = 1 << 30;
         let stated = (Some(256_000), Some(4_000_000_000));
@@ -1780,7 +1806,7 @@ mod tests {
             (DeviceKind::Nvme, (None, None), 64 * GIB, 262_144),
         ];
         for (kind, rates, bytes, region) in rows {
-            let found = AttachShape::new_delta_region(kind, rates, u64::MAX, bytes);
+            let found = AttachShape::new_delta_region(kind, rates, (u64::MAX, 0), bytes);
             assert_eq!(found, region, "{kind} of {bytes} bytes");
         }
     }

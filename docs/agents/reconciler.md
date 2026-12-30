@@ -2897,7 +2897,8 @@ where its file states them. For an owner of kind `nvme` or `hdd` give
 `units` hold the delta region of the kind
 ([The delta region of a volume](../sizing.md#the-delta-region-of-a-volume)).
 For 1,000,000 keys of 1,024 bytes on 64 GiB the line gives 114,652 units with
-16,387 delta blocks for `ebs` and 163,804 with 65,539 for the two others. A volume
+16,387 delta blocks for `ebs`, 360,412 with 262,147 for `nvme` and 163,804 with
+65,539 for `hdd`. A volume
 record of such an owner made from the `ebs` line starts as well, on that line's region,
 and its start can print no line of it. In two runs of another session an owner
 of 10,004,096 keys under 1,000 changes a second published each 11.62 s on
