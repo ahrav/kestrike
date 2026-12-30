@@ -18,6 +18,7 @@ use super::super::bounded::until;
 use super::super::state::pinned;
 use super::asked::SIZE_LEAST;
 use super::settle::{Limits, OVERWRITE_S};
+use crate::hardware_host::{Clocks, System};
 use crate::measure::input;
 use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
@@ -39,7 +40,15 @@ pub(super) struct Host {
     pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
     pub(super) overwrites: Limits,
     pub(super) clock: fn(Instant, Duration) -> Duration,
+    pub(super) now_us: fn() -> Result<u64, String>,
+    pub(super) pause: fn(Duration),
     pub(super) file_size: fn() -> io::Result<u64>,
+}
+
+pub(super) fn now_us() -> Result<u64, String> {
+    let now = System.monotonic_ns();
+    let now = now.map_err(|error| format!("the monotonic clock is not read: {error}"))?;
+    Ok(now / 1_000)
 }
 
 impl Host {
@@ -57,6 +66,8 @@ impl Host {
                 most: Duration::from_secs(5_400),
             },
             clock: |begun, _| begun.elapsed(),
+            now_us,
+            pause: std::thread::sleep,
             file_size: soft_file_size,
         }
     }

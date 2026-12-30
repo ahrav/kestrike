@@ -1,6 +1,7 @@
 kestrike-record <key> < value
 kestrike-record --help
 kestrike-record --version
+kestrike-record format-set
 
 Decodes one record of the off-volume store and prints labeled lines for
 its fields. <key> is the pk of the record's item in the store table, spelled as
@@ -261,3 +262,16 @@ format lines, names the variable on standard error and exits 1. Where
 standard output refuses the text, every build names that error alone on
 standard error and exits 1. The help of `kestrike-bind` gives
 the build command that records the revision.
+
+`format-set` as the one argument prints the format set this build declares,
+under the SHA-256 of the regular file at /proc/self/exe, which on the
+kernel's own /proc is the file the kernel started, the decoder's own
+executable where it is started by its path, in the form `kestrike-inspect
+format-set` prints its own, and exits 0. It reads no key and no standard
+input. It exits 2 where the executable could not be read or the set could
+not be written, with one line on standard error, `kestrike-record:
+format-set: ` and the cause, where that line can be written. A word behind
+`format-set` is a usage fault and exits 2, unless `--version` or `-V`
+stands anywhere on the command line: that word takes precedence, as the
+paragraph on the version states, and the decoder answers the version and
+prints no set.

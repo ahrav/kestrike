@@ -81,11 +81,11 @@ mod refusal {
 
     /// A default build asked to serve, to initialize, for its format set or for nothing exits 2 with the
     /// refusal alone on standard error and nothing on standard output, and the empty state directory it was
-    /// started in, and named, stays empty. The eight command lines a lab build answers, `init --config FILE`,
+    /// started in, and named, stays empty. The nine command lines a lab build answers, `init --config FILE`,
     /// `reset --config FILE`, `retire --config FILE --shard ID --volume ID`,
     /// `abandon --config FILE --shard ID --volume ID --others N`,
     /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`,
-    /// `supervise --config FILE`, `status --config FILE` and `format-set`, are
+    /// `supervise --config FILE`, `status --config FILE`, `launch --config FILE` and `format-set`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -104,7 +104,7 @@ mod refusal {
             "--takeover",
             "unsettled",
         ];
-        let invocations: [&[&str]; 15] = [
+        let invocations: [&[&str]; 16] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
@@ -117,6 +117,7 @@ mod refusal {
             ],
             &["supervise", "--config", named],
             &["status", "--config", named],
+            &["launch", "--config", named],
             &["format-set"],
             &serving,
             &["run"],

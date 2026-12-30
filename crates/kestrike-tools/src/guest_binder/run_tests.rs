@@ -933,7 +933,7 @@ fn the_registry_assigns_the_harness_case_to_the_guest_class() {
     let qemu = members(&inventory).get("qemu");
     let ids = namespace_ids(qemu).expect("the inventory names its namespace cases");
     let namespace: BTreeSet<&Text> = ids.iter().collect();
-    assert_eq!(namespace.len(), 8);
+    assert_eq!(namespace.len(), 9);
     let quoted = |text: &str| python::repr(&Value::String(text.into()));
     let expected: BTreeSet<[String; 3]> = ["ordinary", "miri"]
         .into_iter()

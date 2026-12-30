@@ -484,6 +484,7 @@ impl<'l, N: Native> Drive<'l, N> {
             entries: self.limits.io_queue_size,
             commands: self.limits.commands,
             pairs: self.per as u32,
+            part: self.limits.transfer,
         });
         Ok(Seat {
             holder: Lent {
@@ -694,6 +695,7 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             picks_to_removal_read: super::PICKS_BEFORE_REMOVAL_READ,
             slots: Some(seat.slots),
             limits: seat.limits,
+            part: seat.limits.transfer,
             slice: seat.slice,
             reservation_limits: None,
             own: None,
