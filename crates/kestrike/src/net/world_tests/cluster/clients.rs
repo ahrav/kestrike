@@ -60,7 +60,8 @@ pub(super) trait Logical {
     fn next_due(&self, now: u64) -> Option<u64>;
     /// Turns `client`'s driver at `now` and takes each terminal the turn
     /// wrote; the datagrams the turn's receive took off the client's links,
-    /// and above bit 32 the datagrams its sends put on them.
+    /// and above bit 32 the datagrams the links took from its sends, which
+    /// leaves out a datagram that a link refused.
     fn turn(&mut self, client: usize, now: u64) -> u64;
 }
 
@@ -244,14 +245,16 @@ impl<'m> Clients<'m> {
     }
 
     /// The datagrams the links have delivered toward `client`, and the
-    /// datagrams they have carried. Inside a turn of the client's driver no
-    /// owner sends, so what the links carry there the driver sent.
+    /// datagrams they have taken from the sends of its driver, whose end of
+    /// each link is end 0. The count is the engines' count of the sends
+    /// their transport took: a datagram that a link's bound refused is
+    /// not in it.
     fn traffic(&self, client: usize) -> (u64, u64) {
         self.nets[client]
             .iter()
-            .fold((0, 0), |(delivered, carried), net| {
+            .fold((0, 0), |(delivered, taken), net| {
                 let net = net.borrow();
-                (delivered + net.report(0).delivered, carried + net.carried())
+                (delivered + net.report(0).delivered, taken + net.taken(0))
             })
     }
 
@@ -264,7 +267,7 @@ impl<'m> Clients<'m> {
     /// its next turn is due at the links' next turn, when a link can have
     /// returned a reference or delivered a reply.
     fn turn(&mut self, client: usize, now: u64) -> u64 {
-        let (delivered, carried) = self.traffic(client);
+        let (delivered, taken) = self.traffic(client);
         let again = self.turned[client].replace(now) == Some(now);
         let driver = &mut self.drivers[client];
         let named = driver.turn(now);
@@ -282,7 +285,7 @@ impl<'m> Clients<'m> {
             Taken::Gone => unreachable!("only this module takes a terminal of its drivers"),
         });
         let (received, sent) = self.traffic(client);
-        (received - delivered) | (sent - carried) << 32
+        (received - delivered) | (sent - taken) << 32
     }
 }
 
@@ -314,6 +317,7 @@ impl Logical for Rc<RefCell<Clients<'_>>> {
 mod tests {
     use crate::net::driver::{KEY_NUMBER_BASE, Request};
     use crate::net::geometry::FRAGMENT_LEN;
+    use crate::net::link::LinkLimits;
     use crate::net::owner_tests::{OWNER, PRINCIPALS, key};
     use crate::net::put_tests::{TWO_CELLS, stands_drawn, two_declared_cells};
     use crate::sim::choice::Chooser;
@@ -395,5 +399,61 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// A client turn counts the datagrams the links took from its driver's
+    /// sends and none that a link refused. Client 0's links are bound to no
+    /// copied byte, so each refuses the HELLO that its engine offers, as the
+    /// links' counts of full refusals toward the owners show, and its turns
+    /// report no datagram sent. Client 1's links take its HELLOs: with no
+    /// owner polled and no fault drawn they stand queued toward the owners,
+    /// and its turns count exactly those. A count read from the links'
+    /// carried ordinal, which a refused datagram takes too, reports client
+    /// 0's refused HELLOs as sent.
+    #[test]
+    fn a_turn_counts_the_sends_its_links_took_and_none_they_refused() {
+        let draws = Rc::new(RefCell::new(Chooser::record(1, &[])));
+        let cells = two_declared_cells(&draws);
+        stands_drawn(cells, (OWNER, &PRINCIPALS), TWO_CELLS, |stands, drivers| {
+            let nets = [0, 1].map(|client| -> Vec<_> {
+                (stands.iter())
+                    .map(|stand| Rc::clone(&stand.nets[client]))
+                    .collect()
+            });
+            for net in &nets[0] {
+                net.borrow_mut().set_limits(LinkLimits {
+                    copy_bytes: 0,
+                    tx_slots: usize::MAX,
+                });
+            }
+            let mut clients = Clients::new(drivers, nets);
+            let toward_owners = |clients: &Clients<'_>, client: usize| -> (u64, u64) {
+                let nets = clients.nets[client].iter().map(|net| net.borrow());
+                nets.fold((0, 0), |(full, queued), net| {
+                    (full + net.report(1).full, queued + net.pending(1) as u64)
+                })
+            };
+            let mut sent = [0, 0];
+            for _ in 0..4 {
+                for (client, sent) in sent.iter_mut().enumerate() {
+                    *sent += clients.turn(client, 0) >> 32;
+                }
+            }
+            let (refused, queued) = toward_owners(&clients, 0);
+            assert!(
+                refused > 0 && queued == 0,
+                "the premise: client 0's links refused each datagram its engines offered: {refused} refused, {queued} queued"
+            );
+            assert_eq!(sent[0], 0, "client 0's turns count no send a link refused");
+            let (refused, queued) = toward_owners(&clients, 1);
+            assert!(
+                refused == 0 && queued > 0,
+                "the premise: client 1's links took each datagram its engines offered: {refused} refused, {queued} queued"
+            );
+            assert_eq!(
+                sent[1], queued,
+                "client 1's turns count each send a link took"
+            );
+        });
     }
 }

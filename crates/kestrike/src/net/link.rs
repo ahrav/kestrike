@@ -371,6 +371,9 @@ pub(crate) struct Net<'a> {
     draw_error: Option<ChoiceError>,
     /// Messages the link carried, the next one's ordinal.
     carried: u64,
+    /// The datagrams the link took from the sends of each end, by the
+    /// sending end.
+    taken: [u64; 2],
     /// Every datagram that reached its receiving end, delivered, truncated
     /// or missed at an empty ring, in order, at most the manifest's
     /// captures; a datagram a kill or a clear drops in flight never reaches
@@ -703,6 +706,11 @@ impl<'a> Net<'a> {
     /// later one.
     pub(crate) fn carried(&self) -> u64 {
         self.carried
+    }
+
+    /// The datagrams the link took from the sends of end `side`: each one a send call counted in the prefix it returned, a datagram the link then lost and a dead end's among them. A datagram that a bound or an unholdable source refused takes a carried ordinal and is not among them, and a send in a dead flow reaches no queue and is not counted.
+    pub(crate) fn taken(&self, side: usize) -> u64 {
+        self.taken[side]
     }
 
     pub(crate) fn pending(&self, side: usize) -> usize {
@@ -1148,6 +1156,7 @@ pub(crate) fn network_later<'a>(
         damaged_overflow: false,
         draw_error: None,
         carried: 0,
+        taken: [0; 2],
         deliveries: Vec::new(),
         deliveries_overflow: false,
         unattributed: false,
@@ -1457,7 +1466,10 @@ impl<'a> LinkEnd<'a> {
                 break;
             }
             match net.push(toward, datagram) {
-                Ok(true) => count += 1,
+                Ok(true) => {
+                    net.taken[self.side] += 1;
+                    count += 1;
+                }
                 Ok(false) => break,
                 Err(()) if count == 0 => {
                     return Err(DatagramError::Failed {
