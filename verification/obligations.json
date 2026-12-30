@@ -18505,6 +18505,24 @@
       "reference": "The liveness case loss-fence-live in crates/kestrike-tools/src/tla_check/loss_fence.rs, checked with -lncheck final, no symmetry or constraints and deadlock checking on, over the settings LOSS_FENCE_LIVE"
     },
     {
+      "id": "loss-fence-batch-ends-its-entries-ahead-of-its-requests",
+      "property": "loss-fence-batch-end-ahead-of-its-requests",
+      "transition": "the detach batch of a loss fence step whose barrier is acknowledged over bound instances, beside a binder of a standby entry on the displaced volume, an operator's hold and a relisting of the displaced owner's instance, in the loss fence model where a fence step can outlast its tick, with no restart, no abandon and no wait ahead of the fence; the model is of the ebs kind's loss flip and its check is a model check that runs on no device",
+      "invariant": "the step that lets a batch's first detach request out leaves no read of the displaced volume's record current: behind its acknowledged write-backs the batch ends the entries it names by one exact-version write of that record at the witness's read, so a standby's entry at a read ahead of the batch's end is refused, and where a binder's entry landed behind the witness the end is refused and the step sends nothing. LIMITS: the model holds no takeover, so it does not show what the write is for in the code, that a takeover's mark and a batch's end cannot both commit on one read of the displaced record; the model holds no version of the displaced record for a loop, so a peer's end, a flip's mark and the other loop's batch leave this loop's end to commit and a later request of the batch to go out, where the code refuses both, and its run in which the request takes no effect stands for the code's; a batch whose first request goes out with no write of the displaced record ahead of it violates the property (batch-without-its-end)",
+      "job": "tlc",
+      "module": "pr",
+      "tests": [
+        "loss-fence-stalled"
+      ],
+      "controls": [
+        {
+          "test": "batch-without-its-end",
+          "violation": "BatchEndsEntries"
+        }
+      ],
+      "reference": "The case loss-fence-stalled in crates/kestrike-tools/src/tla_check/loss_fence.rs over tla/LossFence.cfg with the settings LOSS_FENCE_STALLED and the symmetry of the two loops, which checks the action property BatchEndsEntries of tla/LossFence.tla beside Safety; tla/README.md, section Loss flip and its fence, states the abstractions and limits"
+    },
+    {
       "id": "loss-fence-sends-no-detach-behind-a-hold",
       "property": "loss-fence-detach-behind-an-unheld-receipt",
       "transition": "the loss flip of one shard from its displaced active volume to its verified spare behind the loss fence of two zone reconcilers, a binder of a standby entry on the displaced volume, an operator's hold, a relisting of the displaced owner's instance, a loop restart and an abandon of the attempt whose named spare's attaching host a loop reads lost, in the loss fence model; the model is of the ebs kind's loss flip, whose displaced and spare volumes are EBS volumes, and its check is a model check that runs on no device",
