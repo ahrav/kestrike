@@ -899,18 +899,25 @@ host counts the debt. The plan leaves the debt out for one retry: behind
 a second write that can commit, planned while the first debt charged, the
 volume's debt counts for its
 own placement as well, until the debt's evidence or its bound ends it. A
-write of a second reconciler that lands between two reads of one tick is
-charged at the first survey or restart read that reads its record as the
-loop admits it for a debt, at `fresh` with that one attach event. Where
-the next tick's survey reads the shard's records, that is the next tick,
-with one exception: the restart read sends the
-reads of its due volumes ahead of its other reads, so a receipt and an
-attach that land behind those reads and ahead of the pass's read of an
-omitted shard whose records name the volume are charged at that same
-tick. Where the record is rejected or takes a further event ahead of any
-such read, as by the step of the tick the write landed in, the write is
-charged at no tick. A debt that such a read has set stays until its
-evidence, the receipt's end or its bound ends it, whatever the record
+write of a second reconciler starts a charge at one of three points. A
+survey that reads its record as the loop admits it for a debt, at `fresh`
+with that one attach event, starts the debt for a shard of shared reach
+where the loop holds no entry of the volume for that host: a survey
+starts none for a shard of single reach, and an entry that names the host
+stays as it stands, past its bound as well. The restart read starts the
+debt where it reads that record of a due volume: for a listed shard of
+shared reach where its reread of the receipt names the volume as created
+or fails, which can be in the tick the write landed in; for an omitted
+shard of shared reach where the pass's read of its records shows a
+pending receipt that names the volume as created; and for a shard whose
+records are unread. The loop's own attach record write starts the debt
+where it returns `Ok` with no write, over the identical event of the
+second reconciler. A write
+that reaches none of these three, as where the record is rejected or
+takes a further event ahead of each of them, is charged at no tick. A
+debt that one of them has set stays until its evidence, a read of the
+shard's records with no pending receipt that names the volume, or its
+bound ends it, whatever the record
 reads later. While the read is owed in that time, the plan
 gives no new attachment slot. A replacement with no attach event waits,
 and so does a standby start, at every attachment gauge: one that needs a
