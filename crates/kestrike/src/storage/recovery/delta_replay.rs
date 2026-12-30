@@ -10,7 +10,7 @@
 //! - NO-SKIP: An INSERT applies only before its suffix's first hole. A hole is damage below the certified end, in a
 //!   block that passed its identity and crc checks, or where a later block of the suffix passed them and names a
 //!   command that starts above the hole (BLOCK-NAMES-COMMAND of `delta`, COMMAND-START of `suffix`). Every other
-//!   hole is the tail. Replay names the inserts it drops behind damage and drops the records behind a tail. A block
+//!   hole is the tail. Replay counts the inserts it drops behind damage and drops the records behind a tail. A block
 //!   that passed its identity and crc checks and fails its content check names its own LSN.
 //! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in
 //!   the earlier suffix's range at or above its certified end. The stop is that suffix's first hole when no earlier
@@ -99,7 +99,6 @@ pub struct SuffixReport {
 }
 
 impl SuffixReport {
-    /// The replay entries qualify for installation when `unread`, `damage`, and `other` are all empty.
     /// The warm install also refuses a load that withheld a slot or suffix entry. An unread
     /// unit may yield its records on a later read. Under a damage hole the entries are a partial history of the
     /// hole's suffix: they lack the inserts the hole lost and every insert behind it, and may keep an entry whose
