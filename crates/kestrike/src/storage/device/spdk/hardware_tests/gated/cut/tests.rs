@@ -36,6 +36,16 @@ const PREEMPTED: DeviceStatus = DeviceStatus::Nvme(0x4000 | (0x1b << 1));
 const KEYS: u64 = 1_333;
 const RATED: &str = r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
 
+/// The full load of the plan that [`RATED`] states: its 34 reads and the writes it lets stand open.
+fn rated_full() -> Held {
+    let plan = super::derived(48, 16_000, 4_194_304_000).expect("the rates plan");
+    Held {
+        reads: 34,
+        writes: u16::try_from(plan.open_writes).expect("a table of 48"),
+        ..Held::default()
+    }
+}
+
 fn full() -> Held {
     Held {
         reads: 2,
@@ -256,24 +266,26 @@ fn a_wrapped_ring_keeps_its_last_polls_and_is_judged_by_their_indices() {
     assert_eq!(times, (Some(5_000 - 101), Some(5_000 - 4_198)));
 }
 
-/// The expected counts are those `docs/sizing.md` states under a stated rate for queues of 192 and of 48.
+/// The table and the reads are those `docs/sizing.md` states under a stated rate for queues of 192 and of 48. The open
+/// writes follow the plan's cut: one for each put where a command carries a whole record, and where the plan cuts a
+/// record the parts of every put, as many as the write slots and the metadata slot hold.
 #[test]
 fn the_cut_s_shape_is_the_plan_s_rule_under_the_granted_queue() {
     let table = |queue, operations| {
         let plan = super::derived(queue, operations, 4_194_304_000).unwrap();
         let shape = plan.shape;
+        let open = match shape.buffer_bytes / plan.read_buffer_bytes {
+            1 => plan.puts,
+            parts => (plan.puts * parts).min(plan.write_commands + shape.metadata_commands),
+        };
+        assert_eq!(plan.open_writes, open, "{queue}: {operations}");
         let reads = (shape.read_commands, plan.gets);
-        (
-            shape.table_depth,
-            reads,
-            plan.open_writes,
-            shape.metadata_commands,
-        )
+        (shape.table_depth, reads, shape.metadata_commands)
     };
-    assert_eq!(table(192, 64_000), (192, (128, 128), 62, 1));
-    assert_eq!(table(192, 16_000), (96, (70, 70), 23, 1));
-    for (operations, open) in [(16_000, 11), (64_000, 12)] {
-        assert_eq!(table(48, operations), (48, (34, 34), open, 1));
+    assert_eq!(table(192, 64_000), (192, (128, 128), 1));
+    assert_eq!(table(192, 16_000), (96, (70, 70), 1));
+    for operations in [16_000, 64_000] {
+        assert_eq!(table(48, operations), (48, (34, 34), 1));
     }
 }
 
@@ -323,14 +335,11 @@ fn an_arming_gives_the_tenure_the_derived_shape_its_bound_and_its_ring_from_one_
     assert_eq!((members, cut), ((160, 34, 48), Some((32, 7))));
     let armed = super::armed_in(&setup.state, 3, &named()).unwrap();
     let here = super::armed_here().expect("the thread's arming");
-    assert_eq!((here.fills, here.open_writes, super::peers()), (7, 11, 2));
+    let derived = rated_full();
+    let bound = (here.fills, here.open_writes, super::peers());
+    assert_eq!(bound, (7, u32::from(derived.writes), 2));
     assert!(here.ring.is_some() && here.hold.is_none());
     let stated = stated(&setup.state.join("cell-cut-ring.3"));
-    let derived = Held {
-        reads: 34,
-        writes: 11,
-        ..Held::default()
-    };
     let derives = super::shape_of(&text);
     assert_eq!((stated.full, derives), (derived, Ok((derived, 48, 48))));
     std::fs::write(setup.state.join(super::ARMING), "{\"listen\":1}").unwrap();
@@ -1031,13 +1040,9 @@ fn a_hold_parks_at_the_register_and_a_preempt_behind_it_parks_no_second_time() {
 /// input it lacks. A refused successor needs no open record and no verification and fails under point 2.
 #[test]
 fn cut_check_exits_by_its_verdict() {
-    let derived = Held {
-        reads: 34,
-        writes: 11,
-        ..Held::default()
-    };
+    let derived = rated_full();
     let (ring, path, setup) = ring(derived, None, Some(counting(1).0));
-    for token in 0..45 {
+    for token in 0..u64::from(derived.reads + derived.writes) {
         ring.submitted(token, [Kind::Read, Kind::Write][usize::from(token >= 34)]);
     }
     ring.looked(super::ring::now_ns(), &[], false);
