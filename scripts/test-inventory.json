@@ -4746,6 +4746,7 @@
             "host::duties::status_tests::a_report_past_its_deadline_counts_in_pending_until_its_late_terminal",
             "host::duties::status_tests::a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_acknowledges_no_fill",
             "host::duties::status_tests::a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values",
+            "host::duties::status_tests::a_serving_tenure_s_status_states_the_gets_it_refused_ahead_of_its_end",
             "host::duties::status_tests::a_settled_publish_clears_the_owed_publication_before_the_next_step_samples",
             "host::duties::status_tests::a_status_behind_a_committed_publish_counts_the_metadata_commands_that_ended",
             "host::duties::status_tests::a_status_counts_a_following_read_in_io_from_its_end_on",

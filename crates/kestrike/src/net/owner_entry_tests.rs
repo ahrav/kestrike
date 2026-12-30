@@ -5,13 +5,13 @@ use super::frame::{Kind, Status, parse};
 use super::observe_tests::{bound_media, flip};
 use super::owner_tenure_tests::{observe, serve_at, shard_at, token, volume_record};
 use super::owner_tests::{OWNER, key, payload, wide_key};
-use super::put_tests::{Scene, fenced_coverage, scene, scene_over, versions};
+use super::put_tests::{Scene, fenced_coverage, request, scene, scene_over, versions};
 use crate::failover::attachments::Mismatch;
 use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeRecord, VolumeState};
-use crate::failover::report::tests::known;
+use crate::failover::report::tests::{as_written, known};
 use crate::failover::report::{
-    Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, PutRefusals, Recovery,
-    RecoveryKind, RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
+    Backlog, Captures, Coverage, Enumeration, Gauge, GetRefusals, Hold, Observed, PutRefusals,
+    Recovery, RecoveryKind, RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
 };
 use crate::failover::serving::{Cause, Event};
 use crate::sim::round::Actor;
@@ -43,8 +43,8 @@ pub(super) fn entry(scene: &Scene<'_, '_>, now: u64, observed: &Observed) -> Vol
     let entry = scene.owner.report_entry(now, observed).unwrap();
     assert_eq!(
         entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
-        Ok(entry),
-        "the entry encodes and decodes to itself"
+        Ok(as_written(entry)),
+        "the entry encodes and decodes to what its schema carries"
     );
     entry
 }
@@ -1110,8 +1110,22 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
             assert_eq!(scene.read(0, 1, 0).0, Some(super::fetch::Outcome::Complete));
             flip(scene.storage, &scene.control, 300);
             assert_ne!(scene.read(0, 1, 0).0, Some(super::fetch::Outcome::Complete));
+            scene.refresh(0);
+            scene.begin(0, request(1, 9), 7);
+            let busy = scene.get(0, request(1, 10), 1);
+            scene.inject(0, &busy);
+            scene.polls(2);
             let first = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
             assert_eq!((first.served, first.read_defects), (Some(1), Some(1)));
+            let refused = |busy| GetRefusals {
+                busy: Some(busy),
+                peer: Some(0),
+                table: Some(0),
+                reads: Some(0),
+                deadline: Some(0),
+                followers: Some(0),
+            };
+            assert_eq!(first.get_refusals, refused(1));
             super::restart_tests::kill(&mut life, scene);
             life.dead_mut(0)
                 .dispose(crate::storage::device::sim::QuiesceMode::AllReturned)
@@ -1124,6 +1138,8 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
                 "the relaunch serves a new tenure"
             );
             assert_eq!((next.served, next.read_defects), (Some(0), Some(0)));
+            assert_eq!(next.get_refusals, refused(0));
+            assert_eq!(crate::host::serve::refusal_line(&scene.owner), None);
         },
     );
 }

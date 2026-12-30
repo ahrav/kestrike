@@ -3,6 +3,8 @@
 use super::fetch::Outcome;
 use super::frame::{Header, Kind, Status};
 use super::owner::OwnerConfig;
+use super::owner_entry_tests::entry;
+use super::owner_tenure_tests::{observe, token};
 use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS};
 use super::pace::Shaper;
 use super::parked::FollowConfig;
@@ -10,6 +12,7 @@ use super::parked_tests::{self, NAME, open_upload};
 use super::put_tests::{Scene, request, scene, scene_with};
 use super::requests::GENERATION_LIMIT;
 use super::session::Caps;
+use crate::failover::report::{GetRefusals, Observed};
 use crate::host::serve::refusal_line;
 
 const HELD: u8 = 1;
@@ -35,7 +38,7 @@ const THREE_PLACES: OwnerConfig = OwnerConfig {
 };
 
 #[track_caller]
-fn stated(scene: &Scene<'_, '_>, causes: Causes) {
+fn stated(scene: &mut Scene<'_, '_>, causes: Causes) {
     let (generation, epoch) = scene.owner.authority_report().tenure;
     let Causes {
         busy,
@@ -54,6 +57,18 @@ fn stated(scene: &Scene<'_, '_>, causes: Causes) {
     );
     let refused = causes != Causes::default();
     assert_eq!(refusal_line(&scene.owner), refused.then_some(line));
+    let exhid = token(scene).exhid;
+    observe(scene, None, None, exhid);
+    let entry = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
+    let reported = GetRefusals {
+        busy: Some(busy),
+        peer: Some(peer),
+        table: Some(table),
+        reads: Some(reads),
+        deadline: Some(deadline),
+        followers: Some(followers),
+    };
+    assert_eq!(entry.get_refusals, reported);
 }
 
 fn answers(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) -> Vec<Status> {
@@ -81,7 +96,7 @@ fn refused(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) {
 #[test]
 fn a_get_on_a_wire_slot_a_put_holds_counts_as_busy() {
     scene(&PRINCIPALS, |mut scene| {
-        stated(&scene, Causes::default());
+        stated(&mut scene, Causes::default());
         scene.begin(0, request(0, 3), 7);
         let get = scene.get(0, request(0, 4), HELD);
         refused(&mut scene, 0, &get);
@@ -89,7 +104,7 @@ fn a_get_on_a_wire_slot_a_put_holds_counts_as_busy() {
             busy: 1,
             ..Causes::default()
         };
-        stated(&scene, causes);
+        stated(&mut scene, causes);
     });
 }
 
@@ -107,7 +122,7 @@ fn a_get_past_its_client_s_get_places_counts_as_peer() {
             peer: 1,
             ..Causes::default()
         };
-        stated(&scene, causes);
+        stated(&mut scene, causes);
     });
 }
 
@@ -131,7 +146,7 @@ fn a_get_that_finds_the_request_table_full_counts_as_table() {
             table: 1,
             ..Causes::default()
         };
-        stated(&scene, causes);
+        stated(&mut scene, causes);
     });
 }
 
@@ -146,7 +161,7 @@ fn a_get_past_the_gets_that_reads_back_counts_as_reads() {
             reads: 1,
             ..Causes::default()
         };
-        stated(&scene, causes);
+        stated(&mut scene, causes);
     });
 }
 
@@ -169,7 +184,7 @@ fn a_get_whose_bytes_cannot_leave_in_time_counts_as_deadline() {
             deadline: 1,
             ..Causes::default()
         };
-        stated(&scene, causes);
+        stated(&mut scene, causes);
     });
 }
 
@@ -188,13 +203,13 @@ fn a_get_past_a_fill_s_followers_counts_as_followers() {
         let _upload = open_upload(&mut scene);
         admitted(&mut scene, 1, &[1, 2], NAME);
         assert_eq!(scene.owner.parked_count(), 2, "premise: two GETs wait");
-        stated(&scene, Causes::default());
+        stated(&mut scene, Causes::default());
         let third = scene.get(1, request(3, 1), NAME);
         refused(&mut scene, 1, &third);
         let causes = Causes {
             followers: 1,
             ..Causes::default()
         };
-        stated(&scene, causes);
+        stated(&mut scene, causes);
     });
 }

@@ -46,6 +46,18 @@ pub(crate) fn known(used: u64, limit: u64) -> Gauge {
     }
 }
 
+pub(crate) fn as_written(entry: VolumeEntry) -> VolumeEntry {
+    let get_refusals = if SCHEMA < 16 {
+        GetRefusals::UNAVAILABLE
+    } else {
+        entry.get_refusals
+    };
+    VolumeEntry {
+        get_refusals,
+        ..entry
+    }
+}
+
 pub(crate) fn unavailable_headroom() -> Headroom {
     Headroom {
         ram: Gauge::Unavailable,
@@ -2076,6 +2088,14 @@ fn fields_and_fixtures() {
                 other: Some(0),
             },
             fills_waiting: Some(0),
+            get_refusals: GetRefusals {
+                busy: Some(0),
+                peer: Some(0),
+                table: Some(0),
+                reads: Some(0),
+                deadline: Some(0),
+                followers: Some(0),
+            },
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(
@@ -2084,7 +2104,7 @@ fn fields_and_fixtures() {
         );
         assert_eq!(
             entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
-            Ok(entry)
+            Ok(as_written(entry))
         );
         assert_eq!(
             (authority.tenure.0, authority.withdrawal),
@@ -3379,7 +3399,10 @@ fn report_grants_no_authority() {
             let observed = [Observed::UNAVAILABLE, filled][(cycle % 2) as usize];
             let entry = scene.owner.report_entry(at, &observed).unwrap();
             let sealed = writer.seal(&state, &[entry], at, at).unwrap();
-            assert_eq!(reader.accept(&sealed, key_of).unwrap().entries, [entry]);
+            assert_eq!(
+                reader.accept(&sealed, key_of).unwrap().entries,
+                [as_written(entry)]
+            );
             let claimed = VolumeEntry {
                 volume: entry.volume,
                 shard: entry.shard,

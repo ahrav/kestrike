@@ -6,13 +6,16 @@ use super::capture_tests::{capture_duties_under, policy_every, shard_record};
 use super::tests::{TEST_VIEW_US as VIEW_US, periods, records};
 use super::{Duties, Linked, Open, STATUS_US};
 use crate::failover::records::{MAX_CHAIN, Suffix};
+use crate::failover::report::tests::as_written;
 use crate::failover::report::{Observed, Phase, RecoveryStatus, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
 use crate::host::link::{Inbound, Link, Message, Request, Run, Status, decode, encode_status};
-use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, read_held, staged, staged_over};
+use crate::host::serve::loop_tests::{
+    ROUND_US, Rounds, Stage, read_held, refusing_two_gets, staged, staged_over,
+};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
@@ -78,6 +81,49 @@ fn received(status: &Status) -> Status {
 }
 
 #[test]
+fn a_serving_tenure_s_status_states_the_gets_it_refused_ahead_of_its_end() {
+    use crate::failover::report::GetRefusals;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let link = leaked();
+        let mut duties = linked_duties(&stage, link);
+        let stated: RefCell<Vec<(Phase, GetRefusals)>> = RefCell::default();
+        let refused = |peer| GetRefusals {
+            busy: Some(0),
+            peer: Some(peer),
+            table: Some(0),
+            reads: Some(0),
+            deadline: Some(0),
+            followers: Some(0),
+        };
+        let both = (Phase::Serving, refused(2));
+        let (served, record) = stage.serve_until(
+            refusing_two_gets(|| stated.borrow().contains(&both)),
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if let Some(status) = link.status.take()
+                    && let Some(entry) = status.entry
+                {
+                    let mut stated = stated.borrow_mut();
+                    stated.push((status.phase, entry.get_refusals));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let stated = stated.into_inner();
+        assert_eq!(
+            stated.first().map(|(_, first)| *first),
+            Some(refused(0)),
+            "a tenure's counts start at 0"
+        );
+        assert!(
+            record.contains(" busy 0 peer 2 table 0 reads 0 deadline 0 followers 0 "),
+            "the tenure's last line states the same counts: {record}"
+        );
+    });
+}
+
+#[test]
 fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() {
     use crate::failover::report::alarm_tests::{fired_on_entries, window_of};
     staged_over(warm_volume_certified(0), |mut stage| {
@@ -136,8 +182,12 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
         assert_eq!(status.entry, entry, "the status entry is the owner's entry");
         let entry: VolumeEntry = entry.unwrap();
         let wire = VolumeEntry::decode(&entry.encode().unwrap()).unwrap();
-        assert_eq!(wire, entry);
-        assert_eq!(received(&status), status);
+        assert_eq!(wire, as_written(entry));
+        let sent = Status {
+            entry: status.entry.map(as_written),
+            ..status
+        };
+        assert_eq!(received(&status), sent);
         assert_eq!(
             entry.roll_due,
             Some(false),
