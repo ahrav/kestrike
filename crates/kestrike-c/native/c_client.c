@@ -94,13 +94,13 @@
  * `attempts` and, where no attempt ended published, as `refused` the owner's
  * status of the latest attempt that ended failed with one, also where a later
  * attempt ended otherwise at the step's limit. The put's fact names the last
- * attempt's ending and `refused` one earlier attempt's status, so a failed
- * reply of more than one attempt does not say that the object is
- * unpublished: an attempt that ended unknown may have published. For a put
- * it published the service reads the completion's deciding endpoint and that
- * endpoint's row, ahead of the submit of the request that published and
- * behind its completion, and states the session only where both reads hold
- * the same one.
+ * attempt's ending and `refused` the status of that attempt or of an earlier
+ * one, so a failed reply of more than one attempt does not say that the
+ * object is unpublished: an attempt that ended unknown may have published.
+ * For a put it published the service reads the completion's deciding
+ * endpoint and that endpoint's row, ahead of the submit of the request that
+ * published and behind its completion, and states the session only where
+ * both reads hold the same one.
  *
  * The answer of `status` holds the facts of the steps the start answered and,
  * beside them, by the facts' keys in their byte order, what the hosted

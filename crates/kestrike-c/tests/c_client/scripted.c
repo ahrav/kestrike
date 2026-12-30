@@ -79,7 +79,8 @@
  *   `refused`, for a submit that gives no ticket, or `published`, which is
  *   the owner's own answer.
  * - `gets:<endings>`: the endings of the gets from here on, in the same
- *   form: `missing`, or `read`, which is the owner's own answer.
+ *   form: `missing`, `unavailable`, or `read`, which is the owner's own
+ *   answer.
  *
  * `poll` returns the C library's answer. Under a script, the word of
  * KESTRIKE_SCRIPT_READY, it first holds back its first answer that standard
@@ -541,8 +542,9 @@ static unsigned owner_found(const uint8_t *key)
 
 /*
  * A get of THE SCRIPTED OWNER: failed where it meets an owner that is gone,
- * else ended as the act `gets` says, which is missing or the owner's own
- * answer: complete with the bytes the owner keeps under `key`, or missing.
+ * else ended as the act `gets` says, which is missing, unavailable or the
+ * owner's own answer: complete with the bytes the owner keeps under `key`,
+ * or missing.
  */
 int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
 		     uint64_t intended_us, uint64_t deadline_us,

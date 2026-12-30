@@ -1133,9 +1133,10 @@ mod program {
     /// the lock's entry that a start makes. So does a line of 66
     /// identifiers: the reader keeps two and refuses the third where it
     /// stands, and a reader that kept each one it read would write 64 of
-    /// them past its two places, which on this target's stack ends the
-    /// process by a signal; that last line shows the bound only by such an
-    /// end and depends on the stack's layout. The hosted program's reader
+    /// them past its two places, which on this target's stack ends
+    /// `c_client` by a signal; that last line shows the bound only by such
+    /// an end, of the one program, and depends on the stack's layout. The
+    /// hosted program's reader
     /// takes a line of another count, and its configuration refuses it.
     ///
     /// The case rejects a table that takes one `--endpoint` alone or a
@@ -1536,10 +1537,11 @@ mod program {
     /// exercise's case.
     ///
     /// Ahead of the first fill the owner holds nothing and the start saw no
-    /// change, so a get fails on the fill set's four misses. A put whose
-    /// endpoint's row holds another session behind its completion than
-    /// ahead of its submit states its endpoint and no session,
-    /// `101.9:0:-:-`: the stand-in's act `moved` activates a
+    /// change, so a get fails on the fill set's four misses, and behind the
+    /// first put a get that reads the fill set and misses that put fails
+    /// as well. A put whose endpoint's row holds another session behind its
+    /// completion than ahead of its submit states its endpoint and no
+    /// session, `101.9:0:-:-`: the stand-in's act `moved` activates a
     /// session between the two reads. Neither the put ahead of it nor the
     /// put behind it shows a change against it, since one of the two owners
     /// was not read whole: the get behind each leaves no `first_hit_us`. So
@@ -1631,6 +1633,14 @@ mod program {
                 format!("ok {stored} us={}", us(4)),
             ),
             published(0, 1),
+            said("!gets:read,read,read,read,missing,read", String::new()),
+            said(
+                get,
+                format!(
+                    "failed code=check:get get={fill},100.9:Missing:- us={}",
+                    us(5)
+                ),
+            ),
             said("!moved", String::new()),
             published(1, 1),
             said(get, format!("ok get={two} us={}", us(6))),
@@ -1763,12 +1773,12 @@ mod program {
     ///
     /// A put that is published ends at its one attempt. A put of 24 ms
     /// whose attempts end failed, failed, failed with no status and then
-    /// unknown rests 5 ms behind each and ends with `attempts=4`: the
-    /// attempts end 1, 7, 13 and 19 ms into the step, and a fifth would
-    /// begin at the limit itself, where the step submits nothing. Its reply
-    /// holds the last attempt's `Unknown` and `refused=26`, the owner's
-    /// status of the latest attempt that ended failed with one, which is
-    /// the second. A put that failed and is then
+    /// unknown rests 5 ms behind each of the first three and ends with
+    /// `attempts=4`: the attempts end 1, 7, 13 and 19 ms into the step, and
+    /// a fifth would begin at the limit itself, where the step submits
+    /// nothing. Its reply holds the last attempt's `Unknown` and
+    /// `refused=26`, the owner's status of the latest attempt that ended
+    /// failed with one, which is the second. A put that failed and is then
     /// published passes with `attempts=2` and no `refused`. A put that the
     /// owner was unavailable to is offered again inside its one attempt,
     /// behind 1 ms: it ends published with `attempts=1`, and the status
@@ -1780,9 +1790,9 @@ mod program {
     /// endpoint and no session.
     ///
     /// The case rejects a put that ends at its first failure or submits a
-    /// further attempt at its limit or past it, a rest of another length or
-    /// none, a count of submits
-    /// in the place of attempts, a reply that states the status of the
+    /// further attempt at its limit or past it, a put that does not rest
+    /// or rests 1 ms, a count of submits in the place of attempts, a reply
+    /// that states the status of the
     /// first failed attempt or of the last attempt alone, that loses the
     /// status behind a failed attempt that states none, or states one
     /// behind a put that was published, a put again behind a submit that
