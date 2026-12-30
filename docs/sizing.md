@@ -1548,6 +1548,12 @@ write buffers of 131,072 bytes, 16 maintenance buffers and 2,048 receive
 buffers: 85,983,232 bytes, 41 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
 
+Of those receive buffers 992 hold the bytes of puts. A client sends up to 16
+fragments of a put of two fragments or more ahead of READY, so the 23 puts take
+at most 368 buffers with them. They are part of the 32 fragments of each put's
+window, so they add no buffer. The port asks for a receive ring of 1,024
+datagrams.
+
 A record of one page, as an object of 1,000 bytes gives, shares its write
 command with others. Such records take adjoining units of one part of the
 payload, up to 32 in a row, and those that wait together go out as one command

@@ -2238,6 +2238,20 @@ fn the_sizing_page_states_the_plan_s_figures() {
         backed / huge
     ));
     page.states(&format!(
+        "Of those receive buffers {} hold the bytes of puts. A client sends up to {} fragments of a put of two \
+         fragments or more ahead of READY, so the {} puts take at most {} buffers with them. They are part of the \
+         {} fragments of each put's window, so they add no buffer. The port asks for a receive ring of {} datagrams.",
+        grouped(u64::from(local.receive() - local.dataplane().reserve)),
+        caps.put.ahead_large,
+        caps.put.puts,
+        caps.put.puts * caps.put.ahead_large,
+        caps.put.window,
+        grouped(u64::from(crate::native::rx_ring_for(
+            local.dataplane().receive,
+            u16::MAX
+        )))
+    ));
+    page.states(&format!(
         "On `nvme` the owner takes {} datagrams in a poll and sends as many.",
         caps.batch
     ));
