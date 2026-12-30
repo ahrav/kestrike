@@ -1163,7 +1163,7 @@ answers each reservation Report inside 100 ms:
 | Key | Value | What it decides |
 | --- | --- | --- |
 | `window_us` | 10,000,000 | The owner serves for this long behind the submission of the last Report that showed it holding, and admits nothing outside that window. A shard of single reach starts only at 10,000,000 or below (`WINDOW_MAX_US` in `crates/kestrike/src/failover/single_reach.rs`). |
-| `report_period_us` | 1,000,000 | A serving owner of a shared volume submits its next Report this long behind the one before it, whatever it serves. An owner of single reach sends no Report: its bring-up reads its shard record at this period, and once it serves, each view's read of that record renews its window ([On a local NVMe device](#on-a-local-nvme-device)). |
+| `report_period_us` | 1,000,000 | A serving owner of a shared volume submits its next Report this long behind the one before it, whatever it serves. It holds one Report pending, so under a period shorter than a Report takes the next one leaves when the one before returns, and the volume's answer time sets the rate. The loader refuses a period below 10,000 (`DEVICE_REPORT_PERIOD_FLOOR_US` in `crates/kestrike/src/host/config.rs`): twice the 5 ms the plan takes for one Report's service (`REPORT_SERVICE_US`), which holds an owner to 100 Reports a second. An owner of single reach sends no Report: its bring-up reads its shard record at this period, and once it serves, each view's read of that record renews its window ([On a local NVMe device](#on-a-local-nvme-device)). |
 | `report_deadline_us` | 100,000 | A Report that is not certified this long behind its submission renews no window, and the owner gives it up. |
 | `clock_error_us` | 1,000 | The host's clock error, which the loader's rule adds to what the window has to pass. No code enforces it. |
 | `retry_max` | 2 | A bring-up whose driver refuses its periodic Report as unverified, out of range or unsupported more than this many times in a row ends held. |
@@ -1179,9 +1179,23 @@ also refuses a `window_us` of 75,758,565 or more, which could reach the
 lowest `detach_settle_us` that a zone's file can state, by the clock rates
 of the zone's own check (`WindowSettle`), and a `registrant_max` of 1 or 2
 (`PairCap`), which leaves a standby no room beside an owner and an ended
-pair. The zone's file repeats the four times and the two counts under
+pair. It refuses a `report_period_us` below 10,000 by its key, its value
+and the floor: a file that states 9,999 ends the start with
+`the configuration is refused: DeviceReportPeriod { key: Field("report_period_us"), value: 9999, floor: 10000 }`.
+A file with a shorter period that an earlier build loaded is refused so at
+its next start; raise the period in the file before the new executable
+starts. The zone's file repeats the four times and the two counts under
 `owner`
 ([Configuration file](agents/reconciler.md#configuration-file)).
+
+Runs on the plan's simulated device and store, one run a cell of 30 s, with
+a driver that answers a Report in the stated time: under a period of 10,000
+an owner submitted 100 Reports a second at a Report of 0.3 ms, of 1 ms and
+of 5 ms; under a period of 1,000, 1,000 a second at 0.3 ms and at 1 ms and
+200 at 5 ms; under a period of 1, which a loader without the floor
+admitted, 3,333, 1,000 and 200. Each count was the same at rest and beside
+3,571 hits a second, and at rest the owner sent its volume no other
+command. No device ran.
 
 The sum with `view_us` is the rule POLL-WITHIN-WINDOW. The serving authority
 defers a registrant that no record names for one serving window from the
