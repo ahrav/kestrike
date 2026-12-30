@@ -10887,13 +10887,16 @@
             "program::the_programs_build_from_the_one_header_and_stand_beside_the_library_they_load",
             "program::a_refused_line_ends_at_status_2_with_the_usage_line_and_no_effect",
             "program::a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand",
+            "program::a_second_peer_reaches_the_start_and_a_third_or_one_named_twice_is_refused",
             "program::the_key_file_is_refused_in_each_state_of_its_rule_ahead_of_any_start",
             "program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c",
             "program::stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count",
             "program::the_arena_s_backing_pages_in_c_are_the_validator_s_for_the_same_words",
             "program::the_service_manager_is_told_ready_only_behind_a_line_that_went_out_inside_its_bound",
             "program::a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise",
-            "program::a_serve_whose_stop_reads_the_contained_outcome_keeps_its_process_alive"
+            "program::a_serve_whose_stop_reads_the_contained_outcome_keeps_its_process_alive",
+            "program::the_start_of_a_line_of_two_peers_is_given_both_a_client_for_each_and_one_slot_of_both",
+            "program::status_answers_the_peers_rows_member_for_member_and_its_code_where_their_read_fails"
           ]
         },
         "header": {
