@@ -337,9 +337,9 @@ impl Asked {
     fn stepped(
         &self,
         gate: &mut Gate,
-        started: &mut [Started],
+        started: &mut Vec<Started>,
         look: &dyn Fn(&mut Gate) -> u64,
-        (hears, end_us): (&Receiver<(usize, Heard)>, u64),
+        (said, hears, end_us): (&Said, &Receiver<(usize, Heard)>, u64),
     ) -> Option<String> {
         let mut refusal = None;
         loop {
@@ -362,6 +362,14 @@ impl Asked {
                     now = look(gate);
                 }
             }
+            let next = started.len();
+            if gate.starts(next) {
+                match self.started(next, said) {
+                    Ok(owner) => started.push(owner),
+                    Err(error) => gate.close(format!("owner {next} does not start: {error}")),
+                }
+                continue;
+            }
             match gate.act(now) {
                 Act::Done => return refusal,
                 Act::Send(at, word) => {
@@ -373,6 +381,7 @@ impl Asked {
                 }
                 Act::Close(why) => {
                     started.iter_mut().for_each(|owner| owner.go = None);
+                    gate.leave(started.len());
                     refusal = Some(why);
                 }
                 Act::Wait(_) if now >= end_us => return refusal,
@@ -414,16 +423,7 @@ impl Asked {
             now.unwrap_or(end_us)
         };
         let mut started = Vec::new();
-        for at in 0..self.owners.len() {
-            look(&mut gate);
-            match gate.is_open().then(|| self.started(at, &said)) {
-                Some(Ok(owner)) => started.push(owner),
-                Some(Err(error)) => gate.close(format!("owner {at} does not start: {error}")),
-                None => break,
-            }
-        }
-        (started.len()..self.owners.len()).for_each(|at| gate.heard(at, Heard::End));
-        let refusal = self.stepped(&mut gate, &mut started, &look, (&hears, end_us));
+        let refusal = self.stepped(&mut gate, &mut started, &look, (&said, &hears, end_us));
         let owners = (0..self.owners.len()).map(|at| {
             let left = now_us().map(|now| Duration::from_micros(end_us.saturating_sub(now)));
             self.ended(at, started.get_mut(at), left)

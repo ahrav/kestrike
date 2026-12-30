@@ -62,6 +62,22 @@ impl Gate {
         matches!(self.closed, Closed::Open)
     }
 
+    /// Whether the owner behind the first `started` starts now: it waits for the first word of the one
+    /// ahead, which an owner writes once its drive is bound.
+    pub(super) fn starts(&self, started: usize) -> bool {
+        let bound = started
+            .checked_sub(1)
+            .is_none_or(|ahead| self.owners[ahead].said > 0);
+        self.is_open() && started < self.owners.len() && bound
+    }
+
+    /// Ends the gates of the owners behind the first `started`, which a closed gate never starts.
+    pub(super) fn leave(&mut self, started: usize) {
+        self.owners[started..]
+            .iter_mut()
+            .for_each(|owner| owner.ended = true);
+    }
+
     pub(super) fn ended(&self, at: usize) -> bool {
         self.owners[at].ended
     }

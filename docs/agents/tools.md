@@ -5492,6 +5492,9 @@ directory, gate and share of node 0's free 2 MiB pages.
   at the most. udev opens a drive again behind a writer's close, which would else end an owner at its bind. The asks
   are one look ahead of the first start. They see the descriptors that processes of the host hold open by name,
   so the command refuses to run in another PID namespace than the host's, and an owner's bind is the whole check.
+- The command starts each owner behind the first word of the one ahead, which that owner writes once its drive is
+  bound. A bind lists the descriptors of every process and opens its own while it does, so two binds at once can
+  each refuse the other with `identity: unverifiable what=processes-descriptors`.
 - The command's limit is the owners' own and 120 seconds more, and it begins behind the asks.
 - `--load-at-us` holds the first phase until an instant of the host's `CLOCK_MONOTONIC`, so the binds and the
   zeroing stand inside a rest that both sides of a pair take. An owner that is ready later delays the release.

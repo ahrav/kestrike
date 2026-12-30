@@ -32,7 +32,7 @@ echo "stat $(< /proc/$$/stat)"
 echo "given $KESTRIKE_CELL_DEVICE $KESTRIKE_CELL_STATE $KESTRIKE_CELL_HUGEPAGES"
 ls -l /proc/$$/fd
 echo "gate $$ $go"
-if [ "$HOLD" ]; then until_file "$HOLD"; fi
+if [ "$HOLD" ] && [ "$own" = C ]; then until_file "$HOLD"; fi
 for word in load steady saturation; do
   case "$FAULT" in
   "$own $word") echo "measure: $word is refused" >&2; exit 3;;
@@ -196,6 +196,40 @@ fn three_owners_are_released_phase_by_phase_on_their_own_processors_and_pipes() 
     assert!(self::ran(&asked).is_err(), "the directory is taken");
 }
 
+/// The first word of an owner stands behind its bind, whose look for a drive's holders lists the
+/// descriptors of every process. Two looks at once can each refuse the other.
+#[test]
+fn an_owner_starts_behind_the_first_word_of_the_one_ahead_and_not_behind_its_failure() {
+    let scratch = Scratch::new("measure-host-start");
+    let mut own = asked(&scratch.0, "");
+    let binds = "echo \"$KESTRIKE_CELL_ADMITTED_SERIAL binds\" >> \"$LOG\"; sleep 0.3\n\
+                 echo \"$KESTRIKE_CELL_ADMITTED_SERIAL is bound\" >> \"$LOG\"\n";
+    own.args[1] = format!("{binds}{STEPPED}").into();
+    let ran = self::ran(&own).expect("the owners run");
+    assert_eq!((ran.refusal.as_deref(), ran.released_us.len()), (None, 3));
+    let log = log(&scratch);
+    let first: Vec<&str> = log.lines().take(6).collect();
+    let each = [
+        "A binds",
+        "A is bound",
+        "B binds",
+        "B is bound",
+        "C binds",
+        "C is bound",
+    ];
+    assert_eq!(first, each);
+    let scratch = Scratch::new("measure-host-start");
+    let own = asked(&scratch.0, "B load");
+    let ran = self::ran(&own).expect("the call ends");
+    let why = "owner 1 ended its gate behind 0 words; the first line of owner 1's error is: measure: load is refused";
+    assert_eq!(ran.refusal.as_deref(), Some(why));
+    assert_eq!(
+        exits(&ran),
+        [(Some(4), None), (Some(3), None), (None, None)]
+    );
+    assert!(!own.dir.join("owner-2").exists());
+}
+
 #[test]
 fn an_early_end_closes_the_other_gates_and_signals_no_owner() {
     let scratch = Scratch::new("measure-host-start");
@@ -233,7 +267,8 @@ fn an_owner_past_the_limit_is_left_running_unsignalled_and_named() {
     let mut asked = asked(&scratch.0, "");
     let release = scratch.0.join("release");
     let hold = format!(
-        "trap 'exit 9' TERM INT HUP; echo up >> \"$LOG\"; for _ in {{1..800}}; do \
+        "trap 'exit 9' TERM INT HUP; echo up >> \"$LOG\"; \
+         eval \"echo load >&${{KESTRIKE_CELL_STEP#*,}}\"; for _ in {{1..800}}; do \
          [ -e {release:?} ] && {{ echo whole >> \"$LOG\"; exit; }}; sleep 0.05; done"
     );
     asked.args = vec!["-c".into(), hold.into()];
@@ -271,6 +306,7 @@ fn an_owner_of_a_local_kind_gets_its_drive_s_serial_and_a_cache_name_of_its_own(
         let looks = asked.limit_us / 50_000;
         asked.args[1] = format!(
             "echo \"${{KESTRIKE_CELL_VOLUME-unset}} ${{KESTRIKE_CELL_SERIAL-unset}}\"\n\
+             eval \"echo load >&${{KESTRIKE_CELL_STEP#*,}}\"\n\
              for ((left = {looks}; left > 0; left--)); do\n\
              [ -e \"$RUN/owner-1.out\" ] && break; sleep 0.05\n\
              done"
@@ -520,7 +556,7 @@ fn an_exited_owner_s_gate_has_one_deadline_whatever_the_others_say_meanwhile() {
     let scratch = Scratch::new("measure-host-start");
     let asked = asked(&scratch.0, "");
     let mut gate = Gate::new(1, asked.words, 0);
-    let mut started = [child("/bin/true")];
+    let mut started = vec![child("/bin/true")];
     started[0].child.wait().expect("the owner exits");
     let ((said, hears), looks) = (mpsc::channel(), AtomicUsize::new(0));
     let looked = |_: &mut Gate| {
@@ -536,7 +572,7 @@ fn an_exited_owner_s_gate_has_one_deadline_whatever_the_others_say_meanwhile() {
                 behind()
             })
         });
-        let why = asked.stepped(&mut gate, &mut started, &looked, (&hears, 0));
+        let why = asked.stepped(&mut gate, &mut started, &looked, (&said, &hears, 0));
         (why, others.join().expect("the others end"))
     });
     assert_eq!(
@@ -558,7 +594,7 @@ fn a_signal_that_arrives_in_the_wait_for_an_exited_owner_s_gate_sends_no_word_be
     assert_eq!(gate.act(0), Act::Send(0, "load"));
     gate.heard(0, Heard::Took);
     let (go, words) = mpsc::channel();
-    let mut started = [child("/bin/true"), child("/bin/cat")];
+    let mut started = vec![child("/bin/true"), child("/bin/cat")];
     started[0].child.wait().expect("the first owner exits");
     started[1].go = Some(go);
     let ((said, hears), looks) = (mpsc::channel(), Cell::new(0));
@@ -574,7 +610,8 @@ fn a_signal_that_arrives_in_the_wait_for_an_exited_owner_s_gate_sends_no_word_be
         }
         0
     };
-    let why = asked.stepped(&mut gate, &mut started, &looked, (&hears, 60_000_000));
+    let ends = (&said, &hears, 60_000_000);
+    let why = asked.stepped(&mut gate, &mut started, &looked, ends);
     drop(started[1].child.stdin.take());
     started[1].child.wait().expect("the second owner exits");
     assert_eq!(why.as_deref(), Some("signal 15 arrived"));
@@ -831,15 +868,15 @@ fn an_owner_whose_pipe_is_locked_delays_no_other_gate_and_not_the_end() {
     if !alone() {
         return;
     }
-    let (_scratch, asked, ran, mut far) = ran_with_the_first_pipe_locked("B load");
+    let (_scratch, asked, ran, mut far) = ran_with_the_first_pipe_locked("C load");
     assert_eq!(
         exits(&ran),
-        [(None, None), (Some(3), None), (Some(4), None)]
+        [(None, None), (Some(4), None), (Some(3), None)]
     );
-    assert!(said(&asked, 2).ends_with("closed at load\n"));
+    assert!(said(&asked, 1).ends_with("closed at load\n"));
     let why = ran.refusal.expect("a refusal");
     assert!(
-        why.starts_with("owner 1 ended its gate behind 0 words"),
+        why.starts_with("owner 2 ended its gate behind 0 words"),
         "{why}"
     );
     far.set_read_timeout(Some(Duration::from_millis(1)))

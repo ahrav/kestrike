@@ -48,7 +48,9 @@ CPUS is a list as 0-3,8 of two processors or more below 128, to which the owner 
 the call. Take them from node 0, where the pages are, and keep other work and this command off them and off
 their sibling threads. The measuring thread takes the one it starts on, and the others hold its helpers.
 No owner starts while a drive is held: the command asks every 200 ms, for 180 seconds at the most, whether a
-process has a drive open or udev holds events back, and starts all owners once two asks in a row find none.
+process has a drive open or udev holds events back, and starts the first owner once two asks in a row find none.
+Each later owner starts behind the first word of the one ahead: two binds at once can each refuse the other, as
+each opens and closes descriptors while it lists those of every process.
 The asks read the open files of the host's processes ahead of the first start, so the command refuses to run
 in another PID namespace than the host's, and an owner's bind is the whole check. Each owner overwrites its
 drive ahead of load.
