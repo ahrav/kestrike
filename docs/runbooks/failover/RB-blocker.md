@@ -3738,17 +3738,19 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
 
   Where a read cannot be made or a proof fails, make no act: the shard waits, and the step escalates to
   `{escalation_owner}` with the reads made.
-- **Action:** first give the standing file a second name in its directory, which keeps it. Then rename the
-  earlier artifact's owner executable, from a name in that directory, into the place of the file that the host's
-  owner units start: the path holds one whole file or the other at every moment. On this tree the path is
-  `/usr/local/bin/kestrike-owner`, the `ExecStart` of the unit. The shell that makes the rename is the one of
-  Required access: on every build but a lab build it reads `TBD - BLOCKS EXECUTION`. Stop and start no unit of
-  another owner, and give no unit an `ExecStart` of its own. An owner whose every start ends takes the file at its
-  supervisor's next start of a child, within the supervisor's backoff of 8 s at the most
-  ([RB-activation](RB-activation.md) step 1). An owner that parked, or that hangs in its start, does not
-  end: its supervisor waits on it, and the file reaches it behind a restart of its unit alone.
-  That restart is a stop and a start of an owner process: on a lab host the unit's restart that
-  [RB-activation](RB-activation.md) states, and for a production owner `TBD - BLOCKS EXECUTION`, as the stop of
+- **Action:** first read the SHA-256 of the standing file. Where it is that of the earlier artifact's owner
+  executable, this rename was made already and its record is missing: make no keep and no rename, since a second keep
+  would put the earlier build under the kept name, and go on behind the rename. Otherwise give the standing file a
+  second name in its directory, which keeps it. Then rename the earlier artifact's owner executable, from a name in
+  that directory, into the place of the file that the host's owner units start: the path holds one whole file or the
+  other at every moment. On this tree the path is `/usr/local/bin/kestrike-owner`, the `ExecStart` of the unit. The
+  shell that makes the rename is the one of Required access: on every build but a lab build it reads
+  `TBD - BLOCKS EXECUTION`. Stop and start no unit of another owner, and give no unit an `ExecStart` of its own. An
+  owner whose every start ends takes the file at its supervisor's next start of a child, within the supervisor's
+  backoff of 8 s at the most ([RB-activation](RB-activation.md) step 1). An owner that parked, or that hangs in
+  its start, does not end: its supervisor waits on it, and the file reaches it behind a restart of its unit alone. That restart
+  is a stop and a start of an owner process: on a lab host the unit's restart that [RB-activation](RB-activation.md)
+  states, and for a production owner `TBD - BLOCKS EXECUTION`, as the stop of
   [step T2](#step-t2-stop-the-stalled-owner-process). An owner of the other case that serves takes the file at its
   next end: restart no unit for it.
 - **Expected invariant:** the rename ends no process. The shard's owner starts the earlier build at its next start
@@ -3774,8 +3776,9 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
   them and the unit's status. Another owner of the host ended and does not serve on the earlier build: take its shard by
   [step 1](#step-1-find-the-blocked-shard) and escalate. The gate halts `digest` or `incompatible` on the host's
   report behind the act: [RB-wave](RB-wave.md) step 5 holds the act for those two reasons.
-- **Retry or reconcile:** a second rename of the same file changes nothing. Take this step for another host only
-  once this host shows both proofs of the Expected invariant.
+- **Retry or reconcile:** a second rename of the same file changes nothing, and a second keep behind it loses the
+  wave's build: read the standing file first, as the Action states. Take this step for another host only once this
+  host shows both proofs of the Expected invariant.
 - **Rollback or roll-forward:** rename the kept file back into place, under the same proofs and approval: each
   owner process of the host then starts the wave's build behind its next end. A start that committed on the
   earlier build stands, with its attempt counter and its writes. Roll forward: the `Rollback` of

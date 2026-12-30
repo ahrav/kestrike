@@ -2576,7 +2576,7 @@
   {"case": "a_committed_blocker_gives_an_owner_that_no_rollback_restarts_the_earlier_build_in_its_host_s_file",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"step": "B1", "field": "Action"}],
-   "order": ["first give the standing file a second name in its directory, which keeps it.",
+   "order": ["first read the SHA-256 of the standing file.", "make no keep and no rename, since a second keep would put the earlier build under the kept name", "Otherwise give the standing file a second name in its directory, which keeps it.",
              "On this tree the path is `/usr/local/bin/kestrike-owner`, the `ExecStart` of the unit.",
              "The shell that makes the rename is the one of Required access: on every build but a lab build it reads `TBD - BLOCKS EXECUTION`.",
              "Stop and start no unit of another owner, and give no unit an `ExecStart` of its own.",
