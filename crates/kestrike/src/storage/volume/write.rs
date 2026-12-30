@@ -276,6 +276,10 @@ impl WriteRecord<'_> {
         u32::from(self.extent_units) + u32::from(self.apart) == self.progress.len_units
     }
 
+    fn is_small(&self) -> bool {
+        PutClass::of(u64::from(self.progress.len_units) * IO_UNIT as u64) == PutClass::Small
+    }
+
     pub(super) fn raise(&mut self, clients: &mut ClientWrites) {
         self.progress.outstanding_commands += 1;
         if let Some(held) = clients.held_by(self.tag) {
@@ -607,6 +611,37 @@ fn seat<P: Platform>(
     }
 }
 
+#[derive(Clone, Copy)]
+struct Joining {
+    join: u32,
+    small: u32,
+    alone: bool,
+}
+
+impl Joining {
+    fn bound(&self, run: &Run<'_>, small: bool) -> u32 {
+        match run.small && small {
+            true => self.small,
+            false => self.join,
+        }
+    }
+
+    fn run_for(
+        &self,
+        runs: &[Run<'_>],
+        open: &std::collections::VecDeque<u32>,
+        (range, token, small): (&DeviceRange, Option<crate::failover::serving::Token>, bool),
+        capacity: (usize, usize),
+    ) -> Option<u32> {
+        let members = self.join as usize / IO_UNIT;
+        open.iter().copied().find(|&index| {
+            let run = &runs[index as usize];
+            let bound = self.bound(run, small);
+            run.accepts(range, token, (members, bound, self.alone), capacity)
+        })
+    }
+}
+
 const fn joins(write_join: u32, pages_out: Option<u32>, units: u32) -> bool {
     write_join > 0 && (pages_out.is_none() || units == 1)
 }
@@ -810,6 +845,41 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (true, Some(small)) => small.min(self.write_join),
             _ => self.write_join,
         }
+    }
+
+    fn joining(&self) -> Joining {
+        Joining {
+            join: self.write_join,
+            small: self.class_join(true),
+            alone: self.page_wait_us > 0,
+        }
+    }
+
+    /// `joins_open` tests whether a record of `units` units at payload unit `start` fits in one segment and can follow the last byte of an open run.
+    pub(crate) fn joins_open(&self, start: u64, units: u32) -> bool {
+        let (len, cut) = (units * IO_UNIT as u32, self.cut());
+        if !joins(self.write_join, self.pages_out, units) || cut.lists(units) || len > cut.max {
+            return false;
+        }
+        let small = PutClass::of(u64::from(len)) == PutClass::Small;
+        let range = self.descriptor.device_range(start, 0, len);
+        let wider = self.table.pools().unclaimed_len(PoolKind::ReceiveWrite);
+        range.is_some_and(|range| {
+            let segment = (&range, self.serving_token(), small);
+            (self.joining())
+                .run_for(&self.runs, &self.open_runs, segment, (wider, 0))
+                .is_some()
+        })
+    }
+
+    pub(crate) fn open_run_end(&self, nth: usize) -> Option<(u64, u32)> {
+        let run = &self.runs[*self.open_runs.get(nth)? as usize];
+        let left = match run.state {
+            RunState::Open => self.class_join(run.small).saturating_sub(run.len),
+            _ => 0,
+        };
+        let end = self.descriptor.payload_unit(run.start) + u64::from(run.len) / IO_UNIT as u64;
+        Some((end, left / IO_UNIT as u32))
     }
 
     /// Two records of more than `write_join / 2` bytes each exceed one joined command, so on a volume with `lends_large` set a record of that length leaves as a list of device references.
@@ -1457,7 +1527,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::DeviceLost));
         }
         let room = self.room_of(set);
-        let (small_join, cut) = (self.class_join(true), self.cut());
+        let (joining, cut) = (self.joining(), self.cut());
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
         };
@@ -1479,26 +1549,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(refusal) = refusal {
             return Err((buffer, refusal));
         }
-        let (join, members) = (self.write_join, self.write_join as usize / IO_UNIT);
-        let small =
-            PutClass::of(u64::from(record.progress.len_units) * IO_UNIT as u64) == PutClass::Small;
-        let bound = |run: &Run<'_>| match run.small && small {
-            true => small_join,
-            false => join,
-        };
-        let (runs, pools) = (&self.runs, self.table.pools());
+        let small = record.is_small();
+        let pools = self.table.pools();
         let wider = pools.unclaimed_len(PoolKind::ReceiveWrite);
-        let capacity = buffer.capacity();
-        let alone = self.page_wait_us > 0;
-        let joined = self.open_runs.iter().copied().find(|&index| {
-            let run = &runs[index as usize];
-            run.accepts(
-                &range,
-                record.authority,
-                (members, bound(run), alone),
-                (wider, capacity),
-            )
-        });
+        let joined = {
+            let segment = (&range, record.authority, small);
+            let capacity = (wider, buffer.capacity());
+            joining.run_for(&self.runs, &self.open_runs, segment, capacity)
+        };
         if joined.is_none() && (room == 0 || self.idle_runs.is_empty()) {
             return Err((
                 buffer,
@@ -1516,7 +1574,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let mut member = seat(self.storage, &mut self.client_writes, record, set, range);
         self.joins += u64::from(joined.is_some());
-        self.adjoining = joined.is_some() || self.segment_end == range.start();
+        if joined.is_none() || room > 0 {
+            self.adjoining = joined.is_some() || self.segment_end == range.start();
+        }
         self.segment_end = range.end();
         if let Some(index) = joined {
             let run = &mut self.runs[index as usize];
@@ -1542,10 +1602,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         if let Some(&index) = self.open_runs.back() {
             let run = &mut self.runs[index as usize];
-            let bound = bound(run);
+            let bound = joining.bound(run, small);
             let head = bound.saturating_sub(run.len);
             if run.state == RunState::Open
-                && !(alone && run.page.is_some())
+                && !(joining.alone && run.page.is_some())
                 && run.token == record.authority
                 && run.start + u64::from(run.len) == range.start()
                 && (1..len).contains(&head)

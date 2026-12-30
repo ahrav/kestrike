@@ -12,13 +12,20 @@ const KEPT: u8 = 6;
 const LONG_MS: u32 = 60_000;
 const TURN_US: u64 = 100;
 
-fn begun_for(scene: &mut Scene<'_, '_>, remaining_ms: u32, object: &[u8]) -> (Upload, u64) {
+/// Begins an upload, runs `between` and prepares the upload, whose place then stands behind those that `between` took.
+fn begun_for(
+    scene: &mut Scene<'_, '_>,
+    remaining_ms: u32,
+    object: &[u8],
+    between: impl FnOnce(&mut Scene<'_, '_>),
+) -> (Upload, u64) {
     let (at, len) = (request(1, 1), object.len() as u32);
     let begin = scene.frame(PEER, Kind::PutBegin, at, KEPT, |header| {
         header.remaining_ms = remaining_ms;
     });
     let deadline_us = scene.turn * TURN_US + u64::from(remaining_ms) * 1_000;
     let serial = scene.one(PEER, &begin).allocation;
+    between(scene);
     let asks = prepare(serial, len, 60_000);
     let asks = scene.frame(PEER, Kind::PutPrepare, at, KEPT, asks);
     let first = 8192 - scene.one(PEER, &asks).offset as usize;
@@ -71,8 +78,10 @@ fn beside_an_upload_that_waits(
         let object = payload(1_000, 4_501);
         let (ahead, _) = ready(&mut scene, OTHER, request(0, 1), 5, &object);
         let (beside, _) = ready(&mut scene, OTHER, request(1, 1), 8, &object);
-        let (kept, deadline_us) = begun_for(&mut scene, remaining_ms, &object);
-        let (behind, _) = ready(&mut scene, PEER, request(0, 1), 7, &object);
+        let mut behind = None;
+        let (kept, deadline_us) = begun_for(&mut scene, remaining_ms, &object, |scene| {
+            behind = Some(ready(scene, PEER, request(0, 1), 7, &object).0);
+        });
         scene.owner.bound_open_writes(2);
         for upload in [beside, ahead] {
             send(&mut scene, upload, &object);
@@ -83,7 +92,7 @@ fn beside_an_upload_that_waits(
         }
         send(&mut scene, kept, &object);
         if waits {
-            send(&mut scene, behind, &object);
+            send(&mut scene, behind.expect("a second upload"), &object);
         }
         assert_eq!(
             polled(&mut scene),

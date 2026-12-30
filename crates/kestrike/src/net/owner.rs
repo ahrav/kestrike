@@ -3004,6 +3004,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             );
             if self.put.granted_ahead() {
                 self.take_granted_ahead(now_us);
+                self.put.join_stalled(
+                    &mut self.requests,
+                    &mut self.serve,
+                    &mut self.volume,
+                    self.receive,
+                    now_us,
+                );
             }
             let company = self.put.take_company(self.volume.uploads_writing());
             self.volume.expect_company(company);
