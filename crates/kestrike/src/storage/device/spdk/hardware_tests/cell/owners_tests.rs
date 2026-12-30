@@ -818,6 +818,7 @@ fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
         ahead: [0; 3],
         changed: None,
         with_prepare: false,
+        with_data: false,
     }
 }
 

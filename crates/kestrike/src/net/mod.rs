@@ -679,3 +679,5 @@ pub use session::{
 pub use upload::{
     PrepareRefused, SourceSlot, SupplyRefused, Upload, UploadConfig, UploadCore, UploadOutcome,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use upload::{formed_ahead, sends_ahead};

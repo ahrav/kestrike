@@ -454,9 +454,10 @@ struct Laid {
     instant: u64,
     id: u32,
     len: u32,
-    /// The places of the requests whose first frame this datagram carries.
+    /// The places of the requests whose first frame this datagram carries, or of the one whose fragment it carries.
     marks: [u16; MAX_PACKED_GETS],
     marked: u8,
+    fragment: bool,
 }
 
 const LAID: u64 = 1024;
@@ -464,9 +465,10 @@ const LAID: u64 = 1024;
 /// The bytes of the longest first frame: a datagram of packed gets.
 const FIRST: usize = MAX_PACKED_GETS * HEADER_LEN;
 
-/// A first frame in the lane's own memory, and the posted buffer that the watcher writes it into at its instant.
+/// The lane holds the datagram head until the watcher copies `len` bytes into the posted buffer `to`.
 struct Frame {
     bytes: [u8; FIRST],
+    len: usize,
     to: *mut u8,
 }
 
@@ -492,6 +494,7 @@ impl Queue {
             len: 0,
             marks: [0; MAX_PACKED_GETS],
             marked: 0,
+            fragment: false,
         };
         Self {
             entries: (0..LAID).map(|_| UnsafeCell::new(none)).collect(),
@@ -499,6 +502,7 @@ impl Queue {
                 .map(|_| {
                     UnsafeCell::new(Frame {
                         bytes: [0; FIRST],
+                        len: 0,
                         to: std::ptr::null_mut(),
                     })
                 })
@@ -526,7 +530,7 @@ impl Queue {
         self.laid.0.store(at + 1, Ordering::Release);
     }
 
-    /// Lays `one` with its first frame: the frame's bytes and the address of the posted buffer that takes them.
+    /// Stores the head with `one` so the watcher can copy it into `to` at the datagram's scheduled instant.
     fn lay_first(&self, at: u64, one: Laid, (bytes, to): (&[u8], *mut u8)) {
         while at - self.handed.0.load(Ordering::Acquire) >= LAID {
             std::hint::spin_loop();
@@ -535,7 +539,7 @@ impl Queue {
         unsafe {
             let frame = &mut *self.frame(at);
             frame.bytes[..bytes.len()].copy_from_slice(bytes);
-            frame.to = to;
+            (frame.len, frame.to) = (bytes.len(), to);
             *self.entry(at) = one;
         }
         self.laid.0.store(at + 1, Ordering::Release);
@@ -552,7 +556,7 @@ impl Queue {
 
 /// What a lane's thread shares with its watcher.
 struct Watched {
-    /// First frames, in the order of their instants.
+    /// Datagrams that carry an instant, in the order of `Laid::instant`.
     timed: Queue,
     /// Frames that leave as soon as they are made.
     prompt: Queue,
@@ -560,15 +564,19 @@ struct Watched {
     left: Box<[AtomicU64]>,
     /// For the request at each place, the watcher's reading ahead of its write of the first frame into the posted buffer.
     wrote: Box<[AtomicU64]>,
+    /// Each place records the watcher's hand-over timestamp for a fragment laid by [`Inside::hand_fragment_at`].
+    fragment: Box<[AtomicU64]>,
 }
 
 impl Watched {
     fn new(places: u32) -> Self {
+        let marks = || (0..places).map(|_| AtomicU64::new(0)).collect();
         Self {
             timed: Queue::new(LAID),
             prompt: Queue::new(0),
-            left: (0..places).map(|_| AtomicU64::new(0)).collect(),
-            wrote: (0..places).map(|_| AtomicU64::new(0)).collect(),
+            left: marks(),
+            wrote: marks(),
+            fragment: marks(),
         }
     }
 }
@@ -591,24 +599,29 @@ impl Handing {
     }
 
     fn mark(&self, one: &Laid, at: u64) {
+        let marks = match one.fragment {
+            true => &self.watched.fragment,
+            false => &self.watched.left,
+        };
         for place in &one.marks[..usize::from(one.marked)] {
-            self.watched.left[usize::from(*place)].store(at, Ordering::Relaxed);
+            marks[usize::from(*place)].store(at, Ordering::Relaxed);
         }
     }
 
-    /// Writes the first frame at place `at` of the timed queue into its posted buffer, `now` being the reading ahead of the write. Returns `false` where the rings are closed, and then writes nothing.
+    /// Open rings: copies the timed head at `at` into its posted buffer, using `now` as the pre-write clock reading. Closed rings: returns `false` and leaves the posted buffer unchanged.
     fn write(&self, rings: &Rings, one: &Laid, at: u64, now: u64) -> bool {
-        for place in &one.marks[..usize::from(one.marked)] {
+        let first = usize::from(one.marked) * usize::from(!one.fragment);
+        for place in &one.marks[..first] {
             self.watched.wrote[usize::from(*place)].store(now, Ordering::Relaxed);
         }
         let lane = &rings.lanes[self.lane];
         lane.watching.store(true, Ordering::SeqCst);
         let open = !rings.closed.load(Ordering::SeqCst);
         if open {
-            // SAFETY: the lane's thread wrote this frame before its `Release` store of `laid` and leaves it alone until `handed` passes `at`. `to` names a posted buffer with room for `one.len` bytes, which WATCHED gives to this thread, and STOP keeps it posted while `watching` stands and the rings are open.
+            // SAFETY: the lane's thread wrote this frame before its `Release` store of `laid` and leaves it alone until `handed` passes `at`. `to` names a posted buffer with room for the head's `len` bytes, which WATCHED gives to this thread, and STOP keeps it posted while `watching` stands and the rings are open.
             unsafe {
                 let frame = &*self.watched.timed.frame(at);
-                std::ptr::copy_nonoverlapping(frame.bytes.as_ptr(), frame.to, one.len as usize);
+                std::ptr::copy_nonoverlapping(frame.bytes.as_ptr(), frame.to, frame.len);
             }
         }
         lane.watching.store(false, Ordering::SeqCst);
@@ -760,12 +773,19 @@ impl Port {
         wrote.map_or(0, |wrote| wrote.load(Ordering::Relaxed))
     }
 
+    /// When the watcher handed over the fragment that [`Inside::hand_fragment_at`] laid for the request at `place`, or 0 where it has handed none over.
+    pub(crate) fn fragment_left(&self, place: u16) -> u64 {
+        let left =
+            (self.watched.as_ref()).and_then(|watched| watched.fragment.get(usize::from(place)));
+        left.map_or(0, |left| left.load(Ordering::Relaxed))
+    }
+
     /// Takes the marks of the last request at `place` away, ahead of the next one's first frame.
     pub(crate) fn unmark(&self, place: u16) {
         let Some(watched) = self.watched.as_ref() else {
             return;
         };
-        for marks in [&watched.left, &watched.wrote] {
+        for marks in [&watched.left, &watched.wrote, &watched.fragment] {
             if let Some(mark) = marks.get(usize::from(place)) {
                 mark.store(0, Ordering::Relaxed);
             }
@@ -821,20 +841,42 @@ impl Inside<'_> {
 
     /// Lays the first frames of the requests at `marks` for the watcher. The watcher writes `frame` into `posted` and hands the buffer over at its first clock reading at or behind `instant`, so the frame stays in the lane's own memory until then. Such datagrams come in the order of their instants. The port has to be watched.
     pub(crate) fn hand_at(&mut self, posted: Posted, frame: &[u8], instant: u64, marks: &[u16]) {
+        self.lay_at(posted, (frame, frame.len()), instant, (marks, false));
+    }
+
+    pub(crate) fn hand_fragment_at(
+        &mut self,
+        posted: Posted,
+        (head, len): (&[u8], usize),
+        instant: u64,
+        place: u16,
+    ) {
+        self.lay_at(posted, (head, len), instant, (&[place], true));
+    }
+
+    fn lay_at(
+        &mut self,
+        posted: Posted,
+        (head, len): (&[u8], usize),
+        instant: u64,
+        (marks, fragment): (&[u16], bool),
+    ) {
         let Some(watched) = &self.port.watched else {
             debug_assert!(false, "no watcher serves this lane");
             return;
         };
-        let len = frame.len().min(FIRST).min(posted.room());
+        let len = len.min(posted.room());
+        let head = &head[..head.len().min(FIRST).min(len)];
         let mut one = Laid {
             instant,
             id: posted.id,
             len: len as u32,
             marks: [0; MAX_PACKED_GETS],
             marked: marks.len() as u8,
+            fragment,
         };
         one.marks[..marks.len()].copy_from_slice(marks);
-        (watched.timed).lay_first(self.port.timed, one, (&frame[..len], posted.at.as_ptr()));
+        (watched.timed).lay_first(self.port.timed, one, (head, posted.at.as_ptr()));
         self.port.timed += 1;
     }
 
@@ -880,6 +922,7 @@ impl Inside<'_> {
                 len: len.min(posted.room()) as u32,
                 marks: [0; MAX_PACKED_GETS],
                 marked: 0,
+                fragment: false,
             };
             watched.prompt.lay(self.port.prompt, one);
             self.port.prompt += 1;

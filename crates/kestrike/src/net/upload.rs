@@ -480,6 +480,21 @@ impl<'a> SourceSlot<'a> {
     }
 }
 
+pub(crate) fn formed_ahead(put_ahead: u16) -> u16 {
+    let (single, larger) = (put_ahead & 0xFF, put_ahead >> 8);
+    if larger <= single.min(1) {
+        put_ahead
+    } else {
+        0
+    }
+}
+
+/// The first flag covers DATA of a one-fragment upload and the second covers PREPARE: each frame then leaves with BEGIN.
+pub(crate) fn sends_ahead(formed: u16, fragments: u32) -> (bool, bool) {
+    let single = formed & 0xFF != 0 && fragments == 1;
+    (single, single || formed >> 8 != 0 && fragments >= 2)
+}
+
 /// The client's uploads: their timers, due frames and source slots.
 ///
 /// - A slot on the free list holds no fragment and no device reference; every other slot is on the chain of the upload whose fragment it holds, ascending by index.
@@ -597,9 +612,7 @@ impl<'a> UploadCore<'a> {
     }
 
     pub(super) fn owner_takes(&mut self, epoch: u64, put_ahead: u16) {
-        let (single, larger) = (put_ahead & 0xFF, put_ahead >> 8);
-        let formed = larger <= single.min(1);
-        self.takes_ahead = (epoch, if formed { put_ahead } else { 0 });
+        self.takes_ahead = (epoch, formed_ahead(put_ahead));
     }
 
     #[cfg(test)]
@@ -774,9 +787,10 @@ impl<'a> UploadCore<'a> {
         let (epoch, stated) = self.takes_ahead;
         let fragments = shape.count(FRAGMENT_LEN);
         let told = upload.epoch == epoch;
-        let taken = self.slots.len() >= AHEAD_SLOTS && told && stated & 0xFF != 0 && fragments == 1;
+        let (whole, lengths) = sends_ahead(stated, fragments);
+        let taken = self.slots.len() >= AHEAD_SLOTS && told && whole;
         // A multi-fragment upload sends each fragment after PUT READY, in the cut that READY names.
-        let early = taken || (told && stated >> 8 != 0 && fragments >= 2);
+        let early = taken || (told && lengths && fragments >= 2);
         match (upload.phase, upload.shape) {
             (Phase::Begin, _) if !early => Err(PrepareRefused::Phase),
             (_, Some(prepared)) if prepared == shape => Ok(()),

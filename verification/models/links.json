@@ -188,7 +188,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CPrepare",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn prepare(", "digest": "cdb0c04177884786bf5524ffe50b878ce63f40c8564054bb62fdea10018ca1c0"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn prepare(", "digest": "b720a23a64be53996557b9d581ca8ad62eb32de8bf2be1bbc371be66126e9403"}
       ],
       "note": "`prepare` fixes the shape, moves an undecided upload from `Authority` to `Prepared` and makes PUT PREPARE due, which `send_marked` stages for the transport. The model's guard admits PREPARE after a cancel; the code refuses it. Toward a session whose READY states 1 or more in the low byte of `put_ahead`, `prepare` also takes the lengths of an object of one fragment in `Begin` and moves the upload to `Ahead`, with BEGIN and a PREPARE that carries `PUT_AHEAD` due; toward one whose READY states 1 in the high byte beside such a low byte it takes the lengths of an object of two or more fragments the same way, and that upload sends its fragments behind PUT READY; the model holds no such step."
     },
