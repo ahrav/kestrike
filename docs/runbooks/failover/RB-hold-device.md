@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 107 |
+| Revision | 108 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -874,9 +874,12 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   step V3 where one is open, confirm on a later report that the new owner's entry reads `serving`, and stop; an entry
   that reads another phase past `{recovery_wait}` goes by RB-blocker step 1. The impairment cleared, at this step or
   on a later pass through it: the row no longer reads `VolumeImpaired`, `describe-volume-status` reads `ok` and
-  `describe-volumes` the state `in-use`, a shard record read now still names the same active volume, no replacement
-  receipt of a later generation exists, and the owner entry reads `serving` on a report issued after these reads:
-  record them, close the provider case of step V3 with them, and stop; steps V2 to V4 do not run. Every one of these
+  `describe-volumes` the state `in-use`, a shard record read now still names the same active volume, a read of
+  `replacement#<shard>` made now shows no receipt of a later generation, and the owner entry reads `serving` on a report issued after these reads:
+  record them, and make these reads once more on the thirtieth status behind the first clear one or later. The row
+  `shard-blocked` raises no second ticket for an impairment that returns ahead of it. Clear again: close the provider
+  case of step V3 with both sets of reads, and stop; steps V2 to V4 do not run. Impaired again: this step starts over
+  under the same ticket and the same provider case. Every one of these
   but the last holds, and the owner entry reads `entries.phase` held or parked or does not read `serving` within
   `{recovery_wait}`: `assess` goes on past a volume it no longer reads impaired to the record's `E`, the shard's need
   and the host-side blocker, and what keeps the owner from serving reads in its own entry. Add these reads to the

@@ -330,6 +330,7 @@ impl Scene {
                 census: Ok(self.census.clone()),
                 shards,
                 unnamed: Some(0),
+                unjudged: 0,
                 proved: BTreeMap::new(),
                 disks: BTreeMap::new(),
                 dropped: BTreeSet::new(),

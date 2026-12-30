@@ -8,8 +8,10 @@
 //! - ENDS-AT-THE-TARGET: [`WayBack::counts`] admits an owner's unplanned end to the wave's count of ends only where
 //!   the fresh reports of the owner's host and of the host that its record names standby both name the target.
 
+use std::collections::BTreeSet;
+
 use super::spells::Spells;
-use super::{Admitted, Observation, Reason, ShardFact, Started, owner_serving};
+use super::{Action, Admitted, Observation, Reason, ShardFact, Started, owner_serving};
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::grade::entry_of;
 use crate::failover::zone_loop::status::ShardState;
@@ -18,21 +20,40 @@ use crate::failover::zone_loop::status::ShardState;
 pub(super) struct WayBack<'a> {
     release: u64,
     target: [u8; 32],
+    left: &'a BTreeSet<Host>,
     spells: &'a Spells,
 }
 
 impl<'a> WayBack<'a> {
-    pub(super) fn of(wave: Option<&Started>, spells: &'a Spells) -> Option<Self> {
+    pub(super) fn of(wave: Option<&'a Started>, spells: &'a Spells) -> Option<Self> {
         let started = wave.filter(|started| started.rollback)?;
         Some(Self {
             release: started.release.id,
             target: started.release.target,
+            left: &started.left,
             spells,
         })
     }
 
     pub(super) fn leaves(&self, host: Host, observation: &Observation<'_>) -> bool {
-        reported(host, observation).is_some_and(|digest| digest != self.target)
+        let another = |digest| digest != self.target;
+        self.left.contains(&host) || reported(host, observation).is_some_and(another)
+    }
+
+    pub(super) fn eases(
+        &self,
+        action: &Action,
+        observation: &Observation<'_>,
+        progress_us: u64,
+    ) -> bool {
+        let host = action.host;
+        let beside = |fact: &ShardFact<'_>| {
+            let paired = fact.record.filter(|record| record.standby == Some(host));
+            paired.is_some_and(|record| self.admits(host, fact, record, observation, progress_us))
+        };
+        action.release() == Some(self.release)
+            && self.leaves(host, observation)
+            && (self.left.contains(&host) || observation.shards.iter().any(beside))
     }
 
     pub(super) fn counts(&self, record: &ShardRecord, observation: &Observation<'_>) -> bool {

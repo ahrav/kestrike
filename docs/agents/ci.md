@@ -6123,7 +6123,7 @@ require:
   Admission and its census run from that image; the build stays in the pushing checkout. On a host
   without `/proc`, macOS among them, the hook refuses the push, so the admission runs, and the push
   is made, on Linux at the same tip.
-  Admission compares invariant text only when the command names a base;
+  Admission compares invariant text and the schemas of the two operator contracts only when the command names a base;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
@@ -8599,6 +8599,18 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   commit the push started from; on the schedule and a manual run
   `origin/main`. `admit` compares no rule text, model or cited item with a
   base: a reviewer reports one of those changed without its row.
+- `bash scripts/tool.sh verify-receipts admit --base REF` also holds the two
+  operator contracts, `crates/kestrike/src/failover/report/contract.json` and
+  `crates/kestrike/src/failover/report/status_contract.json`, to their numbers.
+  It refuses, under the code `contract-schema`, a contract whose labels, first
+  codes or wire rows differ from the merge base's while its `schema` is no
+  number above the merge base's. The refusal names the file, both numbers and
+  each differing row with its place in its table. A change of a sentence alone
+  passes, and so does a contract that the merge base lacks. The `order` and the
+  `encodings` of `wire` are sentences: an encoding that changes needs a new
+  number as well, and no check reads it against the base. The pre-push hook
+  starts no admission for a change to one of the two files alone, so run the
+  command with `--base origin/main` after such a change.
 
 ## Mutation runs on kestrike changes
 

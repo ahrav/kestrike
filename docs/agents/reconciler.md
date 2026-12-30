@@ -2076,6 +2076,17 @@ A tick's status line
 prints `store` and `volumes` in `complete=` where the tick read every shard,
 every lookup and a complete volume listing, so a zone's
 journal gives its `q`: the share of its status lines that print both.
+Such a tick is still no complete view for a lone loss while a volume that
+the zone's records name has no health: another shard's active volume, the
+spare its record names, or the volume that its receipt of a later
+generation records as created. The tick's document then counts that volume
+under `part.volumes.unknown`, and the lost volume's shard reads
+`LossUnconfirmed` on it. A loop that acts ends that wait where the first
+shard's own volume reads available again: it withdraws that attempt and
+retires the created volume, and the second loss is decided once
+`loss_ticks` complete views follow the retirement. This service acts on
+nothing, so here the state stands until the volume lists a status value or a
+person acts.
 This service writes no receipt, so the decision lasts
 for its tick alone: the shard's row reads `Replacing` at `Open` on each tick
 that is the second or a later one of such a run, and `LossUnconfirmed` on
@@ -2327,18 +2338,26 @@ full pages would ask 35 MB and 280 Mbit/s. A serving owner's page job
 stays at
 sixteen. Behind a pass with a read that returned no value the fence waits
 100 ms. Behind a pass whose reads all returned and that held a throttled
-write it waits 1 ms (`FENCE_PACE_US`), so it asks a refused page again one
-read call, one write call and 1 ms later. Where the table refused at
-least half of that pass's pages in one of those two ways, the next pass
+write, or a write that the store refused on its version condition, it
+waits 1 ms (`FENCE_PACE_US`), so it asks such a page again one read call,
+one write call and 1 ms later. Where at least half of that pass's pages
+were held in one of those ways, the next pass
 carries at most as many pages as that one had answered, and one where it
-had answered none; where the table refused fewer, the limit stays as it
+had answered none; where fewer were, the limit stays as it
 was. Behind such a pass the fence starts no further pass once 30 s have
 passed since the last pass that fenced a page, or since its first pass
 where none has fenced one (`FENCE_SPAN_US`), and none once 600 s have
-passed since its first (`FENCE_LIMIT_US`). A pass with no such refusal is
+passed since its first (`FENCE_LIMIT_US`). So beside a writer that commits
+a page inside every pass, a fence of one page ends refused 30 s behind
+its first pass, and a fence of 1,024 pages that still fences a page
+inside each 30 s ends refused 600 s behind its first. A pass that held no
+page is
 followed by the next whatever the time, within the fence's count of store
 calls, which is four passes over every page at two calls for each sixteen
-pages (`fence_calls`). So a fence that the table admits a page inside
+pages (`fence_calls`). A store class with no clock has that count alone:
+there a read that returned no value and a write refused on its version
+condition spend it, four passes for one page of a shard of up to sixteen
+pages, and a throttled write ends the fence. So a fence that the table admits a page inside
 each 30 s keeps what it wrote and ends fenced, 600 s behind its first
 pass at the latest, and a fence that fences no page for 30 s ends
 refused. A start whose table throttles every page write asks one page a
@@ -2976,16 +2995,24 @@ volume of this zone that no listed row's records name counts under
 `part.unnamed_volumes` and raises the ticket `volume-unnamed` at its third
 status, where a row of its own shard would page `volume-lost`.
 
-`part.volumes.unknown` also counts an active volume of this zone that the
+`part.volumes.unknown` also counts a volume of this zone that the
 tick's complete listing leaves out, as it does a deleted volume, or shows
 in a state other than `error` with no status value: the status
-`insufficient-data`, or no row in the status listing. The loop gives such
-a volume no health. Its shard's row reads as it does over an available
-volume, and no line of the tick names it. The ticket `volume-unjudged`
+`insufficient-data`, or no row in the status listing. It counts so each
+volume that the tick's loss judgements read, once: a read shard's active
+volume, the spare its record names, the volume that its receipt of a later
+generation records as created, and, on a tick whose judgements look it up,
+a listed volume with no status value that no read record names, each
+while its own record reads short of retired. The loop gives such
+a volume no health. The row of an active volume's shard reads as it does
+over an available volume, and no line of the tick names the volume. The
+ticket `volume-unjudged`
 fires once the count stands above zero on 36 statuses in a row. At the
 default tick of 10 s that is 6 minutes, one more than the 5 minutes between
 two of EC2's volume status checks, so one new volume's wait for its first
-check raises none by itself. Three things can bring the run to 36:
+check raises none by itself, a replacement's created volume among them,
+which counts from the first tick whose loss judgements read it. Three things
+can bring the run to 36:
 six failed listings directly around the wait, a second volume whose wait
 overlaps the first one's, and a shard record that no tick reads, beside
 which no status ends the run. At a tick under 8.4 s the 5 minutes alone
@@ -4542,7 +4569,15 @@ The files:
   from format 9 on, and a reader that requires them refuses a document of
   a lower format by its `format`. A plan under the warm-up hold admits no
   start and gives no slot a step, so its rows name no limit and its
-  `unit_holders` are the slots that `inflight` counts. This service's
+  `unit_holders` are the slots that `inflight` counts. A slot claims its
+  unit only while its shard's row reads a state other than `OwnerUnknown`
+  and `StandbyUnknown` (`owed` in `plan`,
+  `crates/kestrike/src/failover/zone_loop/plan.rs`). This service reads
+  no host report, so the row of each sound shard reads `OwnerUnknown` and
+  its slot counts no unit. The row of a shard whose active volume turns
+  impaired or lost leaves that state, so on that tick its census slot
+  takes a unit, `inflight` rises by one and `unit_holders` lists the
+  slot, with no step behind it. This service's
   loop stays under that hold in a run whose every admitted directory
   listed a host in the zone, as the paragraph on the report source below
   states.
@@ -4756,7 +4791,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 12` for schema 12. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 13` for schema 13. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -4766,7 +4801,7 @@ the tag. The status line carries the same fields under every schema.
 writing build seals: a build of schema 7 or of a later one prints
 `part.owners_lost_unfenced` and `part.owners_lost_unfenced_replaced`, a
 build of schema 9 or of a later one prints `part.moved_unserved` as well, a build of
-schema 12 prints `part.surveys_late` and `part.blockers["owner-retired"]` beside them, and a build of
+schema 12 or of a later one prints `part.surveys_late` and `part.blockers["owner-retired"]` beside them, and a build of
 schema 6 prints none of these. A document that lacks one of them was
 written by a build of an earlier schema, between an upgrade and the new
 run's first publish or behind a rollback, so a reader takes an absent
@@ -4774,7 +4809,7 @@ member as unread and never as zero. Builds of schemas 6 and 7 wrote
 `format` 7, later builds of schema 7 write `format` 8 and `format` 9, a
 build of schema 8 writes `format` 9, a build of schema 9 writes
 `format` 10, the first builds of schema 10 write `format` 11, later
-ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and the first builds of schema 12 write `format` 13 and later ones `format` 14: the `format` of `status.json`
+ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and the first builds of schema 12 write `format` 13 and later ones `format` 14, and a build of schema 13 writes `format` 14: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
 From format 13 on the document names that schema as `status_schema`, the
 number its run prints on the `status_schema=<n>` line, on every tick, a
@@ -4783,7 +4818,7 @@ read the schema from the `status_schema=<n>` line of the run that the
 document's `run.invocation` names, and where the document names no
 invocation or that line is not read, record the document's `part.receipts`
 as counts of an unread schema. The schema
-decides what a count of `part.receipts` holds. Under schema 11 and under schema 12 each receipt
+decides what a count of `part.receipts` holds. Under schema 11 and each later one each receipt
 counts once, a held one under `held` alone and every other one under its
 phase. Under schema 10 and each earlier one a held receipt counts under its
 phase and under `held` as well. A document of format 12 is of either schema,
@@ -4848,7 +4883,7 @@ and holds no start. The reader comes with the alarm catalog of the same
 build, which pins that build's status contract by path, schema and SHA-256
 (`contracts.status` of `crates/kestrike/src/failover/report/alarms.json`):
 a catalog's rows read the fields of the contract it pins. 
-An equal schema waives no check for an executable whose service opens a deploy phase: a gate reason appended to `labels.gate.reason` at an unchanged schema (`operator-hold`, `own-build`, `owner-ended`) stands in no earlier contract of that schema, a reader built from such a contract refuses each status that carries the reason, and the reader is confirmed by the SHA-256 of the status contract that the executable's build pins.
+An equal schema waives no check for an executable whose service opens a deploy phase: a gate reason appended to `labels.gate.reason` at an unchanged schema (`operator-hold`, `own-build`, `owner-ended`) stands in no earlier contract of that schema, a reader built from such a contract refuses each status that carries the reason, and the reader is confirmed by the SHA-256 of the status contract that the executable's build pins. From schema 13 on a label joins a table of the status under a new schema alone, as [the intake rules](ci.md#intake) hold a change to.
 A waived check
 covers the reader alone: it reads no alarm catalog at an equal schema, and
 two builds of one schema can carry two catalogs.
@@ -4988,7 +5023,7 @@ columns read this way:
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-late` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 20 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status |
 | `.part.unnamed_volumes` | > 0 | 3 | - | `.part.flags.store` false; `.part.flags.volumes` false | - | `volume-unnamed` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: no shard names the volume, and the document prints no id of the stranded volume | RB-volume-unnamed step 1: find the stranded volume |
 | `.part.volumes.lost` | > 0 | 1 | - | - | - | `volume-lost` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | near: a shard row's `state` is a clue (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, `RetirementRequested` in front of a lost volume, `VolumeImpaired` where the count is carried, or `Protected` or `Initial` for a retained loss), and a counted shard can read a state with no sign of loss; the shard record's `active:` line names the volume, and the document prints no id of the lost volume | decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks) |
-| `.part.volumes.unknown` | > 0 | 36 | - | `.part.flags.store` false | - | `volume-unjudged` (ticket) | the condition on this tick. The row needs 36 accepted statuses in a row that meet it: read 35 more documents one tick apart | no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and a shard record's `active:` line that names no listed volume names one the listing leaves out | decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each active volume with no status value or no row |
+| `.part.volumes.unknown` | > 0 | 36 | - | `.part.flags.store` false | - | `volume-unjudged` (ticket) | the condition on this tick. The row needs 36 accepted statuses in a row that meet it: read 35 more documents one tick apart | no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and an `active:` or `spare:` line of a shard record, or the `phase:` line of a later receipt, that names no listed volume names one the listing leaves out | decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each volume that a record names with no status value or no row |
 
 ## Failed reads
 
