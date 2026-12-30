@@ -897,6 +897,7 @@ pub struct ServeCore {
     /// The occupied cells of `waiting`.
     waiters: u32,
     rested: Lists,
+    offered: bool,
     /// One bit per table slot, set while the slot holds a record that a release admitted from the wait and that [`take_woken`](Self::take_woken) has not handed to the caller.
     woken: Box<[u64]>,
     /// `unsent` counts DATA wire bytes awaiting first transmission across unended requests. Each request contributes its admitted bound until its manifest binds, then the wire bytes from fragment `next` onward.
@@ -1092,6 +1093,7 @@ impl ServeCore {
             ),
             waiters: 0,
             rested: Lists::new(request_slots as usize, 1),
+            offered: false,
             woken: vec![0; words].into_boxed_slice(),
             unsent: 0,
             unsent_short: (0, 0),
@@ -1612,22 +1614,25 @@ impl ServeCore {
         self.enlist(at, ask);
         self.waiting[at] = Some(*ask);
         self.waiters += 1;
+        self.offered = true;
         self.report.waited += 1;
         true
     }
 
-    /// Among eligible GETs, `next_waiting` prefers `peer`'s GETs, then the earliest deadline, then the lowest cell index. Expired GETs are eligible regardless of capacity; other GETs are eligible when `gets < read_backed` and their peer has a place.
+    /// Among eligible GETs, `next_waiting` prefers `peer`'s GETs, then the earliest deadline, then the lowest cell index.
     fn next_waiting(&self, peer: PeerId, now_us: u64) -> Option<(usize, Ask)> {
         let first = |peer: PeerId| {
             let at = self.waits.forward(self.waits_end(peer)).next()? as usize;
-            let ask = self.waiting[at]?;
-            let places = self.gets < self.read_backed && self.has_place(peer);
-            (places || ask.deadline_us <= now_us).then_some((at, ask))
+            Some((at, self.waiting[at].as_ref()?))
         };
-        first(peer).or_else(|| {
+        let placed = |peer: &PeerId| self.gets < self.read_backed && self.has_place(*peer);
+        let own = first(peer).filter(|(_, ask)| ask.deadline_us <= now_us || placed(&peer));
+        let next = own.or_else(|| {
             let peers = (0..self.peer_gets.len() as u16).map(PeerId);
-            (peers.filter_map(first)).min_by_key(|&(at, ask)| (ask.deadline_us, at))
-        })
+            let others = peers.filter(placed).filter_map(first);
+            others.min_by_key(|&(at, ask)| (ask.deadline_us, at))
+        });
+        next.map(|(at, ask)| (at, *ask))
     }
 
     fn admit_waiting<C: Chunk, F>(
@@ -2698,10 +2703,17 @@ impl ServeCore {
         requests: &mut Requests<C, F>,
         now_us: u64,
     ) -> bool {
-        let own = self.get_places;
-        self.give_up_first(requests, now_us, |_, gets| {
-            gets.waiting > 0 || gets.live > own
-        })
+        if !std::mem::take(&mut self.offered) {
+            return false;
+        }
+        let (own, met) = (self.get_places, std::cell::Cell::new(false));
+        let gave = self.give_up_first(requests, now_us, |_, gets| {
+            let offers = gets.waiting > 0 || gets.live > own;
+            met.set(met.get() || offers);
+            offers
+        });
+        self.offered = met.get();
+        gave
     }
 
     #[inline]
@@ -3177,6 +3189,10 @@ impl ServeCore {
                         if serve.rests() {
                             let end = self.due.len() as u32;
                             self.rested.insert(u32::from(id.slot()), end);
+                            if self.waiters != 0 {
+                                let gets = self.peer_gets[usize::from(serve.peer.0)];
+                                self.offered |= gets.waiting > 0 || gets.live > self.get_places;
+                            }
                         }
                     }
                 }
@@ -3661,6 +3677,7 @@ impl Clone for ServeCore {
             waits,
             waiters,
             rested,
+            offered,
             woken,
             unsent,
             crc,
@@ -3719,6 +3736,7 @@ impl Clone for ServeCore {
             waits: waits.clone(),
             waiters: *waiters,
             rested: rested.clone(),
+            offered: *offered,
             woken: woken.clone(),
             unsent: *unsent,
             unsent_short: *unsent_short,
@@ -3777,6 +3795,7 @@ impl std::fmt::Debug for ServeCore {
             waits,
             waiters,
             rested,
+            offered,
             woken,
             unsent,
             crc,
@@ -3833,6 +3852,7 @@ impl std::fmt::Debug for ServeCore {
             .field("waits", waits)
             .field("waiters", waiters)
             .field("rested", rested)
+            .field("offered", offered)
             .field("woken", woken)
             .field("unsent", unsent)
             .field("unsent_short", unsent_short)
@@ -4069,6 +4089,18 @@ impl ServeCore {
                 asks.into_iter().map(|(_, at)| at).eq(listed)
             }),
             "each peer's list holds its waiting cells by deadline and cell"
+        );
+        let offers = |slot| {
+            let id = requests.table().live_id(slot);
+            let serve = id.and_then(|id| requests.serve(id));
+            let gets = serve.map(|serve| self.peer_gets[usize::from(serve.peer.0)]);
+            gets.is_some_and(|gets| gets.waiting > 0 || gets.live > self.get_places)
+        };
+        assert!(
+            self.waiters == 0
+                || self.offered
+                || !self.rested.forward(self.due.len() as u32).any(offers),
+            "a finished GET whose place a waiting GET can take is looked for"
         );
         assert_eq!(
             self.unsent, unsent,
