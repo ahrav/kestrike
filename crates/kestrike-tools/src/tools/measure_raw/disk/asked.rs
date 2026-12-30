@@ -341,6 +341,14 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
     })
 }
 
+/// A kexec starts a kernel under a new boot ID and is no reset of the drive that was not seen to stop.
+macro_rules! reboot {
+    () => {
+        "reboot the host ahead of the next bind, by a platform reset and no kexec"
+    };
+}
+pub(super) const REBOOT: &str = reboot!();
+
 macro_rules! roads {
     () => {
         concat!(
@@ -361,8 +369,10 @@ still hold the bind, whatever driver the drive is on, or unheld where no bind is
 fio is not killed on this road, since a killed process on a host with no IOMMU leaves the drive able
 to write to memory that it no longer owns. At the run's own bound, at --limit-s and at a signal fio
 gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound, records the process
-as overstayed_fio and exits 1: reboot the host ahead of the next bind. It does the same where a
-signal ended fio, and fio_killed_by holds that signal. An fio that exits by itself can leave the
+as overstayed_fio and exits 1:
+", reboot!(), ".
+A kexec resets no such drive. The command does the same where a signal ended
+fio, and fio_killed_by holds that signal. An fio that exits by itself can leave the
 drive's queues open too. Where its standard error says that a job failed to start, that the drive
 confirmed no shutdown or that a drive is still attached, or where it does not read, the drives stay
 bound in the same way and fio_unstopped holds that line. No such line is no proof that a drive stopped.

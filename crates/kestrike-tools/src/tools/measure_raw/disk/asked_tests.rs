@@ -397,3 +397,9 @@ fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
         assert!(refusal.contains(cause), "{line}: {refusal}");
     }
 }
+
+#[test]
+fn the_usage_of_a_point_asks_for_a_platform_reset_ahead_of_the_next_bind() {
+    let asks = "reboot the host ahead of the next bind, by a platform reset and no kexec.";
+    assert_eq!(usage(Word::Point).matches(asks).count(), 1);
+}

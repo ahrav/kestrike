@@ -119,6 +119,9 @@ else
 fi
 "##;
 
+const REBOOT_ASKED: &str =
+    "reboot the host ahead of the next bind, by a platform reset and no kexec";
+
 const PLUGIN: &str = "an engine of SPDK v25.05.1 git sha1 44b23be";
 
 fn seated(label: &str) -> Cell {
@@ -642,7 +645,7 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
     assert_eq!(lines(&cell, "signals"), ["INT"]);
     let expected = format!(
         "the command reached its 10 s, and SIGINT did not end fio in 500ms; fio may run as process \
-         {id} on its bound drives: reboot the host ahead of the next bind"
+         {id} on its bound drives: {REBOOT_ASKED}"
     );
     assert_eq!(refusal, expected);
     assert_eq!(lines(&cell, "binds").len(), 1, "no release");
@@ -899,8 +902,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         let asked = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
         let refusal = patient(&cell, Word::Point, "spdk", &asked).expect_err(&line);
         let expected = format!(
-            "{cause}; its standard error reads {line:?}, so its drives stay bound: reboot the host \
-             ahead of the next bind"
+            "{cause}; its standard error reads {line:?}, so its drives stay bound: {REBOOT_ASKED}"
         );
         assert_eq!(refusal, expected);
         assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "fio spdk"]);
@@ -940,10 +942,8 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
         cell.write("spdk-behavior", behavior);
         let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
         let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err("a killed fio");
-        let expected = format!(
-            "{cause} with signal: 9 (SIGKILL), so its drives stay bound: reboot the host ahead of \
-             the next bind"
-        );
+        let expected =
+            format!("{cause} with signal: 9 (SIGKILL), so its drives stay bound: {REBOOT_ASKED}");
         assert!(refusal.starts_with(&expected), "{refusal}");
         assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "fio spdk"]);
         let record = cell.record();
@@ -1295,18 +1295,13 @@ fn a_signal_or_a_bound_that_came_ahead_of_fio_s_end_refuses_the_run() {
     let drive = cell.at("drive0").display().to_string();
     let (minute, poll) = (Duration::from_secs(60), crate::process::POLL);
     let ahead = |cause: &str| Err(format!("{cause} ahead of fio's end"));
-    let killed = "fio ended with signal: 9 (SIGKILL), so its drives stay bound: reboot the host \
-                  ahead of the next bind";
+    let killed =
+        format!("fio ended with signal: 9 (SIGKILL), so its drives stay bound: {REBOOT_ASKED}");
     for (script, signal, left, expected) in [
         ("exit 0", Some(15), minute, ahead("signal 15 arrived")),
         ("exit 0", None, Duration::ZERO, ahead("the bound")),
         ("exit 0", None, minute, Ok(ExitStatus::default())),
-        (
-            "kill -KILL $$",
-            Some(15),
-            Duration::ZERO,
-            Err(killed.to_owned()),
-        ),
+        ("kill -KILL $$", Some(15), Duration::ZERO, Err(killed)),
     ] {
         let drives = [
             Drive::marked(&cell.host, &drive, "SERIAL0", (end, "the limit")).expect("the drive"),

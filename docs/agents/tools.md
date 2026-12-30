@@ -5144,7 +5144,7 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
 - A point of many drives and queues at depth 256 can ask for more than those 512 MiB, since SPDK keeps
   memory of its own for each request in flight. fio then ends with an error and the record holds no
   figure. The drives are released where fio's standard error reads and holds none of the lines that
-  leave its stop unproven; else they stay bound and `refusal` asks for a reboot.
+  leave its stop unproven; else they stay bound and `refusal` asks for a reboot by a platform reset.
 - A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
   them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return.
 - Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds
@@ -5168,7 +5168,8 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   kernel's map, which counts from 0, as it stood behind the last release. The counters that refuse
   another program's use of the drive are not read around such a rung.
 - Look at `refusal` and `spdk` first where the command exits 1. Where `refusal` asks for a reboot, make
-  no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
+  no release and reboot the host ahead of the next bind, by a platform reset and no kexec, which resets no
+  such drive: `overstayed_fio` holds the process ID of an fio
   that may still drive the disk, `fio_killed_by` the signal that ended fio, or `fio_unstopped` the line
   of fio's standard error by which its exit does not show that the drive stopped. A `fio_unstopped` of
   null is no proof of a stop: it says that none of the known lines stood there. It is null also where
@@ -5186,7 +5187,7 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
   with `kestrike-measure-raw-`. A process that is gone does not show how it ended, and fio's standard
   error is gone with the command. Release the drive by hand only once both are gone and fio is known
-  never to have started; else reboot the host in place of the release.
+  never to have started; else reboot the host in place of the release, by a platform reset and no kexec.
 
 ## The busy time of the measuring owner
 
@@ -5463,7 +5464,7 @@ data of each drive it names.
 - A fill at saturation takes several drives as well. Both sides leave out each drive's own part of the burst's
   bytes, and each counts once the last drive has ended its part.
 - Where the command ends with no proof that an owner gave its drive back, reboot the host before you name the drive
-  again: [`start`](#owners-in-step) states the rule. A drive that is not back within 60 seconds has no such proof.
+  again, by a platform reset and no kexec: [`start`](#owners-in-step) states the rule and its reason. A drive that is not back within 60 seconds has no such proof.
 
 ### Owners in step
 

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
 use super::super::state;
-use super::asked::{MIB, Spdk};
+use super::asked::{MIB, REBOOT, Spdk};
 use super::command::{own_s, stated};
 use super::drive::{Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
@@ -47,7 +47,6 @@ const UNSTOPPED: [&str; 6] = [
     "Failed to read the CSTS register",
     "is still attached at shutdown",
 ];
-const REBOOT: &str = "reboot the host ahead of the next bind";
 pub(super) const NOTICES: [&str; 2] = ["owner lock: ", "identity: asked again "];
 pub(super) const IN_USE: [&str; 2] = ["identity: in-use ", "Identity(OpenFile("];
 pub(super) const REFUSALS: [&str; 3] = [
