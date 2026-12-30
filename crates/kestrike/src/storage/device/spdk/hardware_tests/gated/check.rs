@@ -26,9 +26,15 @@
 //!   hands it ([`held_ahead`]), read from the first start's records under the instant [`check_by`] admitted:
 //!   the writes record of start 1, the trip record of its hold, that start's gated record as its owner
 //!   writes it ahead of the open, no open of that start, and no record of it that states a serve. The proof
-//!   reads those records through the directory the cell's check holds; the case's judgment reads them again
-//!   through its own descriptor (ONE-DIRECTORY), and [`Witness`] and [`tied`] hold the two to one directory
-//!   and start. Behind the proof the cell's check credits no version of any key, so a hit fails the cycle,
+//!   reads the gated record once, and its answer is what that record states of the first start's store, its
+//!   checkpoint note and whether its owner seeded it, by which the cell's check
+//!   rules the second open. The proof reads those records through the directory the cell's check holds. The
+//!   case's judgment reads the writes record, the trip record and the start and tenure records again through
+//!   its own descriptor (ONE-DIRECTORY), and [`Witness`] and [`tied`] hold the two to one directory and
+//!   start. The gated record, the status and the names the proof held empty are the proof's to establish: the
+//!   case's judgment does not establish them again, and the cell's check reads some of those names for
+//!   rules of its own, the earlier start's records for its clean stop among them.
+//!   Behind the proof the cell's check credits no version of any key, so a hit fails the cycle,
 //!   and the reading is judged as in every other cycle. Where the proof fails the cell's refusal stands,
 //!   exit 2, and the case prints no line.
 
@@ -52,33 +58,70 @@ use super::super::cell::rules::{Arm, Composition, Event, Opening};
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
-use super::hold::Armed;
+use super::hold::{Armed, PIECE};
 use super::instant::{self, Instant};
 use super::reading::{self, Start, UNREAD};
 use super::status;
+use super::takeover;
 
-/// The gated check's command: [`check_under`] over the cell's own check with its own seams, for the owner of
-/// the state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
+/// The gated check's command: [`check_for`] for the owner of the state directory that the cell's check
+/// demands, root, and for the user and the host of the command's process, printing to standard output.
+pub(crate) fn check_command(var: Var<'_>) -> i32 {
+    check_for(var, (0, (own_euid(), &Host::system())), &mut Printed)
+}
+
+/// `check_for` is the wiring of the gated check's command, which the command and its cases run: [`check_under`]
+/// over the cell's own check with its own seams, printing to `out`. `caller` is the user that must own the
+/// state directory, then the effective user and the host of the caller, as the cell's check takes the three.
+/// Each seam is the cell's own behind one note: from inside
 /// the cell's invocation it notes the state directory that invocation holds ([`Witness::note`]), so the gated
 /// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
-/// that another writer left. The cell's check also takes the instant that [`check_by`] admitted, as the
-/// witness carries it, for the proof of a cycle that was cut inside its first start ([`held_ahead`]).
-pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    let caller = (0, (own_euid(), &Host::system()));
+/// that another writer left. A cycle that a takeover's word arms is [`super::crash`]'s to judge: this wiring exits
+/// 2 where the word is set, and where a start of the cycle was given a form ([`Witness::unarmed`]). The cell's
+/// check also takes the instant that [`check_by`] admitted, as the
+/// witness carries it, for the proof of a cycle that was cut inside its first start ([`held_ahead`]): the
+/// wiring reads the instant's word no second time.
+pub(crate) fn check_for(var: Var<'_>, caller: (u32, (u32, &Host)), out: &mut impl Write) -> i32 {
+    if let Err(why) = takeover::unarmed(var) {
+        return usage(&why);
+    }
     let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
-        let answers = |dir: &Path| {
-            seen.note(dir);
-            answering(dir)
-        };
-        let calls = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-            seen.note(&exercise.base.state);
-            remote(exercise, pattern, opening)
-        };
+        let base = Exercise::read(var).map(|exercise| exercise.base);
+        let answers = listened(seen, base, answering);
+        let calls = connected(seen, remote);
         let seams = (answers, calls);
         let instant = seen.instant;
         super::covered::checked(var, caller, seams, remote, instant, &mut clock_us, printed)
     };
-    check_under(var, caller.0, cell, &mut Printed)
+    check_under(var, caller.0, cell, out)
+}
+
+/// `listened` puts two acts ahead of `listening`, the cell's seam behind a refused open. The cell's check runs that seam
+/// or the one of [`connected`] behind its choice of the open and ahead of its first request and its report. The seam
+/// notes the directory ([`Witness::note`]) and ends the check over a cycle of a takeover ([`Witness::unarmed`]).
+pub(crate) fn listened(
+    seen: &Witness,
+    base: Result<Base, String>,
+    listening: impl FnOnce(&Path) -> Result<bool, String>,
+) -> impl FnOnce(&Path) -> Result<bool, String> {
+    move |dir: &Path| {
+        seen.note(dir);
+        let state = dir.to_owned();
+        seen.unarmed(base.map(|base| Base { state, ..base }))?;
+        listening(dir)
+    }
+}
+
+/// `connected` puts the two acts of [`listened`] ahead of `connect`, the cell's seam that gives its connection.
+pub(crate) fn connected<C>(
+    seen: &Witness,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+) -> impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String> {
+    move |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        seen.note(&exercise.base.state);
+        seen.unarmed(Ok(exercise.base.clone()))?;
+        connect(exercise, pattern, opening)
+    }
 }
 
 /// `check_under` is the one composition the command and its cases run: [`check_by`] over the cell's check
@@ -109,16 +152,34 @@ struct Seen {
 }
 
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
-/// It holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. It
-/// also carries to the cell's check the instant the gated check judges by, as [`check_by`] read it ahead of
-/// that check, so the command hands the one value on and reads the instant's word no second time.
+/// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
+/// the refusal of a cycle that a takeover arms. `instant` carries to the cell's check the instant the gated check
+/// judges by, as [`check_by`] read it ahead of that check, so the command hands the one value on and reads the
+/// instant's word no second time.
 #[derive(Default)]
 pub(crate) struct Witness {
     pub(crate) instant: Option<Instant>,
     noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
+    armed: std::cell::RefCell<Option<String>>,
 }
 
 impl Witness {
+    /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]). An
+    /// owner states the form of its start ahead of its open record, so behind the check's choice of an open the form of
+    /// that open's start stands. A refusal stays here, and [`check_by`] ends with 2 for it.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of `base`, of the listing of the starts and of [`takeover::judges`].
+    fn unarmed(&self, base: Result<Base, String>) -> Result<(), String> {
+        let judged = base.and_then(|base| {
+            let start = last_start(&base.state);
+            let start = start.map_err(|error| format!("the starts: {:?}", error.kind()))?;
+            takeover::judges(&base, start, None)
+        });
+        judged.inspect_err(|why| *self.armed.borrow_mut() = Some(why.clone()))
+    }
+
     /// `note` notes what the cell's check judges through `dir`, the state directory its invocation holds:
     /// the directory's device and inode, its last start and the digest of that start's record. A note that
     /// does not read, and a second note that differs from the first, void the witness.
@@ -159,7 +220,8 @@ impl Witness {
 /// an arm's word that is neither of the two and, under the event arm, an instant's word that neither reader
 /// takes, one that names no point of the kind, and a word of a crash's instant, which names no state for an
 /// event check to judge by. Under the control arm that reader reads no instant's word, so a
-/// word that ends a gated start there, by the crash's reader, ends no check. It returns the status of
+/// word that ends a gated start there, by the crash's reader, ends no check. It returns 2 as well, with nothing printed,
+/// where the witness found a cycle that a takeover arms, whatever `cell` returned. Elsewhere it returns the status of
 /// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
 /// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
 /// ([`Held::admitted`]). It hands `cell` a [`Witness`], which the cell's check fills from inside its own
@@ -183,7 +245,11 @@ pub(crate) fn check_by(
         instant,
         ..Witness::default()
     };
-    match cell(&mut printed, &seen) {
+    let exit = cell(&mut printed, &seen);
+    if let Some(why) = seen.armed.take() {
+        return usage(&why);
+    }
+    match exit {
         0 => {
             let witnessed = |held: &&Held| seen.saw(held);
             let under = held
@@ -195,10 +261,12 @@ pub(crate) fn check_by(
     }
 }
 
-/// `held_ahead` is whether the records of the state directory of `exercise` prove that the cycle's first
-/// start was held at `instant` ahead of its open, so that its owner opened nothing and sent no act. The cell's
-/// check asks it where the last start `last` left a warm or cold open record, `opening`, and no pattern
-/// record stands.
+/// `held_ahead` is the proof that the cycle's first start was held at `instant` ahead of its open, so that its
+/// owner opened nothing and sent no act, as the records of the state directory of `exercise` give it: `None`
+/// where they prove nothing, and with the proof what the first start's gated record states of that start's
+/// store: the checkpoint note, which says whether the store named a checkpoint as the start began, and then
+/// whether the start's owner seeded the store. The cell's check asks it where the
+/// last start `last` left a warm or cold open record, `opening`, and no pattern record stands.
 /// The proof is read from the first start's records, and from no missing record alone:
 ///
 /// - the check's words name no event and the event arm, `instant` is a state whose write the open issues
@@ -206,18 +274,26 @@ pub(crate) fn check_by(
 ///   open of the gated owner;
 /// - the writes record replays for start 2 ([`reading::record`]) under `instant`, under no point and with no
 ///   line past the exercise's bytes, as the record of start 1, whose start record stands with the digest
-///   the header states and whose tenure record stands ([`written`]);
+///   the header states and whose tenure record stands ([`written`]); its arming line states a payload that
+///   begins inside the exercise's bytes, and it states no completed write, whole or failed, ahead of the
+///   held one that covers a byte of that payload, which no start held ahead of its open issues;
 /// - the trip record stands as a reader takes it, for the hold that the record's last line states
-///   ([`reading::tripped`]);
+///   ([`reading::tripped`]), and the held write is a whole number of units: a shorter one is a part of the
+///   unit its state names, which the proof does not credit as that unit;
 /// - no entry stands at the name of start 1's open, ready, endings or check record, nor at the name of
 ///   start 2's endings record, where only a lookup that answers that no entry stands counts;
-/// - the gated start's record of start 1 stands whole, as its owner writes it ahead of the open, with the
-///   seed and the key count of the check's words and no first Publish ([`unpublished`]), and a status record
-///   of start 1, where one stands, reads as its reader takes it and holds no entry of the volume
-///   ([`status::last`]).
+/// - the gated start's record of start 1 stands whole in the form its owner writes ahead of the open, by one
+///   read: form 2 with a null `queue`, a `played` of the attachment listing's one word, no named checkpoint
+///   beside a seeded store, the seed and the key count of the check's words and no first Publish
+///   ([`unpublished`]);
+///   and a status record of start 1, where one stands, reads, states no entry of the volume in either of
+///   its two places and counts no answered request ([`status::unserved`]).
 ///
-/// An endings record is written by a tenure that its start's words arm for it, at the first fill or
-/// invalidation it ends, so its absence at start 2 shows no act there only for such a tenure.
+/// An endings record states ends. A tenure that its start's words arm for it writes a line for each fill and
+/// invalidation it ends; an act in flight has none, and a latched writer can leave earlier lines or a part of
+/// one. What the proof observes at start 2 is that no endings file stands, and no more: an armed tenure leaves
+/// none where it ended no fill and no invalidation, where it was cut ahead of its first line and where it could
+/// not create the file, and a tenure that was not armed leaves none.
 ///
 /// The hold then stood ahead of the open, and the wrapper's record is latched from the hold's line on, so no
 /// later command reached the device and no completion reached the cache. The took record, which the owner
@@ -228,12 +304,12 @@ pub(crate) fn held_ahead(
     exercise: &Exercise,
     last: u64,
     opening: &Opening,
-) -> bool {
+) -> Option<(bool, bool)> {
     let plain = (exercise.event, exercise.arm) == (Event::Plain, Arm::Event);
     let gated = matches!(opening.composition, Composition::Cache { .. });
     let opened = opening.open != Opened::Refused;
     if !(plain && gated && opened && last == 2 && instant.opens() && instant.keeps()) {
-        return false;
+        return None;
     }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let by = Start {
@@ -244,28 +320,33 @@ pub(crate) fn held_ahead(
     // No report ties this replay to a reading made under the exercise's bytes, so the proof holds the record's
     // lines to them itself.
     let Ok(replay) = reading::record(dir, &by, base.bytes) else {
-        return false;
+        return None;
     };
     let writer = replay.header.ordinal;
     let recorded = replay.header.instant == instant
         && !replay.pointed
         && writer == 1
         && written(Armed::Later(instant, writer), base).is_ok();
+    // No start held ahead of its open completed a write of the payload. Under an arming line whose payload
+    // begins at or past the exercise's bytes no write of the exercise would be one, so that line proves nothing.
+    let unfed = !replay.fed && (replay.regions).is_some_and(|(_, payload)| payload < base.bytes);
+    let whole = |len: u32| len > 0 && (len as usize).is_multiple_of(PIECE);
     let absent = |kind: &str, ordinal: u64| {
         let entry = std::fs::symlink_metadata(dir.join(record_name(kind, ordinal)));
         matches!(entry, Err(error) if error.kind() == io::ErrorKind::NotFound)
     };
-    // The owner's duties can publish a status ahead of the open, which holds no entry of the volume.
-    let unserved = absent(status::STATUS, writer)
-        || matches!(status::last(dir, base, writer), Ok((status, _)) if status.entry.is_none());
-    recorded
-        && matches!(reading::tripped(dir, &replay), Ok(Some(_)))
+    // A status of start 1 may stand beside the cut, published ahead of the open. The proof reads it once.
+    let unserved = status::unserved(dir, base, writer);
+    let proven = recorded
+        && unfed
+        && matches!(reading::tripped(dir, &replay), Ok(Some(trip)) if whole(trip.len))
         && ["open", "ready", "endings", "check"]
             .into_iter()
             .all(|kind| absent(kind, writer))
         && absent("endings", last)
-        && unpublished(exercise, writer)
-        && unserved
+        && unserved;
+    // The gated record is read once, here, and what it states of the store is the proof's answer.
+    proven.then(|| unpublished(exercise, writer)).flatten()
 }
 
 /// The state directory a check under an instant holds across the cell's check and its own judgment, with the

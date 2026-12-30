@@ -1097,13 +1097,8 @@ fn puts_beside_fills_at_a_drive_s_rate(stands: (u64, u64), write: bool) -> Besid
     }
 }
 
-/// A store that stops for two seconds, 300 ms into the fills. The reserved end stands, the head reaches it inside
-/// 1,024 to 2,048 blocks, half a second at the most, and from then each PUT that asks a grant waits its run wait ahead of it
-/// and ends `ObjectPressure` with no byte sent. None is refused behind its bytes. The store returns, and a PUT is
-/// published within four jobs of the lane, 40 ms: the job that was out, the view and the step that came due
-/// through the stop, and the PUT's own upload.
 #[test]
-fn a_store_that_stops_for_two_seconds_refuses_puts_ahead_of_their_bytes_and_admits_them_again_within_a_step_of_its_return()
+fn a_store_that_stops_for_two_seconds_holds_puts_ahead_of_their_bytes_and_admits_them_within_a_step_of_its_return()
  {
     let beside = puts_beside_fills_at_a_drive_s_rate((300_000, 2_300_000), false);
     let (puts, refused) = (&beside.report, beside.refused);
@@ -1119,10 +1114,8 @@ fn a_store_that_stops_for_two_seconds_refuses_puts_ahead_of_their_bytes_and_admi
          clients' own 65 blocks: {beside:?}"
     );
     assert!(
-        puts.record_waits <= 1
-            && refused.abs_diff(26 * (2 - puts.record_waits)) <= 2
-            && puts.journal_waits >= refused,
-        "a client waits 60 ms a PUT through the 1.56 s that the end stands, except one whose fill waits at its \
+        puts.record_waits <= 1 && refused == 0 && puts.journal_waits >= 2 - puts.record_waits,
+        "each client's PUT waits through the 1.56 s that the end stands, except one whose fill waits at its \
          publication: {beside:?}"
     );
     assert!(
@@ -1134,11 +1127,6 @@ fn a_store_that_stops_for_two_seconds_refuses_puts_ahead_of_their_bytes_and_admi
     assert!(beside.published >= 2_000, "{beside:?}");
 }
 
-/// One block write that stands for 300 ms, 300 ms into the fills. The queue fills to its 128 blocks, and from the
-/// block that leaves no room for a record of the widest body each PUT waits ahead of its grant: those whose wait
-/// of 60 ms ends inside the stall end `ObjectPressure` with no byte sent, and none is refused behind its bytes.
-/// The write's end returns the room and a PUT is published within 10 ms. A count that reads the ends alone grants
-/// each PUT, and the log refuses its record `Queue` behind its bytes.
 #[test]
 fn a_block_write_that_stands_for_300_milliseconds_holds_puts_ahead_of_their_bytes_and_admits_them_at_its_end()
  {
@@ -1149,7 +1137,7 @@ fn a_block_write_that_stands_for_300_milliseconds_holds_puts_ahead_of_their_byte
         (0, puts.refused_journal),
         "each refused PUT ended ahead of its grant: {beside:?}"
     );
-    assert!(refused > 0 && puts.journal_waits >= refused, "{beside:?}");
+    assert!(refused == 0 && puts.journal_waits > 0, "{beside:?}");
     assert!(
         beside
             .first_after
@@ -1970,8 +1958,10 @@ fn full_key(number: u64) -> [u8; 32] {
 #[test]
 fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put_that_waits_for_its_run()
  {
-    let (each, _) = puts_on_a_full_volume(1, 0, None);
-    let (gathered, _) = puts_on_a_full_volume(2_000_000, 0, None);
+    let _memory = super::holding_mib(520);
+    let [each, gathered] = super::on_threads([1, 2_000_000], |flush_ns| {
+        puts_on_a_full_volume(flush_ns, 0, None).0
+    });
     assert_eq!((each.failed, gathered.failed), (0, 0), "{gathered:?}");
     assert!(
         gathered.blocks * 10 <= each.blocks * 6,
@@ -2000,12 +1990,13 @@ fn a_large_put_that_waits_for_its_run_is_granted_ahead_of_the_end_of_a_block_s_i
 #[test]
 fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two_writes_and_serves_no_other_bytes()
  {
+    let _memory = super::holding_mib(740);
     let objects = BODIES.map(|body| vec![0x5A_u8; body]);
     let config = full_config();
     let plan = planned(&config).expect("the configuration plans");
     let (whole, _) = puts_on_a_full_volume(2_000_000, STORE_US, None);
     assert!(whole.early >= 3, "premise: {whole:?}");
-    for ordinal in [1, whole.early.div_ceil(2), whole.early] {
+    super::on_threads([1, whole.early.div_ceil(2), whole.early], |ordinal| {
         let (_, lost) = puts_on_a_full_volume(2_000_000, STORE_US, Some(ordinal));
         let lost = lost.expect("premise: the tenure seals that many blocks early");
         let last = lost.published.len().saturating_sub(400);
@@ -2049,13 +2040,15 @@ fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two
              {} younger ones are",
             missing(true)
         );
-    }
+    });
 }
 
 #[test]
 fn large_puts_that_stand_behind_a_store_step_of_20_milliseconds_leave_the_journal_gathering() {
-    let (each, _) = puts_on_a_full_volume(1, 10_000, None);
-    let (gathered, _) = puts_on_a_full_volume(2_000_000, 10_000, None);
+    let _memory = super::holding_mib(520);
+    let [each, gathered] = super::on_threads([1, 2_000_000], |flush_ns| {
+        puts_on_a_full_volume(flush_ns, 10_000, None).0
+    });
     assert!(gathered.waited >= 30, "premise: {gathered:?}");
     assert!(
         gathered.blocks * 10 <= each.blocks * 6,

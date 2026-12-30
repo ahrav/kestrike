@@ -48,6 +48,8 @@ mod authority_tests;
 #[cfg(test)]
 mod reclaim_tests;
 #[cfg(test)]
+pub(crate) use authority::SAMPLE_ASKS;
+#[cfg(test)]
 pub(crate) use authority::fault_plant;
 #[cfg(test)]
 pub(crate) use authority::lapse_plant;
@@ -84,7 +86,7 @@ mod config_tests;
 mod coverage_tests;
 mod cpus;
 #[cfg(test)]
-mod cpus_tests;
+pub(crate) mod cpus_tests;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
@@ -105,7 +107,7 @@ mod first_attach_tests;
 #[cfg(test)]
 mod first_format_tests;
 #[cfg(test)]
-mod label_tests;
+pub(crate) mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
 #[cfg(test)]
@@ -234,6 +236,8 @@ mod report;
 mod report_tests;
 #[cfg(test)]
 mod reuse_tests;
+#[cfg(test)]
+mod reused_place_tests;
 mod rewrite;
 #[cfg(test)]
 mod rewrite_cases_tests;
@@ -258,6 +262,8 @@ pub(crate) use sealed_older_root_tests::older_root;
 #[cfg(test)]
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
+mod side_by_side_tests;
+#[cfg(test)]
 mod single_reach_gate_tests;
 #[cfg(test)]
 mod suffix_chain_replay_tests;
@@ -272,8 +278,12 @@ mod suffix_retry_tests;
 #[cfg(test)]
 mod suffix_rewrite_tests;
 #[cfg(test)]
+mod tail_unit_tests;
+#[cfg(test)]
 mod terminal_burst_tests;
 mod tick;
+#[cfg(test)]
+pub(crate) use tick::{UNREAD, Unread};
 #[cfg(test)]
 mod tick_room_tests;
 #[cfg(test)]
@@ -346,6 +356,8 @@ pub use fence::{Basis, Fenced, GateRefusal, GateStep};
 #[cfg(test)]
 pub(crate) use helpers::ENCODE_PANIC;
 pub use helpers::RecoveryLimits;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use helpers::WAIT as WAIT_RECOVERY;
 pub(crate) use helpers::contain;
 #[cfg(test)]
 pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};
@@ -353,8 +365,11 @@ pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};
 pub(crate) use helpers_tests::helpers_run_on_one_thread;
 #[cfg(test)]
 pub(crate) use helpers_tests::{Bomb, Dropped};
+#[cfg(test)]
+pub(crate) use hit_checks::take_ring_words;
 pub use hit_checks::{
-    ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS, RESULT_WORDS,
+    CUT_EDGE, ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS,
+    RESULT_WORDS, result_words,
 };
 #[cfg(test)]
 pub(crate) use read::RawRead;

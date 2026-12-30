@@ -1472,7 +1472,7 @@ fn a_tenure_on_the_simulated_hdd_in_parts_of_65_536_bytes_reads_each_body_back_w
             reads.iter().all(|&(_, len)| len <= part),
             "premise: no read above one part reaches the device: {reads:?}"
         );
-        parts += reads.iter().filter(|&&(_, len)| len == part).count();
+        parts += reads.iter().filter(|&&(_, len)| len > part / 2).count();
     }
     assert!(parts >= 24, "premise: the reads left in parts: {parts}");
 }

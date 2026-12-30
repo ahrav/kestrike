@@ -19,10 +19,10 @@ use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, blank_book, caused_end_record, clean, composed, end_record,
-    end_status, identity_serial, in_host_time, last_start, last_start_of_all, open_record,
-    open_row, opening, record_name, serial_held, serial_named, serve, start_reading, start_record,
-    started, successor_pattern, tenure_record, unopened,
+    DISK, Ended, Exercise, OWNED, Scene, USAGE, blank_book, caused_end_record, clean, composed,
+    end_record, end_status, identity_serial, in_host_time, last_start, last_start_of_all,
+    open_record, open_row, opening, ordinals, record_name, serial_held, serial_named, serve,
+    start_reading, start_record, started, successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -89,15 +89,18 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 
 /// A caller's answer to the one question [`checked`] asks through its [`Seam`]: whether the records of the
 /// exercise's state directory prove that the owner of the cycle's first start was held ahead of its open, so
-/// that the cycle sent no act. It is given the exercise, the last start and that start's open record.
-pub(crate) type Unsent<'u> = &'u dyn Fn(&Exercise, u64, &Opening) -> bool;
+/// that the cycle sent no act. It is given the exercise, the last start and that start's open record. It
+/// answers `None` where the records prove nothing, and with the proof what the first start's gated record states
+/// of that start's store: the checkpoint note, whether the store named a checkpoint as the start began, and
+/// then whether the start's owner seeded the store.
+pub(crate) type Unsent<'u> = &'u dyn Fn(&Exercise, u64, &Opening) -> Option<(bool, bool)>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns. A seam can also carry the caller's
 /// proof that the cycle sent no act ([`Unsent`]). `checked` asks it only where it would refuse a warm or cold
-/// open for its missing pattern record, and a seam that carries none answers no.
+/// open for its missing pattern record, and a seam that carries none gives no proof.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
@@ -164,7 +167,7 @@ pub(crate) fn closed(why: &str, usage: &str) -> String {
     format!("{why}\n{usage}\ncell: refused with 2: {reason}")
 }
 
-fn usage(why: &str) -> i32 {
+pub(crate) fn usage(why: &str) -> i32 {
     told(format_args!("{}", closed(why, USAGE)));
     2
 }
@@ -1067,15 +1070,16 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
 
 /// `unentered` is `Ok` where no owner of start `ordinal` has run: no entry stands at the name of the start's
 /// tenure record or of a record that only an owner writes behind it, which are the open, ready, took and end
-/// records and a gated owner's endings record. An entry of any type at such a name counts by its presence,
-/// whatever it holds.
+/// records, a gated owner's endings, instant, successor, returned and gated records and its record of its last
+/// status, the pending, fence, overwrite and readback records of its recording disk, and the fixture owner's hold
+/// record. An entry of any type at such a name counts by its presence, whatever it holds.
 ///
 /// # Errors
 ///
 /// `unentered` returns an error where such an entry stands, and where the lookup of one of the names fails for
 /// another cause than that no entry stands.
 pub(crate) fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
-    for kind in ["tenure", "open", "ready", "took", "end", "endings"] {
+    for kind in ["tenure"].into_iter().chain(OWNED) {
         match std::fs::symlink_metadata(dir.join(record_name(kind, ordinal))) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Err(format!("an owner of start {ordinal} has run")),
@@ -1363,6 +1367,9 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
     Extending::begin(socket.as_deref(), timeout)
 }
 
+/// What an owner's command has its entry do under the owner lock, ahead of the tenure record: one step, or none.
+pub(crate) type Step<'s> = Option<&'s dyn Fn() -> Result<(), String>>;
+
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
 /// The last start is the highest start record. An entry above it at the name of a record that only an owner
@@ -1370,7 +1377,14 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 /// the code `history`, tells the line of `none_above` and returns that line as the refusal's reason. It reads
 /// the start's own records first: an entry of any type at one of their names answers `entered`, also one that
 /// the listing of `none_above` would refuse.
-pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
+/// `step` runs behind that admission and ahead of the tenure record. An owner whose step fails leaves no tenure
+/// record, and an owner that is refused ahead of it takes no step.
+pub(crate) fn entered(
+    base: &Base,
+    ordinal: u64,
+    lock: OwnerLock,
+    step: Step<'_>,
+) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
     if let Err(reason) = super::binding::state_held(Some(&lock), dir) {
         told(format_args!("{reason}"));
@@ -1389,6 +1403,11 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<Owne
         drop(lock);
         told(format_args!("{reason}"));
         return Err(Refused::new("history"));
+    }
+    if let Some(Err(reason)) = step.map(|step| step()) {
+        drop(lock);
+        told(format_args!("{reason}"));
+        return Err(Refused::new("step"));
     }
     let line = tenure_record(base, ordinal);
     let entry = state::publish(dir, &record_name("tenure", ordinal), line.as_bytes());
@@ -1716,6 +1735,7 @@ impl From<bool> for Parted {
 pub(crate) fn owned<P: Into<Parted>>(
     base: &Base,
     ordinal: u64,
+    step: Step<'_>,
     tenure: impl FnOnce(OwnerLock) -> P,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
@@ -1727,7 +1747,9 @@ pub(crate) fn owned<P: Into<Parted>>(
             held.map(|_| lock)
                 .map_err(|cut| format!("start {ordinal}: {}", cut.what))
         })
-        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| another(&refused.code)));
+        .and_then(|lock| {
+            entered(base, ordinal, lock, step).map_err(|refused| another(&refused.code))
+        });
     match claimed {
         Ok(lock) => {
             let Parted { clean, cause } = tenure(lock).into();
@@ -2043,7 +2065,7 @@ fn served(
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
 ) -> i32 {
-    owner_held(&exercise.base, ordinal, |lock| {
+    owner_held(&exercise.base, ordinal, None, |lock| {
         tenure(exercise, (ordinal, lock), loaded, shape, binder)
     })
 }
@@ -2051,6 +2073,7 @@ fn served(
 pub(crate) fn owner_held<P: Into<Parted>>(
     base: &Base,
     ordinal: u64,
+    step: Step<'_>,
     tenure: impl FnOnce(OwnerLock) -> P,
 ) -> i32 {
     let (serving, banner) = super::binding::serving();
@@ -2060,7 +2083,7 @@ pub(crate) fn owner_held<P: Into<Parted>>(
     if let Some(banner) = banner {
         super::said::said(format_args!("{banner}"));
     }
-    let exit = owned(base, ordinal, tenure);
+    let exit = owned(base, ordinal, step, tenure);
     drop(said);
     drop(held);
     drop(serving);
@@ -3599,15 +3622,44 @@ fn checked_held_with<'p, C: Call>(
     exit
 }
 
-/// `cut_ruled` is `result` for a cycle that was cut ahead of its first open, where `unnamed` states that the
-/// first start's gated record names no checkpoint of its store. That start was held at a write of its open,
-/// which stands behind its acknowledged bump of the attempt counter, and it served and published nothing. So
-/// the second start is a restart that finds no checkpoint, and it opens cold with the restart's code: a warm
-/// open, and a cold one with the code of a first acquisition, are opens no such start gives, and a result
-/// that passed reads `check:3`. Where that record names a checkpoint, `result` is returned as it is.
-fn cut_ruled(mut result: serde_json::Value, opening: &Opening, unnamed: bool) -> serde_json::Value {
-    let unread = opening.open == Opened::Warm || opening.reason_code == OPENED_FRESH;
-    if unnamed && unread && result["ok"] == true {
+/// The activated epoch of a generation's first attempt. A session is the generation times 2^32 plus the
+/// activated epoch, and attempt `n` of a generation activates the epoch `2n + 2`.
+const FIRST_EPOCH: u64 = 2;
+
+/// The generation of the shard record that an owner writes where it seeds a store.
+const SEEDED_GENERATION: u64 = 1;
+
+/// `cut_ruled` is `result` for a cycle whose caller proved that it was cut ahead of its first open, where `note`
+/// is what the proof read once of the first start's gated record: the checkpoint note, whether that start's
+/// store named a checkpoint as the start began, and then whether its owner seeded the store. With no proof,
+/// `None`, it is `result` as it stands. The held start counted its attempt, acknowledged by its store, ahead of
+/// its held write, and it served and published nothing. So a later open of its generation is no first
+/// acquisition's and has a later epoch than the held start's: a second open coded `opened fresh`, and one whose
+/// session states an epoch that is no later than the least the held start had, are opens no such restart
+/// gives. That least is the first attempt's epoch. Where the note names a checkpoint it is the next one: a
+/// tenure of the generation published that checkpoint, since a flip clears it, and that tenure had the first
+/// attempt's epoch or a later one. An owner that seeds a store writes its shard record at generation 1, and a
+/// plain cycle holds no flip, so behind a seeded store a second open of another generation is none either.
+/// Where the note says that the store named no checkpoint the restart finds none, so a warm open is none
+/// either. A result that passed reads `check:3` for each of them, and one that failed keeps its code. No record
+/// of the proof states the held start's own epoch, so a second open under a later epoch than that least is not
+/// told from the restart's true one.
+fn cut_ruled(
+    mut result: serde_json::Value,
+    opening: &Opening,
+    note: Option<(bool, bool)>,
+) -> serde_json::Value {
+    let Some((named, seeded)) = note else {
+        return result;
+    };
+    let fresh = opening.reason_code == OPENED_FRESH;
+    let held = if named { FIRST_EPOCH + 2 } else { FIRST_EPOCH };
+    let epoch = opening.session.map(|session| session & u64::from(u32::MAX));
+    let early = epoch.is_some_and(|epoch| epoch <= held);
+    let generation = opening.session.map(|session| session >> 32);
+    let moved = seeded && generation.is_some_and(|generation| generation != SEEDED_GENERATION);
+    let warm = !named && opening.open == Opened::Warm;
+    if (fresh || early || moved || warm) && result["ok"] == true {
         result["ok"] = false.into();
         result["reason_code"] = "check:3".into();
     }
@@ -3692,6 +3744,32 @@ fn booked(
     Ok((ledger, book, strayed))
 }
 
+/// `formless` is `Ok` where the directory lists no record of a takeover's cycle: no `cell-takeover.<start>`, which a gated
+/// owner that enters a start under a takeover's form leaves, and no pending, fence, overwrite or readback record of that
+/// owner's recording disk ([`DISK`]). A disk's record with no form record beside it is of a takeover's cycle that lost
+/// its form's record, since only a tenure that was given a form leaves one. The crash exercise's check judges such a
+/// cycle. A record counts by its name, whatever it holds, also above the last start. One listing of a kind answers for
+/// every start, whose ordinals can lie far apart.
+///
+/// # Errors
+///
+/// `formless` names the record of the first kind that stands, by its lowest start, and that check. It returns the words of
+/// [`ordinals`]' error: the listing's failure, an entry at such a name that is no regular file, and a name under the
+/// prefix with no ordinal.
+pub(crate) fn formless(dir: &Path) -> Result<(), String> {
+    for kind in ["takeover"].into_iter().chain(DISK) {
+        let starts = ordinals(dir, kind);
+        let starts = starts.map_err(|error| format!("the {kind} records: {error}"))?;
+        if let Some(start) = starts.into_iter().min() {
+            return Err(format!(
+                "{} stands: the crash exercise's check judges the cycle of a takeover",
+                record_name(kind, start)
+            ));
+        }
+    }
+    Ok(())
+}
+
 const CHECK_FORM: u64 = 1;
 
 const UNREPLACED: &str = "no reconciler and no provider runs on the cell, so nothing on the cell could start a \
@@ -3730,6 +3808,10 @@ pub(crate) fn check_report(
 /// A publication that fails, the check's own or the publisher's, exits 1 with the refusal `the check report:`
 /// and no `RESULT`. A publisher serves the one call it is handed to.
 ///
+/// With no `publisher` it refuses the cycle of a takeover ([`formless`]) with exit 2, ahead of the ledger, the
+/// connection and the report: this check knows no rule of a takeover, and its report would take the place of the
+/// crash exercise's.
+///
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
 /// takes the lock over with the ledger, so that its publication runs under the same hold.
@@ -3738,11 +3820,15 @@ pub(crate) fn check_report(
 /// where the seam's proof answers that the cycle sent no act ([`Unsent`]), `checked` takes the cycle where
 /// the ledger is absent or holds its header alone ([`Book::unwritten`]): a standing ledger is read there,
 /// once and under the lock the check then keeps, and an absent one is created as every check creates it.
-/// Behind that read it reads the pattern record once more and refuses, exit 2, a record that a `fill` wrote
-/// since its first read. It then judges as in every other cycle, except that no version was issued: a hit is
-/// resolved against none and rule 1 credits none, so a hit of any key reads `check:1`; and that, where the
-/// first start's gated record names no checkpoint, a second open that is no restart's cold open reads
-/// `check:3` ([`cut_ruled`]). With no proof, and with
+/// Behind that read it reads the pattern record once more and refuses, exit 2, a record that a `fill`
+/// published in that directory since its first read. It then judges as in every other cycle, with two
+/// exceptions. No version was issued: a hit is resolved against none and rule 1 credits none, so a hit of any
+/// key reads `check:1`. And a result that would pass reads `check:3` for a second open that no restart of the
+/// held start gives ([`cut_ruled`]): one coded `opened fresh`, one whose session states an epoch no later than
+/// the held start's least or, behind a seeded store, another generation than 1, and a warm one where the first
+/// start's gated record, as the proof read it, names no checkpoint. A result that failed keeps its code, so a
+/// hit beside such an open reads `check:1`. The note is the proof's
+/// own: the record is not read again behind the proof's answer. With no proof, and with
 /// a ledger that holds a row or a torn tail or does not read, the refusal stands as it reads for every such
 /// open and the ledger stays as it stood.
 pub(crate) fn checked<'p, C: Call>(
@@ -3769,6 +3855,9 @@ pub(crate) fn checked<'p, C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
+        if publisher.is_none() {
+            formless(dir)?;
+        }
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;
@@ -3778,21 +3867,23 @@ pub(crate) fn checked<'p, C: Call>(
         let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
         let mut blank = None;
         if !stands && opening.open != Opened::Refused && !inherits {
-            let proven = proof.is_some_and(|proof| proof(exercise, last, &opening));
-            let read = proven.then(|| Book::unwritten(dir, &exercise.header()));
-            let Some(Ok(read)) = read else {
+            let proven = proof.and_then(|proof| proof(exercise, last, &opening));
+            let read = proven.map(|note| (Book::unwritten(dir, &exercise.header()), note));
+            let Some((Ok(read), note)) = read else {
                 return Err(format!(
                     "the owner of start {last} opened and no pattern record stands"
                 ));
             };
             // `fill` publishes the pattern record under the ledger's lock, so behind a standing ledger's lock
-            // this second read settles the record's absence: a fill that ran between the two reads and ended
-            // ahead of its first row left the record beside a header alone. Where no ledger stands, a fill
-            // that follows takes the ledger's name, which the creation refuses.
+            // this second read settles the record's absence in the directory this check holds: a fill that
+            // published there between the two reads and ended ahead of its first row left the record beside a
+            // header alone. Where no ledger stands, a fill that follows there takes the ledger's name, which the
+            // creation refuses. A plain fill holds its directory by its path alone, so this read says nothing
+            // of a fill that published in another directory under that path.
             if patterned(exercise, &workload)?.1 {
                 return Err(PATTERN_WRITTEN.to_owned());
             }
-            blank = Some(read);
+            blank = Some((read, note));
         }
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         let (pattern, changed) = super::returned::patterned(exercise, pattern)?;
@@ -3838,9 +3929,9 @@ pub(crate) fn checked<'p, C: Call>(
         Ok(changed) => changed,
         Err(reason) => return usage(&reason),
     };
+    // Behind the proof the cycle's first start is the one that was held, and its note is the proof's.
+    let (blank, note) = blank.unzip();
     let unsent = blank.is_some();
-    // Behind the proof the cycle's first start is start 1, the one that was held.
-    let unnamed = unsent && super::exercise::uncheckpointed(dir, 1, base);
     let read = match blank {
         Some(held) => booked(held, exercise, &pattern, &opening, (peered, boundary)),
         None => ledgered(exercise, &pattern, &opening, (peered, boundary)),
@@ -3884,7 +3975,7 @@ pub(crate) fn checked<'p, C: Call>(
     let held = (ledger, &mut book);
     match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm, unsent) {
         Ok((result, unanswered, invalidated)) => {
-            let result = cut_ruled(result, &opening, unnamed);
+            let result = cut_ruled(result, &opening, note);
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);

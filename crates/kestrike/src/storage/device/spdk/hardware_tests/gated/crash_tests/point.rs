@@ -6,7 +6,7 @@ use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
 use super::super::ops::{Link, PLANT, Plant};
 use super::super::owner::{BOUNDS, Inside, TIME_CEILING_NS};
-use super::super::owner_tests::{Made, shard_record, widened};
+use super::super::owner_tests::{Made, shard_record, tenured_by, widened};
 use super::super::sizing;
 use super::*;
 use crate::failover::records::{CoveragePage, FIRST_SLOT_UNIT};
@@ -32,7 +32,7 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
     commands: impl FnOnce(&AtomicBool, &PacedTicks) -> T + Send,
 ) -> (Tenured, T) {
     let (kill, stop) = flags;
-    killable(rig, Arc::clone(kill), Arc::clone(stop));
+    killable(rig, Arc::clone(kill), Arc::clone(stop), untouched());
     let (mut watched, attached) = (rig.watch.take(), Rc::clone(devices));
     rig.watch = Some(Box::new(move |control| {
         if let Some(watched) = watched.as_mut() {
@@ -231,7 +231,14 @@ fn check_with(
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let exercise = exercise.clone();
-    let exit = checking(exercise, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        exercise,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap())
 }
 
