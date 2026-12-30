@@ -97,6 +97,7 @@ const ENI_IF: &str = "if6";
 pub(super) const RT6_STATS: &str = "0001 0001 0000 0001 0000 0000 0000\n";
 /// The entry the kernel lists at the root of an IPv6 table that holds no route to `::/0`, as one line of
 /// `proc/net/ipv6_route`.
+#[cfg(test)]
 pub(super) const ROOT6: &str = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
                                 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
 /// The two header lines of `proc/net/dev`, in the kernel's format.
