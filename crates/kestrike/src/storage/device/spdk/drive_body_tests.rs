@@ -1034,11 +1034,11 @@ fn a_controller_s_loss_ends_every_owner_and_the_mark_is_handed_back_behind_a_pro
         let setup = crate::bind::authority_tests::Setup::new();
         let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
         let (drive, registration) = leased_drive(&format!("several-loss-{proven}"));
-        if !proven {
-            SCRIPT.with_borrow_mut(|script| script.registers.extend([(1, 1); 4_000]));
-        }
         let (quiet, lost) = (Quiet::new(false, false), AtomicBool::new(false));
         let ran = looped(Losing(drive.marked(laid), &lost), &quiet, |_| {
+            if !proven {
+                SCRIPT.with_borrow_mut(|script| script.registers.push_back((1, 1)));
+            }
             lost.store(quiet.begun() == [1, 1], Ordering::Release);
         });
         let crate::host::owners::Ran { over, holder, held } = ran;
