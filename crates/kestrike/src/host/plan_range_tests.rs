@@ -102,10 +102,10 @@ fn an_owner_of_a_split_drive_asks_two_pairs_and_the_whole_table_and_keeps_its_pa
  {
     let alone = whole(DeviceKind::Nvme, "vol-0123456789abcde");
     let ranges = [
-        ranged("vol-0123456789abcde20", 2, 0),
-        ranged("vol-0123456789abcde21", 2, 1),
-        ranged("vol-0123456789abcde32", 3, 2),
-        ranged("vol-0123456789abcde43", 4, 3),
+        ranged("vol-0123456789abcd20", 2, 0),
+        ranged("vol-0123456789abcd21", 2, 1),
+        ranged("vol-0123456789abcd32", 3, 2),
+        ranged("vol-0123456789abcd43", 4, 3),
     ];
     let asked = |plan: &Plan| {
         let (spdk, shaped) = (plan.spdk(), plan.shaped());

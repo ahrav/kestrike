@@ -386,14 +386,14 @@ fn an_incarnation_opens_a_blank_nvme_or_hdd_cold_and_warm_behind_a_stop_and_a_dr
 fn an_owner_that_attached_its_nvme_or_hdd_ahead_of_its_records_serves_fresh_and_behind_each_restart()
  {
     let kept = (Attaches::AheadOfTheRecords, true);
-    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:01.0", kept);
-    opens_cold_then_warm_twice((3, DeviceKind::Hdd), "0000:6b:01.1", kept);
+    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:03.0", kept);
+    opens_cold_then_warm_twice((3, DeviceKind::Hdd), "0000:6b:03.1", kept);
 }
 
 #[test]
 fn each_start_s_bump_records_the_execution_of_its_own_run() {
     let attaches = Attaches::AheadOfTheRecords;
-    let device = Device::blank((1, DeviceKind::Nvme), "0000:6b:01.2", attaches);
+    let device = Device::blank((1, DeviceKind::Nvme), "0000:6b:03.2", attaches);
     let bound = || {
         let binding = shard_now(&device.store).binding.expect("a bound tenure");
         binding.execution.bytes()
@@ -614,8 +614,8 @@ fn wrong_then_right_twice(wrong: Wrong, kind: (usize, DeviceKind), bdf: &str) {
 fn a_disk_of_another_pci_pair_or_serial_is_refused_ahead_of_an_owner_s_records_and_the_right_one_serves()
  {
     let (nvme, hdd) = ((1, DeviceKind::Nvme), (3, DeviceKind::Hdd));
-    wrong_then_right_twice(Wrong::Pair, nvme, "0000:6b:01.3");
-    wrong_then_right_twice(Wrong::Serial, nvme, "0000:6b:01.4");
-    wrong_then_right_twice(Wrong::Pair, hdd, "0000:6b:01.5");
-    wrong_then_right_twice(Wrong::Serial, hdd, "0000:6b:01.6");
+    wrong_then_right_twice(Wrong::Pair, nvme, "0000:6b:03.3");
+    wrong_then_right_twice(Wrong::Serial, nvme, "0000:6b:03.4");
+    wrong_then_right_twice(Wrong::Pair, hdd, "0000:6b:03.5");
+    wrong_then_right_twice(Wrong::Serial, hdd, "0000:6b:03.6");
 }
