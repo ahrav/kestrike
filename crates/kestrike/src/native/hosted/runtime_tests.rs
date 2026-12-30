@@ -138,7 +138,7 @@ pub(crate) struct Gate {
     /// The INVALIDATE frames the driver's transport handed to the link.
     invalidates: AtomicUsize,
     /// The request datagrams the link took from the driver's sends: each whose first frame is a GET, a PUT BEGIN or an INVALIDATE.
-    requests: AtomicUsize,
+    pub(crate) requests: AtomicUsize,
     /// The READY frames the driver's transport handed in from the link.
     readies: AtomicUsize,
     /// The HELLO frames the link took from the driver's sends: the first of each opening and each resend of one.
