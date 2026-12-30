@@ -126,8 +126,8 @@ fn negative_control_an_owner_that_queues_no_answer_fails_the_slow_fill() {
     a_get_parked_behind_a_slow_fill_completes_with_its_bytes_and_sends_no_cancel();
 }
 
-/// What a case reads off client 1's link, with the helper's cursors over
-/// the owner's sequences (`seen`, `top`) and one fault a case may set
+/// What a case reads off client 1's link, with the helper's cursor over
+/// the owner's sequences (`seen`) and one fault a case may set
 /// (`twice`).
 #[derive(Default)]
 struct Wire {
@@ -146,9 +146,6 @@ struct Wire {
     lost: u32,
     /// The highest session sequence among the PARKED frames counted.
     seen: u64,
-    /// The highest session sequence among the frames of every kind that the
-    /// owner sent toward client 1.
-    top: u64,
     /// Whether the link carries each PARKED frame it keeps a second time.
     twice: bool,
 }
@@ -169,7 +166,6 @@ fn turn_watched(scene: &mut Scene<'_, '_>, wire: &mut Wire, lose: impl Fn(&Heade
         answers,
         lost,
         seen,
-        top,
         twice,
     } = wire;
     scene.turn_then(
@@ -212,7 +208,6 @@ fn turn_watched(scene: &mut Scene<'_, '_>, wire: &mut Wire, lose: impl Fn(&Heade
                 };
                 let header = frame.header();
                 let keep = !lose(&header);
-                *top = header.sequence.max(*top);
                 // A frame the reader has yet to take stays on the link over a turn, so each counts once, by its sequence.
                 if header.kind == Kind::Parked && header.sequence > *seen {
                     *seen = header.sequence;
@@ -1980,7 +1975,9 @@ fn a_producers_failure_under_the_one_token_pacer_leaves_the_requests_error_and_n
 /// close. The GET parks behind the open upload and draws an answer for each
 /// of its frames past its fourth resend; the owner then closes. From the
 /// close on the owner sends no frame toward the reader, no ERROR among
-/// them, and the reader ends the GET by its own wait, as it ends a GET
+/// them: the datagrams toward the reader that its end took or missed and
+/// those still on the link count as many behind the run as ahead of the
+/// close, on a link that loses, repeats and injects none. The reader ends the GET by its own wait, as it ends a GET
 /// whose owner stops answering: `attempts` resends behind the poll in which
 /// it took its last answer, the first one capped wait behind the GET that
 /// drew that answer and each next one capped wait behind the one before,
@@ -2005,8 +2002,14 @@ fn an_owner_that_closes_under_a_parked_get_sends_nothing_and_its_reader_ends_the
             wire.answers
         );
         let closed = scene.turn * TURN_US;
+        // Each datagram the owner sent toward the reader stands on the link, was taken by the reader's end or was missed by it.
+        let toward_reader = |scene: &Scene<'_, '_>| {
+            let net = scene.nets[1].borrow();
+            let report = net.report(0);
+            report.delivered + report.missed + net.pending(0) as u64
+        };
+        let before = toward_reader(&scene);
         let _ = scene.owner.close(closed);
-        let top = wire.top;
         let silence = silence_us(&fetch);
         while scene.turn * TURN_US <= closed + silence && scene.clients[1].outcome(id).is_none() {
             turn_watched(&mut scene, &mut wire, |_| false);
@@ -2025,8 +2028,9 @@ fn an_owner_that_closes_under_a_parked_get_sends_nothing_and_its_reader_ends_the
             resends.len()
         );
         assert_eq!(
-            wire.top, top,
-            "the closed owner sent no frame toward the reader behind its close"
+            toward_reader(&scene),
+            before,
+            "the closed owner sent no datagram toward the reader, in its close or behind it"
         );
         assert_eq!(
             wire.cancels,
