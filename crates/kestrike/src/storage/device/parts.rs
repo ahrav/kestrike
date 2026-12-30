@@ -58,40 +58,6 @@ pub(crate) fn share(len: u32, most: u32) -> u32 {
         .next_multiple_of(IO_UNIT as u32)
 }
 
-/// [`fine`](Self::fine) keeps each piece of a split read at least seven eighths of `part`, since an `st1` volume
-/// charges a read of 15 KB as a whole operation.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Cut {
-    pub(crate) parts: u32,
-    one: Option<u32>,
-}
-
-impl Cut {
-    pub(crate) fn at_most(len: u32, most: u32) -> Self {
-        Self {
-            parts: count(len, most),
-            one: Some(share(len, most)),
-        }
-    }
-
-    pub(crate) fn fine(len: u32, part: u32) -> Self {
-        let least = part - part / 8;
-        Self {
-            parts: count(len, part).min(len / least).max(1),
-            one: None,
-        }
-    }
-
-    pub(crate) fn next(self, rest: u32, left: u32) -> u32 {
-        let pages = rest / left / IO_UNIT as u32 * IO_UNIT as u32;
-        match (self.one, left) {
-            (Some(one), _) => one.min(rest),
-            (None, 1) => rest,
-            (None, _) => pages,
-        }
-    }
-}
-
 pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
     let rest = commands.checked_sub(1)?;
     rest.checked_mul(each)?.checked_add(long.max(each))

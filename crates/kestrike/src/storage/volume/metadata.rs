@@ -1363,11 +1363,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Probe { .. } | Target::Survey | Target::Slot | Target::UnitRead { .. }
         );
         let result = if reads {
-            let named = (target == Target::Slot).then_some((cell as u32, 0));
-            self.table.write_lane(named);
-            let result = self.table.submit_read(buffer, range);
-            self.table.write_lane(None);
-            result
+            self.table.submit_read(buffer, range)
         } else {
             self.table.submit_write(buffer, range)
         };
