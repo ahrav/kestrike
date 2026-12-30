@@ -482,7 +482,10 @@ of another session than the start's accepted open or of another start record, or
 extents in their order with an equal extent only behind a whole transfer, is neither an answer nor a base: both
 commands exit 1 with no line, ask for nothing and leave it. `pending` holds a standing `cell-pending.<start>` to the
 same. A record or an ask that lacks one of its members ends a command in the same way, and the disk takes no such ask:
-no member has a default. So a record that a build ahead of a member left is refused, and its cycle is run again.
+no member has a default. `pending` reads the standing ask, `cell-overwrite.<start>` and `cell-readback.<start>` behind
+its wait for the owner's journal: where one of those three lacks a member, it can have asked the owner by the time it
+ends, and it has asked the disk for nothing. So a record that a build ahead of a member left is refused, and its cycle
+is run again.
 
 Each of the two exits 1 with its line where an extent is not equal to its verified block, by a failed command or
 by another byte. A write of the former that lands behind the verified block and ahead of a read shows in that
@@ -493,10 +496,12 @@ record did gets no answer, since the disk takes none for a check behind the firs
 at its limit.
 
 Behind the first status that deposes the owner, the driver's loss, a record that the worker could not confirm, the
-first request for the driver's stop and a pick of the driver that unwinds, the disk submits no further command for
-either. Behind the first three a running check ends with the terminals of its commands that are out, and its record
-states an extent that was not read as unequal; where a lost driver gives no such terminal it states no record, and
-behind a record that was not confirmed the worker publishes none. Behind the last two it states none.
+first request for the driver's stop, a pick of the driver that unwinds and the tenure's hand-back, the disk submits no
+further command for either. Behind the first three a running check ends with the terminals of its commands that are
+out, and its record states an extent that was not read as unequal; where a lost driver gives no such terminal it states
+no record, and behind a record that was not confirmed the worker publishes none. Behind the last three it states none.
+A tenure whose cache holds no command at its close hands the driver back with no request for its stop, so the hand-back
+can find a check under way.
 
 `cell-overwrite.<start>` and `cell-readback.<start>` open as `cell-pending.<start>` does. The first adds `at_us`,
 the reading of `CLOCK_MONOTONIC` behind the last read; the second `asked_wait_us`, the wait that its command was given,
