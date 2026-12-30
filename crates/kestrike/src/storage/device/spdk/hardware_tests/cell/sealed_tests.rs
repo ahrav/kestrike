@@ -618,6 +618,9 @@ fn plays_whole(kind: DeviceKind) {
             "the restart waits for no journal"
         );
     }
+    let span = &lives[0]["phases"][2]["span"];
+    assert!(span["left_out"].as_u64().is_some_and(|left| left > 0));
+    assert_eq!(span["overdue"], 0, "a closed phase has no due get");
     let published = read.samples.expect("the samples");
     assert_eq!(
         published.text(),

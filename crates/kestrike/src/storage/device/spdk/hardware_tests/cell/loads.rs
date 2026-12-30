@@ -1169,9 +1169,10 @@ impl Stated {
             }
             if answer.end_kind == End::Unsent {
                 let missed = asked.is_some_and(|get| get.end_kind.missed());
-                if let Some((_, span)) = self.cuts.filter(|_| !began) {
+                if let Some((cuts, span)) = self.cuts.filter(|_| !began) {
                     let slack = SLACK_NS.min(span / 10);
-                    let overdue = !send.behind && send.at.saturating_add(slack) <= span;
+                    let due = cuts == Cuts::Replay && !send.behind;
+                    let overdue = due && send.at.saturating_add(slack) <= span;
                     self.left[0] += u64::from(asked.is_none() || missed);
                     self.left[1] += u64::from(overdue);
                     continue;
