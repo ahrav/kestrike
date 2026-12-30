@@ -60,9 +60,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use kestrike::failover::records::Namespace;
 use kestrike::net::{EntropyError, boot_nonce};
-use kestrike::storage::store::dynamo::{Exchange, Fault};
+use kestrike::storage::store::dynamo::{Exchange, Fault, classify};
 use kestrike::storage::store::{
-    AT_ONCE, Ask, CallTimes, ITEM_LIMIT, Item, Pace, SLOW_CALL_US, Version, Write,
+    AT_ONCE, Ask, CallTimes, ITEM_LIMIT, Item, Outcome, Pace, SLOW_CALL_US, Version, Write,
 };
 use serde_json::{Map, Value, json};
 
@@ -111,7 +111,9 @@ pub struct Table<W, C = SystemClock> {
     writes: u64,
     faults: Faults,
     opened: Instant,
-    /// The start of the last `Ask::Short` write that ended silent, until an `Ask::Rest` write takes it.
+    /// `asked` stores the `write_asked` start that anchors the next `Ask::Rest` deadline. A silent `Ask::Short`
+    /// and a throttled `Ask::Short` or `Ask::Full` establish a new anchor, and a throttled `Ask::Rest` keeps the
+    /// saved anchor if present, otherwise using its own start.
     asked: Option<Instant>,
     calls: Calls,
 }
@@ -379,6 +381,9 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// service deadline from the saved silent `Ask::Short` start when present; otherwise it uses the same
     /// deadline as `Ask::Full`. A short ask is silent when its call timed out at `Stage::Exchange`. A committed
     /// last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed since `write_asked` started.
+    ///
+    /// A call whose last write the service answers with a throttling code saves its own start unless `Ask::Rest`
+    /// consumed a saved start, in which case the call restores that start.
     fn write_asked(
         &mut self,
         writes: &[(String, &Write)],
@@ -386,9 +391,10 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     ) -> (Vec<Result<Version, Fault>>, Pace) {
         let start = Instant::now();
         let full = self.client.deadline_from_now();
+        let saved = self.asked.take().filter(|_| ask == Ask::Rest);
         let lead = match ask {
             Ask::Short => start + ASK,
-            Ask::Rest => (self.asked.take()).map_or(full, |asked| asked + (full - start)),
+            Ask::Rest => saved.map_or(full, |asked| asked + (full - start)),
             Ask::Full => full,
         };
         let (written, timed_out) = match writes {
@@ -403,6 +409,11 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
             }
         };
         let committed = written.last().is_some_and(Result::is_ok);
+        let throttled = matches!(written.last(), Some(Err(Fault::Error(code)))
+            if classify(code) == Outcome::Throttled);
+        if throttled {
+            self.asked = Some(saved.unwrap_or(start));
+        }
         let pace = match (ask, timed_out) {
             (Ask::Short, true) => {
                 self.asked = Some(start);
@@ -422,8 +433,19 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         budget(key).unwrap_or(0)
     }
 
+    /// `pause` returns `None` before sleeping if `asked` is set and the requested nonzero delay would reach or
+    /// exceed the `Ask::Rest` deadline measured from `asked`.
     fn pause(&mut self, us: u64) -> Option<u64> {
-        std::thread::sleep(Duration::from_micros(us));
+        let pause = Duration::from_micros(us);
+        let now = Instant::now();
+        let full = self.client.deadline_from_now();
+        let spent = (self.asked).is_some_and(|asked| {
+            (now.checked_add(pause)).is_none_or(|end| end >= asked + (full - now))
+        });
+        if us > 0 && spent {
+            return None;
+        }
+        std::thread::sleep(pause);
         Some(micros(self.opened.elapsed()))
     }
 

@@ -81,7 +81,7 @@
     "geometry::extent_span": "extent i covers [i * 253,952, min((i + 1) * 253,952, len)), nonempty when it starts below len and at most one extent's payload long",
     "durable::advance": "the durable prefix moves one block past a persisted block exactly when that block's LSN is the prefix, and otherwise stays, so it never decreases",
     "durable::position": "a position of an LSN at most 0xFFFF_FFFF_FFFE lies below the lowest reserved word, its bits above the low 16 give back the LSN and its low 16 bits the index",
-    "durable::reusable": "a returned slot holds no right; while admission is open a slot whose record is needed returns only when its position's LSN lies below the durable prefix, and a slot with no record or a closed storage returns at zero rights",
+    "durable::reusable": "a returned slot holds no right; while admission is open a slot whose record is needed returns only when its position's LSN lies below the bound the call passed, and a slot with no record or a closed storage returns at zero rights",
     "expiry::portable": "a trusted reading within the maximum width, a nonzero earliest bound and a sample before the live deadline yield a positive whole-millisecond lifetime whose deadline is the earliest bound plus it, stretched by the writer's fastest rate it fits the remaining monotonic life, and an untrusted reading refuses Untrusted",
     "step::count": "epoch 0's count is bits 1 to 31 of the word and epoch 1's bits 32 to 62, each at most 2^31 - 1",
     "step::registered": "a registration under the word's current epoch adds that epoch's unit exactly when the closing latch is clear and the count is below its limit, without overflow, and otherwise refuses",

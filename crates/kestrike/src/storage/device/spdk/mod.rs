@@ -123,6 +123,8 @@ mod pairs_tests;
 mod place;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 mod quiet;
+#[cfg(any(test, kestrike_lab))]
+mod quiet_port;
 #[cfg(test)]
 mod reach_tests;
 #[cfg(test)]
@@ -167,21 +169,29 @@ pub use disk::BoundClaim;
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
-pub use disk::drive::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, Turn};
+pub use disk::drive::{
+    DRAIN_BOUND_US, Drive, HeadRead, LendRefusal, Lent, PROOF_BOUND_US, Seat, Turn,
+};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use disk::held;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{
     Call, Scripted, calls, pause, refuse_submit_as_gone, scripted_answers, scripted_freed,
-    scripted_medium, scripted_registrants, scripted_reservations,
+    scripted_medium, scripted_registrants, scripted_reservations, scripted_writes,
 };
-#[cfg(test)]
-pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use hardware_tests::measure;
+#[cfg(test)]
+pub(crate) use hardware_tests::{AbortOnUnwind, cpus_of as cell_cpus_of};
 pub use holder::SeatPhase;
 pub(crate) use limits::MAX_COMMAND;
 pub use limits::{LimitsError, Slice};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use marked_start::Proven as QuietProven;
+#[cfg(test)]
+pub(crate) use marked_start::tests::NextOwner;
 #[cfg(any(test, kestrike_lab))]
 pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};
@@ -191,8 +201,6 @@ pub(crate) use outstanding_tests::{
     scripted_qpair_requests, scripted_registers, scripted_silent, scripted_silent_over,
     scripted_table,
 };
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use quiet::Certificate as QuietCertificate;
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
 pub use statistics::{

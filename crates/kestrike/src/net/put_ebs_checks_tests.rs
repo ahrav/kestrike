@@ -276,3 +276,73 @@ fn a_record_whose_command_ended_waits_for_its_last_verdict_on_the_waiting_upload
         });
     }
 }
+
+#[test]
+fn an_upload_s_fragment_beside_a_hit_whose_sums_wait_goes_to_the_thread_that_owes_no_byte() {
+    scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
+        let permitted = CpuSet::current().expect("the thread's affinity reads");
+        if permitted.cpus().count() < 2 {
+            return;
+        }
+        let _untaken = scene.owner.withhold_hits(2);
+        check_on(&mut scene, 2);
+        scene.owner.track_put_validation();
+        let object = payload(8_000, 4404);
+        let (upload, count) = started(&mut scene, 1, &object);
+        send_checked(&mut scene, upload, &object, 0..count);
+        until(&mut scene, "the object publishes", |scene| {
+            scene.owner.put_report().published == 1
+        });
+        scene.replies(PEER);
+        let other = payload(45_000, 4405);
+        let (upload, _) = ready(&mut scene, PEER, request(0, 1), NAME + 1, &other);
+
+        let (now, wait) = (scene.turn * 100, 30_000_000);
+        let asked = scene.clients[0].get(super::owner_tests::key(NAME), 0, 1 << 20, now, wait);
+        asked.expect("the client admits the GET");
+        let handed = (0..1_000).any(|_| {
+            scene.read_round(0);
+            scene.owner.uploads_and_hits_owed()[1] == [8_000, 0]
+        });
+        assert!(
+            handed,
+            "premise: the hit's chunks lie with the first thread"
+        );
+        let held = Held::hold();
+        send(&mut scene, upload, &other, 0);
+        scene.polls(1);
+        let [uploads, _] = scene.owner.uploads_and_hits_owed();
+        assert_eq!(uploads, [0, upload.first as u64]);
+        drop(held);
+    });
+}
+
+#[test]
+fn a_hit_beside_an_upload_whose_verdicts_wait_goes_to_the_thread_that_owes_no_byte() {
+    scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
+        let permitted = CpuSet::current().expect("the thread's affinity reads");
+        if permitted.cpus().count() < 2 {
+            return;
+        }
+        check_on(&mut scene, 2);
+        scene.owner.track_put_validation();
+        let object = payload(8_000, 4402);
+        let (upload, count) = started(&mut scene, 1, &object);
+        send_checked(&mut scene, upload, &object, 0..count);
+        until(&mut scene, "the object publishes", |scene| {
+            scene.owner.put_report().published == 1
+        });
+        assert_eq!(scene.fetch(NAME), object);
+        assert_eq!(scene.owner.hits_hashed_by_thread(), [8_000, 0]);
+
+        scene.replies(PEER);
+        let other = payload(45_000, 4403);
+        let (upload, _) = ready(&mut scene, PEER, request(0, 1), NAME + 1, &other);
+        let held = Held::hold();
+        send(&mut scene, upload, &other, 0);
+        scene.turns(8);
+        assert_eq!(scene.fetch(NAME), object);
+        assert_eq!(scene.owner.hits_hashed_by_thread(), [8_000, 8_000]);
+        drop(held);
+    });
+}

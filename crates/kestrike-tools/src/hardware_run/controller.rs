@@ -50,7 +50,8 @@ impl Gate {
 }
 
 /// `Marks` holds the resolved custody directory, the boot identity's path and the lane's
-/// episode, profile and role, which [`ask_marked`] writes into a controller's marker.
+/// episode, profile and role, which [`mark_host`] writes into the marker of a silent controller
+/// and into the marker of an unproven device stop.
 #[derive(Clone, Debug)]
 pub(super) struct Marks {
     pub(super) directory: PathBuf,
@@ -60,8 +61,9 @@ pub(super) struct Marks {
     pub(super) role: Text,
 }
 
-/// `custody` is the line the role prints for the host a silent controller left, and `failure`
-/// holds the role's error if the marker write fails.
+/// `custody` is the line the role prints for the host that a marker of [`mark_host`] holds, a
+/// silent controller's or an unproven device stop's, and `failure` holds the role's error if
+/// the marker write fails.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Left {
     pub(super) custody: Text,
@@ -705,9 +707,8 @@ fn pipe_holders(
     Ok(holders)
 }
 
-/// `leave` writes the controller's marker and returns its sentence for the answer with the
-/// [`Left`] for the lane. If the write fails, the custody line ends with the instruction to take
-/// the host offline and `failure` names the case and the write's error.
+/// `leave` writes the controller's marker through [`mark_host`] and returns its sentence for the
+/// answer with the [`Left`] for the lane.
 fn leave(
     marks: &Marks,
     case: &Value,
@@ -728,6 +729,38 @@ fn leave(
             Value::Integer(started.clone()),
         );
     }
+    let release = text!(
+        "no process that `",
+        command,
+        "` started is left on the host"
+    );
+    mark_host(
+        marks,
+        &name,
+        "controller",
+        case,
+        custody,
+        release,
+        Some(processes),
+    )
+}
+
+/// `mark_host` writes the marker `<name>.json` with a null `pgid`, the lane's episode, profile
+/// and role, `case`, `custody`, `release` and, where given, `processes`. Such a marker names no
+/// process group and holds the host for the current boot until its file is removed;
+/// [`held_custody`](crate::hardware_host::held_custody) prints `release` as the condition of
+/// that removal. `mark_host` returns the marker's sentence for an answer with the [`Left`] for
+/// the lane. If the write fails, the custody line ends with the instruction to take the host
+/// offline and `failure` names the case, the marker by `kind` and the write's error.
+pub(super) fn mark_host(
+    marks: &Marks,
+    name: &str,
+    kind: &str,
+    case: &Value,
+    custody: Text,
+    release: Text,
+    processes: Option<Object>,
+) -> (String, Left) {
     let mut record = Object::new();
     record.insert("pgid", Value::Null);
     record.insert("episode", Value::String(marks.episode.clone()));
@@ -735,16 +768,11 @@ fn leave(
     record.insert("role", Value::String(marks.role.clone()));
     record.insert("case", case.clone());
     record.insert("custody", Value::String(custody.clone()));
-    record.insert(
-        "release",
-        Value::String(text!(
-            "no process that `",
-            command,
-            "` started is left on the host"
-        )),
-    );
-    record.insert("processes", Value::Object(processes));
-    match write_custody_marker(&marks.directory, &name, &record, &marks.boot) {
+    record.insert("release", Value::String(release));
+    if let Some(processes) = processes {
+        record.insert("processes", Value::Object(processes));
+    }
+    match write_custody_marker(&marks.directory, name, &record, &marks.boot) {
         Ok(()) => (
             format!("the marker {name}.json holds the host for an operator"),
             Left {
@@ -762,7 +790,9 @@ fn leave(
             );
             let failure = text!(
                 &str_of(case),
-                "'s controller marker could not be written under ",
+                "'s ",
+                kind,
+                " marker could not be written under ",
                 &marks.directory,
                 ": ",
                 &error.sentence()

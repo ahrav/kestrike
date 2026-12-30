@@ -1,0 +1,88 @@
+//! During a rollback wave, [`WayBack`] decides which pairs count against a host's restart.
+//!
+//! - LEAVES: for a host whose fresh report names another build than the rollback's target, [`WayBack::admits`] skips
+//!   a pair when its owner reads [`Reason::OwnerNotServing`], the owner's spell has lasted at least `progress_us`
+//!   microseconds, and [`flips`] is false.
+//! - OUT-AHEAD: for the gate's own admission in the rollback release, [`WayBack::passes`] skips a pair when its owner
+//!   reads [`Reason::OwnerNotServing`] and the owner's spell began at or ahead of that admission.
+//! - ENDS-AT-THE-TARGET: [`WayBack::counts`] admits an owner's unplanned end to the wave's count of ends only where
+//!   the fresh reports of the owner's host and of the host that its record names standby both name the target.
+
+use super::spells::Spells;
+use super::{Admitted, Observation, Reason, ShardFact, Started, owner_serving};
+use crate::failover::records::{Host, ShardRecord};
+use crate::failover::rollout::grade::entry_of;
+use crate::failover::zone_loop::status::ShardState;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct WayBack<'a> {
+    release: u64,
+    target: [u8; 32],
+    spells: &'a Spells,
+}
+
+impl<'a> WayBack<'a> {
+    pub(super) fn of(wave: Option<&Started>, spells: &'a Spells) -> Option<Self> {
+        let started = wave.filter(|started| started.rollback)?;
+        Some(Self {
+            release: started.release.id,
+            target: started.release.target,
+            spells,
+        })
+    }
+
+    pub(super) fn leaves(&self, host: Host, observation: &Observation<'_>) -> bool {
+        reported(host, observation).is_some_and(|digest| digest != self.target)
+    }
+
+    pub(super) fn counts(&self, record: &ShardRecord, observation: &Observation<'_>) -> bool {
+        let runs = |host| reported(host, observation) == Some(self.target);
+        runs(record.owner) && record.standby.is_none_or(runs)
+    }
+
+    pub(super) fn admits(
+        &self,
+        standby: Host,
+        fact: &ShardFact<'_>,
+        record: &ShardRecord,
+        observation: &Observation<'_>,
+        progress_us: u64,
+    ) -> bool {
+        self.leaves(standby, observation)
+            && out(record, observation)
+            && !flips(fact, record, observation)
+            && self.spells.owner_ran_us(record) >= Some(progress_us)
+    }
+
+    pub(super) fn passes(
+        &self,
+        row: &Admitted,
+        record: &ShardRecord,
+        observation: &Observation<'_>,
+    ) -> bool {
+        let began_us = self.spells.owner_began_us(record);
+        row.own
+            && row.of(self.release)
+            && out(record, observation)
+            && began_us.is_some_and(|began_us| began_us <= row.action.admitted_us)
+    }
+}
+
+fn reported(host: Host, observation: &Observation<'_>) -> Option<[u8; 32]> {
+    (observation.report(host)).and_then(|report| report.host.build.digest)
+}
+
+fn out(record: &ShardRecord, observation: &Observation<'_>) -> bool {
+    owner_serving(record, observation).err() == Some(Reason::OwnerNotServing)
+}
+
+fn flips(fact: &ShardFact<'_>, record: &ShardRecord, observation: &Observation<'_>) -> bool {
+    let asked = (observation.report(record.owner))
+        .and_then(|report| entry_of(report, record))
+        .is_some_and(|entry| entry.flip);
+    let runs = matches!(
+        fact.state,
+        ShardState::Replacing { .. } | ShardState::ReplacementHeld
+    );
+    asked || runs
+}

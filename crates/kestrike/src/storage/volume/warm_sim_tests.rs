@@ -356,12 +356,11 @@ pub(crate) fn caller_never_maintains(why: &'static str) -> CallerNeverMaintains 
     )
 }
 
-/// The predicate treats `main` and names containing the test-path separator `::` as case-thread names.
+/// `never_maintained` uses this predicate to check the calling thread before reading `CALLER_NEVER_MAINTAINS`.
 fn on_a_case_thread() -> bool {
     let thread = std::thread::current();
-    thread
-        .name()
-        .is_some_and(|name| name == "main" || name.contains("::"))
+    let named = |name: &str| name == "main" || name.contains("::") || name.starts_with("owner-");
+    thread.name().is_some_and(named)
 }
 
 /// The composed fixture must read `CALLER_NEVER_MAINTAINS` on the case thread that holds its guard.
