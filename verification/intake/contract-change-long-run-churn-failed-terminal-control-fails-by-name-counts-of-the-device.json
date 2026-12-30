@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-long-run-churn-failed-terminal-control-fails-by-name-counts-of-the-device",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record long-run-churn-failed-terminal-control-fails-by-name, with its transition, its reference and its controls. The invariant names eight planted rises of the volume's two counters where it named six: six that each differ from the scripted rise in one count, and two of one written and one failed terminal, one against each script. It names two controls more, each of a write whose completion is lost by script: in the idle round no write ends and the device lists one command fewer, and in the round that ends one held write one write ends and the device lists none where one is due. Each fails by the text of the device's own count. No clause states less than it did.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "long-run-churn-failed-terminal-control-fails-by-name",
+    "reason": "The property i5-an-extent-is-reused-only-after-the-last-terminal-of-its-writes stands as it was, and no production line changes. Two comparisons of the churn's readings had no control: a comparison of the device's count, behind the idle round and behind the round that ends one held write, could go with every control passing, and a comparison of the volume's counters that took any rise of the scripted total passed the six rises. The cases a_write_lost_in_the_idle_round_fails_the_round_by_the_device_s_count, a_sibling_lost_in_its_round_fails_the_end_of_one_held_write_by_the_device_s_count and a_rise_of_the_counters_out_of_the_scripted_status_fails_the_end_of_the_last_writes of crates/kestrike/src/storage/churn_tests.rs hold them."
+  }
+}
