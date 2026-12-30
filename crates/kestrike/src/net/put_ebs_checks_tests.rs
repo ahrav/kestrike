@@ -19,14 +19,18 @@ pub(super) const JOINING: AttachShape = AttachShape {
     ..AttachShape::EBS
 };
 
-pub(super) fn check_on(scene: &mut Scene<'_, '_>, threads: usize) {
+pub(super) fn seated(threads: usize) -> Vec<usize> {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let permitted: Vec<usize> = permitted.cpus().collect();
     static SEATED: AtomicUsize = AtomicUsize::new(0);
     let first = std::process::id() as usize + SEATED.fetch_add(threads, Ordering::Relaxed);
-    let cpus: Vec<usize> = (0..threads.min(permitted.len()))
+    (0..threads.min(permitted.len()))
         .map(|at| permitted[(first + at) % permitted.len()])
-        .collect();
+        .collect()
+}
+
+pub(super) fn check_on(scene: &mut Scene<'_, '_>, threads: usize) {
+    let cpus = seated(threads);
     let mut budget = EngineBudget::new(1 << 24);
     let started = scene.owner.check_bodies_on(&cpus, &mut budget);
     started.expect("the checks start");

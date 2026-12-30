@@ -1410,6 +1410,20 @@ pub(super) fn error(header: &Header) -> Option<Status> {
     (header.kind == Kind::PutError).then(|| Status::from_wire(header.status).unwrap())
 }
 
+pub(super) fn hits_answered(owner: &TestOwner<'_, '_, '_>) {
+    let begun = std::time::Instant::now();
+    while owner.uploads_and_hits_owed()[1]
+        .iter()
+        .any(|owed| *owed > 0)
+    {
+        assert!(
+            begun.elapsed() < PATIENCE,
+            "a checking thread left a hit's bytes unanswered"
+        );
+        std::thread::sleep(std::time::Duration::from_micros(50));
+    }
+}
+
 impl<'s, 'm> Scene<'s, 'm> {
     pub(super) fn refresh(&mut self, peer: usize) {
         let crc = Crc32c::detect();
@@ -1777,7 +1791,7 @@ impl<'s, 'm> Scene<'s, 'm> {
         let (mut outcome, mut left) = (None, 0);
         for _ in 0..4_000 {
             self.read_round(reader);
-            self.hits_answered();
+            hits_answered(&self.owner);
             if outcome.is_some() {
                 left -= 1;
                 if left == 0 {
@@ -1798,20 +1812,6 @@ impl<'s, 'm> Scene<'s, 'm> {
             }
         }
         (outcome, bytes)
-    }
-
-    fn hits_answered(&self) {
-        let begun = std::time::Instant::now();
-        while self.owner.uploads_and_hits_owed()[1]
-            .iter()
-            .any(|owed| *owed > 0)
-        {
-            assert!(
-                begun.elapsed() < PATIENCE,
-                "a checking thread left a hit's bytes unanswered"
-            );
-            std::thread::sleep(std::time::Duration::from_micros(50));
-        }
     }
 
     /// One round with `reader` as its one client: the links advance, the reader polls, the device ticks, the owner polls, and the scene's audit reads the owner.
