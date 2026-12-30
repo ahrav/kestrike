@@ -4944,6 +4944,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "With less it takes an ended object for each new key, and each removal takes a share of a journal block. \
          It takes them ahead of the living where its PUTs ask for up to five lifetimes.",
     );
+    page.states(
+        "On `ebs` a fill then takes 2.6 to 3.0 microseconds of the owner's maintenance, for 2.3 where no object \
+         has a lifetime.",
+    );
 
     let (whole, quarters) = (units(430, full as usize, 1024), units(430, 6_401, 1024));
     let (count, bytes, writes, _) = row(430, full as usize);
