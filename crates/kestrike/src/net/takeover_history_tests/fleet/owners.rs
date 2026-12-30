@@ -1402,6 +1402,10 @@ impl<S: Store> Store for AckLogged<'_, S> {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// A store that keeps the first value a read of each key returned. A standby wait's client reads through it above
@@ -1442,6 +1446,10 @@ impl<S: Store> Store for Returning<S> {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -1498,6 +1506,10 @@ impl<S: Store> Store for Fencing<S> {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// A store that lists the key of each read whose returned value fails the rule `Client::fetch` applies to a volume
@@ -1545,6 +1557,10 @@ impl<S: Store> Store for Decoding<S> {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

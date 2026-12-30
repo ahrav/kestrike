@@ -1005,6 +1005,20 @@ fn a_scan_from_the_hand_reads_eight_members_and_leaves_the_rest_to_the_slot_walk
     assert_eq!(removed(&expire(&storage)), None);
 }
 
+#[test]
+fn a_scan_from_the_hand_passes_seven_living_members_and_names_the_expired_member_behind_them() {
+    let storage = joining(12);
+    let slots = behind_a_living_oldest(&storage, 7);
+    ticks(&storage, &[Some(10)]);
+    let mut left = Vec::new();
+    for _ in 0..slots.len() {
+        left.push(removed(&expire(&storage)).expect("an expired member"));
+        drain(&storage);
+    }
+    assert_eq!(left, slots);
+    assert_eq!(removed(&expire(&storage)), None);
+}
+
 /// The oldest member lives and the hand rests on the first of nine living
 /// members. A step funded for three visits reads the oldest member and two
 /// members from the hand, selects none, and charges

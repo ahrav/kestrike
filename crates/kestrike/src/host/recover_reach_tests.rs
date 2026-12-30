@@ -563,7 +563,7 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
         crate::storage::OpenReason::SingleReach(refused.check.clone()).to_string(),
         "SpdkAttachError::Config"
     );
-    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert!(matches!(fencer.release(), Release::Refused));
     assert_eq!(shard_now(&store), record);
 }
 
@@ -593,7 +593,7 @@ fn a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps() {
             crate::storage::OpenReason::SingleReach(check)
         ))
     );
-    assert!(matches!(ended.device, Release::Unconnected));
+    assert!(matches!(ended.device, Release::Refused));
     assert_eq!(shard_now(&store), record);
 }
 
@@ -670,7 +670,7 @@ fn a_refused_single_reach_fencer_answers_each_later_start_with_its_attach_error(
             )),
             "{kept:?}"
         );
-        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert!(matches!(ended.device, Release::Refused), "{kept:?}");
         assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
     }
 }
@@ -734,7 +734,7 @@ fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
             )),
             "{kept:?}"
         );
-        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert!(matches!(ended.device, Release::Refused), "{kept:?}");
         assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
     }
 }
@@ -2443,6 +2443,10 @@ impl crate::storage::store::Store for LostShardWrite {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2992,7 +2996,7 @@ struct Lent {
         Option<super::cause::Cause>,
         Option<super::recover_tests::Class>,
     )>,
-    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding` or `unconnected`.
+    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding`, `unconnected` or `refused`.
     device: &'static str,
     /// The connects and the admissions that ran.
     calls: (u32, u32),
@@ -3086,6 +3090,7 @@ fn lent_recovery(
                 Release::Driver(_) => "driver",
                 Release::Outstanding(_) => "outstanding",
                 Release::Unconnected => "unconnected",
+                Release::Refused => "refused",
             };
             (Some((exit, cause, class_of(refusal))), device)
         }

@@ -14,7 +14,7 @@
 use std::cmp::Reverse;
 
 use super::allocator::ExtentAllocator;
-use super::parts::PARTS;
+use super::parts::{GROUP_RUN, PARTS};
 use super::plan::START_BITS;
 pub(super) use super::plan::{SATURATED, key_run, run_key};
 
@@ -158,7 +158,6 @@ pub(crate) struct IndexHeads {
     spare: u32,
     /// On a multipart volume, `next` is the part index following the last placement, modulo the part count. [`ExtentAllocator::index_part_fit`] breaks ties in records-out counts by scanning in ascending index order from `next`, wrapping to zero.
     pub(super) next: u16,
-    /// When run ranking uses both counts, the half count breaks ties in the part count.
     pub(super) halves: [u8; 2],
 }
 
@@ -490,6 +489,14 @@ impl ExtentAllocator<'_> {
         ((begin, end), None)
     }
 
+    pub(super) fn group_run(&self) -> u64 {
+        let mask = &self.root.index.mask;
+        if mask[0] & 1 != 0 || exact_at_or_above(mask, GROUP_RUN).is_some() {
+            return GROUP_RUN as u64;
+        }
+        exact_at_or_below(mask, GROUP_RUN).unwrap_or(1) as u64
+    }
+
     /// The part whose runs of at least [`SATURATED`] units take the next record: among the parts with the fewest records out, the first at or after the part that the volume's free units name, one part on for each full-extent charge of units placed. The choice reads the root alone.
     #[inline(always)]
     fn turn(&self) -> u64 {
@@ -503,7 +510,6 @@ impl ExtentAllocator<'_> {
             .unwrap_or(first)
     }
 
-    /// Selection reuses the leaf visit counted by [`index_part_fit`](Self::index_part_fit). With `by_count` set, `fewest_out` considers runs that fit `n` units and prefers the part with the fewest records out, then the half of the device-address period with the fewest records out. An exact tree breaks ties by lowest start. Tree 0 breaks ties by greatest counted length, then largest key. Counted length equals the keyed length except for a run ending at `payload_units`, which counts through the last part's even end (exclusive). With `by_count` clear, `fewest_out` selects the lowest start in an exact tree or the largest key in tree 0. A tree 0 leaf whose largest key is too short yields `None`.
     #[inline(always)]
     fn fewest_out(&self, tree: usize, leaf: u32, n: u64) -> Option<Found> {
         let keys = &self.nodes[leaf as usize];

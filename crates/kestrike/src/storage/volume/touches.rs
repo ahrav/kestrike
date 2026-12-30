@@ -132,7 +132,7 @@ impl Touches {
             let count = word & COUNT;
             count != SPENT && count >= first_bar(*word, slot, units, session)
         });
-        at_bar && whole && len > UNIT && self.eligible()
+        at_bar && whole && len > UNIT && self.eligible() && self.unbroken()
     }
 
     pub(super) fn laid(&mut self, slot: usize) {
@@ -145,8 +145,12 @@ impl Touches {
         self.bytes >= self.blocks.saturating_mul(HIT_BYTES)
     }
 
+    fn unbroken(&self) -> bool {
+        self.failed == 0 && self.abandoned == 0
+    }
+
     pub(super) fn source(&mut self, at_bar: bool, whole: bool, len: u32) -> bool {
-        let due = at_bar && whole && len > UNIT && self.eligible();
+        let due = at_bar && whole && len > UNIT && self.eligible() && self.unbroken();
         self.due += u64::from(due);
         due
     }

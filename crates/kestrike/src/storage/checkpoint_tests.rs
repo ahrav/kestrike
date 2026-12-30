@@ -287,7 +287,7 @@ fn set(named: Option<NamedCheckpoint>) -> PossiblyNamed {
 
 /// A stage of `ck` holding the reservation for its slot, with every unit read back, for tests of the set's and the
 /// Publish's arithmetic.
-fn staged(possible: &mut PossiblyNamed, ck: NamedCheckpoint) -> StagedCheckpoint {
+pub(crate) fn staged(possible: &mut PossiblyNamed, ck: NamedCheckpoint) -> StagedCheckpoint {
     let checkpoint = Checkpoint {
         shard: shard(),
         session: ck.session,
@@ -1069,6 +1069,33 @@ pub(crate) fn slot_reader(
     .unwrap()
 }
 
+/// The entries of the checkpoint `named` as the slot reader loads them from `image`, the bytes of a volume from its
+/// first, with no suffix behind them; `None` where the slot does not decode whole, the reader withholds an entry for
+/// its session or the load's guard refuses them. The reader is [`slot_reader`]'s: session [`SESSION`] of [`shard`] over
+/// blocks written `Atomic`, so a whole checkpoint of a later session, another shard or sealed blocks gives `None` as
+/// well. `checkpoint_entries` of the warm load's simulation tests decodes the units with no slot reader, under a
+/// storage's geometry and as the capturing session.
+pub(crate) fn whole_entries(
+    layout: &Layout,
+    named: NamedCheckpoint,
+    limits: LoadLimits,
+    image: &[u8],
+) -> Option<Vec<CaptureEntry>> {
+    let mut reader = slot_reader(layout, named, limits, 1);
+    while let Some(range) = reader.next_read() {
+        let start = range.start() as usize;
+        reader.complete(range, &image[start..start + range.byte_len() as usize]);
+    }
+    let load = reader.load();
+    if load.damage.is_some() || load.slot_withheld != 0 {
+        return None;
+    }
+    match load.load() {
+        GuardedLoad::Warm(entries) => Some(entries),
+        GuardedLoad::Cold { .. } => None,
+    }
+}
+
 /// The load of `entries`, torn in the last unit when `tear`, through a reader over one, four or sixteen destinations
 /// whose reads complete and jobs run in random orders.
 fn streamed(
@@ -1235,6 +1262,28 @@ fn streamed_guard_equals_batch_guard() {
         all_or_nothing,
         "control: a reader that loads nothing from a damaged slot loses entries no damaged unit holds"
     );
+}
+
+#[test]
+fn a_pass_s_hold_and_its_proof_each_publish_that_the_log_awaits_its_open() {
+    use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
+    for proved in [false, true] {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        let bound = crate::storage::volume_fixture::prefix_layout(&s);
+        s.set_attached_layout(bound).unwrap();
+        (s.set_block_write(crate::storage::device::BlockWrite::Atomic)).unwrap();
+        let (bound, _) = observed_completed(&s, key(1));
+        bound.publish(TRIES, &mut budget()).unwrap();
+        let counter = s.start_capture(4, true, 4).unwrap();
+        assert!(!s.awaits_open(), "premise: the tenure requires no log yet");
+        if proved {
+            drain(&s);
+            s.cut_intact((shard(), SESSION), counter).unwrap();
+        } else {
+            s.hold_capture(counter).unwrap();
+        }
+        assert!(s.awaits_open(), "proved {proved}");
+    }
 }
 
 /// A member of an in-progress capture is removed after `t0` and its unit is reused by another key while the cut
@@ -2672,6 +2721,80 @@ fn landed(
     .unwrap();
     land(layout, &mut stage, bytes);
     (stage, entries)
+}
+
+/// The terms a step leaves admit the stage of the reservation they were taken over, and no stage of an earlier capture
+/// in the same slot.
+#[test]
+fn the_terms_a_step_leaves_admit_the_reserved_capture_alone() {
+    let layout = layout(2);
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(named(0, 1)));
+    let staged = |possible: &mut PossiblyNamed, capture| {
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: SESSION,
+            capture,
+        };
+        StagedCheckpoint::reserved_at(possible, checkpoint, 1, vec![Box::new([0; UNIT_LEN])])
+    };
+    let earlier = staged(&mut possible, 2);
+    let before = UnitTerms::from(&possible);
+    let later = staged(&mut possible, 3);
+    let terms = UnitTerms::from(&possible);
+    assert_eq!(
+        (before.admits(&earlier), before.admits(&later)),
+        (true, false)
+    );
+    assert_eq!(
+        (terms.admits(&earlier), terms.admits(&later)),
+        (false, true)
+    );
+    assert_eq!(terms.layout(), &layout);
+}
+
+/// The owner thread copies up to 262,144 bytes under the capture mutex while a step runs beside it. A step whose
+/// sample took one try would lose each of these; the bound of half leaves room for a holder that the host's
+/// scheduler keeps off its CPU for longer than the step waits.
+#[test]
+fn a_step_loses_no_sample_behind_a_holder_of_the_capture_mutex_for_a_copy_s_time() {
+    const STEPS: u64 = 20;
+    const COPY: std::time::Duration = std::time::Duration::from_micros(100);
+    let attached = attached_as(BlockWrite::Atomic, Some((shard(), SESSION)));
+    let store = opened_record(shard(), 1);
+    let mut host = client(&store);
+    let loaded = *suffix_set(1).layout();
+    let mut lost = LostTries::default();
+    for _ in 0..STEPS {
+        let current = read(&mut host);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), loaded, Some(prior()));
+        let (held, holding) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let hold = || {
+                attached.with_suffix(|_| {
+                    held.send(()).unwrap();
+                    std::thread::sleep(COPY);
+                })
+            };
+            scope.spawn(hold);
+            holding.recv().unwrap();
+            let tenure = (current, own());
+            let bounds = SuffixBounds {
+                step: 6,
+                margin: 5,
+                ..open_bounds()
+            };
+            let (stepped, _) = super::suffix_step(
+                &mut host,
+                &mut possible,
+                tenure,
+                &attached,
+                bounds,
+                &mut lost,
+            );
+            assert!(stepped.is_ok(), "{stepped:?}");
+        });
+    }
+    assert!(lost.sample <= STEPS / 2, "{lost:?} of {STEPS} steps");
 }
 
 /// A Publish whose reply is unknown is superseded by a later Publish that commits and is acknowledged: the earlier
@@ -5014,7 +5137,7 @@ pub(crate) fn batch_replay(
     entries: &[CaptureEntry],
     ancestry: &[Suffix],
     bytes: &[u8],
-) -> crate::storage::recovery::delta_replay::SuffixLoad {
+) -> crate::storage::recovery::delta_replay_oracle::SuffixLoad {
     batch_replay_from(limits, entries, (0, ancestry), bytes)
 }
 
@@ -5024,10 +5147,10 @@ pub(crate) fn batch_replay_from(
     entries: &[CaptureEntry],
     (cut, ancestry): (u64, &[Suffix]),
     bytes: &[u8],
-) -> crate::storage::recovery::delta_replay::SuffixLoad {
+) -> crate::storage::recovery::delta_replay_oracle::SuffixLoad {
     let region = crate::storage::recovery::delta::blocks(layout);
     let first = layout.units - region;
-    crate::storage::recovery::delta_replay::replay(
+    crate::storage::recovery::delta_replay_oracle::replay(
         (Crc32c::detect(), shard(), SUFFIX_READER),
         (layout, limits),
         entries.to_vec(),
@@ -5214,7 +5337,7 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
         let withheld = batch.report.withheld.len() - report.withheld.len();
         assert_eq!(
             (&slot.suffix, slot.slot_superseded, slot.slot_withheld),
-            (&report, superseded as u64, withheld as u64),
+            (&report.counted(), superseded as u64, withheld as u64),
             "case {case}"
         );
         let excluded = identities
@@ -5387,7 +5510,6 @@ pub(crate) fn dense_levels(kind: u64, count: usize, limits: &LoadLimits) -> Vec<
 /// reader charges for the decode and the replay, and a budget one byte below that charge refuses the reader `Memory`.
 #[test]
 fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
-    use crate::storage::recovery::delta_replay::bytes as replay_bytes;
     let count = 41 * 64 * 2;
     let mut entries = entries(count);
     // An entry the reader does not admit, so seals withhold it beside the patch's drops.
@@ -5407,7 +5529,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
             (WINDOWS, READ_LEN as usize),
         )
         .unwrap()
-            + replay_bytes(blocks, limits.extents).unwrap();
+            + replayed_bytes(blocks, 1, &limits);
         let reader = |budget: &EngineBudget| {
             SlotReader::new(
                 Crc32c::detect(),
@@ -5439,7 +5561,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
             (held, READ_LEN as usize),
         )
         .unwrap()
-            + replay_bytes(blocks, limits.extents).unwrap();
+            + replayed_bytes(blocks, 1, &limits);
         // In order, the replay lands before any slot window; at random, between them; with destination jobs held
         // until every read landed, after every slot window, which then reach their seals unclassified.
         // Schedule 3 flips another byte of the suffix's last block on each issue of its read.
@@ -5490,7 +5612,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
                 "{what}: peak {peak} within the charge {reached} of the windows the slot spans"
             );
             assert!(
-                peak <= bare + replay_bytes(blocks, limits.extents).unwrap(),
+                peak <= bare + replayed_bytes(blocks, 1, &limits),
                 "{what}: peak {peak} within the replay's charge above the slot's own peak {bare}"
             );
             match schedule {
@@ -6060,6 +6182,9 @@ fn a_reader_holds_its_window_cap_across_suffix_and_slot_reads() {
                 assert_eq!(slot_reads, 0, "suffix reads lead");
                 assert!(range.start() >= delta);
                 suffix_reads += 1;
+                while let Some(job) = reader.decode().work() {
+                    reader.decode().landed(run(job));
+                }
             }
         }
     }
@@ -9274,7 +9399,6 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
 #[test]
 fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
     use crate::storage::recovery::delta::BlockHole;
-    use crate::storage::recovery::delta_replay::bytes as replay_bytes;
     let count = 300;
     let entries = entries(count);
     let mut limits = load_limits(count);
@@ -9306,9 +9430,7 @@ fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
         (WINDOWS, READ_LEN as usize),
     );
     let slot = slot.expect("premise: the slot's charge fits");
-    let charge = |blocks: u64| {
-        slot + replay_bytes(blocks, limits.extents).expect("premise: the replay's charge fits")
-    };
+    let charge = |blocks: u64| slot + replayed_bytes(blocks, 1, &limits);
     assert_eq!(
         (whole, reader.bytes()),
         (charge(first.end - first.start), charge(1)),
@@ -9553,4 +9675,16 @@ fn the_certain_end_is_the_larger_of_the_cut_and_the_own_first_suffix_s_certified
             "{chain:?} at the cut {cut}"
         );
     }
+}
+
+fn replayed_bytes(blocks: u64, levels: usize, limits: &LoadLimits) -> usize {
+    let bound = crate::storage::recovery::held::Bound {
+        blocks,
+        levels,
+        slots: limits.slot_count,
+        entries: limits.n_max,
+        extents: limits.extents,
+        tails: limits.tails,
+    };
+    bound.bytes(READ_LEN).expect("the replay's charge fits")
 }

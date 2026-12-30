@@ -275,6 +275,7 @@ fn serve<'w>(
     (tenure, label): (Tenure, &str),
     tap: &Rc<RefCell<Tap>>,
 ) -> Served {
+    stage.patience = 1_000 * crate::host::serve::loop_tests::ROUND_US;
     let mut duties = duties_over(&stage, tenure, identity, link);
     let storage = stage.storage;
     let (store, media) = (stage.store.clone(), stage.media.clone());

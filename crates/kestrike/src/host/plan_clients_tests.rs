@@ -4,22 +4,23 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::Ordering;
 
 use super::{
-    CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, Round, SLOTS, Upload, Volume,
-    configured, get, lab, object_key, planned, planned_on, put, tenure, turning_key,
+    AskedTwice, CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, ROUND_US, Round, SLOTS,
+    SOURCES, Upload, Volume, configured, get, lab, object_key, planned, planned_on, put, standing,
+    tenure, turning_key,
 };
 use crate::bind::DeviceKind;
 use crate::host::Exit;
 use crate::host::config::Config;
-use crate::host::plan::{Plan, Refused};
+use crate::host::plan::{Plan, Refused, lowered};
 use crate::host::recover::Role;
 use crate::net::link::LinkEnd;
 use crate::net::{
     Client, GetRefused, Outcome as Fetched, OwnerConfig, RequestId, Status, UploadOutcome,
 };
 use crate::storage::device::Operation;
-use crate::storage::{CacheVersion, PoolKind};
+use crate::storage::{AttachShape, CacheVersion, DriverGrant, PoolKind, ReportShare};
 
-fn crowded(config: Config, count: u8) -> Config {
+pub(super) fn crowded(config: Config, count: u8) -> Config {
     let client = |peer: u8| Peer {
         principal: 11 + u32::from(peer),
         address: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 11 + peer), 4100),
@@ -40,7 +41,7 @@ fn planned_as(config: &Config, kind: Option<DeviceKind>) -> Result<Plan, Refused
     }
 }
 
-fn counts(owner: &OwnerConfig) -> [u32; 15] {
+fn counts(owner: &OwnerConfig) -> [u32; 16] {
     [
         owner.caps.slots,
         owner.serve.slots,
@@ -57,6 +58,7 @@ fn counts(owner: &OwnerConfig) -> [u32; 15] {
         owner.put.run_waiters,
         owner.follow.followers,
         owner.follow.peer_followers,
+        owner.common_gets,
     ]
 }
 
@@ -79,31 +81,45 @@ fn plans() -> [(&'static str, Config, Option<DeviceKind>); 5] {
 }
 
 #[test]
-fn one_client_and_two_clients_hold_the_halves_of_each_class_on_every_kind() {
-    let halves: [([u32; 15], u32); 5] = [
-        ([6, 6, 12, 12, 6, 1, 1, 2, 4, 2, 0, 0, 4, 8, 4], 10),
-        (
-            [80, 80, 160, 160, 80, 1, 1, 16, 32, 16, 0, 0, 32, 128, 64],
-            144,
-        ),
-        (
-            [95, 95, 191, 191, 95, 1, 1, 11, 23, 11, 0, 0, 23, 168, 84],
-            179,
-        ),
-        ([20, 20, 40, 40, 20, 1, 1, 16, 32, 16, 0, 0, 32, 8, 4], 24),
-        (
+fn one_client_holds_every_get_and_each_of_two_owns_half_of_its_even_share_on_every_kind() {
+    let rows: [[[u32; 16]; 2]; 5] = [
+        [
+            [10, 10, 12, 12, 10, 1, 1, 2, 4, 2, 0, 0, 4, 8, 8, 0],
+            [8, 8, 12, 12, 4, 1, 1, 2, 4, 2, 0, 0, 4, 8, 6, 4],
+        ],
+        [
             [
-                132, 132, 264, 264, 132, 1, 1, 128, 256, 128, 224, 112, 256, 8, 4,
+                144, 144, 160, 160, 144, 1, 1, 16, 32, 16, 0, 0, 32, 128, 128, 0,
             ],
-            136,
-        ),
+            [
+                112, 112, 160, 160, 48, 1, 1, 16, 32, 16, 0, 0, 32, 128, 96, 64,
+            ],
+        ],
+        [
+            [
+                179, 179, 191, 191, 179, 1, 1, 11, 23, 11, 0, 0, 23, 168, 168, 0,
+            ],
+            [
+                137, 137, 191, 191, 53, 1, 1, 11, 23, 11, 0, 0, 23, 168, 126, 84,
+            ],
+        ],
+        [
+            [24, 24, 40, 40, 24, 1, 1, 16, 32, 16, 0, 0, 32, 8, 8, 0],
+            [22, 22, 40, 40, 18, 1, 1, 16, 32, 16, 0, 0, 32, 8, 6, 4],
+        ],
+        [
+            [
+                136, 136, 264, 264, 136, 1, 1, 128, 256, 128, 224, 112, 256, 8, 8, 0,
+            ],
+            [
+                134, 134, 264, 264, 130, 1, 1, 128, 256, 128, 224, 112, 256, 8, 6, 4,
+            ],
+        ],
     ];
-    for ((name, config, kind), (pair, alone_share)) in plans().into_iter().zip(halves) {
+    for ((name, config, kind), [alone, pair]) in plans().into_iter().zip(rows) {
         let two = planned_as(&crowded(config.clone(), 2), kind).expect("two clients plan");
         assert_eq!(counts(&two.owner), pair, "{name}: two clients");
         let one = planned_as(&crowded(config, 1), kind).expect("one client plans");
-        let mut alone = pair;
-        alone[4] = alone_share;
         assert_eq!(counts(&one.owner), alone, "{name}: one client");
         let same = |plan: &Plan| {
             (
@@ -118,55 +134,96 @@ fn one_client_and_two_clients_hold_the_halves_of_each_class_on_every_kind() {
 }
 
 #[test]
-fn more_clients_divide_each_class_and_no_share_takes_what_a_division_leaves_over() {
+fn an_owner_s_ready_states_a_client_s_uploads_on_each_kind_that_takes_fragments_ahead() {
+    for ((name, config, kind), ahead) in plans().into_iter().zip([3, 17, 12, 0, 0]) {
+        let plan = planned_as(&crowded(config, 2), kind).expect("two clients plan");
+        assert_eq!(plan.owner.put.ahead, ahead, "{name}");
+    }
+    let (_, config, kind) = plans()[2].clone();
+    let plan = planned_as(&crowded(config, 16), kind).expect("sixteen clients plan");
+    assert_eq!(plan.owner.put.ahead, 2, "nvme at one upload a client");
+}
+
+#[test]
+fn an_owner_whose_driver_keeps_fewer_commands_states_the_uploads_of_its_lower_shape() {
+    let (_, config, _) = plans()[1].clone();
+    let plan = planned(&crowded(config, 2)).expect("two clients plan");
+    let driver = DriverGrant {
+        queue: 32,
+        transfer: plan.shaped().shape.buffer_bytes,
+        report: Some(ReportShare::of(plan.limits)),
+    };
+    let kept = AttachShape::derive(Some(DeviceKind::Ebs), &driver, 8_192, &plan.grant());
+    let kept = kept.expect("a driver of 32 commands");
+    let lower = lowered(plan.owner, &kept, 2).expect("two clients keep a place of each class");
+    let puts = |owner: &OwnerConfig| (owner.put.peer_puts, owner.put.ahead);
+    assert!(lower.put.peer_puts < 16, "premise: {:?}", lower.put);
+    assert_eq!(
+        (puts(&plan.owner), puts(&lower)),
+        ((16, 17), (lower.put.peer_puts, lower.put.peer_puts + 1))
+    );
+}
+
+#[test]
+fn more_clients_own_half_of_an_even_share_each_and_every_other_get_is_common() {
     let [ebs, stated, nvme, hdd, classed] = plans();
     let rows = [
-        (&ebs, 3, [3, 3, 12, 12, 3, 1, 1, 1, 4, 1, 0, 0, 4, 8, 2], 3),
-        (&ebs, 4, [3, 3, 12, 12, 3, 1, 1, 1, 4, 1, 0, 0, 4, 8, 2], 0),
+        (
+            &ebs,
+            3,
+            [7, 7, 12, 12, 2, 1, 1, 1, 4, 1, 0, 0, 4, 8, 6, 5],
+            1,
+        ),
+        (
+            &ebs,
+            4,
+            [6, 6, 12, 12, 2, 1, 1, 1, 4, 1, 0, 0, 4, 8, 5, 4],
+            0,
+        ),
         (
             &stated,
             5,
-            [31, 31, 160, 160, 31, 1, 1, 6, 32, 6, 0, 0, 32, 128, 25],
-            5,
+            [82, 82, 160, 160, 19, 1, 1, 6, 32, 6, 0, 0, 32, 128, 76, 63],
+            2,
         ),
         (
             &stated,
             32,
-            [5, 5, 160, 160, 5, 1, 1, 1, 32, 1, 0, 0, 32, 128, 4],
+            [67, 67, 160, 160, 3, 1, 1, 1, 32, 1, 0, 0, 32, 128, 66, 64],
             0,
         ),
         (
             &nvme,
             5,
-            [37, 37, 191, 191, 37, 1, 1, 4, 23, 4, 0, 0, 23, 168, 33],
-            6,
+            [
+                104, 104, 191, 191, 21, 1, 1, 4, 23, 4, 0, 0, 23, 168, 100, 83,
+            ],
+            3,
         ),
         (
             &hdd,
             8,
-            [5, 5, 40, 40, 5, 1, 1, 4, 32, 4, 0, 0, 32, 8, 1],
+            [5, 5, 40, 40, 5, 1, 1, 4, 32, 4, 0, 0, 32, 8, 1, 0],
             0,
         ),
         (
             &classed,
             5,
-            [51, 51, 264, 264, 51, 1, 1, 50, 256, 50, 224, 44, 256, 8, 1],
-            9,
+            [
+                54, 54, 264, 264, 51, 1, 1, 50, 256, 50, 224, 44, 256, 8, 4, 3,
+            ],
+            6,
         ),
     ];
     for ((name, config, kind), clients, expected, over) in rows {
         let plan = planned_as(&crowded(config.clone(), clients), *kind);
         let plan = plan.unwrap_or_else(|refused| panic!("{name}, {clients} clients: {refused}"));
         let owner = &plan.owner;
+        assert_eq!(counts(owner), expected, "{name}, {clients} clients");
         assert_eq!(
-            counts(owner),
-            expected,
-            "{name}, {clients} clients: a plan that halved each class would pass the table"
-        );
-        assert_eq!(
-            owner.request_slots - u32::from(clients) * owner.peer_requests,
+            owner.request_slots - u32::from(clients) * owner.peer_requests - owner.common_gets,
             over,
-            "{name}, {clients} clients: a share rounded up would take a slot of these"
+            "{name}, {clients} clients: the PUTs the division leaves over, and no GET"
         );
         let two = planned_as(&crowded(config.clone(), 2), *kind).expect("two clients plan");
         let same = |plan: &Plan| {
@@ -277,7 +334,7 @@ fn a_plan_holds_no_small_put_where_the_class_has_fewer_places_than_the_clients()
         volume_iops: Some(16_000),
         ..configured()
     };
-    let plan = planned(&crowded(full, 32)).expect("32 clients plan at the stated rate");
+    let plan = standing(&crowded(full, 32)).expect("32 clients plan at the stated rate");
     let put = plan.owner.put;
     assert_eq!(
         (put.small_puts, put.peer_small_puts),
@@ -308,7 +365,7 @@ fn stated(clients: u8) -> (Config, Plan) {
 )]
 fn a_start_whose_driver_keeps_too_few_commands_for_a_get_of_each_client_ends_by_name() {
     let (config, plan) = stated(9);
-    assert_eq!(counts(&plan.owner)[..5], [17, 17, 160, 160, 17]);
+    assert_eq!(counts(&plan.owner)[..5], [75, 75, 160, 160, 10]);
     QUEUE.set(Some(20));
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let script = &mut |round: &mut Round<'_, '_>| round.stop.store(true, Ordering::Relaxed);
@@ -479,16 +536,17 @@ fn five_at_once(gets_each: usize, puts_each: usize) -> Crowd {
 }
 
 #[test]
-fn five_clients_past_their_shares_at_once_are_each_refused_one_request_and_served_their_whole_share()
+fn five_clients_that_ask_past_the_owner_at_once_hold_its_128_gets_and_30_puts_and_are_refused_the_rest()
  {
+    let _pace = AskedTwice::held();
     assert_eq!(
         five_at_once(26, 5),
         Crowd {
-            refused: [(1, 0); 5],
-            served: [(25, 5); 5],
-            standing: 125,
+            refused: [(0, 0), (0, 0), (0, 0), (0, 0), (2, 0)],
+            served: [(26, 5), (26, 5), (26, 5), (26, 5), (24, 5)],
+            standing: 128,
         },
-        "an owner that held the table's 128 GETs alone would refuse 2 of the 130 and serve some client 26"
+        "an even share of 25 would refuse each client its 26th GET"
     );
     assert_eq!(
         five_at_once(24, 7),
@@ -502,25 +560,27 @@ fn five_clients_past_their_shares_at_once_are_each_refused_one_request_and_serve
 }
 
 #[test]
-fn five_clients_each_hold_25_gets_and_6_puts_at_once_and_a_place_past_a_share_is_refused_to_its_client_alone()
- {
+fn five_clients_hold_128_gets_and_30_puts_at_once_and_a_request_past_a_client_s_places_is_refused()
+{
     const GETS: usize = 25;
     const PUTS: usize = 6;
     SLOTS.set(Some(80));
-    let (config, plan) = stated(5);
+    let (config, mut plan) = stated(5);
+    plan.owner.put.ahead = 1;
     let owner = plan.owner;
-    assert_eq!((owner.caps.slots, owner.peer_requests), (31, 31));
+    assert_eq!((owner.caps.slots, owner.peer_requests), (82, 19));
     assert_eq!((owner.put.peer_puts, owner.peer_put_reserve), (6, 6));
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 1024];
     let len = object.len() as u32;
     let mut uploads: Vec<Vec<Upload>> = vec![vec![None; PUTS]; 5];
-    let mut fetches: Vec<Vec<Fetch>> = vec![vec![None; GETS]; 5];
+    let asked = |peer| if peer == 3 { GETS + 3 } else { GETS };
+    let mut fetches: Vec<Vec<Fetch>> = (0..5).map(|peer| vec![None; asked(peer)]).collect();
     let mut puts: Vec<Vec<Option<UploadOutcome>>> = vec![vec![None; PUTS]; 5];
-    let mut gets: Vec<Vec<Got>> = vec![vec![None; GETS]; 5];
+    let mut gets: Vec<Vec<Got>> = (0..5).map(|peer| vec![None; asked(peer)]).collect();
     let (mut seed, mut over_put, mut over_get) = (None, None, None);
-    let (mut seventh, mut twenty_sixth, mut past_session) = (None, None, None);
-    let (mut step, mut rounds, mut standing) = (0, 0_u64, Vec::new());
+    let (mut seventh, mut past_all) = (None, None);
+    let (mut step, mut rounds, mut standing) = (0, 0_u64, 0);
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         let (now, control) = (round.now, round.control);
@@ -542,7 +602,7 @@ fn five_clients_each_hold_25_gets_and_6_puts_at_once_and_a_place_past_a_share_is
                 let client = &mut clients[1];
                 let id = *over_put.get_or_insert_with(|| {
                     let begun = client.put(named(1, PUTS), CacheVersion(0), now, 2_000_000);
-                    begun.expect("a session of 31 slots has room for a seventh request")
+                    begun.expect("a session of 82 slots has room for a seventh request")
                 });
                 seventh = client.put_outcome(id);
                 step += u8::from(seventh.is_some() && client.retire(id));
@@ -555,24 +615,18 @@ fn five_clients_each_hold_25_gets_and_6_puts_at_once_and_a_place_past_a_share_is
                 }
             }
             4 => {
-                read(clients, &[3]);
-                step += u8::from(reads == GETS);
+                read(clients, &[0, 1, 2, 3, 4]);
+                standing = reads;
+                step += u8::from(hold(clients, &[3], PUTS) && reads == 128);
             }
             5 => {
-                let client = &mut clients[3];
+                let client = &mut clients[2];
                 let id = *over_get.get_or_insert_with(|| {
                     let sent = client.get(object_key(1), 1 << 16, 1 << 20, now, 2_000_000);
-                    sent.expect("a session of 31 slots has room beside 25 GETs and 5 PUTs")
+                    sent.expect("a session of 82 slots has room beside 25 GETs and 6 PUTs")
                 });
-                twenty_sixth = client.outcome(id);
-                step += u8::from(twenty_sixth.is_some() && client.retire(id));
-            }
-            6 => {
-                read(clients, &[0, 1, 2, 4]);
-                if hold(clients, &[3], PUTS) && reads == 5 * GETS {
-                    standing.push(reads);
-                    let sent = clients[2].get(object_key(1), 1 << 16, 1 << 20, now, 2_000_000);
-                    past_session = sent.err();
+                past_all = client.outcome(id);
+                if past_all.is_some() && client.retire(id) {
                     round.pace.set(1);
                     step += 1;
                 }
@@ -613,23 +667,17 @@ fn five_clients_each_hold_25_gets_and_6_puts_at_once_and_a_place_past_a_share_is
     );
     assert_eq!(report.refused_peer_share, 1, "{report:?}");
     assert_eq!(
-        twenty_sixth,
-        Some(Fetched::Pressure(Status::RequestPressure)),
-        "step {step}: a share that took the 3 GETs the division leaves over admits it"
+        standing, 128,
+        "step {step} of {rounds} rounds: the device holds a read of each of the owner's GETs at once"
     );
     assert_eq!(
-        standing,
-        [5 * GETS],
-        "step {step} of {rounds} rounds: the device holds a read of each client's 25 GETs at once"
+        past_all,
+        Some(Fetched::Pressure(Status::RequestPressure)),
+        "step {step}: every GET place is held"
     );
     assert!(
         report.live_peak >= 30,
         "30 PUTs stand open at once: {report:?}"
-    );
-    assert_eq!(
-        past_session,
-        Some(GetRefused::RequestPressure),
-        "a session of 80 slots would send the 32nd request of a client that asks 80"
     );
     let read = Some((Fetched::Complete, object));
     for peer in 0..5 {
@@ -638,10 +686,433 @@ fn five_clients_each_hold_25_gets_and_6_puts_at_once_and_a_place_past_a_share_is
         let published = published
             .filter(|end| **end == UploadOutcome::Published)
             .count();
+        assert_eq!((complete, published), (asked(peer), PUTS), "client {peer}");
+    }
+}
+
+fn fast(clients: u8, volume_iops: u64, volume_bytes_per_sec: u64) -> (Config, Plan) {
+    let config = Config {
+        keys_max: CLASSED_KEYS,
+        volume_iops: Some(volume_iops),
+        volume_bytes_per_sec: Some(volume_bytes_per_sec),
+        ..lab().0
+    };
+    let config = crowded(config, clients);
+    let plan = planned(&config).expect("the clients plan at the stated rates");
+    (config, plan)
+}
+
+#[test]
+fn a_session_of_an_ebs_volume_that_outruns_its_owner_holds_a_share_of_64_uploads_beside_its_gets() {
+    const BYTES: u64 = 884_736_000;
+    let rows = [
+        (1, 128 + 64, 128),
+        (2, 96 + 32, 128),
+        (5, 76 + 12, 50),
+        (8, 72 + 8, 32),
+        (16, 68 + 4, 16),
+        (48, 81 + 1, 5),
+    ];
+    for (clients, slots, places) in rows {
+        let owner = fast(clients, 256_000, 4_194_304_000).1.owner;
         assert_eq!(
-            (complete, published),
-            (GETS, PUTS),
-            "client {peer}: a client that held a place of another's share would leave it one fewer"
+            (owner.caps.slots, owner.serve.slots, owner.put.peer_puts),
+            (slots, slots, places),
+            "{clients} clients"
         );
     }
+    for (operations, bytes, bound) in [
+        (54_000, BYTES, true),
+        (53_999, BYTES, false),
+        (54_000, BYTES - 1, false),
+    ] {
+        let plan = fast(2, operations, bytes).1;
+        let gets = plan.shaped().gets;
+        let uploads = plan.owner.caps.slots - (gets - (gets / 2).div_ceil(2));
+        let places = plan.owner.put.peer_puts;
+        assert!(places > 100, "premise: {places} places");
+        assert_eq!(
+            uploads,
+            if bound { 32 } else { places },
+            "{operations} operations and {bytes} bytes a second"
+        );
+    }
+}
+
+#[test]
+fn a_fast_volume_s_driver_that_keeps_48_commands_leaves_a_session_its_share_of_64_uploads() {
+    let (_, plan) = fast(2, 256_000, 4_194_304_000);
+    let driver = DriverGrant {
+        queue: 48,
+        transfer: plan.shaped().shape.buffer_bytes,
+        report: Some(ReportShare::of(plan.limits)),
+    };
+    let kept = AttachShape::derive(Some(DeviceKind::Ebs), &driver, 8_192, &plan.grant());
+    let kept = kept.expect("a driver of 48 commands");
+    let lower = lowered(plan.owner, &kept, 2).expect("two clients keep a place of each class");
+    assert!(lower.put.peer_puts > 100, "premise: {:?}", lower.put);
+    assert_eq!(
+        lower.caps.slots,
+        kept.gets - (kept.gets / 2).div_ceil(2) + 32
+    );
+    assert_eq!((plan.owner.put.ahead, lower.put.ahead), (33, 33));
+}
+
+fn published_beside_gets(offered: usize) -> (u64, Vec<UploadOutcome>) {
+    const GETS: usize = 64;
+    const ROUNDS: u64 = 10_000;
+    let (config, plan) = fast(2, 256_000, 4_194_304_000);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    SLOTS.set(Some(256));
+    SOURCES.set(Some(offered as u32 + 1));
+    LIMITS.set(Some(config.limits));
+    let object = vec![0x5A_u8; 4_096];
+    let mut fetches: Vec<Vec<Fetch>> = vec![vec![None; GETS]; 2];
+    let mut uploads: Vec<Vec<(Upload, u32)>> = vec![vec![(None, 0); offered]; 2];
+    let (mut seed, mut seeded, mut next) = (None, false, 0_u32);
+    let (mut from, mut published, mut ended) = (None::<u64>, 0_u64, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = round.now;
+        if !seeded {
+            let named = (object_key(1), 0);
+            seeded = put(&mut round.clients[0], &mut seed, named, &object, now)
+                .0
+                .is_some();
+            return;
+        }
+        if now >= *from.get_or_insert(now) + ROUNDS * ROUND_US {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for _ in 0..8 {
+                client.poll(now);
+            }
+            for fetch in &mut fetches[peer] {
+                if let Some((outcome, _)) = get(client, fetch, object_key(1), now) {
+                    assert_eq!(outcome, Fetched::Complete);
+                    get(client, fetch, object_key(1), now);
+                }
+            }
+            for (upload, name) in &mut uploads[peer] {
+                for _ in 0..3 {
+                    if upload.is_none() {
+                        next += 1;
+                        *name = next;
+                    }
+                    let end = upload.and_then(|(id, _, _)| Some((id, client.put_outcome(id)?)));
+                    if let Some((id, end)) = end {
+                        if client.retire(id) {
+                            *upload = None;
+                            match end {
+                                UploadOutcome::Published => published += 1,
+                                end => ended.push(end),
+                            }
+                        }
+                    } else if held(client, upload, (turning_key(*name), 4_096), now)
+                        && let Some((id, _, supplied @ 0)) = upload
+                        && client.supply(*id, 0, &object).is_ok()
+                    {
+                        *supplied = 1;
+                    }
+                }
+            }
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, true), script);
+    SLOTS.set(None);
+    SOURCES.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    (published, ended)
+}
+
+#[test]
+fn clients_that_offer_128_uploads_each_to_a_fast_volume_publish_as_many_as_with_32_and_none_is_refused()
+ {
+    let _memory = super::holding_mib(470);
+    let (held, _) = published_beside_gets(32);
+    let (offered, ended) = published_beside_gets(128);
+    assert_eq!(
+        ended,
+        [],
+        "an upload past the session's slots waits at its client"
+    );
+    assert!(
+        100 * offered >= 95 * held,
+        "{offered} published with 128 offered by each client, {held} with 32"
+    );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Shared {
+    hot: (usize, usize),
+    quiet: (usize, [usize; 4]),
+    past: usize,
+    sent: (usize, Option<GetRefused>),
+    served: [usize; 5],
+    again: (usize, usize),
+}
+
+fn one_hot_client_beside_four() -> Shared {
+    const HOT: usize = 76;
+    const FLOOR: usize = 13;
+    SLOTS.set(Some(96));
+    let (config, plan) = stated(5);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let asked = |peer| if peer == 0 { HOT + 1 } else { FLOOR };
+    let mut gets: Vec<Vec<Got>> = (0..5).map(|peer| vec![None; asked(peer)]).collect();
+    let mut fetches: Vec<Vec<Fetch>> = (0..5).map(|peer| vec![None; asked(peer)]).collect();
+    let (mut again, mut refetches) = (vec![vec![None; HOT + 1]], vec![vec![None; HOT + 1]]);
+    let (mut past, mut past_fetch, mut burst) = (vec![None], vec![None], Vec::new());
+    let (mut seed, mut step, mut rounds, mut since) = (None, 0, 0_u64, 0_u64);
+    let mut seen = Shared {
+        hot: (0, 0),
+        quiet: (0, [0; 4]),
+        past: 0,
+        sent: (0, None),
+        served: [0; 5],
+        again: (0, 0),
+    };
+    let read = (Fetched::Complete, object.clone());
+    let refused = |gets: &[Got]| {
+        let ended = gets.iter().flatten();
+        let pressure = Fetched::Pressure(Status::RequestPressure);
+        ended.filter(|(end, _)| *end == pressure).count()
+    };
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        since += 1;
+        let (now, control) = (round.now, round.control);
+        let standing = control.accepted(Operation::Read) - control.delivered(Operation::Read);
+        let clients = &mut *round.clients;
+        match step {
+            0 => {
+                let seeded = put(&mut clients[0], &mut seed, (object_key(1), 0), &object, now).0;
+                if seeded == Some(UploadOutcome::Published) {
+                    round.pace.set(u64::MAX);
+                    (step, since) = (1, 0);
+                }
+            }
+            1 => {
+                read_each(clients, (&mut gets, &mut fetches), &[0], now);
+                if since == 300 {
+                    seen.hot = (standing, refused(&gets[0]));
+                    (step, since) = (2, 0);
+                }
+            }
+            2 => {
+                read_each(clients, (&mut gets, &mut fetches), &[1, 2, 3, 4], now);
+                if since == 300 {
+                    seen.quiet = (
+                        standing,
+                        std::array::from_fn(|peer| refused(&gets[peer + 1])),
+                    );
+                    (step, since) = (3, 0);
+                }
+            }
+            3 => {
+                if past[0].is_none() {
+                    past[0] = get(&mut clients[1], &mut past_fetch[0], object_key(1), now);
+                }
+                if since == 300 {
+                    seen.past = refused(&past);
+                    while seen.sent.1.is_none() {
+                        match clients[0].get(object_key(1), 1 << 16, 1 << 20, now, 2_000_000) {
+                            Ok(id) => burst.push(id),
+                            Err(refused) => seen.sent = (burst.len(), Some(refused)),
+                        }
+                    }
+                    round.pace.set(1);
+                    (step, since) = (4, 0);
+                }
+            }
+            4 => {
+                read_each(clients, (&mut gets, &mut fetches), &[0, 1, 2, 3, 4], now);
+                burst.retain(|id| clients[0].outcome(*id).is_none() || !clients[0].retire(*id));
+                let ended = burst.is_empty() && gets.iter().flatten().all(Option::is_some);
+                if ended && standing == 0 && since > 300 {
+                    round.pace.set(u64::MAX);
+                    (step, since) = (5, 0);
+                }
+            }
+            _ => {
+                read_each(clients, (&mut again, &mut refetches), &[0], now);
+                if since == 300 {
+                    seen.again = (standing, refused(&again[0]));
+                    round.pace.set(1);
+                }
+                let ended = since > 300 && again[0].iter().all(Option::is_some);
+                round.stop.store(ended, Ordering::Relaxed);
+            }
+        }
+        if rounds == 40_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (5, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped, "step {step} of {rounds} rounds");
+    seen.served = std::array::from_fn(|peer| {
+        let ended = gets[peer].iter().flatten();
+        ended.filter(|got| **got == read).count()
+    });
+    seen
+}
+
+#[test]
+fn one_hot_client_of_five_holds_its_floor_and_the_rest_and_a_quiet_one_finds_its_whole_floor() {
+    assert_eq!(
+        one_hot_client_beside_four(),
+        Shared {
+            hot: (76, 1),
+            quiet: (128, [0; 4]),
+            past: 1,
+            sent: (6, Some(GetRefused::RequestPressure)),
+            served: [76, 13, 13, 13, 13],
+            again: (76, 1),
+        },
+        "an even split of the 128 GETs holds 25 of the hot client's, and one count of 128 leaves the four \
+         quiet clients 51 of their 52"
+    );
+}
+
+#[test]
+fn a_lone_client_holds_every_get_place_beside_its_puts_and_again_at_once_behind_its_hits() {
+    const GETS: usize = 128;
+    const PUTS: usize = 16;
+    SLOTS.set(Some(160));
+    let (config, plan) = stated(1);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let mut uploads: Vec<Vec<Upload>> = vec![vec![None; PUTS]];
+    let (mut seed, mut burst) = (None, Vec::new());
+    let mut seen: Vec<(usize, usize)> = Vec::new();
+    let (mut step, mut rounds, mut standing, mut served) = (0, 0_u64, 0, 0);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let (now, control) = (round.now, round.control);
+        let client = &mut round.clients[0];
+        if step == 0 {
+            let seeded = put(client, &mut seed, (object_key(1), 0), &object, now).0;
+            step += u8::from(seeded == Some(UploadOutcome::Published));
+        } else if step == 1 {
+            let len = object.len() as u32;
+            step += u8::from(held_each(
+                round.clients,
+                &mut uploads,
+                (&[0], PUTS),
+                len,
+                now,
+            ));
+        } else if seen.len() == 2 {
+            round.stop.store(true, Ordering::Relaxed);
+        } else if step == 2 {
+            round.pace.set(u64::MAX);
+            while burst.len() < GETS
+                && let Ok(id) = client.get(object_key(1), 1 << 16, 1 << 20, now, 2_000_000)
+            {
+                burst.push(id);
+            }
+            (step, rounds, served) = (3, 0, 0);
+        } else if rounds == 300 {
+            standing = control.accepted(Operation::Read) - control.delivered(Operation::Read);
+            round.pace.set(1);
+        } else if rounds > 300 {
+            burst.retain(|id| {
+                let end = client.outcome(*id);
+                if end == Some(Fetched::Complete) {
+                    served += 1;
+                }
+                end.is_none() || !client.retire(*id)
+            });
+            if burst.is_empty() {
+                seen.push((standing, served));
+                step = 2;
+            }
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        seen,
+        [(GETS, GETS); 2],
+        "in each of two bursts, the reads that stood at the device at once and the GETs served"
+    );
+}
+
+#[test]
+fn a_client_that_comes_while_the_other_holds_every_get_place_it_may_has_its_first_read_at_the_device_at_once()
+ {
+    const REACHED: usize = 96;
+    SLOTS.set(Some(160));
+    let (config, plan) = stated(2);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let (mut seed, mut busy, mut first) = (None, Vec::new(), None);
+    let (mut step, mut rounds) = (0, 0_u64);
+    let mut standing = Vec::new();
+    let mut ends = Vec::new();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let (now, control) = (round.now, round.control);
+        let reads = control.accepted(Operation::Read) - control.delivered(Operation::Read);
+        let mut ask =
+            |peer: usize| round.clients[peer].get(object_key(1), 1 << 16, 1 << 20, now, 2_000_000);
+        if step == 0 {
+            let client = &mut round.clients[0];
+            let seeded = put(client, &mut seed, (object_key(1), 0), &object, now).0;
+            step += u8::from(seeded == Some(UploadOutcome::Published));
+        } else if step == 1 {
+            round.pace.set(u64::MAX);
+            while let Ok(id) = ask(0) {
+                busy.push(id);
+            }
+            (step, rounds) = (2, 0);
+        } else if step == 2 && rounds == 300 {
+            standing.push(reads);
+            first = Some(ask(1).expect("the second client has a slot"));
+            (step, rounds) = (3, 0);
+        } else if step == 3 && rounds == 20 {
+            standing.push(reads);
+            round.pace.set(1);
+            step = 4;
+        } else if step == 4 {
+            let client = &mut round.clients[0];
+            busy.retain(|id| match client.outcome(*id) {
+                Some(end) => {
+                    ends.push(end == Fetched::Complete);
+                    !client.retire(*id)
+                }
+                None => true,
+            });
+            let served =
+                first.is_some_and(|id| round.clients[1].outcome(id) == Some(Fetched::Complete));
+            round
+                .stop
+                .store(busy.is_empty() && served, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        standing,
+        [REACHED, REACHED + 1],
+        "reads at the device ahead of the second client and behind it"
+    );
+    let served = ends.iter().filter(|served| **served).count();
+    assert_eq!(
+        (served, ends.len() > REACHED),
+        (REACHED, true),
+        "the first client asked for more and was served its own places and the common ones"
+    );
 }

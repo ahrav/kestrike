@@ -357,8 +357,7 @@ The unreached span report has these limits:
 
 [Lifecycle.tla](Lifecycle.tla) composes one remote PUT from client to
 publication with one GET of the published record. The client asks for
-authority, prepares, supplies payload only after READY and within the owner's
-grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
+authority, prepares, supplies payload within the owner's grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
 credits each fragment once, fails the upload when a copy with different bytes
 arrives after the credited one, submits each write range once with the header
 range last, and publishes the client's bytes only when every range completed
@@ -372,8 +371,21 @@ its handoff; the base configuration reads one command ahead
 over two commands, and the `seven-ahead` cases read seven ahead over nine,
 the most a volume attaches with.
 
+Payload waits for READY where the session takes no fragment ahead. `Early` is the
+count that the session's READY states. Above zero, the client sends its PREPARE with
+the BEGIN, supplies the first `Early` fragments with no READY, and takes READY, or
+RESULT alone, as the first answer. The owner reads the PREPARE and can wait for the
+upload's place: a free run, room, or the room of its class (`claiming`). In that wait it
+holds the fragments that came within the count and counts none of them. The admission
+(`OClaim`) gives the upload its place among the fills of its key, and fragments count
+from there on. A hold can end ahead of the upload, and the end of the upload gives back
+what is held. An INVALIDATE revokes the fill in the wait as well. A client whose upload
+ended without an answer asks the owner to give it up (`CLeave`).
+
 ```text
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
+ahead   BEGIN, PREPARE, DATA within the count -> READY or RESULT
+owner   PREPARE read -> hold DATA, count none -> admission -> READY
 owner                       credit once -> submit payload ranges -> header last
 device                                     terminals keyed by (serial, range)
 owner   all ranges written, current authority, no conflict, no loss -> publish -> RESULT
@@ -392,7 +404,9 @@ custody keeps a fragment's bytes fixed while retained, so a differing copy
 that arrives first is indistinguishable at the owner from the client's own.
 Source custody is the per-fragment slot, held while retained and while the
 NIC reads it. Byte geometry is the fragment and range sets with `Cover`.
-Session identity and replay are outside the model. No refinement mapping to the implementation is claimed.
+Session identity and replay are outside the model, and so is the end of a session,
+which gives back what the owner holds. An INVALIDATE ahead of the PREPARE is outside it
+as well. No refinement mapping to the implementation is claimed.
 
 Each action of `Next` maps to the code that performs it, or to a declared
 abstraction, in one row of
@@ -414,7 +428,9 @@ whether the model matches the code stay outside the check.
 | `PublishedNeedsResult` | A client `Published` needs that publication; full receipt is not enough. |
 | `PublishedClientBytes` | The PUT's serial publishes the bytes the client sent. |
 | `FailedMeansUnpublished` | A known failure or `NotStarted` means the serial never published. |
-| `SupplyAfterReady` | Payload supply waits for READY. |
+| `SupplyWithinCount` | Payload supply follows the PREPARE, and ahead of READY it stays within the count that the session states. |
+| `CreditBehindAdmission` | No fragment counts ahead of the PREPARE's admission. |
+| `HeldGoesBack` | An upload that ended holds no fragment, and one that counted is held no more. |
 | `SourceCustody`, `NoDataAfterEnd` | A source slot frees only once retention and NIC access both ended; an ended upload holds no slot it could send again. |
 | `WriteCustody` | An ended fill holds no outstanding write. |
 | `SuccessorIsolated` | A successor publishes only after its own write's terminal. |
@@ -426,13 +442,19 @@ whether the model matches the code stay outside the check.
 Each lifecycle case enables only the faults its obligation
 needs, over two fragments, two write ranges (three in `put-three-ranges`),
 a grant window of one fragment and two read commands. `put-zero-bytes` is a
-header-only upload. `get-seven-ahead` is a header-only upload and a read of
+header-only upload. The `put-early` cases take fragments ahead: one of two, the only one
+of an upload of one, two of two past a grant window of one, and one beside an
+INVALIDATE. The code grants a count of 1 today, to uploads of one fragment.
+`get-seven-ahead` is a header-only upload and a read of
 nine commands that holds seven beyond its current one. The inverted invariants in
 [LifecycleMC.tla](LifecycleMC.tla) witness publication, failure, an
 `Unknown` client beside a publication, a cancelled upload that published,
 full receipt with a write held, an unproven stop holding its commands, a conflicting duplicate, a late write of the
 revoked serial beside its successor, a cancel with two reads out, a loss
-after an accepted submit, a header-only publication, and, seven ahead, a
+after an accepted submit, a header-only publication, a publication that the client
+learns with no READY, a held fragment behind the admission, a held one of a revoked
+upload and of one past its deadline, a CANCEL behind an unanswered end that finds the
+upload published, and, seven ahead, a
 read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
 replace the credited bytes, publish under revoked
@@ -440,7 +462,8 @@ authority or on a lost volume, hand off an unverified chunk or a chunk after `Do
 ninth read command beside eight issued and not handed off, treat full
 receipt as publication or `Unknown` as failure, free a source slot the NIC
 still reads, keep a slot sendable after the upload ended, end a fill with a
-write out, let a late terminal end the
+write out, count a fragment ahead of the admission, keep a held one behind the end, supply past
+the session's count, let a late terminal end the
 successor's write, decide a closed upload from a retained RESULT, and admit a
 read at an untyped version; each must violate its named invariant or property.
 
@@ -479,10 +502,14 @@ configuration match that declaration and the run meets the
 completing case's count pin and each kill case's mutated step.
 
 The pinned jar is an exact copy of the tlaplus `v1.8.0` build of 2026-10-06
-(tlaplus commit `94d0c50`), held as the `tla2tools.jar` asset of this
-repository's `tlc-tools-2026-10-06` release. Upstream replaces its `v1.8.0`
-asset on every master build, so the lane fetches this copy through the
-GitHub API, authenticated with `GH_TOKEN`. The workflow passes the job's
+(tlaplus commit `94d0c50`). Upstream replaces its `v1.8.0` asset on every
+master build, so the declaration names a copy, an asset of an earlier
+repository of this name. That address answers no longer and stays, since the
+lane reads it as an address; the pin is the jar's `sha256`, so a host takes the
+jar from its cache by that digest, in the entry of `~/.cache/kestrike-tlc/`
+that `lane-read tlc-prefix` prints, and the lane refuses any other bytes. Where
+the entry is absent, the lane asks the address through the GitHub API with
+`GH_TOKEN` and fails there. The workflow passes the job's
 read-only token to the TLC step. Locally, export `STABLE` with the value pinned in
 `.github/workflows/agent-checks.yml`, then run
 `GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the
@@ -558,7 +585,7 @@ stutter.
 | Invariant | Guarantee |
 |---|---|
 | `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out or a later request superseded it and the slot was freed, marked unbound, never both, and a marked record has ended. |
-| `OneAdmission` | Each wire identity admits at most once per session. |
+| `OneAdmission` | Each PUT's wire identity admits at most once per session, and a GET's once more for each give-up of its own ended record. |
 | `Capacity` | GET and PUT share the table and each peer's share. |
 | `PutCaps` | PUT records, ended ones included, stay within the global cap `PutCap` and the per-peer cap `PeerPutCap` until `Release` frees them. |
 | `ResultHasAdmission`, `NoExpiredReplay`, `NoCrossedReplay` | A RESULT names an admitted identity of its epoch; a replay answers only from a current row of the frame's epoch and operation. |
@@ -569,19 +596,26 @@ stutter.
 Cases run owner identity without client leases and the board without a PUT.
 The base case runs one peer, one slot, two generations and two sessions; the
 widened cases run one session, no linger and one wider bound: `identity-two-peers` (a table of one shared by two peers),
-`identity-two-slots`, `identity-share-of-one` (two slots under a share of one), `identity-three-generations`, `identity-mismatch` (a
+`identity-given-up` (one give-up of each GET's ended record), `identity-two-slots`, `identity-share-of-one` (two slots under a share of one), `identity-three-generations`, `identity-mismatch` (a
 retry with another shape), `identity-stale-data` (DATA of a released upload)
-and `identity-board` (two cores, four generations). Witnesses reach a
+and `identity-board` (two cores, four generations). The constant `GiveUps`
+bounds how often the owner may give up the ended GET record of one wire
+identity: once in `identity-given-up` and in the cases at its bounds, and never
+in the others, whose searches the action therefore leaves as they were. The
+owner has no such bound. The model holds no place, no fragment count and no
+age, so which record the owner gives up is outside it. Witnesses reach a
 refusal, `WrongOperation`, a conflict, an `UnknownOutcome`, a replay, a retry
 after expiry, an `Unknown` resolved by a RESULT, a retained `Unknown`, shared
 pressure between a GET and a PUT, a draining binding after replacement,
 dropped stale DATA, a release naming a stale table generation, an unbound
 GET record, an unbound PUT record, a successor bound beside an unbound
 record, a superseded GET whose freed slot holds its generation and no row
-(`IdNoSuperseded`), an orphan and a lease returned under an earlier core. Each control removes one identity
+(`IdNoSuperseded`), a GET's identity admitted again behind its give-up
+(`IdNoSecondAdmission`), an orphan and a lease returned under an earlier core. Each control removes one identity
 check and must violate its invariant: admission without the wire generation
 or onto a busy slot, over the share or over the global or the per-peer PUT
-cap, a supersession that keeps the binding of the GET it ends, a release
+cap, a supersession that keeps the binding of the GET it ends, the give-up
+of a PUT's record and of a record that has not ended, a release
 without the table generation or without the handle, a replay after expiry,
 across operations, of a generation other than the watermark's or of an
 earlier session's retry, a RESULT for a request whose session was replaced,
@@ -615,8 +649,9 @@ never routed. The clock runs to `Linger + 1` and on while a retained row is
 current, so every row reaches its expiry before `Done`.
 
 PUT admission also requires room under the PUT caps, which correspond to the
-owner's `put.puts` and `put.peer_puts`; `Table` and `Share` correspond to
-`request_slots` and `peer_requests`. The base configuration sets each cap to
+owner's `put.puts` and `put.peer_puts`; `Table` corresponds to
+`request_slots`, and `Share` to `peer_requests` with the owner's
+`common_gets`. The base configuration sets each cap to
 the table or the share, where admission depends on `Table` and `Share` alone.
 The model admits any `PutCap` and `PeerPutCap` combination, a superset of the
 owner's `peers * peer_puts <= puts`, so it also explores the global cap
@@ -742,7 +777,7 @@ write, so late work keeps its identity).
 | `ProtectedUntilObserved` | An excluded root keeps its record until its acknowledgment is observed; protection holds the extent and only the observation releases it. |
 
 `Recovery.cfg` checks `TypeOK` and then `Safety`, which conjoins them and the
-four of [the reopen mode](#reopening-one-device). The
+six of [the reopen mode](#reopening-one-device). The
 default configuration runs one key with two labels over two extents, three
 generations and a feed holding one invalidation, and
 `recovery-two-invalidations` widens the feed to two, with deadlock checking
@@ -821,6 +856,125 @@ Every case of this mode runs in the `pr` tier: the 45 cases take about a minute
 and a half together with eight workers, the positive cases about 7 to 15
 seconds each, far inside the lane's allowance.
 
+### Replay against the storage's recovery
+
+Three directed behaviors of this mode, 25 steps, replay in the job `workspace`
+against the storage's recovery: two heap storages, one for each tenure, over one
+simulated medium. The module
+[`recovery_replay_tests.rs`](../crates/kestrike/src/storage/recovery_replay_tests.rs)
+holds the step map and what each compared value is read from, and the record
+`recovery-trace-correspondence` holds the claim with its bounds. The replay
+refuses a behavior pinned to another text of `Recovery.tla`, so a changed model
+fails it. Make the behaviors again before you move that digest: the replay
+compares the digest alone, no lane checks that they were made, and a change of
+the constants in `Recovery.cfg` goes unseen.
+
+| Behavior | Steps |
+|---|---|
+| `recoverReuse` | `Fill(1,1)`, `Land`, `Publish`, `Crash`, `Replay`, `Recover`, `Reuse(2)` |
+| `oldLand` | `Fill(1,1)`, `Land`, `Publish`, `Fill(2,2)`, `Crash`, `OldLand` of the second write, `Recover`, `Reuse(2)` |
+| `oldDropRefill` | `Fill(1,1)`, `Fill(2,2)`, `Land` and `Publish` of the first, `Crash`, `OldDrop` of the second, `Replay`, `Recover`, `Fill(2,2)`, `Land` |
+
+They take nine of the envelope's twenty actions. Eleven are left out: `Exhaust`,
+which ends the owner's filling once every generation is issued; `PersistFence`, whose constant is off;
+`RequestExclude`, `Exclude`, `Ack`, `Observe`, `Lose` and `Unprotect`, since the
+storage keeps no observation, and an exclusion reaches the warm load through
+the store's coverage page; `LiveInvalidate`, whose redelivery during a replay no
+behavior drives; `FreshAck`, since no production item holds the floor; and
+`Finished`, which is no step.
+
+The code and the model part at two places that the replay reads as follows, and at the hold on reservations behind a warm load, which the driver ends by hand.
+
+`Publish(r)` makes `r` a durable root in one step; `install` records a
+publication in the suffix only once the tenure's suffix is required, and before
+that a root is durable at the checkpoint that holds it. The driver's `Publish` is
+therefore the publication together with its checkpoint, and no behavior dies
+between the two. A death there binds the label in the model and nothing in the
+code, which no property of the model covers; that `install` records nothing before the suffix is required, the row `Publish` of
+`verification/models/links.json` states.
+
+The driver hands that checkpoint to the second tenure in a shard record of its
+own, with no read-back and no commit to a store, so the replay does not show that
+a store names the checkpoint behind a death.
+
+Between `Crash` and `Recover` the model's `vol.index` is empty; the warm load
+publishes the restored bindings ahead of `begin_replay`, and `reserve` grants no
+lease on a restored slot until readiness reads `Live`. A binding is compared as a
+granted lease. In the record `warm-activation-commits-allocation-before-fills`,
+a lookup of the restored key gives `Contended` before `Live`, and a read serves
+its exact bytes at `Live`.
+
+No lane makes the behaviors again. Each fixture under
+`crates/kestrike/src/storage/recovery_replay_fixtures/` holds what a TLC built
+from the pinned jar's source commit, tlaplus `94d0c50`, printed in one run made
+by hand of this module beside `Recovery.tla`, under the constants of
+`Recovery.cfg`:
+
+```tla
+---------------------------- MODULE RecoveryRuns ----------------------------
+(* Three directed behaviors of the recovery model. `at` counts the steps    *)
+(* taken, and the n-th step of a specification is the n-th action of its    *)
+(* recipe alone, so each specification has one path. The invariant of a     *)
+(* specification fails at the last state of that path, and TLC's            *)
+(* counterexample is the behavior.                                          *)
+EXTENDS Recovery
+
+VARIABLE at
+
+Begin == Init /\ at = 0
+Step(n) == at = n - 1 /\ at' = n
+Record(l, g) == [l |-> l, g |-> g]
+Queued(l, g, u) == [r |-> Record(l, g), u |-> u]
+
+TakeFill(n, l, u) == Step(n) /\ Fill(l, u)
+TakeLand(n, l, g, u) == Step(n) /\ Land(Queued(l, g, u))
+TakePublish(n, l, g) == Step(n) /\ Publish(Record(l, g))
+TakeCrash(n) == Step(n) /\ Crash
+TakeOldLand(n, l, g, u) == Step(n) /\ OldLand(Queued(l, g, u))
+TakeOldDrop(n, l, g, u) == Step(n) /\ OldDrop(Queued(l, g, u))
+TakeReplay(n) == Step(n) /\ Replay
+TakeRecover(n) == Step(n) /\ Recover
+TakeReuse(n, u) == Step(n) /\ Reuse(u)
+
+RecoverReuse ==
+    \/ TakeFill(1, 1, 1) \/ TakeLand(2, 1, 1, 1) \/ TakePublish(3, 1, 1)
+    \/ TakeCrash(4) \/ TakeReplay(5) \/ TakeRecover(6) \/ TakeReuse(7, 2)
+RecoverReuseSpec == Begin /\ [][RecoverReuse]_<<vars, at>>
+RecoverReuseEnds == at < 7
+
+OldLandRun ==
+    \/ TakeFill(1, 1, 1) \/ TakeLand(2, 1, 1, 1) \/ TakePublish(3, 1, 1)
+    \/ TakeFill(4, 2, 2) \/ TakeCrash(5) \/ TakeOldLand(6, 2, 2, 2)
+    \/ TakeRecover(7) \/ TakeReuse(8, 2)
+OldLandSpec == Begin /\ [][OldLandRun]_<<vars, at>>
+OldLandEnds == at < 8
+
+OldDropRefill ==
+    \/ TakeFill(1, 1, 1) \/ TakeFill(2, 2, 2) \/ TakeLand(3, 1, 1, 1)
+    \/ TakePublish(4, 1, 1) \/ TakeCrash(5) \/ TakeOldDrop(6, 2, 2, 2)
+    \/ TakeReplay(7) \/ TakeRecover(8) \/ TakeFill(9, 2, 2)
+    \/ TakeLand(10, 2, 3, 2)
+OldDropRefillSpec == Begin /\ [][OldDropRefill]_<<vars, at>>
+OldDropRefillEnds == at < 10
+=============================================================================
+```
+
+A fixture's second line is TLC's dump of the counterexample, byte for byte, and
+the first line, written around it, states the recipe, the step count and the
+SHA-256 of `Recovery.tla`. To make one behavior again, `recoverReuse` here, run
+in a new scratch directory that holds both modules, `Recovery.cfg` and the jar as `tla2tools.jar`:
+
+```sh
+sed '/^SPECIFICATION/,$d' Recovery.cfg > model.cfg
+echo 'SPECIFICATION RecoverReuseSpec' >> model.cfg
+echo 'INVARIANTS TypeOK Safety RecoverReuseEnds' >> model.cfg
+java -cp tla2tools.jar tlc2.TLC -workers 1 -config model.cfg \
+    -dumpTrace json behavior.json RecoveryRuns.tla
+```
+
+TLC ends with status 12 on the invariant `RecoverReuseEnds`, and two runs write
+equal dumps.
+
 ## Reopening one device
 
 The reopen mode of [Recovery.tla](Recovery.tla), which `ReopenMode` selects,
@@ -834,11 +988,35 @@ fresh on each start.
 
 An unanswered conditional write can take effect, leave the old value, or
 settle later. The old value covers a request that did not land and one that
-was never sent. One outstanding late request can commit only at its original
-version. A late bump can invalidate a new start's read, or a newer successful
+was never sent. A late request can commit only at its original version. A late bump can invalidate a new start's read, or a newer successful
 write can make the late bump stale. `ReopenNoLateCommit` and
 `ReopenNoLateRefusal` witness both orders. `ReopenNoThreeStops` witnesses
 three stops followed by cold Live at the epoch bound.
+
+An attempt can send several asks of one conditional write on one basis. A
+throttled reply (`ThrottleWrite`) and a silent ask (`SilentWrite`) leave the
+doubt of an unanswered write: the ask left the old value, committed, or can
+settle later. The attempt then sends the same write again and reads nothing
+between the two. It goes on where the store acknowledges an ask, and a
+throttled ask can stand before that one (`ReopenNoAckBehindDoubt`). A failed
+condition tells the caller that the record moved at the first ask alone. Behind
+an uncertain ask it ends the attempt as unknown, since the record may hold the
+attempt's own write. One ask follows a silent one, and its throttled reply ends
+the attempt. Two copies of one basis can settle later, and the first to land
+voids the other (`ReopenNoSecondCopy`). The number of asks behind throttled
+replies has no bound in the model. A caller that asks fewer times, or that a
+deadline ends, takes `LoseReply`, so its runs are runs of the model.
+
+`AsksHoldOneWrite` checks that each uncertain ask of a basis carried the bytes
+that the attempt still sends, one ID standing for the bytes.
+`OneAskBehindSilence` checks that at most one ask follows a silent one.
+`MovedByAnother` checks that a caller told that the record moved has no commit
+of its own on that basis. `GoesOnByOwnWrite` checks that an attempt passes a
+write only in the step that commits it on its basis. The first two restate the
+guard of the step they read, so their controls are reachable counterexamples to
+the weakened guards. This mode runs one process at a time and names no
+session, so the reuse of an epoch behind a throttled bump is a case of
+[the tenure model](../quint/README.md#a-further-ask-of-a-throttled-bump).
 
 `Reopens` requires every reachable non-Live configuration to reach Live
 under `FairSpec`. `AdmissionPath` checks entry to Live: a warm entry had a
@@ -868,10 +1046,10 @@ It takes every exit of the library as eligible for a next start. The tree's
 owner program, `kestrike-owner`, starts fewer. A store request that ended
 unknown or unavailable ends its run with status 9; its supervision then ends,
 its unit does not restart it, and a person makes the next start. On a host
-that its configuration lists as one without an IOMMU, a killed run leaves the
-mark of the boot, which refuses each start until a reboot. The model covers
-neither, so `Reopens` says nothing of that program until such a start or
-reboot.
+with no IOMMU, which its configuration lists as such, a killed run leaves the
+mark of the boot, which refuses each start until a start's proofs lift it or
+the host reboots. The model covers neither, so `Reopens` says nothing of that
+program until such a start or reboot.
 
 `Advance` models the usable child taking its next recovery step: acquisition
 returns, polling and completions advance bootstrap, and the feed completes
@@ -913,8 +1091,8 @@ stop, both read-back outcomes and a later start's cold Open.
 
 | Case | Outcome or broken rule |
 |---|---|
-| `reopen-live` | Joint safety and liveness, 278,856 distinct configurations |
-| `reopen-safety` | Joint safety with the reread's fault and a held name, 282,280 distinct configurations |
+| `reopen-live` | Joint safety and liveness, 730,402 distinct configurations |
+| `reopen-safety` | Joint safety with the reread's fault and a held name, 742,978 distinct configurations |
 | `reopen-held-name-stays` | The unmutated model with a held name. Repeated starts meet the same refusal and never reach Live. |
 | `reopen-hold-until-named` | A stop leaves a named checkpoint under the hold. The restart parks as unconfirmed. |
 | `reopen-names-under-hold` | With the same late release, the first checkpoint is named while the hold stands. |
@@ -923,13 +1101,22 @@ stop, both read-back outcomes and a later start's cold Open.
 | `reopen-drops-verifying-name` | A verifying name takes the fallback, which clears it. |
 | `reopen-skips-label-commit` | A first format reaches Live with its label pending and names a checkpoint. The next start parks. |
 | `reopen-confirm-reread-parks` | An acknowledged bump, a lost confirm reply and an unavailable reread park the child. It stays parked when the store heals. |
+| `reopen-later-refusal-reads-moved` | A later ask's failed condition tells the caller that the record moved, behind a throttled ask of the same attempt that committed. |
+| `reopen-third-ask-behind-silence` | The ask behind a silent one is answered throttled, and a third ask goes out. |
+| `reopen-later-ask-encoded-anew` | The ask behind an uncertain one carries other bytes on the same basis. |
+| `reopen-goes-on-by-a-read-between-asks` | The attempt reads the moved record between two asks and goes on with no acknowledged write. |
 | `cold-reset`, `cold-reset-live` | Cold-only safety and liveness, 5,780 distinct configurations each |
 | `cold-reset-verify-fault` | Cold-only safety with a forced verification read failure, 2,255 distinct configurations |
 | `cold-reset-skips-verification`, `cold-reset-skips-failing-verification` | The last clear enters RESET without a clean initial survey. In the forced case, the unchanged verification would end with a failed read. |
 | `cold-reset-overruns-clear` | A clear starting at the last journal unit includes its neighbor. |
 | `cold-reset-opens-after-one-root` | The cold volume opens with only the first slot acknowledged. |
 
-The joint cases check three stops and one late store write. The cold-only
+The joint cases check three stops and the late copies of one write, two at most.
+In `reopen-safety`, 282,280 of the configurations are those of the model with no
+further ask. Of the others, 169,874 have an uncertain ask of the attempt's basis
+out, 233,166 owe two copies behind an attempt that ended or went on, 53,134
+stand behind such an attempt with one void copy owed or none, and in 4,524 the
+caller was told that the record moved. The cold-only
 cases check one stop and no store faults, from both first-format and RESET
 entries. Each has one survey fault and one clear fault available. The
 epoch is exact below four. Its final value represents four or more with a
@@ -1600,7 +1787,8 @@ The model abstracts these things, and each bounds what a pass shows:
     loop's origin stands a tick behind its first survey past its read of the
     barrier's version (`ZoneLoop::fence`, `Fencing::stamp`), so its first
     listing stands a tick and a settle period or more behind the barrier, and
-    its flip a further settle period: 310 and 610 seconds at the defaults
+    its flip a further settle period behind the survey that follows that
+    listing: 310 and 620 seconds at the defaults
     (`TICK_US`, `DETACH_SETTLE_US`).
   - The pause stays below a tick up to the loop's last read of its clock.
     `ZoneLoop::promote` reads the loop's clock (`Budget::in_tick`) ahead of the

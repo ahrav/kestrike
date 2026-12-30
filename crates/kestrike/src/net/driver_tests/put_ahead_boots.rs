@@ -1,0 +1,125 @@
+//! Both owner boots use session epoch 1. After the client receives the first boot's READY again, the second boot's `put_ahead` still determines each upload's initial frames.
+
+use crate::net::OwnerConfig;
+use crate::net::datagram::PeerId;
+use crate::net::driver::{Outcome, Request};
+use crate::net::frame::Kind;
+use crate::net::owner_tests::{FOUR_SLOTS, key};
+use crate::net::put::PutConfig;
+use crate::net::rules::Message;
+use crate::storage::owner_fixture::Shape;
+
+use super::sessions::put_of;
+use super::{SIZES, Scene, Sizes, scene_of, slot_zero};
+
+const LENGTHS: [usize; 8] = [1, 2, 513, 514, 4_096, 8_076, 8_077, 8_192];
+
+const AHEAD: [Kind; 3] = [Kind::PutBegin, Kind::PutPrepare, Kind::PutData];
+
+fn taking(ahead: u32) -> OwnerConfig {
+    OwnerConfig {
+        put: PutConfig {
+            ahead,
+            puts: 1,
+            run_waiters: 1,
+            window: 32,
+            ..FOUR_SLOTS.put
+        },
+        ..FOUR_SLOTS
+    }
+}
+
+fn standing(scene: &Scene<'_, '_>, side: usize, mut each: impl FnMut(Kind, &[u8])) {
+    scene.net.borrow_mut().retain(side, |bytes| {
+        if let Some(header) = Message::decode(0, side, 0, bytes).header {
+            each(header.kind, bytes);
+        }
+        true
+    });
+}
+
+fn opened(scene: &mut Scene<'_, '_>, generation: u64) -> Vec<u8> {
+    let mut ready = Vec::new();
+    for _ in 0..5_000 {
+        if scene.driver.session_generation(0) == generation {
+            let sessions = scene.driver.client_mut().sessions_mut();
+            let session = sessions.active(PeerId(0)).expect("the session is active");
+            assert_eq!(session.epoch, 1, "each boot numbers its first session 1");
+            return ready;
+        }
+        scene.round();
+        standing(scene, 0, |kind, bytes| {
+            if kind == Kind::Ready {
+                ready = bytes.to_vec();
+            }
+        });
+    }
+    panic!("session generation {generation} is reached");
+}
+
+fn publishes(scene: &mut Scene<'_, '_>, boot: u8, first_frames: &[Kind]) {
+    for (at, len) in LENGTHS.into_iter().enumerate() {
+        let (asked, bytes) = put_of(len, at as u64);
+        let put = scene.submit(key(boot + at as u8), asked, &bytes, 400_000);
+        scene.silent = true;
+        for _ in 0..3 {
+            scene.round();
+        }
+        let mut left = Vec::new();
+        standing(scene, 1, |kind, _| left.push(kind));
+        scene.silent = false;
+        let ended = scene.end(put, 4_000);
+        assert_eq!(
+            (left.as_slice(), ended.outcome, ended.status),
+            (first_frames, Outcome::Published, None),
+            "an object of {len} bytes"
+        );
+        let get = scene.submit(key(boot + at as u8), Request::Get, &[], 400_000);
+        let read = scene.end(get, 4_000);
+        assert_eq!(
+            (read.outcome, read.bytes()),
+            (Outcome::Complete, &bytes[..]),
+            "an object of {len} bytes reads back"
+        );
+    }
+}
+
+fn two_boots(first: u32, second: u32) {
+    let frames = |ahead| match ahead {
+        0 => &AHEAD[..1],
+        _ => &AHEAD[..],
+    };
+    let sizes = Sizes {
+        owner: taking(first),
+        shape: Some(Shape {
+            units: 512,
+            slots: 16,
+        }),
+        ..SIZES
+    };
+    scene_of(0x852, slot_zero, &[], sizes, 1, |mut scene| {
+        let earlier = opened(&mut scene, 1);
+        publishes(&mut scene, 1, frames(first));
+        scene.kill();
+        scene.launch_under(taking(second));
+        let now = scene.now();
+        scene.counted(|driver| driver.lose_session(now));
+        opened(&mut scene, 2);
+        scene.net.borrow_mut().inject(0, &earlier);
+        scene.round();
+        publishes(&mut scene, 101, frames(second));
+        scene.drain();
+    });
+}
+
+#[test]
+fn behind_a_boot_that_takes_fragments_ahead_a_boot_that_takes_none_publishes_each_small_upload() {
+    two_boots(1, 0);
+    two_boots(2, 0);
+}
+
+#[test]
+fn behind_a_boot_that_takes_no_fragment_ahead_uploads_go_ahead_to_a_boot_that_takes_them() {
+    two_boots(0, 1);
+    two_boots(0, 2);
+}

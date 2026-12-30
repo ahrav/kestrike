@@ -145,11 +145,67 @@ pub(super) fn survey_reads(read_free: u32, metadata_commands: u32, buffers: u32)
     read_free.saturating_add(metadata_commands).min(buffers)
 }
 
+pub(super) struct Cells<'a> {
+    cells: Box<[Option<Command<'a>>]>,
+    /// `claimed` counts metadata cells that hold a slot from staging until their command ends.
+    claimed: u32,
+}
+
+impl<'a> Cells<'a> {
+    fn new(cells: usize) -> Self {
+        Self {
+            cells: (0..cells).map(|_| None).collect(),
+            claimed: 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn claimed(&self) -> u32 {
+        debug_assert_eq!(self.claimed as usize, self.iter().flatten().count());
+        self.claimed
+    }
+
+    pub(super) fn put(&mut self, cell: usize, command: Command<'a>) {
+        let before = self.cells[cell].replace(command);
+        self.claimed += u32::from(before.is_none());
+    }
+
+    pub(super) fn take_if(
+        &mut self,
+        cell: usize,
+        ends: impl FnOnce(&Command<'a>) -> bool,
+    ) -> Option<Command<'a>> {
+        let taken = (self.cells.get_mut(cell)?).take_if(|command| ends(command));
+        self.claimed -= u32::from(taken.is_some());
+        taken
+    }
+
+    fn clear(&mut self, cell: usize) {
+        self.take_if(cell, |_| true);
+    }
+
+    pub(super) fn command_mut(&mut self, cell: usize) -> Option<&mut Command<'a>> {
+        self.cells[cell].as_mut()
+    }
+
+    fn commands_mut(&mut self) -> impl Iterator<Item = &mut Command<'a>> {
+        self.cells.iter_mut().flatten()
+    }
+}
+
+impl<'a> std::ops::Deref for Cells<'a> {
+    type Target = [Option<Command<'a>>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.cells
+    }
+}
+
 /// The metadata owner's state; see the module documentation.
 pub(super) struct Metadata<'a> {
     pub(super) area: Area,
     pub(super) retries: u32,
-    pub(super) commands: Box<[Option<Command<'a>>]>,
+    pub(super) commands: Cells<'a>,
     /// The count of cells that hold a staged command, one whose buffer waits for its submit. [`stage`](Self::stage)
     /// and each site that stages a command in place, takes or returns a command's buffer, or drops a staged command
     /// adjust it, and `metadata_ready` reads from it whether a command waits; a debug build checks it against the cells.
@@ -182,6 +238,7 @@ pub(super) struct Metadata<'a> {
     pub(super) warm_layout: Option<crate::failover::records::Layout>,
     /// A warm bootstrap's state from its stage on.
     pub(super) warm: Option<Box<super::warm::Warm>>,
+    pub(super) places: Option<std::sync::Arc<super::super::tail_page::ReadPlaces>>,
     /// The finished load and coverage a test assumes for a warm bootstrap, staged at the root gate's pass.
     #[cfg(test)]
     pub(super) assumed: Option<Box<Assumed>>,
@@ -218,6 +275,8 @@ pub(super) struct Metadata<'a> {
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue. The count
     /// is a `u64`, so it holds `retries + 1` for every `u32` value of `retries`.
     pub(super) delta_retry: (u64, u64),
+    /// The clock sample of this tick's wake test, until the delta writer takes it.
+    pub(super) delta_sampled: Cell<Option<u64>>,
     pub(super) unit_price: Option<(u64, u64)>,
 }
 
@@ -233,14 +292,12 @@ enum Again {
     Lost,
 }
 
-pub(super) fn priced(price: Option<(u64, u64)>, bytes: u64) -> u64 {
-    match price {
-        Some((fast, paced)) if fast < paced => {
-            let charged = (u128::from(bytes) * u128::from(fast)).div_ceil(u128::from(paced));
-            u64::try_from(charged).unwrap_or(bytes)
-        }
-        _ => bytes,
-    }
+/// JOURNAL-ROOM: the room a checkpoint-unit command charged `bytes` asks of `share` where the journal's next command
+/// carries up to `blocks` blocks (`AttachShape::unit_beside`): both, so the share holds that command behind the charge. It
+/// is at most what an empty share holds, so a pass on a small share still ends.
+pub(super) fn unit_room(blocks: u64, share: &super::super::recovery::IoShare, bytes: u64) -> u64 {
+    let room = bytes.saturating_add(blocks * UNIT_BYTES);
+    room.min(share.bulk_room()).max(bytes)
 }
 
 /// Boxing `Copies` lets its fields grow while preserving the size of `Metadata` and the offsets of its other fields.
@@ -620,7 +677,7 @@ impl<'a> Metadata<'a> {
         Self {
             area,
             retries,
-            commands: (0..cells).map(|_| None).collect(),
+            commands: Cells::new(cells),
             staged: 0,
             phase: Phase::Gate {
                 step: GateStep::Register,
@@ -644,6 +701,7 @@ impl<'a> Metadata<'a> {
             reading: None,
             warm_layout: None,
             warm: None,
+            places: None,
             #[cfg(test)]
             assumed: None,
             #[cfg(test)]
@@ -671,6 +729,7 @@ impl<'a> Metadata<'a> {
             delta: None,
             delta_shut: false,
             delta_retry: (0, 0),
+            delta_sampled: Cell::new(None),
             unit_price: None,
         }
     }
@@ -678,7 +737,7 @@ impl<'a> Metadata<'a> {
     /// Puts `command`, staged with its buffer, into the empty cell `cell` and counts it in `staged`.
     pub(super) fn stage(&mut self, cell: usize, command: Command<'a>) {
         debug_assert!(self.commands[cell].is_none() && command.buffer.is_some());
-        self.commands[cell] = Some(command);
+        self.commands.put(cell, command);
         self.staged += 1;
     }
 
@@ -1045,7 +1104,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return 0;
             }
             Deadline::Unstamped(sample) => {
-                for command in self.metadata.commands.iter_mut().flatten() {
+                for command in self.metadata.commands.commands_mut() {
                     if command.outstanding() && command.stamp.value().is_none() {
                         command.stamp = Sample::of(Some(sample));
                     }
@@ -1210,7 +1269,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     units + u32::from(unit),
                 )
             });
-        let Some(command) = metadata.commands[cell].as_mut() else {
+        let Some(command) = metadata.commands.command_mut(cell) else {
             return 0;
         };
         // RETRY-FIRST: a pending journal retry takes priority over a staged checkpoint-unit command.
@@ -1250,7 +1309,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Probe { charged, .. } => charged,
             Target::Root | Target::Clear | Target::Survey | Target::Delta(_) => false,
         }
-        .then(|| priced(price, u64::from(command.recorded.range.byte_len())));
+        .then(|| {
+            super::super::recovery::priced(price, u64::from(command.recorded.range.byte_len()))
+        });
+        let facts = self.table.attach_facts();
+        let blocks = facts.map_or(0, |facts| {
+            super::super::device::AttachShape::unit_beside(facts.kind, self.journal_run)
+        });
+        if let Some(bytes) = charged.filter(|_| unit) {
+            let room = unit_room(blocks, &self.recovery_io, bytes);
+            if !self
+                .recovery_io
+                .holds(self.recovery.now(), room, IoClass::Bulk)
+            {
+                return 0;
+            }
+        }
         // When `recovery_io.admit` denies admission, `Volume::submit` returns 0 and leaves the command staged with its buffer.
         if let Some(bytes) = charged
             && !(self.recovery_io).admit(self.recovery.now(), bytes, IoClass::Bulk)
@@ -1301,7 +1375,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     metadata.staged += 1;
                     return 0;
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(buffer);
                 let failed = unit_failed(target);
                 let unit_command = failed.is_some();
@@ -1609,15 +1683,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let cold = !warm || self.metadata.cold_reads;
         let held = warm && self.authority.label != Labeled::Shared;
         let pending = self.format_pending();
-        if let Some(command) = (self.metadata.commands.get_mut(cell as usize))
-            .and_then(|cell| cell.take_if(|command| unit_failed(command.target).is_some()))
-        {
+        if let Some(command) = (self.metadata.commands).take_if(cell as usize, |command| {
+            unit_failed(command.target).is_some()
+        }) {
             self.apply_unit(cell as usize - UNITS[0], command.target, terminal);
             return;
         }
         let metadata = &mut self.metadata;
         let cell = cell as usize;
-        let Some(command) = metadata.commands[cell].as_mut() else {
+        let Some(command) = metadata.commands.command_mut(cell) else {
             return;
         };
         let (target, recorded) = (command.target, command.recorded);
@@ -1667,7 +1741,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     | Terminal::Read { .. }
                     | Terminal::Reservation { .. } => Again::Lost,
                 };
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(ended);
                 metadata.delta = Some((lsn, again == Again::Persisted));
                 metadata.delta_shut |= matches!(again, Again::Shut | Again::Unsent | Again::Lost);
@@ -1686,7 +1760,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     turn,
                 ) =>
             {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(done);
                 self.unprobed(slot);
             }
@@ -1701,7 +1775,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     found |= look::matched(block, bytes);
                     last = block;
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(done);
                 match found {
                     true => self.looked(Looked::Signature),
@@ -1709,7 +1783,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
             (Terminal::Read { done, .. }, Target::Probe { .. }) if metadata.confirming => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(done);
                 self.confirmed();
             }
@@ -1721,7 +1795,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     metadata
                         .copies
                         .read(recorded.block, Slot::B, self.crc.checksum(block));
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 self.read_again(agrees);
             }
             (Terminal::Read { done, .. }, Target::Probe { slot, .. }) => {
@@ -1733,7 +1807,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
                 if !(metadata.copies).read(recorded.block, slot, self.crc.checksum(block)) {
-                    metadata.commands[cell] = None;
+                    metadata.commands.clear(cell);
                     return self.unprobed(slot);
                 }
                 if recorded.block == slot.block() && metadata.patterned.is_none() {
@@ -1784,7 +1858,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     let unit = wide.unit().map_or(0, u64::from);
                     metadata.wide_a = Some(unit / u64::from(metadata.area.layout().unit));
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 if recorded.block == slot.block() && matches!(step, Probe::Decoded(Ok(_))) {
                     metadata.copies.settle(recorded.block);
                 }
@@ -1797,13 +1871,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
             (Terminal::Read { done, .. }, Target::Slot) => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 let len = recorded.range.byte_len() as usize;
                 let end = super::warm::SlotEnd::Read(&done.bytes()[..len]);
                 self.slot_read(recorded.range, end);
             }
             (ended, Target::Slot) => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 let unreadable = matches!(
                     &ended,
                     Terminal::Failed { failure: Failure::Device, status, .. }
@@ -1829,7 +1903,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.slot_read(recorded.range, end);
             }
             (written @ Terminal::Written { .. }, Target::Clear) => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(written);
                 self.cleared(recorded.range.end());
             }
@@ -1853,7 +1927,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 if marks && metadata.copies.again {
                     self.report.read_errors += 1;
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(done);
                 self.surveyed();
             }
@@ -1862,13 +1936,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 for unit in recorded.block..recorded.block + units {
                     metadata.copies.mark(unit);
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(buffer);
                 self.surveyed();
             }
             (terminal @ Terminal::Written { .. }, _) => {
                 let persisted = Persisted::of(&terminal, &recorded, &metadata.area);
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(terminal);
                 if let Some(persisted) = persisted {
                     self.persisted(persisted);
@@ -1885,13 +1959,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     command.stamp = Sample::NONE;
                     metadata.staged += 1;
                 } else {
-                    metadata.commands[cell] = None;
+                    metadata.commands.clear(cell);
                     drop(buffer);
                     self.end(MetadataOutcome::MetadataFailed);
                 }
             }
             (ended, _) => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(ended);
                 if let Target::Probe { slot, .. } = target {
                     self.unprobed(slot);
@@ -2432,9 +2506,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.metadata.outcome = MetadataOutcome::SlotUnreadable { slot: Slot::B };
         }
         // The stop drops the commands the device still holds; the terminals that drain afterward belong to the teardown, and a later stop finds the cells empty.
-        for (at, cell) in self.metadata.commands.iter_mut().enumerate() {
-            if let Some(failed) = cell.take().and_then(|command| unit_failed(command.target)) {
-                self.metadata.unit[at - UNITS[0]] = Some(failed);
+        for cell in 0..self.metadata.commands.len() {
+            let dropped = self.metadata.commands.take_if(cell, |_| true);
+            if let Some(failed) = dropped.and_then(|command| unit_failed(command.target)) {
+                self.metadata.unit[cell - UNITS[0]] = Some(failed);
             }
         }
         self.metadata.staged = 0;
@@ -2491,16 +2566,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn shed(&mut self) {
         self.cancel_helpers();
         let metadata = &mut self.metadata;
-        for (at, cell) in metadata.commands.iter_mut().enumerate() {
-            let staged = cell
-                .as_ref()
-                .is_some_and(|command| command.buffer.is_some());
-            if !staged {
-                continue;
-            }
-            let dropped = cell.take();
+        for cell in 0..metadata.commands.len() {
+            let staged = |command: &Command<'_>| command.buffer.is_some();
+            let dropped = metadata.commands.take_if(cell, staged);
             if let Some(failed) = dropped.and_then(|command| unit_failed(command.target)) {
-                metadata.unit[at - UNITS[0]] = Some(failed);
+                metadata.unit[cell - UNITS[0]] = Some(failed);
             }
         }
         metadata.staged = 0;

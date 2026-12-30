@@ -73,7 +73,7 @@ mod second_store_tests;
 #[cfg(test)]
 mod shared_store_tests;
 #[cfg(test)]
-mod stepped;
+pub(crate) mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
 mod unserving_tests;
@@ -87,8 +87,8 @@ pub use acceptance::{
 #[cfg(test)]
 pub(crate) use bound::complain_within;
 pub use bound::{
-    BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
-    soak_status, startup_notice,
+    BoundConfig, CLOCK_BRACKET_NS, CLOCK_READ_ATTEMPTS, SMOKE_BOUND, complain, names_mappings,
+    owner_clock_reading, soak_bound, soak_status, startup_notice,
 };
 pub(crate) use bound::{core_below, cpu_below, current_cpu};
 pub use failure::{FillCause, ReceiptError};
@@ -553,7 +553,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closing: bool,
     unheard: bool,
     #[cfg(test)]
-    clock: Option<stepped::Stepped>,
+    pub(crate) clock: Option<stepped::Stepped>,
     #[cfg(test)]
     observe_cancel: Option<fn(&Read)>,
     events: Vec<ReadEvent<'a>>,

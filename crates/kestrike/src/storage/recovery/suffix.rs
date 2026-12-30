@@ -9,7 +9,11 @@
 //!   the command's first LSN (BLOCK-NAMES-COMMAND of `delta`). COMMAND-START: a command starts at LSN `S` only
 //!   after completed writes have covered every block below `S`. A valid block naming `S` therefore proves that
 //!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued. Each resend writes the failed
-//!   command's exact LSN range, preserving each block's unit bytes across attempts.
+//!   command's exact LSN range, preserving each block's unit bytes across attempts. OPEN-JOINS: in a log that
+//!   [`joins`](SuffixLog::joins), a command that takes every sealed block seals the open block and carries it once that
+//!   block has waited its flush interval and its pace. A younger block stays open and takes further records. A command
+//!   that ends at the region's last unit, a resend, and a command whose next block the share refuses leave the open
+//!   block open.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -34,11 +38,6 @@
 //!   below the slot count it records no insert until then. So the set a replay rebuilds after every recorded
 //!   publication stays within the entry cap of a checkpoint slot and of the warm load, and a layout whose entry cap
 //!   covers the pool's slots refuses no publication of members of one extent under this rule.
-//! - ONE-SLOT-COUNT, the deployment's obligation, on which the bound of an inheriting tenure rests: Every tenure that
-//!   can write or read a volume's retained history runs one effective pool slot count, and that count is at most the
-//!   volume layout's entry cap. No code enforces either half. With pools of different counts a successor can
-//!   acknowledge a fill that makes a later load refuse `Entries`, and a smaller successor can refuse a larger writer's
-//!   history.
 //! - HOLD-UNTIL-DURABLE, the caller's obligation: an append returns the position of its record's last block, and the
 //!   caller holds a retired slot until [`reusable`](super::reusable) admits that position against
 //!   [`durable`](SuffixLog::durable). A refused removal removes nothing, so its entry stays live.
@@ -61,7 +60,8 @@ use super::super::record::Crc32c;
 #[cfg(test)]
 use super::delta::Record;
 use super::delta::{
-    Block, COMMAND_BLOCKS, Change, Frame, Packer, UNIT_LEN, blocks, name, replace_len, seal_under,
+    Block, COMMAND_BLOCKS, Cause, Change, Frame, Packer, UNIT_LEN, blocks, first_seq, name,
+    replace_len, seal_under,
 };
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
@@ -101,6 +101,14 @@ pub fn widest_span() -> u64 {
     *SPAN
 }
 
+/// INVALIDATE-ROOM keeps at most 32 blocks and at most one block per 128 region blocks.
+pub(crate) const INVALIDATE_ROOM: (u64, u64) = (32, 128);
+
+fn kept(j: u64) -> u64 {
+    let (most, part) = INVALIDATE_ROOM;
+    most.min(j / part)
+}
+
 /// `BOUND_VERSION` identifies the suffix bound.
 pub const BOUND_VERSION: u32 = 2;
 
@@ -116,10 +124,27 @@ pub struct SuffixBacklog {
     pub age_ns: Option<u64>,
 }
 
+/// How a tenure's suffix log stands behind a record it does not take, as the journal's room reads a shortage at a
+/// PUT's reservation and as a publication the log refuses reads it ([`SuffixLog::shortage`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuffixShort {
+    /// The fallback for every refusal that is not the unopened log's: an open log short of room for the record, an
+    /// open log with room that refuses for a full queue, a stalled block or the record's body, and a log closed
+    /// behind its open. It is no reading that the journal lacked space.
     Room,
+    /// The tenure requires the log and it never opened; its open clears the state.
     Unopened,
+}
+
+impl SuffixShort {
+    /// `of_stamp` expects a [`room_stamp`](SuffixLog::room_stamp) with bit 0 set. Bit 1 is then set only while the log
+    /// awaits its first open.
+    pub(crate) fn of_stamp(stamp: u64) -> Self {
+        match stamp & 2 {
+            0 => Self::Room,
+            _ => Self::Unopened,
+        }
+    }
 }
 
 /// Why an append was refused. A refusal changes nothing.
@@ -206,6 +231,10 @@ pub struct SuffixLog {
     region: (u64, u64, u64),
     /// The block identity's crc and shard, kept after a close so the sealed blocks still encode.
     identity: Option<(Crc32c, Shard)>,
+    /// Whether the open block had waited its flush interval and its pace at the last [`flush_due`](Self::flush_due).
+    aged: bool,
+    /// `joined` permits a command that takes every sealed block to carry the aged open block (OPEN-JOINS).
+    joined: bool,
     /// The layout the log opened over, whose delta region maps each block to its prefix unit; kept after a close,
     /// so the delta writer checks it against the layout its volume admits for every block it drains.
     layout: Option<Layout>,
@@ -226,7 +255,8 @@ pub struct SuffixLog {
     opened: Option<u64>,
     sealed: VecDeque<Sealed>,
     outstanding: Option<u64>,
-    sent: usize,
+    /// The blocks of the outstanding or failed command.
+    sent: u32,
     run: (usize, u64),
     urged: u64,
     durable: u64,
@@ -238,6 +268,8 @@ pub struct SuffixLog {
     ring: Ring,
     pace: (u64, u64),
     paid_to: u64,
+    /// `invalidates` is true while the open block holds the REMOVE records of INVALIDATEs alone.
+    invalidates: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -361,6 +393,23 @@ impl SuffixLog {
         self.required
     }
 
+    /// How the log is short for a record it does not take: `Unopened` while it is required and never opened, when it
+    /// holds no layout, and `Room` otherwise, a log closed behind its open among them. The one reading of that state:
+    /// the journal's room at a PUT's reservation and a publication the log refuses both take it here, so the two
+    /// name one cause for one log.
+    pub fn shortage(&self) -> SuffixShort {
+        if self.unopened() {
+            SuffixShort::Unopened
+        } else {
+            SuffixShort::Room
+        }
+    }
+
+    /// `unopened` returns true while the tenure requires the log and awaits its first successful [`open`](Self::open).
+    pub(crate) fn unopened(&self) -> bool {
+        self.required && self.layout.is_none()
+    }
+
     /// Records whether the store's record names a checkpoint or a suffix of another tenure, `inherited`. The
     /// membership of a tenure that loaded such a record warm is what one load restored, and a later load of the
     /// record can rebuild other entries: those the conversion omitted, those of a checkpoint unit that failed its
@@ -390,6 +439,7 @@ impl SuffixLog {
     pub fn close(&mut self) {
         let packer = Packer::under(self.packer.write());
         (self.open, self.opened, self.packer) = (None, None, packer);
+        self.aged = false;
     }
 
     pub fn covered(&mut self, floor: u64) {
@@ -462,6 +512,15 @@ impl SuffixLog {
         (self.sealed.front().map(|block| block.since)).or(self.opened)
     }
 
+    /// A record counts as pending while any part of it lies in a pending block. The count runs from the record
+    /// whose part begins the oldest pending block through the last record appended, and reads 0 while every block
+    /// is durable.
+    pub fn pending_records(&self) -> u64 {
+        let sealed = self.sealed.front().map(|block| &block.payload);
+        let oldest = sealed.unwrap_or(&self.packer.open);
+        first_seq(oldest).map_or(0, |first| self.seq.saturating_sub(first))
+    }
+
     /// Whether admission is open: an append is recorded or refused, never left unrecorded.
     #[cfg(any(test, feature = "measure"))]
     pub fn is_open(&self) -> bool {
@@ -509,8 +568,13 @@ impl SuffixLog {
 
     pub fn due(&self) -> Option<u64> {
         self.run_at().or_else(|| {
-            self.opened
-                .map(|opened| (opened.saturating_add(self.flush_ns())).max(self.paced(opened)))
+            self.opened.map(|opened| {
+                let aged = match self.urged > self.head {
+                    true => opened,
+                    false => opened.saturating_add(self.flush_ns()),
+                };
+                aged.max(self.paced(opened))
+            })
         })
     }
 
@@ -531,7 +595,18 @@ impl SuffixLog {
     }
 
     pub fn ask(&mut self) {
-        self.urged = self.head;
+        self.urged = self.urged.max(self.head);
+    }
+
+    /// Makes `block` go ahead of the flush interval: the open block is sealed at the next [`flush_due`](Self::flush_due)
+    /// that finds no sealed block ahead of it and its pace passed, and a sealed block waits for no further block of its
+    /// command. A durable block changes nothing, and neither does the open block while it holds no record. The call
+    /// moves no end of the log.
+    pub fn hasten(&mut self, block: u64) {
+        let holds = block < self.head || (block == self.head && self.opened.is_some());
+        if holds && block >= self.durable {
+            self.urged = self.urged.max(block + 1);
+        }
     }
 
     pub fn ready(&self, now: u64) -> bool {
@@ -559,6 +634,9 @@ impl SuffixLog {
     }
 
     fn paced(&self, opened: u64) -> u64 {
+        if self.rests() {
+            return u64::MAX;
+        }
         let (cost, lead) = self.pace;
         match self.ring == Ring::Turns && cost > 0 {
             true => {
@@ -568,6 +646,15 @@ impl SuffixLog {
             }
             false => 0,
         }
+    }
+
+    /// Whether the open block waits for room past its flush interval (INVALIDATE-ROOM).
+    fn rests(&self) -> bool {
+        let shut = |(_, j)| {
+            let kept = kept(j);
+            kept > 0 && self.under_capacity() <= widest_span() + kept
+        };
+        self.invalidates && self.urged <= self.head && self.open.is_some_and(shut)
     }
 
     /// A checkpoint is due when advancing the floor could raise the capacity: the reserved end has reached the
@@ -603,30 +690,48 @@ impl SuffixLog {
     /// certified end plus `uncertified`. A record moves the head by at most [`widest_span`] blocks, so `k` records
     /// fit when `k * widest_span()` is strictly less than the distance from `head` to the smaller end.
     pub fn widest_left(&self) -> u64 {
-        let uncertified = self.open.map_or(0, |(limits, _)| limits.uncertified);
-        let end = (self.reserved).min(self.certified.saturating_add(uncertified));
-        end.saturating_sub(self.head).saturating_sub(1) / widest_span()
+        self.left().saturating_sub(1) / widest_span()
     }
 
-    /// `widest_left` measures the remaining capacity in widest records; each reserved PUT requires one. When
-    /// admission is open and `0 < puts <= widest_left()`, the queue needs room for one widest record regardless of
-    /// `puts`. A required log gates PUT admission until it opens.
+    fn left(&self) -> u64 {
+        let uncertified = self.open.map_or(0, |(limits, _)| limits.uncertified);
+        let end = (self.reserved).min(self.certified.saturating_add(uncertified));
+        end.saturating_sub(self.head)
+    }
+
+    fn under_capacity(&self) -> u64 {
+        self.capacity.saturating_sub(self.head)
+    }
+
+    /// `holds` checks whether the suffix can accommodate `beside` additional blocks while preserving INVALIDATE-ROOM
+    /// and room for one widest record per PUT.
+    fn holds(&mut self, (limits, j): (SuffixLimits, u64), puts: u64, beside: u64) -> bool {
+        let blocks = (puts.saturating_mul(widest_span())).saturating_add(beside);
+        if self.left() > blocks {
+            return self.under_capacity() > blocks.saturating_add(kept(j));
+        }
+        if self.reserved < self.capacity && blocks < limits.uncertified {
+            let blocks = u32::try_from(blocks + 1).unwrap_or(u32::MAX);
+            self.asked = self.asked.max(blocks);
+        }
+        false
+    }
+
+    /// INVALIDATE-ROOM budgets one additional block for the removal record.
+    pub fn admits_removal(&mut self, puts: u64) -> bool {
+        let owed = |(_, j): (SuffixLimits, u64)| puts > 0 || kept(j) > 0;
+        let open = self.open.filter(|open| owed(*open));
+        open.is_none_or(|open| self.holds(open, puts, 1))
+    }
+
     pub fn admits_puts(&mut self, puts: u64) -> bool {
         if self.open.is_none() && self.required {
             return false;
         }
-        let Some((limits, _)) = self.open else {
+        let Some(open) = self.open else {
             return true;
         };
-        if self.widest_left() >= puts {
-            return puts == 0 || self.queue_holds_widest(limits);
-        }
-        let blocks = puts.saturating_mul(widest_span()).saturating_add(1);
-        if self.reserved < self.capacity && blocks <= limits.uncertified {
-            let blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
-            self.asked = self.asked.max(blocks);
-        }
-        false
+        puts == 0 || (self.holds(open, puts, 0) && self.queue_holds_widest(open.0))
     }
 
     fn queue_holds_widest(&self, limits: SuffixLimits) -> bool {
@@ -639,26 +744,36 @@ impl SuffixLog {
     }
 
     /// `awaits_room` reports a recoverable admission shortage for one widest-body record. A `true` result signals
-    /// the publisher to wait for [`room_stamp`](Self::room_stamp) to change before retrying. It returns false
-    /// while admission is closed, and when the reserved end stands at the tenure's bound with less than that room
-    /// below it.
+    /// the publisher to wait for [`room_stamp`](Self::room_stamp) to change before retrying.
     pub fn awaits_room(&mut self) -> bool {
         let short = self.short();
-        if short {
+        if short == Some(SuffixShort::Room) {
             self.admits_puts(1);
         }
-        short
+        short.is_some()
     }
 
-    fn short(&self) -> bool {
+    fn holds_widest(&self, limits: SuffixLimits) -> bool {
+        self.widest_left() >= 1 && self.queue_holds_widest(limits)
+    }
+
+    fn short(&self) -> Option<SuffixShort> {
+        self.short_and_spent().0
+    }
+
+    fn short_and_spent(&self) -> (Option<SuffixShort>, bool) {
         let Some((limits, j)) = self.open else {
-            return false;
+            let short = self.unopened().then_some(SuffixShort::Unopened);
+            return (short, self.session != 0);
         };
-        if self.widest_left() >= 1 && self.queue_holds_widest(limits) {
-            return false;
+        let spent =
+            self.reserved >= self.exhausted(j) && self.under_capacity() <= widest_span() + kept(j);
+        if self.holds_widest(limits) {
+            return (None, spent);
         }
         let below = self.reserved.saturating_sub(self.head).saturating_sub(1);
-        self.reserved < self.exhausted(j) || below >= widest_span()
+        let returns = self.reserved < self.exhausted(j) || below >= widest_span();
+        (returns.then_some(SuffixShort::Room), spent)
     }
 
     /// `room_stamp` changes when a completed write frees queue blocks and raises the durable end, when the
@@ -668,8 +783,12 @@ impl SuffixLog {
         let ends = (self.durable)
             .wrapping_add(self.certified)
             .wrapping_add(self.reserved);
-        let word =
-            ends.wrapping_mul(4) | u64::from(self.open.is_none()) << 1 | u64::from(self.short());
+        let (short, spent) = self.short_and_spent();
+        let word = ends.wrapping_mul(16)
+            | u64::from(self.required) << 3
+            | u64::from(spent) << 2
+            | u64::from(self.open.is_none()) << 1
+            | u64::from(short.is_some());
         word as u16
     }
 
@@ -787,11 +906,15 @@ impl SuffixLog {
         {
             return Err(SuffixRefusal::Stalled);
         }
+        let (head, first) = (self.head, self.opened.is_none());
         self.opened.get_or_insert(now);
         self.packer
             .push(self.seq, (kind, len), |out| change.write(out));
         self.seq += 1;
         self.collect(now);
+        let alone = first || self.invalidates || self.head > head;
+        let invalidates = matches!(change.removed, Some((_, Cause::Invalidate)));
+        self.invalidates = alone && invalidates && change.inserted.is_none();
         Ok(position(last, 0))
     }
 
@@ -873,6 +996,7 @@ impl SuffixLog {
                 payload,
             });
             self.head += 1;
+            self.aged = false;
             let (cost, lead) = self.pace;
             let most = since
                 .saturating_add(lead)
@@ -881,7 +1005,7 @@ impl SuffixLog {
         }
         self.opened = self.opened.filter(|_| !self.packer.open.is_empty());
         if (self.open).is_some_and(|(limits, _)| 2 * self.sealed.len() >= limits.queue_blocks) {
-            self.urged = self.head;
+            self.ask();
         }
     }
 
@@ -903,14 +1027,15 @@ impl SuffixLog {
         self.collect(self.opened.unwrap_or_default());
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits
-    /// durability.
+    /// Seals the open block when its oldest record has waited the flush interval and the pace, and no sealed block
+    /// awaits durability. While sealed blocks await durability, OPEN-JOINS governs when a command carries the aged open
+    /// block.
     pub fn flush_due(&mut self, now: u64) {
-        if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
-            && self.sealed.is_empty()
-            && now.saturating_sub(opened) >= u64::from(limits.flush_ns)
-            && now >= self.paced(opened)
-        {
+        self.aged = (self.open.zip(self.opened)).is_some_and(|((limits, _), opened)| {
+            let rested = now.saturating_sub(opened) >= u64::from(limits.flush_ns);
+            (rested || self.urged > self.head) && now >= self.paced(opened)
+        });
+        if self.aged && self.sealed.is_empty() {
             self.seal_open();
         }
     }
@@ -940,6 +1065,11 @@ impl SuffixLog {
         (self.take_within(&mut share, 0, unit)).map(|(lsn, _)| lsn)
     }
 
+    /// Sets whether a command that takes every sealed block carries the aged open block (OPEN-JOINS).
+    pub fn joins(&mut self, joined: bool) {
+        self.joined = joined;
+    }
+
     /// `now` is the volume's poll tick, the clock the share's
     /// other charges read, and differs from the nanosecond clock of [`record`](Self::record) and
     /// [`flush_due`](Self::flush_due). The caller holds the block's device write buffer before it calls, releases it on
@@ -959,10 +1089,10 @@ impl SuffixLog {
         let first = self.sealed.front()?.lsn;
         let (write, session, j) = (self.packer.write(), self.session, self.region.0);
         let (units, _) = units.as_chunks_mut::<UNIT_LEN>();
-        let whole = self.sent;
+        let whole = self.sent as usize;
         if whole > 0 {
             // RESEND-WHOLE: one charge admits the failed command's blocks together.
-            let bytes = whole as u64 * UNIT_LEN as u64;
+            let bytes = share.journal_charge(whole as u64 * UNIT_LEN as u64);
             let held = whole <= units.len().min(self.sealed.len());
             if !held || !share.admit(now, bytes, super::IoClass::Suffix) {
                 return None;
@@ -972,13 +1102,24 @@ impl SuffixLog {
             0 => self.run.0.clamp(1, COMMAND_BLOCKS as usize),
             failed => failed,
         };
+        let block = share.journal_charge(UNIT_LEN as u64);
         let mut taken = 0;
-        for (sealed, unit) in (self.sealed.iter_mut().zip(units)).take(most) {
-            let turns = taken > 0 && j > 0 && sealed.lsn.is_multiple_of(j);
-            let behind = taken >= whole;
-            if behind && (turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix)) {
+        for unit in units.iter_mut().take(most) {
+            let opens = taken == self.sealed.len();
+            if opens && !(self.joined && self.aged) {
                 break;
             }
+            let turns = taken > 0 && j > 0 && (first + taken as u64).is_multiple_of(j);
+            let behind = taken >= whole;
+            if behind && (turns || !share.admit(now, block, super::IoClass::Suffix)) {
+                break;
+            }
+            if opens {
+                self.seal_open();
+            }
+            let Some(sealed) = self.sealed.get_mut(taken) else {
+                break;
+            };
             let block = Block {
                 shard,
                 session,
@@ -992,7 +1133,7 @@ impl SuffixLog {
         if taken == 0 {
             return None;
         }
-        (self.outstanding, self.sent) = (Some(first), taken);
+        (self.outstanding, self.sent) = (Some(first), taken as u32);
         Some((first, taken))
     }
 
@@ -1001,7 +1142,7 @@ impl SuffixLog {
     pub fn written(&mut self, lsn: u64) {
         if self.outstanding == Some(lsn) {
             self.outstanding = None;
-            for at in 0..std::mem::take(&mut self.sent) as u64 {
+            for at in 0..u64::from(std::mem::take(&mut self.sent)) {
                 if let Some(written) = self.sealed.pop_front() {
                     self.packer.recycle(written.payload);
                 }

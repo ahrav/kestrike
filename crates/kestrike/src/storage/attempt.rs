@@ -354,8 +354,9 @@ impl<P: Platform> Storage<P> {
     /// version `version`, if its shard has a Free
     /// record and no current association with the key, making at most
     /// `tries` gate attempts and charging the hash pass, one coordination
-    /// attempt per gate try, one visit per record scanned, one comparison per
-    /// key compared and one update for the grant to `budget`.
+    /// attempt per gate try, one visit per record whose word it reads, one
+    /// comparison per fingerprint compared and one update for the grant to
+    /// `budget`.
     ///
     /// The caller starts its origin read after this grant returns, the read
     /// reflects every origin change committed before it starts, and each
@@ -710,6 +711,68 @@ pub(super) fn scan(
     })
 }
 
+#[inline(always)]
+pub(super) fn association(
+    hold: &FillHold<'_, '_>,
+    fingerprint: u64,
+    key: Option<&Key>,
+    associations: Associations,
+    budget: &mut WorkBudget,
+) -> Result<Option<(usize, FillSerial)>, Refusal> {
+    let records = hold.view.control.top.load(Ordering::Relaxed);
+    let carried = (hold.fingerprints[..records].iter())
+        .fold(false, |any, &print| any | (print == fingerprint));
+    if !carried && budget.remaining() >= records {
+        budget
+            .debit_n(WorkKind::Comparison, records)
+            .expect("the allowance covers one comparison a record");
+        return Ok(None);
+    }
+    Ok(scan(hold, fingerprint, key, associations, budget)?.association)
+}
+
+/// What [`scan`] finds of every association of `key`, for a grant. With no fingerprint below `top` equal to `fingerprint` the key has none, and the first Free record is the first one from the header's `free` on, at one visit a record read.
+/// A fingerprint that matches, a word that is neither Free nor well formed, a table with no Free record and an allowance that may not cover both reads take the scan.
+#[inline(always)]
+fn vacancy(
+    hold: &FillHold<'_, '_>,
+    fingerprint: u64,
+    key: &Key,
+    budget: &mut WorkBudget,
+) -> Result<Scan, Refusal> {
+    let control = hold.view.control;
+    let records = control.top.load(Ordering::Relaxed);
+    let carried = (hold.fingerprints[..records].iter())
+        .fold(false, |any, &print| any | (print == fingerprint));
+    if !carried && budget.remaining() / 2 > records {
+        let issued = fill::Issued::before(control.next_serial.load());
+        let from = control.free.load(Ordering::Relaxed);
+        let mut free = from;
+        while let Some(state) = hold.view.states.get(free) {
+            probe::note(Primitive::Load);
+            let word = state.load(Ordering::Relaxed);
+            if issued.holds(word) {
+                free += 1;
+                continue;
+            }
+            if word != fill::FREE {
+                break;
+            }
+            budget
+                .debit_n(WorkKind::Comparison, records)
+                .expect("the allowance covers one comparison a record");
+            budget
+                .debit_n(WorkKind::Visit, free - from + 1)
+                .expect("the first Free record lies at or below `top`");
+            return Ok(Scan {
+                association: None,
+                free: Some(free),
+            });
+        }
+    }
+    scan(hold, fingerprint, Some(key), Associations::Any, budget)
+}
+
 /// Records the scan reads together behind the first Free one.
 const FREE_RUN: usize = 4;
 
@@ -928,7 +991,7 @@ fn grant<'v, P: Platform>(
     } else {
         BeginError::AttemptExhausted
     })?;
-    let found = scan(&hold, fingerprint, Some(key), Associations::Any, budget)?;
+    let found = vacancy(&hold, fingerprint, key, budget)?;
     if found.association.is_some() {
         return Err(BeginError::InProgress);
     }
@@ -944,6 +1007,12 @@ fn grant<'v, P: Platform>(
     hold.versions[record] = version.0;
     let state = &hold.view.states[record];
     state.store(fill::occupied(next_serial), Ordering::Relaxed);
+    let top = &hold.view.control.top;
+    top.store(
+        top.load(Ordering::Relaxed).max(record + 1),
+        Ordering::Relaxed,
+    );
+    (hold.view.control.free).store(record + 1, Ordering::Relaxed);
     hold.view.control.next_serial.advance(next_serial);
     Ok((state, row, next_serial))
 }
@@ -1119,6 +1188,14 @@ fn pass(
         refund(at)?;
         probe::note(Primitive::Store);
         fill::release(state);
+        let free = view.control.free.load(Ordering::Relaxed);
+        view.control.free.store(free.min(at), Ordering::Relaxed);
+        if view.control.top.load(Ordering::Relaxed) == at + 1 {
+            let occupied = |state: &AtomicU64| state.load(Ordering::Relaxed) != fill::FREE;
+            let below = states[..at].iter().rposition(occupied);
+            let top = below.map_or(0, |last| last + 1);
+            view.control.top.store(top, Ordering::Relaxed);
+        }
         Ok(true)
     };
     // With a bundle for every record the bound stays at the table's length

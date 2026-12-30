@@ -42,6 +42,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub(crate) mod controls;
+mod device_rows;
 mod emitters;
 mod first_reading;
 mod flat;
@@ -50,7 +51,8 @@ mod matched;
 mod near_cap;
 mod owner_states;
 pub(crate) mod rises;
-mod status_rows;
+#[cfg(test)]
+test_module! { mod status_rows; }
 mod thresholds;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
@@ -2054,7 +2056,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 105);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 108);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2114,6 +2116,7 @@ const PAGING: &[&str] = &[
     "shard-unserved",
     "moved-unserved",
     "record-uncompletable",
+    "withdrawn-regression",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2164,7 +2167,7 @@ fn the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data() {
 /// For each label field that a row's `in` condition or `where` filter names, the labels no row names. A label a
 /// contract adds to one of these tables joins a row or this list.
 const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
-    ("report", "entries.watermark", &["unavailable", "clear"]),
+    ("report", "entries.watermark", &[]),
     (
         "report",
         "entries.serving",
@@ -2271,6 +2274,19 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ("report", "entries.recovery.outcome", &["completed"]),
     ("report", "entries.recovery.next", &["restart"]),
     ("report", "entries.load_refusal", &[]),
+    (
+        "report",
+        "entries.refusal",
+        &[
+            "foreign-lower",
+            "foreign-equal",
+            "foreign-higher",
+            "conflict",
+            "preempt-aborted",
+            "own-host-id",
+            "boundary",
+        ],
+    ),
     ("report", "entries.load_cause", &["saved", "limit"]),
     ("report", "entries.retention.first_damage", &[]),
     (
@@ -2397,6 +2413,11 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("hold-store", "entries.recovery.next", "stop".into()),
         ("handoff-due", "entries.role", "standby".into()),
         ("owner-report-stale", "entries.serving", "withdrawn".into()),
+        (
+            "serving-window-closed",
+            "entries.serving",
+            "withdrawn".into(),
+        ),
         ("registrant-ended", "entries.serving", "withdrawn".into()),
         (
             "recovery-stuck",
@@ -2473,6 +2494,11 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
             "entries.retention.first_damage",
             "content".into(),
         ),
+        (
+            "withdrawn-regression",
+            "entries.watermark",
+            "regression".into(),
+        ),
     ]
 }
 
@@ -2508,7 +2534,9 @@ fn each_filter_and_hold_guard_keeps_its_twin_silent() {
     assert_eq!(proven, filtered);
 }
 
-/// Deferral and refusal share the `foreign-registrant` value. Only refusal should trigger `registrant-foreign`.
+/// Deferral and refusal share the `foreign-registrant` value, and `registrant-foreign` reads it beside a withdrawal: a
+/// deferral that withdraws nothing raises nothing, and the refusal fires. An entry that keeps a deferred registrant's
+/// label beside a withdrawal for another cause fires as well.
 #[test]
 fn a_registrant_the_owner_defers_raises_nothing_and_its_refusal_fires() {
     use crate::failover::report::{VolumeEntry, Withdrawal};
@@ -2549,6 +2577,40 @@ fn the_withdrawal_filters_name_their_causes() {
         .cloned()
         .collect();
     assert_eq!(named("retirement-requested"), unplanned);
+}
+
+/// Of `store-regression`, `store-instance-change` and `withdrawn-regression` one pages an entry withdrawn for a store
+/// regression, once, whatever its watermark reads: the row of the client's alarm where the client raised one, and
+/// `withdrawn-regression` where it raised none or none was read. A row on another signal can fire beside it: an entry
+/// that keeps a deferred registrant's label fires `registrant-foreign` as well.
+#[test]
+fn a_regression_withdrawal_pages_once_under_each_watermark() {
+    use crate::failover::report::{VolumeEntry, WATERMARKS, Watermark, Withdrawal};
+    for &watermark in WATERMARKS {
+        let row = match watermark {
+            Watermark::Unavailable | Watermark::Clear => "withdrawn-regression",
+            Watermark::Regression | Watermark::Log | Watermark::Checkpoint => "store-regression",
+            Watermark::Namespace => "store-instance-change",
+        };
+        let (firing, _) = report_rows_firing(VolumeEntry {
+            serving: Some(crate::failover::serving::State::Withdrawn),
+            withdrawal: Some(Withdrawal::Regression),
+            watermark,
+            ..controls::owner()
+        });
+        assert_eq!(firing, [(row.to_owned(), 1)], "{watermark:?}");
+    }
+    let (registrants, _) = controls::registrant_deferred();
+    let (mut firing, _) = report_rows_firing(VolumeEntry {
+        serving: Some(crate::failover::serving::State::Withdrawn),
+        withdrawal: Some(Withdrawal::Regression),
+        watermark: Watermark::Clear,
+        registrants,
+        ..controls::owner()
+    });
+    firing.sort_unstable();
+    let both = ["registrant-foreign", "withdrawn-regression"].map(|row| (row.to_owned(), 1));
+    assert_eq!(firing, both, "beside a deferred registrant's label");
 }
 
 /// Every row fires exactly once on its control history and never on its clean twin, each built with the thresholds
@@ -4861,7 +4923,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 20, "{covered:?}");
+    assert_eq!(covered.len(), 21, "{covered:?}");
     for signal in unguarded {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
@@ -4893,7 +4955,7 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             other => panic!("no gap for {other}"),
         }
     };
-    let table: [(&str, &[&str]); 4] = [
+    let table: [(&str, &[&str]); 5] = [
         (
             "quorum-unreachable",
             &[
@@ -4912,6 +4974,10 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         ),
         (
             "volume-unnamed",
+            &["zones.flags.store", "zones.flags.volumes"],
+        ),
+        (
+            "shard-blocked",
             &["zones.flags.store", "zones.flags.volumes"],
         ),
         (
@@ -5146,7 +5212,7 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
         part.flags.volumes = true;
     };
     let rows: [(&str, u64, Set, Set); 3] = [
-        ("shard-blocked", 30, blocked, |_| {}),
+        ("shard-blocked", 30, blocked, listed),
         ("store-unread", 30, unread, |_| {}),
         ("owner-lost-unfenced", 36, unfenced, listed),
     ];
@@ -5197,6 +5263,26 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
         at_once.as_object_mut().unwrap().remove(AGAIN);
         assert_eq!(fired(&at_once, &history(0, false, 0)).len(), 1, "{id}");
         assert_eq!(fired(&at_once, &history(1, false, 0)).len(), 2, "{id}");
+    }
+}
+
+#[test]
+fn a_run_of_statuses_goes_on_over_another_boot_of_its_writer() {
+    let blocked = |tick: u64| {
+        let mut part = part(1, tick);
+        part.classes[controls::slot(CLASSES, Class::Blocked)] = 1;
+        (part.flags.store, part.flags.volumes) = (true, true);
+        part
+    };
+    let row = record_row("shard-blocked", "status");
+    assert_eq!(row["window"]["reports"], 3);
+    for first in [2, 3] {
+        let boots = |last: u64| {
+            let ahead = (1..=first).map(blocked).collect();
+            [ahead, (first + 1..=last).map(blocked).collect()]
+        };
+        assert_eq!(fired_on_boots("shard-blocked", &boots(3)), 1, "{first}");
+        assert_eq!(fired_on_boots("shard-blocked", &boots(6)), 1, "{first}");
     }
 }
 

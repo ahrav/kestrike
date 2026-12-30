@@ -1,11 +1,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::{DEPTH, Done, GONE, Job, Lane, Mode, Monitors};
-use crate::failover::records::{NamedCheckpoint, ShardRecord, VolumeRecord};
+use super::{DEPTH, Done, GONE, Job, Lane, Listing, Mode, Monitors, Plane};
+use crate::failover::attachments::{ControlPlane, Unlisted};
+use crate::failover::records::{NamedCheckpoint, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::restart::tests::{volume_id, volume_record};
 use crate::failover::retire::Target;
 use crate::host::HostGate;
+use crate::soak::store::Paced;
 use crate::storage::checkpoint::tests::SESSION;
 use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits};
 use crate::storage::page_coverage::PageRequest;
@@ -45,7 +47,10 @@ pub(crate) fn landed_or<S, L, P: crate::storage::Platform>(
     held: impl Fn() -> bool,
 ) {
     let Mode::Thread {
-        waiting, adopted, ..
+        waiting,
+        adopted,
+        lister,
+        ..
     } = &lane.mode
     else {
         return;
@@ -54,7 +59,8 @@ pub(crate) fn landed_or<S, L, P: crate::storage::Platform>(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let sent = waiting.landed.load(Ordering::Acquire);
-        if sent & GONE != 0 || sent >= due || held() {
+        let listed = !lane.listing || lister.landed.load(Ordering::Acquire);
+        if sent & GONE != 0 || (sent >= due && listed) || held() {
             return;
         }
         assert!(
@@ -140,6 +146,10 @@ impl Store for Locked {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.lock().unwrap().namespace
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[derive(Clone, Default)]
@@ -177,6 +187,10 @@ fn checkpoint() -> NamedCheckpoint {
 /// A store whose shard record names the tenure `SESSION` (`E = 1`) and the checkpoint [`checkpoint`], so a Confirm commits
 /// and an Open reserves the tenure's suffix.
 fn tenured() -> Locked {
+    Locked::of(&tenured_store())
+}
+
+fn tenured_store() -> Shared {
     let store = Shared::new();
     let tenure = ShardRecord {
         attempts: 1,
@@ -184,8 +198,10 @@ fn tenured() -> Locked {
         ..record()
     };
     client(&store).create_shard(tenure).unwrap();
-    Locked::of(&store)
+    store
 }
+
+const HOLDS: (u64, u64) = (1_000, 4_000);
 
 pub(crate) fn bounds() -> SuffixBounds {
     SuffixBounds {
@@ -231,6 +247,7 @@ fn confirm(store: &Locked) -> Job {
         possible: set(),
         read,
         own,
+        holds: HOLDS,
     }
 }
 
@@ -243,6 +260,7 @@ fn open(store: &Locked) -> Job {
         own,
         ends: raised_none(2),
         bounds: bounds(),
+        holds: HOLDS,
     }
 }
 
@@ -386,6 +404,7 @@ fn each_job_kind_runs_on_the_lane_thread_and_completes_once() {
             possible,
             read,
             own,
+            holds: HOLDS,
         })
         .unwrap();
         let Some(Done::Confirm {
@@ -402,6 +421,7 @@ fn each_job_kind_runs_on_the_lane_thread_and_completes_once() {
             own,
             ends: raised_none(SESSION),
             bounds: bounds(),
+            holds: HOLDS,
         })
         .unwrap();
         let Some(Done::Open {
@@ -658,6 +678,163 @@ fn the_lane_thread_runs_on_its_cpu_set() {
     assert_eq!(cpus(), owner, "the owner thread's mask is unchanged");
 }
 
+struct Calls {
+    began: mpsc::Sender<(Option<String>, CpuSet)>,
+    returns: mpsc::Receiver<bool>,
+}
+
+impl ControlPlane for Calls {
+    fn attachments(&mut self, _: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        let thread = std::thread::current().name().map(str::to_owned);
+        let cpus = CpuSet::current().expect("the calling thread's mask");
+        self.began.send((thread, cpus)).unwrap();
+        assert!(self.returns.recv().unwrap(), "a planted listing panic");
+        Ok(vec!["i-listed".to_owned()])
+    }
+}
+
+type Began = mpsc::Receiver<(Option<String>, CpuSet)>;
+
+fn listing() -> (Listing, Began, mpsc::Sender<bool>) {
+    let (began, begun) = mpsc::channel();
+    let (release, returns) = mpsc::channel();
+    let listing = Listing {
+        plane: Plane(Box::new(Calls { began, returns })),
+        volume: volume_id(),
+        sent_at: 7,
+    };
+    (listing, begun, release)
+}
+
+fn listed(lane: &mut Lane<'_, Locked, SharedLog, TestPlatform>) -> Done {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(done) = lane.listed() {
+            return done;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the listing sent no completion in 60 s"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn store_jobs_complete_while_a_listing_s_call_runs_on_the_lister_s_thread() {
+    let owner = cpus();
+    let one = CpuSet::from_cpus(&[owner.cpus().next().expect("a CPU")]).unwrap();
+    let store = seeded();
+    started_on(&store, one, |lane| {
+        let (first, begun, release) = listing();
+        lane.list(first).expect("the first listing");
+        assert_eq!(begun.recv(), Ok((Some("lane-listing".to_owned()), one)));
+        let (second, _, _) = listing();
+        assert!(
+            lane.list(second).is_err(),
+            "one listing is outstanding at a time"
+        );
+        assert_eq!((lane.outstanding(), lane.is_idle()), (0, false));
+        lane.submit(view()).unwrap();
+        lane.submit(confirm(&store)).unwrap();
+        for wanted in ["view", "confirm"] {
+            let done = lane.wait().expect("a completion beside the listing");
+            assert_eq!(named(&done), wanted);
+        }
+        assert!(lane.listed().is_none(), "the call still runs");
+        release.send(true).unwrap();
+        let Done::Listing {
+            plane,
+            listed: Ok(names),
+            sent_at: 7,
+        } = listed(lane)
+        else {
+            panic!("the listing's completion");
+        };
+        assert_eq!(names, ["i-listed"]);
+        assert!(lane.is_idle() && lane.listed().is_none());
+        let again = Listing {
+            plane,
+            volume: volume_id(),
+            sent_at: 8,
+        };
+        lane.list(again).expect("a listing behind the adoption");
+        begun.recv().unwrap();
+        release.send(true).unwrap();
+        assert!(matches!(listed(lane), Done::Listing { sent_at: 8, .. }));
+    });
+    assert!(
+        (store.requests().iter().skip(1))
+            .all(|request| request.thread.as_deref() == Some("store-lane")),
+        "a listing sends no store request: {:?}",
+        store.requests()
+    );
+}
+
+#[test]
+fn a_panicking_listing_completes_panicked_and_both_threads_run_on() {
+    let store = seeded();
+    started(&store, |lane| {
+        let (first, begun, release) = listing();
+        lane.list(first).expect("the first listing");
+        begun.recv().unwrap();
+        release.send(false).unwrap();
+        assert!(matches!(listed(lane), Done::Panicked));
+        assert!(lane.is_idle());
+        lane.submit(view()).unwrap();
+        assert!(matches!(lane.wait(), Some(Done::View { shard: Ok(_), .. })));
+        let (second, begun, release) = listing();
+        lane.list(second).expect("a listing behind the panic");
+        begun.recv().unwrap();
+        release.send(true).unwrap();
+        assert!(matches!(listed(lane), Done::Listing { listed: Ok(_), .. }));
+    });
+}
+
+#[test]
+fn closing_a_lane_waits_for_a_running_listing() {
+    for by_end in [true, false] {
+        let store = seeded();
+        let storage: Storage<TestPlatform> = storage(1);
+        let returned = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let mut lane = Lane::start(
+                &HostGate::qualified(),
+                scope,
+                &mut Some(locked_client(&store)),
+                &storage,
+                cpus(),
+            )
+            .expect("a started lane");
+            let (first, begun, release) = listing();
+            lane.list(first).expect("the first listing");
+            begun.recv().unwrap();
+            let Mode::Thread { waiting, .. } = &lane.mode else {
+                panic!("a threaded lane");
+            };
+            let waiting = Arc::clone(waiting);
+            let returned = &returned;
+            scope.spawn(move || {
+                while !waiting.queue().ended {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                returned.store(true, Ordering::Release);
+                release.send(true).unwrap();
+            });
+            if by_end {
+                drop(lane.end());
+            } else {
+                drop(lane);
+            }
+            assert!(
+                returned.load(Ordering::Acquire),
+                "the close returned ahead of the listing's call"
+            );
+        });
+    }
+}
+
 /// The acknowledgement a test hands the next lane thread whose placement is refused: that thread sends it after it
 /// sent the refusal, and then unwinds.
 static REFUSED_PLACEMENT: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
@@ -752,6 +929,7 @@ fn closing_a_lane_drops_its_queued_jobs_unrun() {
                 possible,
                 read,
                 own,
+                holds: HOLDS,
             })
             .unwrap();
             lane.submit(view()).unwrap();
@@ -1733,4 +1911,94 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
             "naming {named:?}: the role read"
         );
     }
+}
+#[path = "lane_throttle_tests.rs"]
+mod throttle_tests;
+
+#[test]
+fn a_contained_panic_of_an_owner_s_lane_counts_against_that_owner_and_against_no_neighbour() {
+    let id = "host::lane::tests::a_contained_panic_of_an_owner_s_lane_counts_against_that_owner_and_against_no_neighbour";
+    crate::exact_child::run(id, std::time::Duration::from_secs(120), || {
+        use crate::host::panic_note::{adopt, mark};
+
+        let (own, beside) = (mark(0), mark(1));
+        adopt(Some(0));
+        let store = seeded();
+        started(&store, |lane| {
+            store.panic.store(true, Ordering::Release);
+            lane.submit(view()).unwrap();
+            assert!(matches!(lane.wait(), Some(Done::Panicked)));
+        });
+        let listings = mark(0);
+        started(&seeded(), |lane| {
+            let (planted, _begun, release) = listing();
+            lane.list(planted).expect("the one listing");
+            release.send(false).unwrap();
+            assert!(matches!(listed(lane), Done::Panicked));
+        });
+        adopt(None);
+        assert!(
+            own.struck() && listings.struck(),
+            "each panic of the lane and of its listing shows in the mark of the owner that started the lane"
+        );
+        assert!(!beside.struck(), "the neighbour's mark reads none");
+    });
+}
+
+/// STORE-PACED: the owner's thread submits a view and polls on while the store's wait of 300 ms stands on the lane's
+/// thread, which made the request. A call of 16 reads waits once and not once a read. A lane that ran a job at its
+/// submit, or a wait on the thread that submits, holds the submit for the store's time.
+#[test]
+fn a_paced_store_holds_the_lane_s_thread_and_no_submit_of_the_owner_s() {
+    const LEAST: std::time::Duration = std::time::Duration::from_millis(300);
+    let shared = crate::storage::store_tests::seeded();
+    client(&shared)
+        .create(Key::Volume(volume_id()), volume_record())
+        .unwrap();
+    let store = Locked::of(&shared);
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut paced = Paced::over(store.clone(), LEAST.as_micros() as u64);
+    let began = std::time::Instant::now();
+    assert_eq!(paced.read_all(&[Key::Shard(shard()); 16]).len(), 16);
+    let took = began.elapsed();
+    assert!(
+        took >= LEAST && took < 16 * LEAST,
+        "one wait a call and none a key: {took:?}"
+    );
+    store.batches.lock().unwrap().clear();
+    let opened = Client::open(paced, SharedLog::default()).unwrap();
+    let ahead = store.requests().len();
+    std::thread::scope(|scope| {
+        let gate = HostGate::qualified();
+        let mut lane = Lane::start(&gate, scope, &mut Some(opened), &storage, cpus()).unwrap();
+        // The first view raises the client's marks, behind which a paired view makes its one call alone.
+        lane.submit(view()).unwrap();
+        assert!(matches!(lane.wait(), Some(Done::View { .. })));
+        let began = std::time::Instant::now();
+        let paired = Job::View {
+            volume: volume_id(),
+            shard: shard(),
+            sent_at: 9,
+            paired: true,
+        };
+        lane.submit(paired).unwrap();
+        assert!(lane.poll().is_none(), "the view still waits at the store");
+        assert!(began.elapsed() < LEAST, "the submit held its caller");
+        assert!(matches!(lane.wait(), Some(Done::View { .. })));
+        assert!(
+            began.elapsed() >= LEAST,
+            "the store answered ahead of its pace"
+        );
+        drop(lane.end());
+    });
+    let threads = store.threads();
+    assert_eq!(threads.len() - ahead, 4, "two reads a view");
+    let batches = store.batches.lock().unwrap();
+    assert_eq!(
+        batches.len(),
+        1,
+        "the paired view makes one call: {batches:?}"
+    );
+    let lanes = |thread: &Option<String>| thread.as_deref() == Some("store-lane");
+    assert!(threads[ahead..].iter().all(lanes), "{threads:?}");
 }

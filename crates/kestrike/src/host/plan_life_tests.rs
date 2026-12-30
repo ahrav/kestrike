@@ -28,7 +28,7 @@ const BODY: usize = 1_000;
 const PACE: u64 = 5;
 
 /// A tenure counts `SECONDS` seconds from the open of its journal.
-const SECONDS: u64 = 9;
+const SECONDS: u64 = 7;
 
 /// At about 24,000 publications per second, the owner can fill [`KEYS`] slots before [`FULL_FROM`].
 const FULL_FROM: u64 = 6;
@@ -45,6 +45,7 @@ struct Filled {
 /// Two clients drive a fresh `ebs` owner for [`SECONDS`] seconds. Each client keeps [`PUTS`] uploads of
 /// [`BODY`] bytes in flight on fresh keys, and each upload asks a lifetime of `ttl_ms` milliseconds.
 fn filled(ttl_ms: u32) -> Filled {
+    let _memory = super::holding_mib(630);
     let sized = |volume_bytes| Config {
         keys_max: KEYS,
         volume_bytes,
@@ -114,8 +115,7 @@ fn filled(ttl_ms: u32) -> Filled {
 
 #[test]
 fn an_ebs_owner_fills_a_full_table_of_two_second_objects_within_a_tenth_of_its_rate_at_a_day() {
-    let day = filled(86_400_000);
-    let short = filled(2_000);
+    let [day, short] = super::on_threads([86_400_000, 2_000], filled);
     assert_eq!(
         (day.unpublished, short.unpublished),
         (0, 0),

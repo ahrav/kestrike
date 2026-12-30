@@ -421,6 +421,10 @@ impl Store for SimStore {
     fn limit(&self, _key: &Key) -> usize {
         self.limit
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl SimStore {
@@ -499,6 +503,10 @@ impl Exchange for Faulting {
     fn namespace(&self) -> Namespace {
         NAMESPACE
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A [`SimStore`] several clients share, as several hosts share one table.
@@ -547,6 +555,10 @@ impl Store for Shared {
     fn limit(&self, key: &Key) -> usize {
         self.0.borrow().limit(key)
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// `Asking` sends the final write of each nonempty batch to [`SimStore::write_asked`] after issuing the preceding
@@ -563,6 +575,12 @@ pub(crate) struct Asking {
     /// The next nonempty `write_asked` call with [`Ask::Rest`] takes and runs the callback before the batch's
     /// final write.
     pub(crate) rest: Rc<RefCell<Option<Before>>>,
+    /// `clock` holds the time [`Store::pause`] returns, in microseconds, or `None` for a store with no clock.
+    pub(crate) clock: Rc<Cell<Option<u64>>>,
+    /// A throttled [`Ask::Short`] or [`Ask::Full`] starts the `FULL_US` deadline at `clock`; a throttled
+    /// [`Ask::Rest`] preserves that start time.
+    throttled: Rc<Cell<Option<u64>>>,
+    pub(crate) leads: Rc<RefCell<Vec<Write>>>,
 }
 
 #[cfg(test)]
@@ -580,7 +598,16 @@ impl Asking {
             every: Rc::default(),
             asks: Rc::default(),
             rest: Rc::default(),
+            clock: Rc::default(),
+            throttled: Rc::default(),
+            leads: Rc::default(),
         }
+    }
+
+    /// `clocked` starts the clock at zero, so [`Store::pause`] returns a time.
+    pub(crate) fn clocked(self) -> Self {
+        self.clock.set(Some(0));
+        self
     }
 
     fn arm(&self, key: &Key) {
@@ -616,13 +643,40 @@ impl Store for Asking {
         if let Some(before) = before.flatten() {
             before();
         }
+        let keys: Vec<Key> = writes.iter().map(|(key, _)| *key).collect();
+        self.leads.borrow_mut().push(lead.1.clone());
+        let first = match ask {
+            Ask::Rest => self.throttled.get(),
+            Ask::Short | Ask::Full => None,
+        };
+        let spent = (first.zip(self.clock.get()))
+            .is_some_and(|(first, now)| now.saturating_sub(first) >= FULL_US);
+        if spent {
+            self.throttled.set(None);
+            written.push(Outcome::NotCommitted(Refusal::Unsent));
+            self.asks.borrow_mut().push((keys, ask, Pace::Slow));
+            return (written, Pace::Slow);
+        }
         self.arm(&lead.0);
         let asked = std::slice::from_ref(lead);
         let (outcomes, pace) = self.inner.0.borrow_mut().write_asked(asked, ask);
+        let throttled = matches!(outcomes.last(), Some(Outcome::Throttled));
+        self.throttled
+            .set(first.or(self.clock.get()).filter(|_| throttled));
         written.extend(outcomes);
-        let keys = writes.iter().map(|(key, _)| *key).collect();
         self.asks.borrow_mut().push((keys, ask, pace));
         (written, pace)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        let now = self.clock.get()?.saturating_add(us);
+        let spent =
+            (self.throttled.get()).is_some_and(|first| now.saturating_sub(first) >= FULL_US);
+        if us > 0 && spent {
+            return None;
+        }
+        self.clock.set(Some(now));
+        Some(now)
     }
 
     fn namespace(&self) -> Namespace {
@@ -631,6 +685,10 @@ impl Store for Asking {
 
     fn limit(&self, key: &Key) -> usize {
         self.inner.limit(key)
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -939,6 +997,10 @@ impl<S: Armed> Store for Faulted<S> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// One request a [`Recorder`] passed to its store, or a device command a test's device double traced beside them.
@@ -956,6 +1018,7 @@ pub(crate) enum Request {
 pub(crate) struct Recorder {
     inner: Shared,
     requests: Rc<RefCell<Vec<Request>>>,
+    pub(crate) request_us: Option<u64>,
 }
 
 #[cfg(test)]
@@ -964,6 +1027,7 @@ impl Recorder {
         Self {
             inner: inner.clone(),
             requests: Rc::default(),
+            request_us: None,
         }
     }
 
@@ -994,6 +1058,10 @@ impl Store for Recorder {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.request_us
     }
 }
 
@@ -1053,6 +1121,10 @@ impl Store for Hook {
         let outcome = self.inner.write(key, write);
         self.run(key, Point::AfterWrite);
         outcome
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -1133,6 +1205,10 @@ impl<S: Store> Store for Counting<S> {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -1258,6 +1334,10 @@ impl<S: Store> Store for AsReconciler<S> {
     fn namespace(&self) -> Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 #[cfg(test)]
@@ -1289,5 +1369,9 @@ impl<S: Store> Store for AsProvisioner<S> {
 
     fn namespace(&self) -> Namespace {
         self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }

@@ -8,7 +8,7 @@ use super::super::identify::{IdentifySnapshot, TransferLimits};
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, configure_with, script, stop};
 use super::disk::{SCRIPTED_QPAIR, SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, register};
+use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, live_rings, register};
 use super::limits::{Limits, NamespaceFacts, Slice};
 use super::native::Pointers;
 use crate::bind::DeviceKind;
@@ -853,6 +853,7 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
         assert_eq!(count(Call::AllocQpair), allocations, "{why}");
         let Some((pairs, depth)) = taken else {
             assert!(matches!(attached, Err(SpdkAttachError::Qpair(_))), "{why}");
+            assert_eq!(live_rings(), 0, "{why}: the rollback freed the ring");
             continue;
         };
         let disk = attached.unwrap_or_else(|error| panic!("{why}: {error}"));
@@ -860,6 +861,7 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
             entries: 8,
             commands: 6,
             pairs,
+            part: 131_072,
         };
         let stated = disk.attach_facts().unwrap().identify.queue();
         assert_eq!(stated, Some(granted), "{why}");
@@ -870,9 +872,15 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
             held, lowest,
             "{why}: the controller's lowest free queues, in order"
         );
+        assert_eq!(
+            live_rings(),
+            allocations,
+            "{why}: each allocation took a ring"
+        );
         stop(disk, registration);
         let left = SCRIPT.with_borrow(|script| script.live_pairs.clone());
         assert!(left.is_empty(), "{why}: the stop freed each pair");
+        assert_eq!(live_rings(), 0, "{why}: the detach freed each ring");
     }
 }
 
@@ -1402,4 +1410,76 @@ fn on_nvme_the_drive_is_asked_for_a_two_piece_object_in_the_order_its_fill_wrote
             "{body} bytes: every piece is asked on one queue pair: {pairs:?}"
         );
     }
+}
+
+#[test]
+fn a_tenure_on_the_simulated_hdd_in_parts_of_65_536_bytes_reads_each_body_back_whatever_order_the_parts_end_in()
+ {
+    use crate::storage::Operation;
+    use crate::storage::owner_fixture::storage_of_extents;
+    use crate::storage::publish_tests::{TRIES, budget, key};
+    use crate::storage::test_platform::TestPlatform;
+    use crate::storage::volume_fixture::{Device, OfKind, maintenance_len, pools_on};
+    use crate::storage::{AttachFacts, AttachShape, ReadEvent, ReadStatus};
+    let shape = AttachShape::expected(DeviceKind::Hdd, crate::storage::owner_fixture::CHUNK_LEN);
+    let buffer = shape.buffer_bytes;
+    assert_eq!(buffer, 262_144, "premise: a command of the kind hdd");
+    let part = AttachShape::part_bytes(DeviceKind::Hdd).unwrap();
+    assert_eq!(part, 65_536);
+    let mut parts = 0;
+    for bodies in [[241_011usize, 200_000], [69_000, 61_000], [131_072, 4_000]] {
+        let storage = storage_of_extents(shape);
+        let arena = pools_on(
+            TestPlatform::heap(4096),
+            (16, buffer),
+            (16, buffer),
+            maintenance_len(),
+        );
+        let hdd: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Hdd;
+        let kind = OfKind::hold(hdd);
+        let mut device = Device::shaped(&storage, &arena, shape);
+        drop(kind);
+        device.control.set_part(part);
+        device.control.clear_capture();
+        for (name, body) in [(1u8, bodies[0]), (2, bodies[1])] {
+            let payload = crate::storage::writable_tests::bytes(body, u64::from(name));
+            let mut fill = crate::storage::writable_tests::reserve(&storage, &key(name), 0, body)
+                .expect("premise: the storage admits the object");
+            device.fill(&mut fill, &payload);
+            let lease = fill
+                .publish(&mut device.volume, u64::MAX, TRIES, &mut budget())
+                .expect("premise: the filled object publishes");
+            for again in 0..3 {
+                let op = (device.volume)
+                    .read(lease.duplicate(), u64::MAX)
+                    .expect("premise: the volume admits the read");
+                let (mut read, mut ended, mut out) = (Vec::new(), None, Vec::with_capacity(8));
+                for _ in 0..4096 {
+                    device.control.tick(1);
+                    let _ = device.volume.poll_storage(0, &mut out);
+                    for event in out.drain(..) {
+                        match event {
+                            ReadEvent::Chunk { chunk, .. } => {
+                                let _ = device.volume.grant_read(op);
+                                read.extend_from_slice(chunk.bytes());
+                            }
+                            ReadEvent::Done { status, .. } => ended = Some(status),
+                        }
+                    }
+                    if ended.is_some() {
+                        break;
+                    }
+                }
+                let whole = ended == Some(ReadStatus::Complete) && read == payload;
+                assert!(whole, "read {again}: {body} bytes read back: {ended:?}");
+            }
+        }
+        let reads = submits_within(&device.control, Operation::Read, &(0..u64::MAX));
+        assert!(
+            reads.iter().all(|&(_, len)| len <= part),
+            "premise: no read above one part reaches the device: {reads:?}"
+        );
+        parts += reads.iter().filter(|&&(_, len)| len > part / 2).count();
+    }
+    assert!(parts >= 24, "premise: the reads left in parts: {parts}");
 }

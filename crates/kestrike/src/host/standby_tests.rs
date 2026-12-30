@@ -104,7 +104,7 @@ struct Stood {
     tenure: Option<Target>,
     /// The typed cause the run's end carries.
     cause: Option<super::cause::Cause>,
-    /// What the fencer released: `driver`, `outstanding` or `unconnected`.
+    /// What the fencer released: `driver`, `outstanding`, `unconnected` or `refused`.
     device: &'static str,
     periods: u32,
     /// Every store request, as `(write, key)`.
@@ -457,6 +457,7 @@ fn stood(
             None,
             match ended.device {
                 Release::Unconnected => "unconnected",
+                Release::Refused => "refused",
                 Release::Driver(_) => "driver",
                 Release::Outstanding(table) => {
                     stop_table(table, &control);
@@ -1255,7 +1256,8 @@ fn a_refusal_after_the_acknowledged_takeover_write_reruns_with_the_driver() {
 }
 
 /// A takeover whose connect returns an attach error, behind its acknowledged compare-and-swap, ends the incarnation
-/// `Rerun(Takeover)` with nothing to stop and its cause kept. A driver condition is the takeover's own check,
+/// `Rerun(Takeover)` with its cause kept and a release that says the connect ran and refused. A driver condition
+/// is the takeover's own check,
 /// which names it; an error that names none is the cause in place of the ready step that failed behind it.
 #[test]
 fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
@@ -1290,7 +1292,7 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
         );
         assert_eq!(stood.cause.as_ref(), Some(&cause), "{refused:?}");
         assert_eq!(cause.to_string(), text);
-        assert_eq!(stood.device, "unconnected", "{refused:?}");
+        assert_eq!(stood.device, "refused", "{refused:?}");
         assert!(commands(&registry).is_empty(), "{refused:?}");
         assert_eq!(writes(&stood.calls), [Key::Shard(shard())], "the one CAS");
     }
@@ -1737,7 +1739,7 @@ fn an_attached_unnamed_host_persists_then_enrolls_once_and_then_only_waits() {
         },
         &|key| {
             if fails.get() {
-                Err(AdmissionError::DurableWrite)
+                Err(AdmissionError::UNWRITTEN)
             } else {
                 persist_d(key)
             }
@@ -2169,6 +2171,10 @@ impl crate::storage::store::Store for Denying {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

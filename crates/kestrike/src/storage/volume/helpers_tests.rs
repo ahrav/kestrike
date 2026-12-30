@@ -1000,7 +1000,11 @@ fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() 
                 Ok(load) => {
                     assert_eq!(&slot.load(), load, "{what}");
                     let slot_counts = (slot.slot_superseded, slot.slot_withheld);
-                    assert_eq!((&slot.suffix, slot_counts), (&report, counts), "{what}");
+                    assert_eq!(
+                        (&slot.suffix, slot_counts),
+                        (&report.counted(), counts),
+                        "{what}"
+                    );
                     warm += 1;
                     (superseded, withheld) = (superseded + counts.0, withheld + counts.1);
                 }

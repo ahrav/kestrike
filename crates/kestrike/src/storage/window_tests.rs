@@ -24,9 +24,10 @@ use super::owner_fixture::{
 use super::place::{PlaceLists, REFUSED};
 use super::portable::PortableExpiry;
 use super::publish_tests::{RETRIES, TRIES, index_config, storage_config};
+use super::recovery::{LSN_SHIFT, NO_RECORD};
 use super::reserve::{ReserveError, Restored};
 use super::seeded::SplitMix64;
-use super::tables::{SlotIndex, release_extent};
+use super::tables::{SlotIndex, SlotState, release_extent};
 use super::test_platform::TestPlatform;
 use super::window::{PASS, REST_CALLS, ROUND, Stepped, rotor_span, span_around};
 use super::word;
@@ -1967,8 +1968,6 @@ fn a_window_s_span_holds_the_positions_beside_its_run_inside_the_run_s_part() {
 /// position beside them inside part 0, the part's last 63 units, which hold units of eight objects that were
 /// all read; the positions across the edge hold objects of part 1 that no one read. The window takes the eight
 /// read objects, and the run it makes is the part's last 69 units.
-///
-/// Freeing part 1's first two objects creates a 14-unit run starting at EDGE.
 #[test]
 fn a_kept_run_beside_a_part_s_edge_is_made_inside_that_part() {
     const EDGE: u64 = 1_638_384;
@@ -2007,8 +2006,6 @@ fn a_kept_run_beside_a_part_s_edge_is_made_inside_that_part() {
     let _ = storage.certify(&mut work()).unwrap();
     storage.service(&mut work()).unwrap();
     assert_eq!(runs(&storage), (776, 13, 0));
-    // The window spares an object that fewer publications than half the members followed. As many publications as
-    // there are members pass here, so every object is old.
     let live = storage.live_pool().unwrap();
     live.insert_step.fetch_add(keys as u64, Ordering::Relaxed);
     let mut reader = storage.register().unwrap();
@@ -2160,10 +2157,12 @@ fn loaded(from: &Storage<TestPlatform>, into: &Storage<TestPlatform>, n: usize) 
     let capture = live.capture_lock().unwrap();
     let writer = 1 << 32 | 4;
     let slots = live.records().len();
-    let mut lane = tables.lanes(live, &capture, slots, &[1]).next().unwrap();
+    let mut lanes = tables.lanes(live, &capture, slots, &[1], None);
+    let mut lane = lanes.next().unwrap();
     lane.install(&restored, writer).unwrap();
     let folds = vec![lane.done()];
-    tables.fold_lanes(live, &capture, folds, Some(writer));
+    drop(lanes);
+    tables.fold_lanes(live, &capture, folds, None);
 }
 
 #[test]
@@ -2247,4 +2246,151 @@ fn two_runs_wanted_over_a_window_that_rests_cost_the_low_mark_s_lack_once() {
          the hand frees count once they are back"
     );
     drop(leases);
+}
+
+/// Two uploads wait for runs of four units, each round the journal takes one block and certifies it, and a reader in
+/// grace holds the slots of each eviction. The runs named for the uploads stay on their way until the reader leaves.
+#[test]
+fn runs_named_for_two_uploads_stand_as_out_while_a_reader_in_grace_holds_their_slots() {
+    let storage = storage_capped(
+        UNITS,
+        Some(watermarks(8, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+    );
+    for n in 1..=31u8 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    free(&storage, &[2, 10, 18, 26]);
+    refuse_four(&storage);
+    let pool = storage.live_pool().unwrap();
+    let mut pinned = storage.register().unwrap();
+    let protected = pinned.enter().unwrap();
+    storage.await_runs(2, 0, 0);
+    let round = |block: u64| {
+        let position = block << LSN_SHIFT;
+        pool.suffix_tail.store(position + 1, Ordering::Release);
+        let evicted = evicted_by(&storage, 60);
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        for slot in 0..pool.records().len() {
+            if pool.gate_state(slot).0 == SlotState::Retired
+                && tables.journal().position(slot) == NO_RECORD
+            {
+                tables.journal().retire(slot, Some(position), None);
+                tables.order(slot);
+            }
+        }
+        access.release();
+        pool.journal_words()
+            .prefix
+            .store(block + 1, Ordering::Release);
+        storage.returns.certain.store(block + 1, Ordering::Release);
+        let _ = storage.certify(&mut generous()).unwrap();
+        storage.service(&mut generous()).unwrap();
+        evicted
+    };
+    let named = round(1);
+    let later: Vec<_> = (2..=6).map(&round).collect();
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (named, later, domain.in_flight),
+        (6, vec![0; 5], 6),
+        "two runs of four units, each with a unit that is free, are named once and wait on the reader. A run that lands \
+         at the certified end of its block is named again in the next two rounds, 14 residents more: {domain:?}"
+    );
+    drop(protected);
+    let behind = round(7);
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (behind, domain.in_flight, storage.returns.held_from()),
+        (0, 0, None),
+        "the slots are back: {domain:?}"
+    );
+    assert!(
+        domain.placeable_units >= 8 || domain.longest_run >= KEPT,
+        "{domain:?}"
+    );
+}
+
+#[test]
+fn a_window_s_victim_past_the_retired_allowance_stays_and_the_call_names_the_allowance() {
+    let marks = VolumeWatermarks {
+        retired_units: 4,
+        ..watermarks(5, 1)
+    };
+    let storage = storage_capped(UNITS, Some(marks), KEPT as usize * IO_UNIT - 2048);
+    for n in 1..=31u8 {
+        let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
+        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
+    }
+    free(&storage, &[11, 12, 21, 26]);
+    read(&storage, &[9, 10, 13]);
+    assert_eq!(runs(&storage), (5, 2, 0), "premise");
+    refuse_four(&storage);
+    let mut pinned = storage.register().unwrap();
+    let protected = pinned.enter().unwrap();
+    for n in [1, 2] {
+        invalidate(&storage, &key(n)).unwrap();
+    }
+    let before = storage.domain_report().unwrap();
+    assert_eq!(
+        (before.retired_units, before.retired_limit),
+        (2, 4),
+        "premise: two units wait for their return under the reader"
+    );
+    let mut named = false;
+    let before_evicted = storage.maintain_totals().evicted;
+    for _ in 0..60 {
+        named |= maintain(&storage).beyond_allowance;
+    }
+    let evicted = storage.maintain_totals().evicted - before_evicted;
+    let after = storage.domain_report().unwrap();
+    assert_eq!((evicted, after.retired_units, named), (1, 3, true));
+    drop(protected);
+}
+
+#[test]
+fn runs_named_for_four_uploads_stay_out_until_the_give_back_has_returned_their_slots() {
+    let (keys, units) = (8_192, 8 * 8_192);
+    let storage = full_volume(units + 1, keys);
+    drawn_apart(&storage, keys, 8, 95);
+    let live = storage.live_pool().unwrap();
+    let journal = |block: u64| {
+        let tail = (block << super::recovery::LSN_SHIFT) + 1;
+        live.suffix_tail.store(tail, Ordering::Release);
+        live.journal_words().prefix.store(block, Ordering::Release);
+        storage.returns.certain.store(block, Ordering::Release);
+    };
+    journal(5);
+    refuse_the_largest(&storage);
+    let least = storage.maintain_minimum();
+    let calls = |range: std::ops::Range<u64>| {
+        for call in range {
+            storage.await_runs(4, 0, 1_000 + 100 * call);
+            let maintained = storage.maintain(&mut WorkBudget::new(least));
+            assert!(matches!(maintained, Ok(Maintained::Open(_))));
+        }
+        storage.maintain_totals().evicted
+    };
+    journal(6);
+    let made = calls(0..20);
+    let named = storage.domain_report().unwrap();
+    assert_eq!(
+        (named.runs_wanted, named.runs_out, named.in_flight as u64),
+        (4, 4, made),
+        "premise: four uploads wait, and the residents that left for four runs of 63 units are all in \
+         flight, their runs named in block 6: {named:?}"
+    );
+    journal(7);
+    let later = calls(20..60);
+    let back = storage.domain_report().unwrap();
+    assert_eq!(
+        (later - made, back.runs_free, back.in_flight),
+        (0, 4, 0),
+        "block 6 is certified, and a give-back of a call's least funds returns the slots over several \
+         calls. A run is on its way while a slot of it stands in the retired order, so no resident \
+         leaves behind the four runs, and the four stand free once the slots are back. A reading that \
+         lands a run on the certified end alone finds no run free for those calls and evicts 24 more \
+         residents: {back:?}"
+    );
 }

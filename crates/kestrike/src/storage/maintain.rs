@@ -121,7 +121,7 @@
 //! roots and never held together; under the root, exactly one of the pool
 //! gate, a shard gate or the grace maintenance gate is held at a time, every one by a
 //! single try, except that a removal's commit makes one pool-gate try under its shard gate when an in-flight pass
-//! needs the member's entry or a required suffix its identity. A panic under the root gate poisons it: later calls refuse
+//! needs the member's entry. A panic under the root gate poisons it: later calls refuse
 //! `Poisoned` until admission closes, after which they delegate to the close
 //! service. A panic between inner gates poisons only the root, and
 //! reservation, close and drain keep working; one under the pool gate or a shard
@@ -231,6 +231,7 @@ pub(super) struct MaintainCursor {
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
     pub(super) sweep: SweepWords,
+    pub(super) horizon: super::horizon::Horizon,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
     /// After a failed read, a stage runs between attempts to complete the pending eviction.
     stages_first: std::sync::atomic::AtomicBool,
@@ -253,6 +254,9 @@ pub(super) struct MaintainCursor {
     pub(super) evicted_units: AtomicU64,
     pub(super) by_place: AtomicU64,
     pub(super) hand_back: AtomicU64,
+    /// The last oldest member whose commit was refused, as [`hand_back`](Self::hand_back) names one. While it stands
+    /// at the tail the hand selects.
+    pub(super) oldest_refused: AtomicU64,
     pub(super) refused: AtomicU64,
     pub(super) hand_backs: AtomicU64,
     /// The expiry sweep's hand: the slot, in the high half, and the incarnation of the member that stood behind
@@ -275,6 +279,7 @@ impl MaintainCursor {
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
             sweep: SweepWords::none(),
+            horizon: super::horizon::Horizon::unknown(),
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
             stages_first: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
@@ -290,6 +295,7 @@ impl MaintainCursor {
             evicted_units: AtomicU64::new(0),
             by_place: AtomicU64::new(0),
             hand_back: AtomicU64::new(super::evict::NO_HAND_BACK),
+            oldest_refused: AtomicU64::new(super::evict::NO_HAND_BACK),
             refused: AtomicU64::new(0),
             hand_backs: AtomicU64::new(0),
             expiry_hand: AtomicU64::new(NO_HAND),
@@ -475,6 +481,7 @@ impl DomainReport {
         self.counted_units() < self.low_units
     }
 
+    /// Counting all `free_units` can mask a run shortage from LOW-UNITS when free space is fragmented.
     fn counted_units(&self) -> u64 {
         let whole = self.placeable_units + self.charge_units - 1;
         let free = if self.policy_keeps_runs() {
@@ -552,6 +559,32 @@ impl DomainReport {
             return Admit::Policy;
         }
         Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX))
+    }
+}
+
+/// The runs as one reading and the window stand, all under one hold on the pool gate.
+struct Runs {
+    kept: u64,
+    free: u64,
+    out: u64,
+    wanted: u64,
+    credit: u64,
+}
+
+impl Runs {
+    fn stand(window: &Window, at: Reading) -> Self {
+        let (out, wanted) = window.ahead.stand(&at);
+        let wanted = match window.begun() {
+            true => wanted.max(at.free + out + 1),
+            false => wanted,
+        };
+        Self {
+            kept: at.kept,
+            free: at.free,
+            out,
+            wanted,
+            credit: window.ahead.credit(&at),
+        }
     }
 }
 
@@ -1002,6 +1035,22 @@ impl<P: Platform> Storage<P> {
         takes(self.pool.telemetry().kept_run(), units)
     }
 
+    pub(crate) fn names_runs(&self, names: bool) {
+        self.maintain.window().names_runs(names);
+    }
+
+    /// Asks the suffix log to seal early the block of the run that the last of `waiting` uploads waits for
+    /// ([`Ahead::awaited`](super::runs::Ahead::awaited)), once for each block. A call that finds the capture mutex held
+    /// asks nothing, and the next call asks again.
+    pub(crate) fn hasten_returns(&self, waiting: u32) {
+        let ahead = &mut self.maintain.window().ahead;
+        if let Some(block) = ahead.awaited(u64::from(waiting))
+            && self.with_suffix_counted(|log| log.hasten(block)).is_ok()
+        {
+            ahead.hastened(block);
+        }
+    }
+
     pub fn maintain_due(&self) -> MaintainDue {
         let Some(pool) = self.live_pool() else {
             return MaintainDue::Now;
@@ -1010,6 +1059,7 @@ impl<P: Platform> Storage<P> {
         if self.closed().load(Ordering::Relaxed)
             || !seen.settled.load(Ordering::Relaxed)
             || pool.failed_writes.asks()
+            || pool.tail_units().owed() != 0
         {
             return MaintainDue::Now;
         }
@@ -1206,13 +1256,17 @@ impl<P: Platform> Storage<P> {
                 // metadata halts.
                 let unfinished = (served.budget_exhausted && served.pending)
                     || served.partial != 0
-                    || served.awaiting_journal != 0;
+                    || served.awaiting_journal != 0
+                    || served.tail_units_left != 0;
                 report.reclaim.done = !unfinished;
                 report.reclaimed_bytes = served.reclaimed_bytes;
                 report.more_work |= unfinished;
                 let cut = served.budget_exhausted && served.pending;
                 let waits = served.awaiting_journal == 0 || served.visited == 0;
-                !cut && served.partial == 0 && served.held == 0 && waits
+                !cut && served.partial == 0
+                    && served.held == 0
+                    && served.tail_units_left == 0
+                    && waits
             }
             Err(ServiceError::Gate(error)) => {
                 report.contended += 1;
@@ -1438,8 +1492,8 @@ impl<P: Platform> Storage<P> {
                 budget
                     .debit(WorkKind::Comparison)
                     .expect("the stage minimum covered the predicate read");
-                self.turn_runs(tables, marks);
-                let mut read = self.read_domain(tables, marks);
+                let runs = self.turn_runs(tables, marks);
+                let mut read = self.domain_over(tables, marks, runs);
                 let step = self.inserted();
                 let due =
                     step.wrapping_sub(self.maintain.probe.load(Ordering::Relaxed)) >= PROBE_EVERY;
@@ -1533,11 +1587,14 @@ impl<P: Platform> Storage<P> {
                 .as_ref()
                 .expect("the selection hold read the domain");
             if matches!(evicted.commit, Some(Commit::Evicted { .. }))
-                && domain.runs_wanted > 1
                 && evicted.units as u64 >= domain.kept_run
             {
                 let tail = self.pool.suffix_tail.load(Ordering::Acquire);
-                self.maintain.window().ahead.named(tail);
+                let ahead = &mut self.maintain.window().ahead;
+                ahead.made(tail);
+                if domain.runs_wanted > 1 {
+                    ahead.named(tail);
+                }
             }
             if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
@@ -1609,7 +1666,6 @@ impl<P: Platform> Storage<P> {
                 return;
             }
             if evicted.commit == Some(Commit::History) {
-                // No removal record fits until the suffix writes, certifies, extends or hands off; a later call retries.
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
                 return;
@@ -1701,6 +1757,8 @@ impl<P: Platform> Storage<P> {
             Some(Commit::Evicted { .. }) => {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
                 saturating_add(&self.maintain.by_place, 1);
+                let tail = self.pool.suffix_tail.load(Ordering::Acquire);
+                self.maintain.window().ahead.made(tail);
             }
             Some(Commit::Poisoned | Commit::Corrupt) => self.maintain.window().refuse(),
             _ => {}
@@ -1750,19 +1808,22 @@ impl<P: Platform> Storage<P> {
         self.pool.insert_step.load(Ordering::Relaxed)
     }
 
-    pub(super) fn turn_runs(
-        &self,
-        tables: &mut super::tables::Tables<'_>,
-        marks: VolumeWatermarks,
-    ) {
+    /// Moves the window's goal by one reading of the runs and returns the runs as that reading leaves them, both
+    /// under one hold of the window's lock.
+    fn turn_runs(&self, tables: &mut super::tables::Tables<'_>, marks: VolumeWatermarks) -> Runs {
         let refused = self.maintain.runs.refused_run.swap(0, Ordering::Relaxed);
         let (_, charge_units) = tables.payload_and_charge();
         (self.pool.telemetry()).keep_run(tables, refused.min(charge_units));
         let mut at = self.read_runs(tables, marks);
         at.waiting = at.waiting.max(u64::from(refused != 0));
-        let (_, wanted) = self.maintain.window().ahead.read(&at);
+        let (wanted, runs) = {
+            let mut window = self.maintain.window();
+            let (_, wanted) = window.ahead.read(&at);
+            (wanted, Runs::stand(&window, at))
+        };
         let pressed = wanted > 1 && 2 * at.free < wanted;
         (self.maintain.runs.pressed).store(pressed, Ordering::Relaxed);
+        runs
     }
 
     fn read_runs(
@@ -1787,7 +1848,9 @@ impl<P: Platform> Storage<P> {
         let first = first.map(|slot| tables.journal().position(slot) >> LSN_SHIFT);
         Reading {
             tail: self.pool.suffix_tail.load(Ordering::Acquire),
-            under: first.map_or(certified, |block| block.min(certified)),
+            under: (first.into_iter())
+                .chain(self.returns.held_from())
+                .fold(certified, u64::min),
             kept: kept_run,
             taken: self.maintain.runs.taken.load(Ordering::Relaxed),
             free,
@@ -1802,11 +1865,23 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The domain's exact state under the caller's hold on the pool gate.
-    #[inline(always)]
     pub(super) fn read_domain(
         &self,
         tables: &mut super::tables::Tables<'_>,
         marks: VolumeWatermarks,
+    ) -> DomainReport {
+        let at = self.read_runs(tables, marks);
+        let runs = Runs::stand(&self.maintain.window(), at);
+        self.domain_over(tables, marks, runs)
+    }
+
+    /// [`read_domain`](Self::read_domain) with the `runs` that the caller read under the same hold.
+    #[inline(always)]
+    fn domain_over(
+        &self,
+        tables: &mut super::tables::Tables<'_>,
+        marks: VolumeWatermarks,
+        runs: Runs,
     ) -> DomainReport {
         let domain = *tables.domain;
         let free_units = tables.free_units();
@@ -1819,18 +1894,7 @@ impl<P: Platform> Storage<P> {
         let sweep = self.sweep();
         let ordered = tables.places() != 0;
         let late_units = tables.late_units();
-        let at = self.read_runs(tables, marks);
-        let (kept_run, runs_free) = (at.kept, at.free);
         let longest_run = tables.longest_part_run();
-        let (runs_out, runs_wanted, credit_units) = {
-            let window = self.maintain.window();
-            let (out, wanted) = window.ahead.stand(&at);
-            let credit = window.ahead.credit(&at);
-            match window.begun() {
-                true => (out, wanted.max(runs_free + out + 1), credit),
-                false => (out, wanted, credit),
-            }
-        };
         let unfit_units = match !ordered && self.maintain.fits() {
             true => tables.short_units(late_units),
             false => 0,
@@ -1859,15 +1923,15 @@ impl<P: Platform> Storage<P> {
             apart_limit: marks.apart_units,
             read_limit: marks.read_units,
             longest_run,
-            kept_run,
+            kept_run: runs.kept,
             unfit_units,
             late_units,
             sweep_step: sweep.start,
             sweep_taken: sweep.victims,
-            runs_free,
-            runs_out,
-            runs_wanted,
-            credit_units,
+            runs_free: runs.free,
+            runs_out: runs.out,
+            runs_wanted: runs.wanted,
+            credit_units: runs.credit,
         }
     }
 }

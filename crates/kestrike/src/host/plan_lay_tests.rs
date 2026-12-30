@@ -54,6 +54,7 @@ impl Drop for Projected {
 }
 
 fn laid_then_evicting(load: &Load) -> Laid {
+    let _memory = super::holding_mib(960);
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_bytes: 1 << 30,
@@ -164,41 +165,75 @@ fn laid_then_evicting(load: &Load) -> Laid {
 }
 
 #[test]
-fn an_nvme_owner_whose_second_pass_meets_the_first_eviction_keeps_room_through_each_later_pass_and_refuses_no_fill()
+fn an_nvme_owner_begins_each_pass_with_half_its_region_left_and_refuses_no_fill_as_its_passes_grow_beside_evictions()
  {
-    let load = Load {
-        fills_a_second: 95_000,
-        slow_from: LAID_AT,
-        slow_us: 1_300,
-    };
-    let laid = laid_then_evicting(&load);
-    assert_eq!(laid.exit, Exit::Stopped, "{laid:?}");
-    let [first, met, beside, later @ ..] = &laid.passes[..] else {
-        panic!("premise: the journal turns three times behind the lay: {laid:?}");
-    };
-    assert!(
-        met.cut < LAID_AT
-            && LAID_AT < first.cut + REGION - met.free
-            && (5_900_000..6_200_000).contains(&met.took_us)
-            && (6_900_000..7_300_000).contains(&beside.took_us)
-            && later.len() >= 2,
-        "premise: the second pass begins where the table has doubled, ahead of the first eviction, and ends behind \
-         it. It and the third take as long as those of a drive under closed fills: {laid:?}"
-    );
-    assert_eq!(
-        (laid.first_refused_at, laid.refused, laid.other),
-        (None, 0, 0),
-        "no fill meets a full region, at the second turn or behind it: {laid:?}"
-    );
-    assert!(
-        beside.free >= 7_400,
-        "5.9 s counted one and a half times are 8.85 s, and the third pass takes 7.3 at the most. The 1.55 s \
-         between them hold 6,463 blocks at 4,170 a second, and the margin holds 1,024: {laid:?}"
-    );
-    assert!(
-        later.iter().all(|pass| pass.left <= 31_500),
-        "a pass timed beside evictions leads the next by its own 7.3 s and the margin, 31,465 blocks. One begun at \
-         half of the region has 32,769 left, and one counted one and a half times begins as the last one ends: \
-         {laid:?}"
+    // A pass stages its commands beside a suffix step, so the drive answers a command in 1.8 and 2.3 ms for the
+    // passes that 1.1 and 1.3 ms gave while a pass stood still for each step.
+    let rows = [
+        (
+            "closed fills",
+            95_000,
+            LAID_AT,
+            2_300,
+            2,
+            (7_300, 4_180),
+            2_250,
+        ),
+        (
+            "the first pass beside evictions grows",
+            93_300,
+            81_000,
+            1_800,
+            2,
+            (6_200, 4_110),
+            7_280,
+        ),
+        (
+            "a later pass grows",
+            93_300,
+            118_000,
+            1_800,
+            3,
+            (6_200, 4_110),
+            7_280,
+        ),
+    ];
+    super::on_threads(
+        rows,
+        |(name, fills_a_second, slow_from, slow_us, grown, (most_ms, blocks_a_second), floor)| {
+            let load = Load {
+                fills_a_second,
+                slow_from,
+                slow_us,
+            };
+            let laid = laid_then_evicting(&load);
+            assert_eq!(laid.exit, Exit::Stopped, "{name}: {laid:?}");
+            let passes = &laid.passes;
+            assert!(
+                passes.len() >= 5
+                    && passes[1].cut < LAID_AT
+                    && LAID_AT < passes[0].cut + REGION - passes[1].free
+                    && passes[grown].took_us > passes[grown - 1].took_us + 900_000,
+                "premise, {name}: the second pass begins where the table has doubled, ahead of the first eviction, and \
+             ends behind it, and pass {grown} takes a second longer than the one before it: {laid:?}"
+            );
+            assert_eq!(
+                (laid.first_refused_at, laid.refused, laid.other),
+                (None, 0, 0),
+                "{name}: no fill meets a full region: {laid:?}"
+            );
+            assert!(
+                32_769 - most_ms * blocks_a_second / 1_000 >= floor
+                    && (passes[grown..].iter())
+                        .all(|pass| pass.took_us <= most_ms * 1_000 && pass.free >= floor),
+                "{name}: half of the region holds 32,769 blocks, and a pass of {most_ms} ms at the most takes \
+             {blocks_a_second} a second of them: {laid:?}"
+            );
+            assert!(
+                passes[grown + 1..].iter().all(|pass| pass.left <= 32_769),
+                "{name}: a pass that lets in less than half of the region begins no earlier than with that half left: \
+             {laid:?}"
+            );
+        },
     );
 }

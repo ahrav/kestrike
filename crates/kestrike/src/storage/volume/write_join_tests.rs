@@ -1768,17 +1768,14 @@ impl ServingClock for Stepping {
     }
 }
 
-/// For a segment longer than `write_join`, the volume rechecks the serving window after flushing pending runs. If the clock reaches the window end during the flush, the call returns `Err(Refusal::Closed)` with zero writes submitted.
+/// If the deadline sample admits a segment longer than `write_join` but the pending run's flush reads the window end, the call returns `Err(Refusal::Closed)` and submits zero writes.
 #[test]
 fn a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_reads_the_window_s_end() {
     let storage = joined_storage(2 * UNIT);
     let arena = arena_with(4, 8);
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let (time, step) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
-    volume.authority.clock = Box::new(Stepping {
-        time: Rc::clone(&time),
-        step: Rc::clone(&step),
-    });
+    let time = Rc::new(Cell::new(0));
+    volume.authority.clock = Box::new(Clock(Rc::clone(&time)));
     let sets = adjacent(&storage, &mut volume, &[1, 3]);
     let end = volume
         .authority
@@ -1795,7 +1792,7 @@ fn a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_reads_th
     );
     assert_eq!(volume.open_runs.len(), 1, "premise: a run waits");
     control.clear_capture();
-    step.set(Some((0, end)));
+    time.set(end);
     assert_eq!(
         segment(&mut volume, &arena, sets[1].1, 1, 3),
         Err(Refusal::Closed),
@@ -1804,7 +1801,7 @@ fn a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_reads_th
     assert_eq!(
         volume.open_runs.len(),
         0,
-        "premise: the first reading admitted, so the flush ran and ended the run"
+        "premise: the deadline sample admitted, so the flush ran and ended the run"
     );
     assert_eq!(
         accepted_writes(&control),
@@ -1850,7 +1847,7 @@ fn a_segment_longer_than_the_join_is_refused_at_the_window_s_end_behind_a_flush_
     );
     assert_eq!(volume.open_runs.len(), 1, "premise: a run waits");
     control.clear_capture();
-    step.set(Some((1, end)));
+    step.set(Some((0, end)));
     assert_eq!(
         segment(&mut volume, &arena, sets[1].1, 1, 3),
         Err(Refusal::Closed),
@@ -1859,7 +1856,7 @@ fn a_segment_longer_than_the_join_is_refused_at_the_window_s_end_behind_a_flush_
     assert_eq!(
         (step.get(), time.get()),
         (None, end),
-        "premise: the step landed behind the call's second reading"
+        "premise: the step landed behind the flush's reading, the call's first"
     );
     let first = device_byte(&storage, sets[0].0.locator()) as u64;
     assert_eq!(
@@ -2353,6 +2350,8 @@ fn a_run_of_one_member_is_the_command_a_join_size_of_zero_issues() {
 
 #[test]
 fn a_power_cut_over_a_joined_command_leaves_each_member_s_record_verified_whole_or_refused() {
+    cut_over_a_joined_command(false);
+    let _nvme = super::super::failed_read_leaves_tests::held(crate::bind::DeviceKind::Nvme);
     cut_over_a_joined_command(false);
 }
 
@@ -4050,7 +4049,7 @@ fn a_serving_clock_that_unwinds_in_the_flush_ahead_of_a_longer_segment_leaves_th
         let ready = volume.readiness();
         let calls = control.driver_calls();
         if unwinds {
-            scripted.set(Some(1));
+            scripted.set(Some(0));
         }
         let offered = catch_unwind(AssertUnwindSafe(|| {
             segment(&mut volume, &arena, sets[2].1, 2, 3)
@@ -4058,7 +4057,7 @@ fn a_serving_clock_that_unwinds_in_the_flush_ahead_of_a_longer_segment_leaves_th
         assert_eq!(
             (offered.is_err(), scripted.get(), control.gone()),
             (unwinds, None, false),
-            "premise: unwinds {unwinds}: the call's second reading unwound where scripted, on a live device"
+            "premise: unwinds {unwinds}: the call's first reading unwound where scripted, on a live device"
         );
         let first = device_byte(&storage, sets[0].0.locator()) as u64;
         if unwinds {
@@ -4521,7 +4520,7 @@ fn a_serving_clock_that_unwinds_at_a_write_s_own_reading_leaves_the_volume_lost_
     use super::super::volume_fixture::{Device, ample_io};
     use super::super::writable_tests::{bytes, reserve};
     use crate::storage::ReceiveError;
-    for (join, skip) in [(0, 0), (2 * UNIT, 0), (2 * UNIT, 2)] {
+    for (join, skip) in [(0, 0), (2 * UNIT, 0), (2 * UNIT, 1)] {
         let row = format!("write_join {join}, the reading behind {skip}");
         let storage = crate::storage::owner_fixture::storage_joining(join);
         let buffers = crate::storage::owner_fixture::arena(8);
@@ -4661,3 +4660,6 @@ mod marks;
 
 #[path = "write_place_tests.rs"]
 mod places;
+
+#[path = "write_pages_tests.rs"]
+mod pages;

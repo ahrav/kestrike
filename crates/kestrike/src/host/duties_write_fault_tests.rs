@@ -1395,7 +1395,11 @@ fn a_withdrawal_that_waits_beside_the_ended_metadata_keeps_the_tenure_polling_wi
     assert_eq!(held.fills[1] + held.removals[1], 0);
     assert_eq!(refused_behind_the_end(&held), held.behind_end);
     let unheld = met(Meeting::Withdraws(Cause::Unheld));
-    assert_eq!(unheld.exit, Exit::Stopped);
+    assert!(
+        matches!(&unheld.exit, Exit::Fault(fault) if fault.starts_with(crate::host::serve::TAIL_LEFT)),
+        "the withdrawn tenure seals no block, so the stop leaves its pending records: {:?}",
+        unheld.exit
+    );
     assert!(unheld.behind_end >= 400, "{}", unheld.behind_end);
     assert_eq!(unheld.fills[1] + unheld.removals[1], 0);
 }

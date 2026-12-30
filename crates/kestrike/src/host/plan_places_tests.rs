@@ -30,22 +30,6 @@ fn rated_lab(keys_max: u64) -> Config {
     }
 }
 
-/// Both sides of 98,304 slots, each figure worked by hand. The slots counted here are those of the keys and the 64
-/// spare ones; a new volume holds one in 16 of them, 6,144, above for removals. A volume of 98,304 slots keeps one slot in 1,024
-/// free, 96, where the 64 spare slots are fewer, so its rated plan takes 96 / 2 = 48 PUTs: the queue of 192
-/// leaves 61 slots behind its 128 reads, the 48 PUTs take 48 of the 96 write buffers and the writes the other
-/// 48, and the table is 128 + 3 + 48 = 179. The table holds 128 + 48 = 176 request slots; each of two clients
-/// holds 64 GET places and 24 PUTs, 88, and a session as many; the index holds 48 fill records; the storage
-/// holds 2 x 176 + 16 = 368 lease credits and 177 rights an object; an object of the largest size charges 63
-/// units, so 177 x 63 = 11,151 units stand apart, 2 x 48 x 63 + 1 = 6,049 may stand retired and the low-unit
-/// mark is 1 + 48 x 63 + 6,049 = 9,074; the receive pool holds 32 packets for each PUT beside its
-/// reserve, 600 + 1,536 = 2,136; the arena holds 64 pages of 2 MiB; each turn budgets maintenance work equal to four
-/// times the storage's least work. A volume of 98,303 slots keeps 95 free and takes 47 PUTs with 49 writes in
-/// a table of 180. The lab's 1,088 slots keep 64 free and take 32 PUTs in a table of 192, with a receive
-/// pool of 1,624 and an arena of 60 pages. With no rate stated the volume of 98,304
-/// slots holds the `ebs` shape of 16 commands with 4 PUTs and the least maintenance work. The layout is the
-/// same with the rate and without it.
-///
 /// The table's depth and the small PUTs stand beside the rule, at volumes of 67,584, 98,304 and 978,469
 /// slots, which keep 66, 96 and 955 free. At 32,000 operations a second the table is the queue's: 33 PUTs in
 /// a table of 192, then 48 in 179, and a small PUT takes a place for each two free slots past those the large
@@ -92,12 +76,12 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
         .expect("the storage initializes");
     let owner = plan.owner(&storage).expect("the plan's caps");
     let shares = (owner.caps.slots, owner.peer_requests, owner.request_slots);
-    assert_eq!(shares, (88, 88, 176));
+    assert_eq!((shares, owner.common_gets), ((120, 56, 176), 64));
     assert_eq!(
         (owner.put.puts, owner.put.peer_puts, owner.peer_put_reserve),
         (48, 24, 24)
     );
-    assert_eq!((owner.serve.slots, owner.serve.replies), (88, 176));
+    assert_eq!((owner.serve.slots, owner.serve.replies), (120, 176));
     assert_eq!(owner.maintain_work, 4 * storage.maintain_minimum());
     let dataplane = plan.dataplane();
     let arena = dataplane.arena.validate().expect("the arena validates");
@@ -192,7 +176,8 @@ fn the_port_s_receive_ring_and_a_batch_fit_the_reserve_of_every_kind_and_stated_
             most = most.max(plan.receive());
             let dataplane = plan.dataplane();
             let ring = rx_ring_for(dataplane.receive, 16_384);
-            assert_eq!(ring, 512, "{named}");
+            let wanted = if kind == DeviceKind::Nvme { 1_024 } else { 512 };
+            assert_eq!(ring, wanted, "{named}");
             assert!(
                 usize::from(ring) + dataplane.batch <= dataplane.reserve as usize,
                 "{named}: a ring of {ring} and a batch of {} over a reserve of {}",
@@ -227,7 +212,8 @@ fn of_48_puts() -> Config {
 fn forty_eight_puts_in_flight_are_each_published_and_the_forty_ninth_is_refused_for_its_place() {
     const EACH: usize = 24;
     let config = of_48_puts();
-    let plan = planned(&config).expect("the configuration plans");
+    let mut plan = planned(&config).expect("the configuration plans");
+    plan.owner.put.ahead = 1;
     let caps = (plan.owner.put.puts, plan.owner.put.peer_puts);
     assert_eq!(
         (plan.shaped().puts, caps, plan.depth()),

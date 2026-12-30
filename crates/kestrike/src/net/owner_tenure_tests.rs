@@ -4,7 +4,7 @@ use crate::failover::records::{
     CreationSource, Layout, Lineage, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::serving::{Cause, Event, State, Token};
-use crate::net::owner_tests::{ONE_REPLY_RING, PRINCIPALS};
+use crate::net::owner_tests::{ONE_REPLY_RING, PRINCIPALS, Whole};
 use crate::net::owner_view::tenure_of;
 use crate::net::ownership::{
     ActivatedEpoch, OwnershipBody, Shard, ShardGeneration, Tenure, Validity,
@@ -38,14 +38,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
         let Some(pages) = self.coverage.as_ref().map(|fencing| fencing.pages()) else {
             return 0;
         };
-        let on = page_of(key, pages);
-        let at: Vec<usize> = (0..self.invalidations.len())
-            .filter(|&i| page_of(&self.invalidations[i].0.0, pages) == on)
-            .collect();
-        for (k, &i) in at.iter().enumerate().take(at.len() / 2) {
-            self.invalidations.swap(i, at[at.len() - 1 - k]);
-        }
-        at.len()
+        self.held.reverse(page_of(key, pages))
     }
 }
 
@@ -508,7 +501,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
         report: &mut owner.report,
         denied: None,
     };
-    sender.send(&mut std::iter::once(frame));
+    sender.send(&mut Whole(std::iter::once(frame)));
     owner.report.sent - sent
 }
 

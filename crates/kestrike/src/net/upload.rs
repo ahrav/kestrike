@@ -80,17 +80,25 @@ use crate::storage::{
 
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
 use super::datagram::PeerId;
-use super::fetch::{FetchCoreError, Releases};
+use super::fetch::{FetchCoreError, GAP_WAIT_US, Releases};
 use super::frame::{Header, Kind, PUT_AHEAD, Status, put_offset, put_pad};
-use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
+use super::geometry::{FLOWS, FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::Operation;
 use super::requests::RequestId;
 use super::serve::header;
 use super::session::Admitted;
 use super::slot_index::{Marks, Timers};
 
+/// When bit 0 represents fragment `i + FLOWS`, `OWN_FLOW` selects the receipt bits for fragment `i`'s flow.
+const OWN_FLOW: u64 = 0x0101_0101_0101_0101;
+
+const _: () = assert!(FLOWS == 8, "`OWN_FLOW` has one bit in eight");
+
 const PARKED: u8 = 1;
 const ARMED: u8 = 2;
+const AHEAD_SLOTS: usize = 4;
+/// `UNRESTED` marks a table slot with no filed tag.
+const UNRESTED: u32 = u32::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
@@ -175,6 +183,35 @@ impl Shape {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct TakesAhead {
+    epoch: u64,
+    stated: u16,
+    larger: u32,
+    cut: u16,
+}
+
+impl TakesAhead {
+    fn of(session: Admitted, ready: &Header) -> Self {
+        let stated = formed_ahead(ready.put_ahead);
+        Self {
+            epoch: session.epoch,
+            stated,
+            larger: u32::from(stated >> 8).min(session.caps.window),
+            cut: ready.cut_ahead,
+        }
+    }
+
+    fn ahead(&self, shape: Shape) -> (u32, u32) {
+        let first = FragmentGeometry::ahead_first(self.cut, shape.total());
+        match (shape.count(FRAGMENT_LEN), first) {
+            (1, _) => (FRAGMENT_LEN, u32::from(sends_ahead(self.stated, 1).0)),
+            (2.., Some(first)) if self.larger > 1 => (first, self.larger.min(shape.count(first))),
+            _ => (FRAGMENT_LEN, 0),
+        }
+    }
+}
+
 #[cfg_attr(test, derive(Debug))]
 pub struct Upload {
     peer: PeerId,
@@ -187,7 +224,7 @@ pub struct Upload {
     shape: Option<Shape>,
     /// The first fragment's length. A PUT READY accepted in `Phase::Prepared` sets `cut` to [`FRAGMENT_LEN`] minus `header.offset`.
     cut: u32,
-    ahead: bool,
+    ahead: u32,
     lead: bool,
     base: u32,
     /// The count of fragments, from fragment 0 upward and without a gap, that count as sent: a send took each one's DATA frame, and that send or an earlier one stands. A PUT ACK is taken only at or below it and a canonical READY carries receipt index 0, so the receipt base stays at or below it. The count stands on the upload, since the slots below the receipt base free and hold other fragments, and it falls only where a first send is reported unsent.
@@ -208,6 +245,8 @@ pub struct Upload {
     /// The count starts at admission and resets on prepare, READY, ACK, PUT AUTHORITY matching the upload's serial in `Prepared`, full receipt or cancel. It counts staged control frames, including the first send, and subtracts frames the transport leaves untaken. Its 64-bit width accommodates the first send plus `u32::MAX` resends.
     sends: u64,
     retry_us: u64,
+    /// The least end of a gap's wait among the held fragments, or `u64::MAX`.
+    gap_us: u64,
     deadline_us: u64,
     outcome: Option<UploadOutcome>,
 }
@@ -240,7 +279,8 @@ impl Upload {
         shape.matches(header)
             && match header.kind {
                 Kind::PutReady => {
-                    (self.phase == Phase::Prepared && !self.ahead) || named == self.cut
+                    (matches!(self.phase, Phase::Ahead | Phase::Prepared) && self.ahead == 0)
+                        || named == self.cut
                 }
                 Kind::PutAck => header.count == shape.count(self.cut),
                 _ => true,
@@ -249,6 +289,15 @@ impl Upload {
 
     fn undecided(&self) -> bool {
         self.outcome.is_none()
+    }
+
+    fn rests(&self) -> bool {
+        self.undecided() && !self.cancelled && self.phase != Phase::Authority
+    }
+
+    fn seen(&self) -> (Option<UploadOutcome>, bool, bool) {
+        let granted = matches!(self.phase, Phase::Ready | Phase::Received);
+        (self.outcome, self.phase == Phase::Authority, granted)
     }
 
     fn decide(&mut self, outcome: UploadOutcome) {
@@ -297,7 +346,7 @@ impl Upload {
     fn takes_data(&self) -> bool {
         let sends = match self.phase {
             Phase::Ready => true,
-            Phase::Ahead | Phase::Prepared => self.ahead,
+            Phase::Ahead | Phase::Prepared => self.ahead != 0,
             Phase::Begin | Phase::Authority | Phase::Received => false,
         };
         self.undecided() && !self.cancelled && sends
@@ -322,7 +371,9 @@ impl Upload {
     fn timer(&self) -> Option<u64> {
         match self.outcome {
             Some(_) => None,
-            None if self.waits() && !self.due => Some(self.retry_us.min(self.deadline_us)),
+            None if self.waits() && !self.due => {
+                Some(self.retry_us.min(self.gap_us).min(self.deadline_us))
+            }
             None => Some(self.deadline_us),
         }
     }
@@ -338,21 +389,31 @@ impl Upload {
         match (self.phase, self.shape) {
             (Phase::Begin, _) | (_, None) => self.begin(now_us),
             (Phase::Ahead, _) if self.lead => self.begin(now_us),
-            (_, Some(shape)) => Header {
-                flags: if self.phase == Phase::Ahead {
-                    PUT_AHEAD
-                } else {
-                    0
-                },
-                allocation: self.serial,
-                total: shape.total(),
-                metadata_len: shape.metadata_len,
-                body_len: shape.body_len,
-                count: FragmentGeometry::fragments(shape.total()) as u32,
-                grant: u32::from(self.ahead),
-                remaining_ms: shape.ttl_ms,
-                ..header(Kind::PutPrepare, self.wire, self.key)
+            (_, Some(shape)) => self.lengths(shape),
+        }
+    }
+
+    fn lengths(&self, shape: Shape) -> Header {
+        let cut = if self.ahead == 0 {
+            FRAGMENT_LEN
+        } else {
+            self.cut
+        };
+        Header {
+            flags: if self.phase == Phase::Ahead {
+                PUT_AHEAD
+            } else {
+                0
             },
+            allocation: self.serial,
+            total: shape.total(),
+            metadata_len: shape.metadata_len,
+            body_len: shape.body_len,
+            count: shape.count(cut),
+            grant: self.ahead,
+            offset: u64::from(FRAGMENT_LEN - cut),
+            remaining_ms: shape.ttl_ms,
+            ..header(Kind::PutPrepare, self.wire, self.key)
         }
     }
 
@@ -369,17 +430,6 @@ impl Upload {
     }
 }
 
-/// Whether a held fragment counts as sent, and whether a report that the transport left its DATA frame unsent takes that back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sent {
-    /// The fragment awaits its first send that stands: its frame is still to be taken, or a report named each send of it unsent.
-    No,
-    /// One send took the frame. The report of that send's batch may still name the frame unsent, which takes the count back.
-    First,
-    /// A send took the frame again after an earlier one stood, so the fragment counts as sent whatever the later reports name.
-    Stood,
-}
-
 /// [`writable`](Self::writable) returns the bytes only while the slot holds no fragment and the buffer has no device reference. A device reference keeps the slot held until the reference ends, so the bytes a device reads stay fixed.
 pub struct SourceSlot<'a> {
     buffer: Buffer<'a>,
@@ -390,12 +440,14 @@ pub struct SourceSlot<'a> {
     /// Neighbors in the holder's chain; `next` alone links a free slot into the free list.
     prev: Option<u32>,
     next: Option<u32>,
-    /// The time before which a receipt mask naming this fragment as a hole resends nothing.
+    /// The time before which a receipt mask naming this fragment as a hole resends nothing, unless it shows a loss while `gap` is set.
     guard_us: u64,
+    /// Whether `guard_us` ends a gap's wait. The fragment is due from then on.
+    gap: bool,
     /// Whether the held fragment waits for a send.
     due: bool,
-    /// Whether the held fragment counts as sent; `fill` starts each fragment at `No`.
-    sent: Sent,
+    /// The sends that took the held fragment's frame, at most `u8::MAX`.
+    sends: u8,
     /// The crc32c of the held fragment's bytes, as the frame's body crc carries it.
     crc: u32,
 }
@@ -410,14 +462,32 @@ impl<'a> SourceSlot<'a> {
             prev: None,
             next: None,
             guard_us: 0,
+            gap: false,
             due: false,
-            sent: Sent::No,
+            sends: 0,
             crc: 0,
         }
     }
 
     pub(super) fn crc(&self) -> u32 {
         self.crc
+    }
+
+    fn repeat(&mut self, now_us: u64, retry_us: u64) {
+        self.due = true;
+        self.gap = false;
+        self.guard_us = now_us.saturating_add(retry_us);
+    }
+
+    fn end_gap(&mut self) {
+        if std::mem::take(&mut self.gap) {
+            self.guard_us = 0;
+        }
+    }
+
+    /// The sends of the held fragment ahead of the one that took it last.
+    pub(super) fn resends(&self) -> u8 {
+        self.sends.saturating_sub(1)
     }
 
     /// The fragment index of a slot on a chain, which always holds one.
@@ -449,12 +519,23 @@ impl<'a> SourceSlot<'a> {
     }
 }
 
+pub(crate) fn formed_ahead(put_ahead: u16) -> u16 {
+    if put_ahead & 0xFF != 0 { put_ahead } else { 0 }
+}
+
+/// The first flag covers DATA of a one-fragment upload and the second covers PREPARE: each frame then leaves with BEGIN.
+pub(crate) fn sends_ahead(formed: u16, fragments: u32) -> (bool, bool) {
+    let single = formed & 0xFF != 0 && fragments == 1;
+    (single, single || formed >> 8 != 0 && fragments >= 2)
+}
+
 /// The client's uploads: their timers, due frames and source slots.
 ///
 /// - A slot on the free list holds no fragment and no device reference; every other slot is on the chain of the upload whose fragment it holds, ascending by index.
 /// - The event that leaves a held slot unneeded, a receipt past its fragment or its upload's decision or cancel, frees it unless a device still reads it, which sets the `PARKED` bit of `pending` until a later release frees it.
 /// - `timers` holds, by table slot, the time `tick` next acts on each undecided upload, and no timer elsewhere.
 /// - `marked` names every upload with a control frame due, and `data` every upload that may hold a due fragment below its grant.
+/// - [`rest`](UploadCore::rest) stores the caller's tag in `rested` at the upload's table slot. The core moves the tag to `woken` on the first subsequent upload change caused by a reply, timer, send refusal, or session end. [`drain_rested`](UploadCore::drain_rested) returns the queued tags and clears `woken`.
 pub struct UploadCore<'a> {
     config: UploadConfig,
     /// The release board of the namespace the core was built from, and that namespace's number on it.
@@ -480,7 +561,11 @@ pub struct UploadCore<'a> {
     runnable: Box<[u16]>,
     /// The `PARKED` bit in `pending` signals that device references or staged frames may keep upload slots from being reclaimed. `tick` retries release until it reclaims those slots.
     pending: u8,
-    takes_ahead: (u64, u16),
+    takes_ahead: TakesAhead,
+    /// `rested[slot]` is the tag filed for the upload in table slot `slot`, or [`UNRESTED`].
+    rested: Box<[u32]>,
+    /// `woken` queues moved tags until [`drain_rested`](UploadCore::drain_rested) returns them.
+    woken: Vec<u32>,
     /// RESULT frames an upload accepted and decided on.
     #[cfg(test)]
     results: u64,
@@ -493,12 +578,15 @@ impl<'a> UploadCore<'a> {
         self.results
     }
 
-    /// Bytes a core over a table of `slots` request slots charges: a live index entry, a runnable entry, a timer and two due bits for each slot.
+    /// `charge` budgets one live index entry, one runnable entry, one timer, two due bits, one filed tag, and one woken tag per request slot.
     pub fn charge(slots: u32) -> usize {
-        2 * slots as usize * size_of::<u16>() + Timers::charge(slots) + 2 * Marks::charge(slots)
+        2 * slots as usize * size_of::<u16>()
+            + 2 * slots as usize * size_of::<u32>()
+            + Timers::charge(slots)
+            + 2 * Marks::charge(slots)
     }
 
-    /// `new` charges `budget` [`charge`](Self::charge) bytes, for a live index entry, a runnable entry, a timer and two due bits per table slot, so admission fits within the initial allocation. Each [`ClientRequests`] supports at most one upload core.
+    /// `new` charges `budget` [`charge`](Self::charge) bytes.
     ///
     /// # Errors
     ///
@@ -541,7 +629,9 @@ impl<'a> UploadCore<'a> {
             data_cursor: 0,
             runnable: vec![0; table as usize].into_boxed_slice(),
             pending: 0,
-            takes_ahead: (0, 0),
+            takes_ahead: TakesAhead::default(),
+            rested: vec![UNRESTED; table as usize].into_boxed_slice(),
+            woken: Vec::with_capacity(table as usize),
             #[cfg(test)]
             results: 0,
         })
@@ -555,9 +645,35 @@ impl<'a> UploadCore<'a> {
         );
     }
 
-    pub(super) fn owner_takes(&mut self, epoch: u64, put_ahead: u16) {
-        if self.takes_ahead.0 != epoch {
-            self.takes_ahead = (epoch, put_ahead);
+    pub(super) fn owner_takes(&mut self, session: Admitted, ready: &Header) {
+        self.takes_ahead = TakesAhead::of(session, ready);
+    }
+
+    #[cfg(test)]
+    pub(super) fn reread(&mut self, read: fn(u16) -> u16) {
+        let takes = &mut self.takes_ahead;
+        takes.stated = read(takes.stated);
+        takes.larger = u32::from(takes.stated >> 8);
+    }
+
+    pub(super) fn holds_share(
+        &self,
+        requests: &ClientRequests<'_>,
+        session: Admitted,
+        get_waits: bool,
+    ) -> bool {
+        let share = self.share(session.epoch);
+        let (table, uploads) = (requests.table(), self.live.len() as u32);
+        let slots = session.caps.slots.min(table.slots()).min(table.peer_cap());
+        let live = table.census().live();
+        let last = (get_waits || live > uploads) && live + 1 >= slots;
+        share > 0 && (uploads >= share || last && uploads >= slots.div_ceil(2))
+    }
+
+    pub(super) fn share(&self, epoch: u64) -> u32 {
+        match self.takes_ahead.epoch == epoch {
+            true => u32::from(self.takes_ahead.stated & 0xFF).saturating_sub(1),
+            false => 0,
         }
     }
 
@@ -611,7 +727,7 @@ impl<'a> UploadCore<'a> {
                     next,
                     guard_us,
                     due,
-                    slot.sent,
+                    slot.sends,
                     crc,
                     slot.bytes().to_vec(),
                 )
@@ -655,7 +771,7 @@ impl<'a> UploadCore<'a> {
                 serial: 0,
                 shape: None,
                 cut: FRAGMENT_LEN,
-                ahead: false,
+                ahead: 0,
                 lead: false,
                 base: 0,
                 sent_prefix: 0,
@@ -670,10 +786,12 @@ impl<'a> UploadCore<'a> {
                 handed: false,
                 sends: 0,
                 retry_us: now_us,
+                gap_us: u64::MAX,
                 deadline_us: now_us.saturating_add(wait_us),
                 outcome: None,
             })
         })?;
+        self.rested[usize::from(id.slot())] = UNRESTED;
         let at = self.live.partition_point(|&slot| slot < id.slot());
         self.live.insert(at, id.slot());
         // A new upload's BEGIN is due, so `tick` acts on it next at its deadline.
@@ -701,17 +819,25 @@ impl<'a> UploadCore<'a> {
             body_len,
             ttl_ms,
         };
-        let (epoch, count) = self.takes_ahead;
-        let taken = upload.epoch == epoch && count != 0 && shape.count(FRAGMENT_LEN) == 1;
+        let takes = Some(self.takes_ahead).filter(|takes| takes.epoch == upload.epoch);
+        let takes = takes.unwrap_or_default();
+        let (cut, ahead) = match self.slots.len() {
+            0..AHEAD_SLOTS => (FRAGMENT_LEN, 0),
+            _ => takes.ahead(shape),
+        };
+        let fragments = shape.count(FRAGMENT_LEN);
+        let (_, lengths) = sends_ahead(takes.stated, fragments);
+        let early = ahead != 0 || (lengths && fragments >= 2);
         match (upload.phase, upload.shape) {
-            (Phase::Begin, _) if !taken => Err(PrepareRefused::Phase),
+            (Phase::Begin, _) if !early => Err(PrepareRefused::Phase),
             (_, Some(prepared)) if prepared == shape => Ok(()),
             (_, Some(_)) => Err(PrepareRefused::Mismatch),
             _ if ttl_ms == 0 => Err(PrepareRefused::Ttl),
             _ => {
                 upload.shape = Some(shape);
-                upload.ahead = taken;
-                upload.grant = u32::from(taken);
+                upload.ahead = ahead;
+                upload.cut = cut;
+                upload.grant = ahead;
                 upload.lead = upload.phase == Phase::Begin && upload.due;
                 upload.phase = match upload.phase {
                     Phase::Begin => Phase::Ahead,
@@ -781,6 +907,10 @@ impl<'a> UploadCore<'a> {
         let at = free.ok_or(SupplyRefused::Slots)?;
         // The last free slot goes only to the fragment the receipt base waits for, so whenever every slot is full the upload that took the last one holds its base fragment.
         if slots[at as usize].next.is_none() {
+            // Reserving the last free source slot for an upload that has received READY prevents uploads awaiting READY from occupying every slot.
+            if upload.phase != Phase::Ready {
+                return Err(SupplyRefused::Slots);
+            }
             debug_assert_eq!(
                 std::iter::successors(upload.first, |&at| slots[at as usize].next).count(),
                 upload.held as usize,
@@ -838,8 +968,9 @@ impl<'a> UploadCore<'a> {
         slot.prev = after;
         slot.next = before;
         slot.guard_us = 0;
+        slot.gap = false;
         slot.due = true;
-        slot.sent = Sent::No;
+        slot.sends = 0;
         slot.crc = sum;
         match after {
             Some(after) => slots[after as usize].next = Some(at),
@@ -871,14 +1002,48 @@ impl<'a> UploadCore<'a> {
         let slot = id.slot();
         if upload.handed {
             upload.cancelled = true;
+            upload.gap_us = u64::MAX;
             upload.due = true;
             upload.sends = 0;
             self.marked.set(slot);
         } else {
             upload.decide(UploadOutcome::NotStarted);
         }
+        self.touch(slot);
         self.timers.set(usize::from(slot), upload.timer());
         self.pending |= PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
+    }
+
+    /// On success, `rest` replaces the upload's pending tag. The next `touch` for that slot queues the tag for `drain_rested`.
+    pub fn rest(&mut self, requests: &ClientRequests<'_>, id: RequestId, tag: u32) -> bool {
+        self.check_pair(requests);
+        let files = tag != UNRESTED && requests.upload(id).is_some_and(Upload::rests);
+        if files {
+            self.rested[usize::from(id.slot())] = tag;
+        }
+        files
+    }
+
+    pub fn drain_rested(&mut self, mut each: impl FnMut(u32)) {
+        for tag in self.woken.drain(..) {
+            each(tag);
+        }
+    }
+
+    #[inline]
+    fn touch(&mut self, slot: u16) {
+        let tag = std::mem::replace(&mut self.rested[usize::from(slot)], UNRESTED);
+        if tag != UNRESTED {
+            self.woken.push(tag);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn idle(&self, requests: &ClientRequests<'_>, id: RequestId, supplied: u32) -> bool {
+        requests.upload(id).is_some_and(|upload| {
+            let full = (upload.shape).is_some_and(|shape| supplied >= shape.count(upload.cut));
+            upload.rests() && (!upload.takes_data() || full)
+        })
     }
 
     /// Lets `close` release an upload whose outcome is `Unknown`; false for any other outcome.
@@ -1115,23 +1280,19 @@ impl<'a> UploadCore<'a> {
         if !send(upload.epoch, header, at as u16, source) {
             // The frames this turn staged before the refusal still read the upload's slots, so their release waits for the next tick.
             upload.decide(upload.uncertain());
+            self.touch(slot);
             self.timers.set(usize::from(slot), upload.timer());
             self.pending |= PARKED * u8::from(upload.first.is_some());
             return false;
         }
         let taken = &mut self.slots[at as usize];
         taken.due = false;
-        // A mark this send finds is that of a send that stood: the report of a first send left unsent clears it.
-        taken.sent = if taken.sent == Sent::No {
-            Sent::First
-        } else {
-            Sent::Stood
-        };
+        taken.sends = taken.sends.saturating_add(1);
         // The count passes this fragment where it is the next one, and behind it each sent fragment that follows with no gap.
         let mut next = Some(at);
         while let Some(here) = next {
             let held = &self.slots[here as usize];
-            if held.index() != upload.sent_prefix || held.sent == Sent::No {
+            if held.index() != upload.sent_prefix || held.sends == 0 {
                 break;
             }
             upload.sent_prefix += 1;
@@ -1152,8 +1313,8 @@ impl<'a> UploadCore<'a> {
         let Some(upload) = requests.upload_mut(id) else {
             return;
         };
-        if self.slots[at as usize].sent == Sent::First {
-            self.slots[at as usize].sent = Sent::No;
+        if self.slots[at as usize].sends == 1 {
+            self.slots[at as usize].sends = 0;
             upload.sent_prefix = upload.sent_prefix.min(index);
         }
         if upload
@@ -1191,6 +1352,7 @@ impl<'a> UploadCore<'a> {
         };
         let retry_us = self.config.retry_us;
         let settled = !upload.undecided();
+        let seen = upload.seen();
         let mut follows = false;
         match (header.kind, upload.phase) {
             _ if settled && !matches!(header.kind, Kind::PutResult | Kind::PutError) => {
@@ -1231,7 +1393,7 @@ impl<'a> UploadCore<'a> {
                 upload.due = upload.cancelled;
                 upload.retry_us = now_us.saturating_add(retry_us);
                 upload.receipt(header.index, now_us, retry_us);
-                if upload.ahead && header.flags & PUT_AHEAD == 0 {
+                if upload.ahead != 0 && header.flags & PUT_AHEAD == 0 {
                     let mut at = upload.first;
                     while let Some(here) = at {
                         let held = &mut self.slots[here as usize];
@@ -1261,10 +1423,13 @@ impl<'a> UploadCore<'a> {
                 } else {
                     0
                 };
+                if mask_at_base {
+                    upload.gap_us = u64::MAX;
+                }
                 if named > 0 {
                     let mut at = upload.first;
                     while let Some(here) = at {
-                        let slot = &self.slots[here as usize];
+                        let slot = &mut self.slots[here as usize];
                         let index = slot.index();
                         at = slot.next;
                         if index < base {
@@ -1274,17 +1439,27 @@ impl<'a> UploadCore<'a> {
                         if rel > named {
                             break;
                         }
-                        let hole = rel == 0 || mask & 1 << (rel - 1) == 0;
-                        if hole && now_us >= slot.guard_us {
-                            let slot = &mut self.slots[here as usize];
-                            slot.due = true;
-                            slot.guard_us = now_us.saturating_add(retry_us);
+                        if rel > 0 && mask & 1 << (rel - 1) != 0 {
+                            slot.end_gap();
+                            continue;
+                        }
+                        // A later fragment of the hole's own flow shows a loss. Any other hole first waits `GAP_WAIT_US`.
+                        let later = mask.checked_shr(rel + FLOWS - 1).unwrap_or(0);
+                        let lost = later & OWN_FLOW != 0;
+                        if !lost && !slot.gap && now_us >= slot.guard_us {
+                            slot.gap = true;
+                            slot.guard_us = now_us.saturating_add(GAP_WAIT_US);
+                        }
+                        if now_us >= slot.guard_us || (lost && slot.gap) {
+                            slot.repeat(now_us, retry_us);
                             if upload
                                 .cursor
                                 .is_none_or(|cursor| self.slots[cursor as usize].index() > index)
                             {
                                 upload.cursor = Some(here);
                             }
+                        } else if slot.gap {
+                            upload.gap_us = upload.gap_us.min(slot.guard_us);
                         }
                     }
                 }
@@ -1339,6 +1514,9 @@ impl<'a> UploadCore<'a> {
                 PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
         }
         self.mark_data(id.slot(), upload);
+        if upload.seen() != seen {
+            self.touch(id.slot());
+        }
         if follows {
             Self::follow(requests, session, header);
         }
@@ -1417,15 +1595,18 @@ impl<'a> UploadCore<'a> {
                 } else {
                     upload.due = true;
                     upload.retry_us = now_us.saturating_add(retry_us);
+                    upload.gap_us = u64::MAX;
                     self.marked.set(slot as u16);
                     // A retry in `Ready` resends every held fragment the receipt has not passed, with the PREPARE it queued.
                     upload.lead = upload.phase == Phase::Ahead;
-                    if upload.phase == Phase::Ready && upload.takes_data() {
+                    let unanswered = upload.phase == Phase::Ahead && upload.ahead > 1;
+                    if (upload.phase == Phase::Ready || unanswered) && upload.takes_data() {
                         let mut at = upload.first;
                         while let Some(here) = at {
                             let held = &mut self.slots[here as usize];
                             if held.index() >= upload.base {
                                 held.due = true;
+                                held.end_gap();
                             }
                             at = held.next;
                         }
@@ -1433,8 +1614,27 @@ impl<'a> UploadCore<'a> {
                         self.mark_data(slot as u16, upload);
                     }
                 }
+            } else if now_us >= upload.gap_us {
+                // The receipt named the other fragments, so the holes alone go again.
+                upload.gap_us = u64::MAX;
+                let mut at = upload.first;
+                while let Some(here) = at {
+                    let held = &mut self.slots[here as usize];
+                    at = held.next;
+                    if !held.gap || held.index() < upload.base {
+                        continue;
+                    }
+                    if now_us >= held.guard_us {
+                        held.repeat(now_us, retry_us);
+                    } else {
+                        upload.gap_us = upload.gap_us.min(held.guard_us);
+                    }
+                }
+                upload.cursor = first_due(&self.slots, upload.first);
+                self.mark_data(slot as u16, upload);
             }
             if !upload.undecided() {
+                self.touch(slot as u16);
                 self.pending |=
                     PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
             }
@@ -1467,6 +1667,7 @@ impl<'a> UploadCore<'a> {
     /// Decides `upload`, in table slot `slot`, as its possible send makes it, `Unknown` or `NotStarted`, and frees the slots it held.
     fn end(&mut self, slot: u16, upload: &mut Upload) {
         upload.decide(upload.uncertain());
+        self.touch(slot);
         self.timers.set(usize::from(slot), upload.timer());
         self.pending |= PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
     }

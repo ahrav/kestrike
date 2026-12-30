@@ -214,7 +214,7 @@ fn first_start(exits: Exits) -> Volume {
             assert_eq!(exits, Exits::Writing(Written::Outstanding));
             drop(stop(table, &control));
         }
-        Release::Unconnected => panic!("the first start connected"),
+        Release::Unconnected | Release::Refused => panic!("the first start connected"),
     }
     assert_eq!(
         (
@@ -612,6 +612,7 @@ struct Later {
     sent: Vec<&'static str>,
     /// What the link's cell held at each call of the park.
     took: Vec<Option<Status>>,
+    opened: String,
 }
 
 /// One incarnation of the host over `volume` through [`incarnate`], as the start of a process behind the first
@@ -648,6 +649,7 @@ fn later_start_on(
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
     let stop = AtomicBool::new(false);
     let took = RefCell::new(Vec::new());
+    let mut opened = Vec::new();
     let ending = inline(|| {
         incarnate(
             (&HostGate::qualified(), StandbyGate::qualified()),
@@ -665,6 +667,7 @@ fn later_start_on(
                 execution: Execution::new([0; EXECUTION]),
                 client: client(&volume.store),
                 local: &mut owner_records(&volume.setup),
+                state: &volume.setup.state,
                 plane,
                 refusals: &mut Refusals::default(),
                 device: Device {
@@ -697,7 +700,7 @@ fn later_start_on(
                 attached: &mut || panic!("a restart role asks for no device reading"),
                 record: &mut std::io::sink(),
                 sink: &mut std::io::sink(),
-                opens: &mut std::io::sink(),
+                opens: &mut opened,
                 patience_us: u64::MAX,
                 time: &Source::INITIAL,
             },
@@ -706,6 +709,7 @@ fn later_start_on(
                 |_, _, _, _| Ok(()),
                 |client| Ok(Lane::inline(client.take().expect("the client"), &storage)),
                 |_| {},
+                |_| false,
             ),
             |_, _, _| Some(Exit::Fault("the later start served".to_owned())),
             |held| match held {
@@ -720,16 +724,28 @@ fn later_start_on(
             },
         )
     });
-    assert!(
-        matches!(ending.stopped, Stopped::Custody(Ok(()))),
-        "the caller's stop takes the driver the later start connected"
+    let kept_from_its_record = matches!(
+        ending.open,
+        Opening::Refused(super::cause::Cause::Fresh(fresh::Check::Persist(_)))
     );
+    match ending.stopped {
+        Stopped::Custody(taken) => assert_eq!(
+            taken,
+            Ok(()),
+            "the caller's stop takes the driver the later start connected"
+        ),
+        Stopped::Nothing(_) => assert!(
+            kept_from_its_record,
+            "only a start kept from its local record connects no driver"
+        ),
+    }
     Later {
         exit: ending.exit,
         left: ending.left,
         open: ending.open,
         sent: commands(&volume.registry).split_off(first),
         took: took.into_inner(),
+        opened: String::from_utf8(opened).expect("the open's line"),
     }
 }
 
