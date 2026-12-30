@@ -5604,7 +5604,8 @@ fn tick_uses(warm: &str) -> Vec<String> {
 #[test]
 fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
-    let named = [
+    // The lines of each tree's own file, by the form the case is built in: this head's nine, and the six of them that the start tree's file holds, which names the tick in no `ORDER_RUN` and in neither closure `run`.
+    let head = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
         "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
@@ -5615,6 +5616,18 @@ fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_
         ".map(|runs| pending(runs).min(INSTALL_RUN) as u64)",
         "(destination, &pairs[at..pairs.len().min(at + INSTALL_RUN)])",
     ];
+    let start = [
+        "pub(super) const INSTALL_RUN: usize = 1 << 20;",
+        "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
+        "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
+        "let mut left = INSTALL_RUN;",
+        ".map(|runs| pending(runs).min(INSTALL_RUN) as u64)",
+        "(destination, &pairs[at..pairs.len().min(at + INSTALL_RUN)])",
+    ];
+    let named: &[&str] = match include_str!("binding.rs") != include_str!("binding_start.rs") {
+        true => &head,
+        false => &start,
+    };
     assert_eq!(tick_uses(warm), named);
     let literal = warm.replacen("let mut left = INSTALL_RUN;", "let mut left = 16;", 1);
     assert_eq!(tick_uses(&literal).len(), named.len() - 1);
