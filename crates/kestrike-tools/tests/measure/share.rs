@@ -1020,9 +1020,67 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
             "cache-3" => swapped(text, "[\"load\", \"steady\"", "[\"load\", \"refill\""),
             _ => text,
         }),
+        ("bodies", |name, text| match name {
+            "cache-3" => ran_with(text, "\"bodies\": {\"word\": \"whole\"}"),
+            _ => text,
+        }),
+        ("bounds", |name, text| match name.split_once('-') {
+            Some(("cache", "3")) => ran_with(text, "\"bounds\": {\"fills\": 64, \"gets\": 32}"),
+            Some(("cache", at)) if !at.starts_with("state") => {
+                ran_with(text, "\"bounds\": {\"fills\": 64, \"gets\": 64}")
+            }
+            _ => text,
+        }),
+        ("recovery share", |name, text| match name {
+            "cache-3" => ran_with(
+                text,
+                "\"recovery_share\": {\"bytes\": 4096, \"interval\": 8, \"owners\": 1}",
+            ),
+            _ => text,
+        }),
     ] {
         let differ = format!("the settings differ in {name}: ");
         refused("unlike", &[&differ], &edited("hit", "half", edit));
+    }
+}
+
+fn ran_with(text: String, member: &str) -> String {
+    let own = "\"fills_in_flight\": 64";
+    swapped(text, own, &format!("{own}, {member}"))
+}
+
+#[test]
+fn hits_are_bounded_by_the_gets_that_the_owners_held_in_flight_and_by_the_workload_s_requests() {
+    for (gets, limit) in [("63", "in-flight"), ("64", "owner-thread")] {
+        let edit: Edit = match gets {
+            "63" => |_, text| {
+                text.replace(
+                    "\"fills_in_flight\": 64",
+                    "\"fills_in_flight\": 64, \"bounds\": {\"fills\": 64, \"gets\": 63}",
+                )
+            },
+            _ => |_, text| {
+                text.replace(
+                    "\"fills_in_flight\": 64",
+                    "\"fills_in_flight\": 64, \"bounds\": {\"fills\": 64, \"gets\": 64}",
+                )
+            },
+        };
+        let series = Made {
+            rates: SPREAD.to_vec(),
+            edit,
+            ..made("hit", "saturation")
+        };
+        let (_, record) = judged(&[series]);
+        let bounds = format!("(fills 64, gets {gets})");
+        stated(
+            &record,
+            &[
+                ("rows.0.builds.0.limit", limit),
+                ("series.0.bounds", &bounds),
+                ("series.0.bodies", "unstated"),
+            ],
+        );
     }
 }
 

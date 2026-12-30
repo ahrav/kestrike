@@ -52,7 +52,8 @@ owner ran a shape that the product did not select. counted_s is the least count 
                                  Over several drives met is read against the quickest drive's raw figure
                                  and missed against the slowest's
 limit names what bounds the saturation: drive where bound is 0.95 or more; in-flight where the workload holds
-fewer requests than the ceiling needed, or for fills where the owners' records state fewer fills in flight;
+fewer requests than the ceiling needed, or where the owners' records state fewer: gets under bounds for hits, where
+they state it, and fills_in_flight for fills;
 owner-thread where the busy turns fill nine tenths of the phase and its burst, for fills less made_ns, the
 time in which the harness made them; unstated where an owner printed no such line, a fill's line states no
 made_ns or no record states the fills' count in flight, which is 1 to 1024; else unknown, as it reads with no sign looked at where the call
