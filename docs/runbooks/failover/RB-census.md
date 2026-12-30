@@ -472,8 +472,15 @@
   entries leaves by the census's own rule.
 - **Expected invariant:** the new value is above 0 and at most 4096 (`ZoneConfig::validate`); `cap` in the next
   document reads it.
-- **Timeout:** two ticks after the restart.
-- **Deviation:** the unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
+- **Timeout:** two ticks after the restart, or the longer time that
+  [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for a first tick of the zone,
+  as the Timeout of [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) states it.
+- **Deviation:** the unit reads `active` at the Timeout's end and no document of the new run stands: that is no
+  failure of the raise. Restart nothing, stop nothing and take no Rollback. Release `{directory_lock}`, leave
+  the deploy dispatch stopped, and go to
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service), which the ticket
+  `status-absent` opens as well. Behind the first document of the new run read `cap` and resume the dispatch
+  from the stop this step set. The unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
   The directory proof fails: stop. Every stop of this step ahead of the restart resumes the deploy dispatch
   from the stop that this step set. The proof's baseline is the first document read under `{directory_lock}` whose

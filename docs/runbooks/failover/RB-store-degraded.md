@@ -902,8 +902,14 @@ them.
   until the reopen step, across a boot of its host; the rollback that ends the last hold returns the unit to
   its state ahead of the first; a unit whose Rollback was cut can read `enabled` or run under its hold until
   the Retry or reconcile field's rule ends it; each watermark file keeps every mark its service raised.
-- **Timeout:** `TimeoutStopSec` of the unit (300 s).
-- **Deviation:** a unit already exited 3: leave it stopped. A reconciler whose configuration names the table
+- **Timeout:** for the tries at a unit's lock, `TimeoutStopSec` of the unit (300 s) from the first try. For each
+  stop command, `TimeoutStopSec` and one minute from its start: the service manager ends a run that has not
+  ended by itself at `TimeoutStopSec`, and the command exits 0 behind that with the unit `failed`.
+- **Deviation:** a stop command that has not returned at its Timeout: interrupt the command, which leaves the
+  stop job with the service manager, read `systemctl is-active kestrike-reconciler` and the unit's jobs, write no
+  `held` line, release the lock with `exec 8<&-` and leave the unit disabled. This run's `hold` line stands, so
+  each start that reads the holds waits. The unit is not shown stopped; the later read of the Action takes the
+  lock again. A unit already exited 3: leave it stopped. A reconciler whose configuration names the table
   cannot be shown stopped: the fleet is not shown closed (step R3). The same statement goes for a unit whose
   lock was not taken inside the Timeout, on which this run made no act; for a unit whose `disable` is not shown written out, because its
   `sync` failed or a read behind it did not print `disabled`, where a boot of that host ahead of the reopen
