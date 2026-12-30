@@ -387,10 +387,7 @@ pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unh
     }
 }
 
-pub(crate) fn left(
-    ends: bool,
-    up: impl FnOnce() -> Ended<Outcome, String>,
-) -> Custody<((End, String), bool)> {
+pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> Left {
     let ended = match catch_unwind(AssertUnwindSafe(up)) {
         Ok(ended) => ended,
         Err(unwound) => {
@@ -469,9 +466,12 @@ pub(crate) fn finished(end: End, line: impl Display, lines: Lines) -> u8 {
 /// What a start came to: its end, its line, and whether a device of it was not shown stopped.
 pub(crate) type Came = (End, String, bool);
 
+/// The custody that a start's steps left, with its end, its line and whether its release was held.
+type Left = Custody<((End, String), bool)>;
+
 /// Reads what [`guarded`] gave back. The owner lock ends with the process where a release was held or a device was left.
 pub(crate) fn settled(
-    ended: Result<(Custody<((End, String), bool)>, Option<BootMarkRefusal>), (End, String)>,
+    ended: Result<(Left, Option<BootMarkRefusal>), (End, String)>,
     lock: OwnerLock,
 ) -> Came {
     match ended {
