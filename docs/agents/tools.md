@@ -3604,8 +3604,11 @@ controls from `verification/obligations.json`.
 
 - `listing` and `run` take the options `--cfg`, `--module`, `--crate`, `--target`, `--arch`, `--list`,
   `--ignored`, `--output`, `--exit` and `--today`, and `run` under `--cfg ordinary` takes
-  `--outcomes`, or `--shares TARGET=N` for a run that made N calls of TARGET, each of one share of its
-  tests. Each writes one JSON report, its keys sorted, on
+  `--outcomes`, or `--shares TARGET=N` for a run that made N calls of TARGET, no `doc:` target, each of
+  one share of its tests. The judge takes the names of those calls from the text's lines, which a case
+  that writes to the program's streams can break or forge, and compares their builds by path alone. The
+  caller runs them on one build and gives one `--exit`, 0 only where every call of the run ended 0. Each
+  writes one JSON report, its keys sorted, on
   standard output; `select-tests: <reason>` for a refusal and `select-tests: policy gap: <gap>` for each
   policy gap on standard error; and exits with the report's code: 0 credited, 1 an inventory mismatch, 2
   a tool failure, 3 a zero selection, 4 an execution mismatch. A policy gap leaves the code as it is. An

@@ -699,7 +699,8 @@ fn two_summary_lines_under_one_header_add_their_counts() {
 }
 
 /// The text of `other` stands between two summary lines of `tools`, the third summary line of `tools` holds
-/// no case ahead of it, and `d` stands behind the last one.
+/// no case and no `Running` line ahead of it, and `d` stands behind the last one. A record of one name,
+/// fewer than the case lines gave, replaces the names and leaves the summary lines as they stand.
 #[test]
 fn each_summary_line_cuts_its_own_counts_and_the_names_ahead_of_it() {
     let summary = |passed: u8, failed: u8, ignored: u8, filtered: u8| {
@@ -720,26 +721,37 @@ fn each_summary_line_cuts_its_own_counts_and_the_names_ahead_of_it() {
         summary(0, 0, 0, 4),
     );
     let parsed = parse_str(&run);
-    let tools = summary_of(&parsed, "tools");
-    let sections: Vec<_> = tools
-        .sections()
-        .iter()
-        .map(|section| {
+    let mut tools = summary_of(&parsed, "tools").clone();
+    let cut = |summary: &Summary| -> Vec<(bool, String, String)> {
+        let sections = summary.sections();
+        let sections = sections.iter().map(|section| {
             let counts = section.counts.each_ref().map(Integer::to_string).join(" ");
             let names = section.names.map(|names| names.join(" "));
-            (section.program.to_owned(), counts, names.join(","))
-        })
-        .collect();
-    let expected = [
-        ("deps/tools-00aa", "1 1 0 2", "a,b,"),
-        ("deps/tools-00cc", "1 0 1 3", "a,,c"),
-        ("deps/tools-00cc", "0 0 0 4", ",,"),
-    ]
-    .map(|(program, counts, names)| (program.to_owned(), counts.to_owned(), names.to_owned()));
-    assert_eq!(sections, expected);
+            (section.opened, counts, names.join(","))
+        });
+        sections.collect()
+    };
+    let expected = |names: [&str; 3]| {
+        let sections = [(true, "1 1 0 2"), (true, "1 0 1 3"), (false, "0 0 0 4")];
+        let sections = sections.iter().zip(names);
+        let sections = sections
+            .map(|((opened, counts), names)| (*opened, (*counts).to_owned(), names.to_owned()));
+        sections.collect::<Vec<_>>()
+    };
+    assert_eq!(cut(&tools), expected(["a,b,", "a,,c", ",,"]));
+    assert_eq!(tools.programs(), ["deps/tools-00aa", "deps/tools-00cc"]);
     assert_eq!(tools.lines(), 3);
-    assert_eq!(counts(tools), [&count(2), &count(1), &count(1), &count(9)]);
+    assert_eq!(counts(&tools), [&count(2), &count(1), &count(1), &count(9)]);
     assert_eq!(tools.ok(), ["a", "a", "d"]);
+    tools.take_record([vec!["a".to_owned()], Vec::new(), Vec::new()]);
+    let recorded = cut(&tools)
+        .into_iter()
+        .map(|(_, counts, names)| (counts, names));
+    let bare = expected([",,"; 3])
+        .into_iter()
+        .map(|(_, counts, names)| (counts, names));
+    assert_eq!(recorded.collect::<Vec<_>>(), bare.collect::<Vec<_>>());
+    assert_eq!(tools.ok(), ["a"]);
 }
 
 #[test]
