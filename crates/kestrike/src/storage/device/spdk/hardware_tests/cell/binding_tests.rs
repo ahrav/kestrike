@@ -837,7 +837,7 @@ fn literal(rest: &str, before: Option<char>) -> Option<(usize, usize, usize)> {
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
 #[test]
 fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const ROWS: [&str; 13] = [
+    const ROWS: [&str; 14] = [
         "Draw",
         "draw",
         "Tenancy",
@@ -851,12 +851,14 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "forward_single_reach",
         "forward_write_list",
         "dry_ring",
+        "forward_reaping_pick",
     ];
-    const MACROS: [&str; 5] = [
+    const MACROS: [&str; 6] = [
         "head_form",
         "forward_single_reach",
         "forward_write_list",
         "dry_ring",
+        "forward_reaping_pick",
         "refusal_cases",
     ];
     let mut named = std::collections::BTreeSet::new();
@@ -1801,7 +1803,7 @@ const FORWARD_HEAD: &str = concat!(
     "    };\n",
 );
 
-/// The arm of `forward_single_reach!` in the start form.
+/// The arm of `forward_single_reach!` and of `forward_reaping_pick!` in the start form.
 const FORWARD_START: &str = "    () => {};\n";
 
 /// The arm of `forward_write_list!` in the head form.
@@ -1867,9 +1869,18 @@ const DRY_HEAD: &str = concat!(
 /// The arm of `dry_ring!` in the start form.
 const DRY_START: &str = "    () => {};\n";
 
-/// Besides `attach`, the binding forms differ in three macros so both can share the `Disk` impls of the cell's two drivers. The capped driver expands `forward_single_reach!` and `forward_write_list!`. In the head form the first gives four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the second gives seven: `long_write`, `long_read`, `service_waits`, `statistics_handle` and `ring`, each of which returns the inner driver's answer, `write_lane`, which hands the lane to the inner driver, and `submit_write_list`, which forwards a list that ends at or below the cap. The start form expands both to an empty token stream. The dry driver in `cell/shape.rs` expands `dry_ring!`: the head form gives the one method `ring`, which answers 0, and the start form nothing.
+/// The arm of `forward_reaping_pick!` in the head form.
+const REAPING_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn pick_arrived(&mut self, sink: &mut crate::storage::CompletionSink<'_>) -> usize {\n",
+    "            self.disk.pick_arrived(sink)\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// Besides `attach`, the binding forms differ in four macros so both can share the `Disk` impls of the cell's two drivers. The capped driver expands `forward_single_reach!`, `forward_write_list!` and `forward_reaping_pick!`. In the head form the first gives four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the second gives seven: `long_write`, `long_read`, `service_waits`, `statistics_handle` and `ring`, each of which returns the inner driver's answer, `write_lane`, which hands the lane to the inner driver, and `submit_write_list`, which forwards a list that ends at or below the cap; the third gives one, `pick_arrived`, which returns the inner driver's answer. The start form expands the three to an empty token stream; the `Disk` trait of the start commit declares none of the five methods of the first and the third. The dry driver in `cell/shape.rs` expands `dry_ring!`: the head form gives the one method `ring`, which answers 0, and the start form nothing.
 #[test]
-fn the_capped_driver_takes_two_items_from_the_binding_file_and_none_in_the_start_form() {
+fn the_capped_driver_takes_three_items_from_the_binding_file_and_none_in_the_start_form() {
     let form = |name: &str, arm: &str| {
         format!("macro_rules! {name} {{\n{arm}}}\npub(crate) use {name};\n")
     };
@@ -1880,25 +1891,22 @@ fn the_capped_driver_takes_two_items_from_the_binding_file_and_none_in_the_start
         &source[from..from + to]
     };
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    for (name, head, start) in [
+    let items = [
         ("forward_single_reach", FORWARD_HEAD, FORWARD_START),
         ("forward_write_list", LIST_HEAD, LIST_START),
         ("dry_ring", DRY_HEAD, DRY_START),
-    ] {
+        ("forward_reaping_pick", REAPING_HEAD, FORWARD_START),
+    ];
+    for (name, head, start) in items {
         let (stated, absent) = (form(name, head), form(name, start));
         let expected = if head_form { &stated } else { &absent };
         assert_eq!(of(include_str!("binding.rs"), name), expected, "{name}");
         assert_eq!(of(include_str!("binding_start.rs"), name), absent, "{name}");
     }
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 5);
-        for name in [
-            "forward_single_reach",
-            "forward_write_list",
-            "dry_ring",
-            "head_form",
-            "refusal_cases",
-        ] {
+        assert_eq!(source.matches("macro_rules!").count(), 6);
+        let names = items.map(|(name, _, _)| name);
+        for name in names.into_iter().chain(["head_form", "refusal_cases"]) {
             assert_eq!(
                 source.matches(&format!("macro_rules! {name} {{")).count(),
                 1
@@ -1906,9 +1914,10 @@ fn the_capped_driver_takes_two_items_from_the_binding_file_and_none_in_the_start
         }
     }
     let cap = include_str!("cap.rs");
-    assert_eq!(cap.matches("binding::").count(), 2);
+    assert_eq!(cap.matches("binding::").count(), 3);
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
     assert!(cap.contains("\n    super::binding::forward_write_list!();\n"));
+    assert!(cap.contains("\n    super::binding::forward_reaping_pick!();\n"));
     let shape = include_str!("shape.rs");
     assert_eq!(shape.matches("binding::dry_ring!").count(), 1);
     assert!(shape.contains("\n    super::binding::dry_ring!();\n"));
@@ -1934,7 +1943,7 @@ fn methods(block: &str, indent: usize) -> Vec<&str> {
         .collect()
 }
 
-/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arms of `forward_single_reach!` and `forward_write_list!` for the others. Most of the trait's methods have a default, so a method that none of the three names compiles and answers with its default through the capped driver.
+/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arms of `forward_single_reach!`, `forward_write_list!` and `forward_reaping_pick!` for the others. Most of the trait's methods have a default, so a method that none of the four names compiles and answers with its default through the capped driver. The impl does not name `pick_arrived` itself, a method that the start commit's trait lacks: it stands in an arm of the binding file, which is empty in the start form.
 #[test]
 fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     let sample =
@@ -1954,20 +1963,30 @@ fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     }
     let own = "\nunsafe impl<D: Disk> Disk for Capped<D> {\n";
     let own = braced(include_str!("cap.rs"), own);
-    let expanded = own.matches("\n    super::binding::forward_single_reach!();\n");
-    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
-    let expanded = own.matches("\n    super::binding::forward_write_list!();\n");
-    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
-    let arm = "\nmacro_rules! forward_single_reach {\n";
-    let arm = braced(include_str!("binding.rs"), arm);
-    let list = "\nmacro_rules! forward_write_list {\n";
-    let list = braced(include_str!("binding.rs"), list);
-    let mut defined = [methods(own, 4), methods(arm, 8), methods(list, 8)].concat();
+    let mut defined = methods(own, 4);
+    for name in [
+        "forward_single_reach",
+        "forward_write_list",
+        "forward_reaping_pick",
+    ] {
+        let call = format!("\n    super::binding::{name}!();\n");
+        assert_eq!(
+            own.matches(call.as_str()).count(),
+            1,
+            "premise: the impl expands {name}"
+        );
+        let arm = format!("\nmacro_rules! {name} {{\n");
+        defined.extend(methods(braced(include_str!("binding.rs"), &arm), 8));
+    }
     declared.sort_unstable();
     defined.sort_unstable();
     assert_eq!(
         defined, declared,
         "the capped driver's methods, then the trait's"
+    );
+    assert!(
+        !methods(own, 4).contains(&"pick_arrived"),
+        "the impl names the reaping pick itself, which the `Disk` trait of the start commit does not declare"
     );
 }
 
@@ -2125,8 +2144,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word`, its forwards of `long_write`, `submit_write_list`, `service_waits`, `statistics_handle`, `ring` and `write_lane` in a macro of their own, and the `mod` line of their cases' file `binding/forward_tests.rs`; `dry` covers the dry driver's `ring`, which the start form leaves out; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks, and at the list's end the count of the runs that wait for a flush, which the start form answers with 0; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host for its DMA posture, which the head form takes from the crate's admission, the rule of held frames within it, and the start form from a read of its own of the two roads under the caller's allowance; `suffix` covers the limits of a suffix log that a case opens, to which the head form gives a pacing deadline that the start commit's type does not hold; `fit` covers the volume config's two switches of joined writes, the parts of its payload and the attach shape's row of the switches and of the bytes of a kept tail, none of which the start form sets or states; `kept` covers the tails the host's plan keeps, which the start form answers with the validated config as given.
-const REPLACEMENTS: [(&str, &str, &str); 99] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word`, its forwards of `long_write`, `submit_write_list`, `service_waits`, `statistics_handle`, `ring` and `write_lane` in a macro of their own, its forward of `pick_arrived` in a macro of its own, and the `mod` line of the file `binding/forward_tests.rs`, which holds the cases of the first four and of the write list; `dry` covers the dry driver's `ring`, which the start form leaves out; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks, and at the list's end the count of the runs that wait for a flush, which the start form answers with 0; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host for its DMA posture, which the head form takes from the crate's admission, the rule of held frames within it, and the start form from a read of its own of the two roads under the caller's allowance; `suffix` covers the limits of a suffix log that a case opens, to which the head form gives a pacing deadline that the start commit's type does not hold; `fit` covers the volume config's two switches of joined writes, the parts of its payload and the attach shape's row of the switches and of the bytes of a kept tail, none of which the start form sets or states; `kept` covers the tails the host's plan keeps, which the start form answers with the validated config as given.
+const REPLACEMENTS: [(&str, &str, &str); 101] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2543,6 +2562,12 @@ const REPLACEMENTS: [(&str, &str, &str); 99] = [
     (FORWARD, FORWARD_HEAD, FORWARD_START),
     (FORWARD, LIST_HEAD, LIST_START),
     (DRY, DRY_HEAD, DRY_START),
+    (
+        FORWARD,
+        "/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_reaping_pick!`.\n",
+        "",
+    ),
+    (FORWARD, REAPING_HEAD, FORWARD_START),
     (FORWARD, "\n#[cfg(test)]\nmod forward_tests;\n", ""),
     (
         REFUSAL,

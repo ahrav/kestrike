@@ -520,6 +520,16 @@ macro_rules! dry_ring {
 }
 pub(crate) use dry_ring;
 
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_reaping_pick!`.
+macro_rules! forward_reaping_pick {
+    () => {
+        fn pick_arrived(&mut self, sink: &mut crate::storage::CompletionSink<'_>) -> usize {
+            self.disk.pick_arrived(sink)
+        }
+    };
+}
+pub(crate) use forward_reaping_pick;
+
 #[cfg(test)]
 mod forward_tests;
 
