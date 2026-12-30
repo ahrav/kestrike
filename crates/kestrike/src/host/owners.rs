@@ -162,9 +162,13 @@ pub struct Owners<'o, H> {
 pub enum Over {
     /// After a process stop request, [`run`] returns `Requested` when the holder reports [`Turn::Stopped`].
     Requested,
-    /// After the drive closes for its own cause or for a silent owner, [`run`] returns `Closed` when the
-    /// holder reports [`Turn::Stopped`].
+    /// After the drive closes for its own cause, [`run`] returns `Closed` when the holder reports
+    /// [`Turn::Stopped`].
     Closed,
+    /// When the loop closes the drive for the silence of an owner (SILENCE), it selects `Silent` with that
+    /// owner's index if the outcome is still unset. [`run`] returns the selected outcome when the holder
+    /// reports [`Turn::Stopped`].
+    Silent(usize),
     /// After an incarnation returns an `Ending` with [`Ending::last`] set to `true`, [`run`] returns `Full`
     /// when the holder reports [`Turn::Stopped`].
     Full,
@@ -399,7 +403,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     self.ranges[at].stop.store(true, Ordering::Release);
                     if now.saturating_sub(*owner.asked_us.get_or_insert(now)) >= DRAIN_BOUND_US {
                         if self.over.is_none() {
-                            self.over = Some(Over::Closed);
+                            self.over = Some(Over::Silent(at));
                             self.holder.silent(at);
                         }
                         self.holder.close(now);
