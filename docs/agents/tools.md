@@ -7017,7 +7017,7 @@ holders and their cases.
 
 The build script compares the two digests with nothing. It holds an install to the patches by
 what the linked archives contain. A check refuses an install without one of the patches `0001` to
-`0007` in every build. For each of `0008` to `0011` the script reads one symbol, a row of
+`0007` or `0012` in every build. For each of `0008` to `0011` the script reads one symbol, a row of
 `MARKED_PATCHES` in `crates/spdk-sys/native/metadata.rs`: three marks in `librte_net_ena.a` and
 `eal_memalloc_set_page_hold` in `librte_eal.a`. Where an archive defines no such symbol, a build of
 the release profile, or of a profile that inherits it, stops and names each absent patch by its
