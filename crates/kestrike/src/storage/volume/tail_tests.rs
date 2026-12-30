@@ -5,7 +5,7 @@ use super::super::device::sim::{Captured, Fault, SimControl};
 use super::super::device::{
     BlockWrite, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation, SMALL_EXTENT,
 };
-use super::super::extent::ExtentLocator;
+use super::super::extent::{ExtentLocator, work_bound};
 use super::super::lookup::LookupError;
 use super::super::lookup_tests::lookup;
 use super::super::owner_fixture::{write_holds, write_tokens};
@@ -14,7 +14,7 @@ use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key, refs};
 use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
 use super::super::recovery::session_at;
-use super::super::recovery::suffix::SuffixLog;
+use super::super::recovery::suffix::{SuffixLimits, SuffixLog};
 use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
@@ -25,8 +25,8 @@ use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_fro
 use super::super::{FillPublishError, FillReserveError, ReceiveError, Storage, WritableFill};
 use super::removed_slot_tests::{free, invalidate, settle};
 use super::warm_sim::{
-    SUFFIX_LIMITS, TenureA, layout, storage_changed, storage_with_fills, tenure, tenure_a_with,
-    warm_device,
+    SUFFIX_LIMITS, TenureA, config_changed, index_over, layout, storage_changed, storage_over,
+    storage_with_fills, tenure, tenure_a_with, warm_device,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Ancestry, Layout, ShardRecord, Suffix};
@@ -69,9 +69,22 @@ fn sent<'s, 'a>(
     dev: &mut Device<'s, 'a>,
     n: u8,
 ) -> Fill<'s, 'a> {
-    let mut fill = reserve(storage, &key(n), 0, BODY).expect("a fill of one unit and a row");
-    let taken = fill.receive(&mut dev.volume, &body(n), &mut ample_io());
-    assert_eq!((taken, fill.submit_refused()), (Ok(BODY), false), "key {n}");
+    sent_as(storage, dev, &key(n), &body(n))
+}
+
+fn sent_as<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    named: &[u8; 32],
+    body: &[u8],
+) -> Fill<'s, 'a> {
+    let mut fill = reserve(storage, named, 0, BODY).expect("a fill of one unit and a row");
+    let taken = fill.receive(&mut dev.volume, body, &mut ample_io());
+    assert_eq!(
+        (taken, fill.submit_refused()),
+        (Ok(BODY), false),
+        "{named:?}"
+    );
     fill
 }
 
@@ -1143,6 +1156,140 @@ fn a_failed_page_takes_its_answered_objects_out_of_the_index() {
     assert_eq!([1, 2].map(|n| found(&storage, n)), [None, None]);
     assert_eq!(records(&storage), before, "neither object is recorded");
     assert!(!dev.volume.pages_stand());
+}
+
+fn wide_key(n: u16) -> [u8; 32] {
+    let mut named = [0; 32];
+    named[..2].copy_from_slice(&n.to_le_bytes());
+    named
+}
+
+fn alone_ended<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    n: u16,
+) -> Fill<'s, 'a> {
+    for shard in [0, 1] {
+        let budget = &mut WorkBudget::new(1 << 20);
+        storage.service_fills(ShardIndex(shard), 8, budget).unwrap();
+    }
+    dev.control.clear_capture();
+    let fill = sent_as(storage, dev, &wide_key(n), &bytes(BODY, u64::from(n)));
+    let own = first_byte(storage, &fill);
+    let commands = writes(&dev.control);
+    let own = commands.iter().find(|command| command.1 == own).unwrap();
+    dev.control.execute(own.0);
+    dev.control.post(own.0);
+    fill
+}
+
+#[test]
+fn a_257th_answered_object_waits_for_its_page_and_a_lone_fill_behind_it_waits_no_longer_than_its_own()
+ {
+    const LISTED: u16 = 256;
+    const UNITS: usize = 768;
+    const SLOTS: usize = 512;
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let config = config_changed(|config| {
+        config.body_cap = 5 * IO_UNIT;
+        let volume = &mut config.volume;
+        volume.raw_bytes = (UNITS + volume.metadata_units as usize) * IO_UNIT;
+        volume.slot_count = SLOTS;
+        volume.kept_tails = SLOTS;
+        volume.shared_tails = true;
+        volume.alloc_search_words = work_bound(UNITS as u64, SLOTS, 1);
+    });
+    let storage = storage_over(&config, &index_over(&[324; 2], &[4; 2]));
+    let arena = arena_with(4, 24);
+    let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
+    let mut dev = Device { volume, control };
+    let own = Suffix {
+        session: dev.volume.session(),
+        start: 0,
+        certified: 0,
+        end: 8,
+    };
+    let bound = Layout {
+        entries: SLOTS as u32,
+        ..layout()
+    };
+    let limits = SuffixLimits {
+        flush_ns: u32::MAX,
+        ..SUFFIX_LIMITS
+    };
+    let open = (limits, &bound);
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true), "premise: the suffix log opens");
+    let before = records(&storage);
+    let (mut pages, mut ids) = (Vec::new(), Vec::new());
+    let page_of = |dev: &Device<'_, '_>, fill: &Fill<'_, '_>| {
+        let at = page_byte(&storage, place(&storage, fill));
+        let sent = writes(&dev.control);
+        (sent.iter().find(|command| command.1 == at)).map(|command| command.0)
+    };
+    for n in 1..=LISTED {
+        let fill = alone_ended(&storage, &mut dev, n);
+        poll(&mut dev);
+        pages.extend(page_of(&dev, &fill));
+        assert!(fill.is_ready(&dev.volume), "fill {n} is answered");
+        ids.push(fill.id());
+        assert_eq!(publish(&mut dev, fill), Ok(()), "fill {n}");
+    }
+    assert_eq!(
+        (pages.len(), records(&storage)),
+        (6, before),
+        "6 full pages"
+    );
+    assert_eq!(dev.volume.answered(), usize::from(LISTED));
+
+    let next = alone_ended(&storage, &mut dev, LISTED + 1);
+    land_with(&mut dev, 249);
+    let waits = |dev: &Device<'_, '_>, fill: &Fill<'_, '_>| {
+        let progress = fill.progress(&dev.volume);
+        let units = (progress.completed_units, progress.len_units);
+        (fill.is_ready(&dev.volume), progress.failed, units)
+    };
+    assert_eq!(waits(&dev, &next), (false, false, (1, 2)));
+    assert_eq!(page_of(&dev, &next), None);
+    land_with(&mut dev, 250);
+    let seventh = page_of(&dev, &next).expect("250 us behind the page's first row");
+
+    land_with(&mut dev, 1_000);
+    let lone = alone_ended(&storage, &mut dev, LISTED + 2);
+    assert_ne!(place(&storage, &lone), place(&storage, &next));
+    land_with(&mut dev, 1_249);
+    assert_eq!(waits(&dev, &lone), (false, false, (1, 2)));
+    assert_eq!(page_of(&dev, &lone), None);
+    land_with(&mut dev, 1_250);
+    let page = page_of(&dev, &lone).expect("250 us behind the lone fill's own row");
+    dev.control.execute(page);
+    dev.control.post(page);
+    land_with(&mut dev, 1_251);
+    assert_eq!(waits(&dev, &lone), (true, false, (2, 2)));
+    ids.extend([next.id(), lone.id()]);
+    assert_eq!(publish(&mut dev, lone), Ok(()));
+    assert_eq!(dev.volume.answered(), usize::from(LISTED));
+    assert_eq!(records(&storage), before + 1, "the lone fill's INSERT");
+
+    dev.control.execute(seventh);
+    dev.control.post(seventh);
+    land_with(&mut dev, 1_252);
+    assert_eq!(waits(&dev, &next), (true, false, (2, 2)));
+    assert_eq!(publish(&mut dev, next), Ok(()));
+    for page in pages {
+        dev.control.execute(page);
+        dev.control.post(page);
+    }
+    land_with(&mut dev, 1_253);
+    land_with(&mut dev, 1_254);
+    let all = u64::from(LISTED + 2);
+    assert_eq!(records(&storage), before + all, "one INSERT for each fill");
+    assert!(!dev.volume.pages_stand());
+    for (n, id) in (1..).zip(ids) {
+        assert!(is_member(&storage, id), "fill {n}");
+        assert_eq!(refs(&storage, id), 1, "fill {n}: the anchor alone");
+    }
+    assert_eq!(judged(&storage), Ok(()));
 }
 
 fn land_with(dev: &mut Device<'_, '_>, now: u64) {
