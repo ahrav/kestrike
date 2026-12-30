@@ -6319,7 +6319,7 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
     };
     let entry = |ordinal| {
         let lock = acquired_once_free(dir).unwrap();
-        let entry = entered(&base, ordinal, lock, Some(&step)).map(drop);
+        let entry = entered(&base, ordinal, lock, Some((0, &step))).map(drop);
         entry.map_err(|refused| refused.code)
     };
     assert_eq!((entry(1), runs.get()), (Err("superseded".to_owned()), 0));
@@ -6356,11 +6356,11 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
             named(&["cell-end.1", "cell-start.1", "cell-tenure.1"])
         )
     );
-    assert_eq!(published(Some(&|| Ok(()))), none);
+    assert_eq!(published(Some((0, &|| Ok(())))), none);
 }
 
-/// A gated owner writes ten of these records of its start behind that start's tenure record, the fixture owner
-/// writes its hold record there, and no other command writes one of the eleven. Where one of them is the one owner
+/// A gated owner writes twelve of these records of its start behind that start's tenure record, the fixture owner
+/// writes its hold record there, and no other command writes one of the thirteen. Where one of them is the one owner
 /// record that stands of the last start, an owner of that start has run: a second owner is refused at its entry and
 /// leaves no tenure record, whether the entry is empty, ends in a cut line or is a link to no entry. With no such
 /// entry, and beside its staging name alone, the owner enters. Beside a tenure record the entry changes no answer, as
@@ -10809,6 +10809,42 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
     }
 }
 
+/// The names that an owner's step leaves take room of the directory as the owner's own records do. With a step that
+/// leaves two, an owner enters with room for 15 names and is not refused behind its attach. With room for 14 or for 13
+/// it is refused at its entry: its step does not run and no tenure record stands, so the start is not spent. An entry
+/// that counted the owner's own 13 names alone would pass both, and the second would be refused behind its attach.
+#[test]
+fn an_owner_whose_step_leaves_two_names_enters_only_with_room_for_them() {
+    use super::exercise::SCAN_ENTRIES;
+    for (room, enters) in [(15, true), (14, false), (13, false)] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        started(&scratch.anchored(), 1);
+        filled_to(dir, SCAN_ENTRIES - room);
+        let _quiet = super::binding::spawn_quiet();
+        let lock = acquired_once_free(dir).unwrap();
+        let step = || {
+            for name in ["cell-takeover.1", "cell-armed.1"] {
+                std::fs::File::create_new(dir.join(name)).unwrap();
+            }
+            Ok(())
+        };
+        let entry = entered(&base, 1, lock, Some((2, &step)));
+        let tenured = dir.join(record_name("tenure", 1)).is_file();
+        assert_eq!(tenured, enters, "room for {room}");
+        match entry {
+            Ok(lock) => {
+                let kept = held_last(&base, 1, (lock, ()), |()| Ok(()));
+                assert!(enters && kept.is_some(), "room for {room}");
+            }
+            Err(refused) => {
+                assert_eq!((refused.code.as_str(), enters), ("history", false));
+                assert_eq!(counted(dir), SCAN_ENTRIES - room, "no step ran");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifecycle_lock() {
     use super::commands::idle_with_room;
@@ -10866,7 +10902,7 @@ fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
         r#"reserved(&exercise.base.state, "start", START_RESERVE)?;"#,
         r#"reserved(&exercise.base.state, "fill", FILL_RESERVE)?;"#,
         r#"reserved(&base.state, "check", CHECK_RESERVE)?;"#,
-        r#"if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {"#,
+        r#"if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE + names) {"#,
         r#"match reserved(&base.state, "start", START_RESERVE) {"#,
         r#"reserved(&base.state, "the owner", OWNER_REMAINDER);"#,
         r#"roomed(&exercise.base, "fill", FILL_RESERVE)?"#,
@@ -22824,7 +22860,7 @@ fn misjudged(last: u64, laid: Option<Laid>) -> Vec<String> {
 /// ahead of its connection, prints nothing, and the report that stood under the final name keeps its bytes. The
 /// entry counts at the name of any start, one above the last among them, and by that name alone, whatever its type, and
 /// so does a name with no ordinal. A record of the recording disk with no form record beside it counts as well, for each
-/// of its four kinds: the cycle lost its form's record. A caller's publisher gets the name and the bytes over such a
+/// of its five kinds: the cycle lost its form's record. A caller's publisher gets the name and the bytes over such a
 /// cycle as over any other, and with no such entry the check writes its own report. The refusal names the lowest such
 /// start, and a listing that
 /// fails refuses as well. A start's ordinal can be any number, so the guard's cost follows the directory's entries.
@@ -22834,7 +22870,7 @@ fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_
     let directory: Effect = |at| std::fs::create_dir(at).unwrap();
     let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
     let (first, last) = ("cell-takeover.1", "cell-takeover.18446744073709551615");
-    let rows: [(&str, u64, Option<Laid>); 14] = [
+    let rows: [(&str, u64, Option<Laid>); 15] = [
         ("one start and its entry", 1, Some((first, file))),
         ("two starts and the first one's", 2, Some((first, file))),
         ("one start and no entry", 1, None),
@@ -22857,6 +22893,7 @@ fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_
             1,
             Some(("cell-readback.1", file)),
         ),
+        ("a late record alone", 1, Some(("cell-late.1", file))),
     ];
     let mut failed = Vec::new();
     // Each row gets its full 120-second timeout even when another case delays guard acquisition.
