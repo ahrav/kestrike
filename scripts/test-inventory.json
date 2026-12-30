@@ -1105,6 +1105,7 @@
             "failover::zone_loop::tests::succession::a_hold_that_the_claim_latches_at_created_refuses_a_shard_write_in_flight_and_is_barred_once",
             "failover::zone_loop::tests::succession::a_loop_repeats_the_barrier_of_a_hold_at_created_until_it_sees_it_land",
             "failover::zone_loop::tests::succession::a_hold_at_created_whose_write_back_loses_to_the_shard_write_in_flight_is_lost_by_name",
+            "failover::zone_loop::tests::succession::a_build_that_writes_no_judged_tenure_alarms_at_each_claim_of_an_ended_owner_and_writes_nothing",
             "failover::zone_loop::tests::succession::a_host_live_at_another_instance_waits_and_its_ended_row_gives_up_an_instance_s_disk_alone",
             "failover::zone_loop::tests::succession::a_host_that_one_picked_disk_fills_gives_a_second_shard_no_disk_at_any_phase_of_the_first",
             "failover::zone_loop::tests::succession::a_receipt_that_no_tick_can_move_yields_its_unit_and_writes_nothing_until_a_unit_is_free",
