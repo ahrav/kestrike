@@ -81,6 +81,7 @@
 //! the tree truncates or removes either.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -142,6 +143,16 @@ pub enum Waited {
     Exit(i32),
     /// A signal of this number ended the child.
     Signal(i32),
+}
+
+impl fmt::Display for Waited {
+    /// The field of an `end` line that states the wait: `exit=<code>` or `signal=<number>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exit(code) => write!(f, "exit={code}"),
+            Self::Signal(signal) => write!(f, "signal={signal}"),
+        }
+    }
 }
 
 /// The supervisor's record and the open file of one state directory (ONE-SUPERVISOR).
@@ -311,10 +322,6 @@ impl Record {
         waited: Waited,
         label: Option<Ended>,
     ) -> io::Result<()> {
-        let waited = match waited {
-            Waited::Exit(code) => format!("exit={code}"),
-            Waited::Signal(signal) => format!("signal={signal}"),
-        };
         let fields = format!("{waited} label={}", word(label));
         self.append("end", incarnation, at_us, fields.as_bytes())
     }
@@ -360,18 +367,35 @@ impl Record {
     ///
     /// The error of that removal, other than for a name that links nothing, and of the record write.
     pub(super) fn opened(&mut self, line: &[u8]) -> io::Result<()> {
-        let name = OsStr::new(OPEN_NAME);
-        let mut staging = name.to_owned();
-        staging.push(STAGING_SUFFIX);
-        match self.state.unlink(&staging) {
-            Ok(()) => {}
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
         let mut whole = line.to_vec();
         whole.push(b'\n');
-        Mappings::write_private_in(&self.state, name, &whole)
+        replaced(&self.state, OsStr::new(OPEN_NAME), &whole)
     }
+
+    /// The state directory the record holds (HELD-STATE): the directory whose lock this supervisor took, in
+    /// which the shell's one read takes the owner lock.
+    pub(super) fn state(&self) -> &HeldDirectory {
+        &self.state
+    }
+}
+
+/// Replaces the entry `name` of the state directory `state` with `whole` through the record writer's staged
+/// rename (`Mappings::write_private_in`), so a reader finds the earlier bytes or the new ones, whole. An
+/// entry at the name's staging name is one an earlier replacement of the entry's one writer left ahead of
+/// its rename, and is removed first.
+///
+/// # Errors
+///
+/// The error of that removal, other than for a name that links nothing, and of the record write.
+pub(super) fn replaced(state: &HeldDirectory, name: &OsStr, whole: &[u8]) -> io::Result<()> {
+    let mut staging = name.to_owned();
+    staging.push(STAGING_SUFFIX);
+    match state.unlink(&staging) {
+        Ok(()) => {}
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Mappings::write_private_in(state, name, whole)
 }
 
 /// Whether `file`, the record under its supervisor's lock, ends in a part of a line: it holds bytes and the
