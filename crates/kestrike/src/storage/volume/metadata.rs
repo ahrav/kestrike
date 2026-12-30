@@ -29,7 +29,7 @@ use super::super::device::{
     Rejected, Terminal,
 };
 use super::super::os::Platform;
-use super::super::readiness::{Event, ReadinessError};
+use super::super::readiness::{Event, ReadinessError, State};
 use super::super::recovery::checkpoint::ReadEnd;
 use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, HeldBack, IoClass, Labeled, LoadRefusal, Looked,
@@ -2401,6 +2401,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if slot != first {
             let session = *session;
             self.open(session);
+            assert_ne!(
+                self.storage.readiness.state(),
+                State::Live,
+                "a RESET replaces the membership ahead of serving"
+            );
             let pool = self.storage.pool();
             pool.replaced();
             if let Ok(access) = pool.try_lock_quiet() {

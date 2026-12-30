@@ -1069,11 +1069,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             let Some((other, other_meta)) = partner else {
                 let accepted = match inbox.alone(&first, lent(sink, aim)) {
                     Some(frame) if !frame.copied() => {
-                        let taken = inbox.dispatch(&frame, now_us);
+                        let taken = inbox.dispatch(&frame, aim, now_us);
                         inbox.finish(taken, frame.header(), lease, now_us)
                     }
                     Some(frame) => {
-                        let taken = inbox.dispatch(&frame, now_us);
+                        let taken = inbox.dispatch(&frame, aim, now_us);
                         inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
                     }
                     None => refused(aim, sink),
@@ -1083,15 +1083,23 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 continue;
             };
             at += 1;
-            let Some(second) = inbox.parsed(&other, other_meta) else {
-                report.dropped += 1;
+            let second = inbox.parsed(&other, other_meta);
+            let beside = second.as_ref().and_then(|second| inbox.aim(second));
+            let shared = aim.is_some_and(|aim| beside.is_some_and(|beside| aim.shares(&beside)));
+            let Some(second) = second.filter(|_| !shared) else {
+                if shared {
+                    at -= 1;
+                    scratch[at] = Some(other);
+                } else {
+                    report.dropped += 1;
+                }
                 let accepted = match inbox.alone(&first, lent(sink, aim)) {
                     Some(frame) if !frame.copied() => {
-                        let taken = inbox.dispatch(&frame, now_us);
+                        let taken = inbox.dispatch(&frame, aim, now_us);
                         inbox.finish(taken, frame.header(), lease, now_us)
                     }
                     Some(frame) => {
-                        let taken = inbox.dispatch(&frame, now_us);
+                        let taken = inbox.dispatch(&frame, aim, now_us);
                         inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
                     }
                     None => refused(aim, sink),
@@ -1100,9 +1108,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 report.dropped += u32::from(!accepted);
                 continue;
             };
-            let beside = inbox.aim(&second).filter(|beside| {
-                aim.is_none_or(|aim| (aim.request, aim.offset) != (beside.request, beside.offset))
-            });
             let (verified_first, verified_second) = inbox.ring.authenticate_pair_into(
                 (&first, OWNER),
                 (&second, OWNER),
@@ -1115,11 +1120,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             );
             let accepted = match verified_first {
                 Ok(frame) if !frame.copied() => {
-                    let taken = inbox.dispatch(&frame, now_us);
+                    let taken = inbox.dispatch(&frame, aim, now_us);
                     inbox.finish(taken, frame.header(), lease, now_us)
                 }
                 Ok(frame) => {
-                    let taken = inbox.dispatch(&frame, now_us);
+                    let taken = inbox.dispatch(&frame, aim, now_us);
                     inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
                 }
                 Err(_) => refused(aim, sink),
@@ -1128,11 +1133,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             report.dropped += u32::from(!accepted);
             let accepted = match verified_second {
                 Ok(frame) if !frame.copied() => {
-                    let taken = inbox.dispatch(&frame, now_us);
+                    let taken = inbox.dispatch(&frame, beside, now_us);
                     inbox.finish(taken, frame.header(), other, now_us)
                 }
                 Ok(frame) => {
-                    let taken = inbox.dispatch(&frame, now_us);
+                    let taken = inbox.dispatch(&frame, beside, now_us);
                     inbox.finish_copied(taken, frame.header(), other, (beside, sink), now_us)
                 }
                 Err(_) => refused(beside, sink),
@@ -1571,6 +1576,12 @@ struct Aim {
     len: usize,
 }
 
+impl Aim {
+    fn shares(&self, other: &Self) -> bool {
+        (self.request, self.offset) == (other.request, other.offset)
+    }
+}
+
 struct Lent<'s, S> {
     sink: &'s mut S,
     aims: [Option<Aim>; 2],
@@ -1665,7 +1676,7 @@ impl<'m> Inbox<'_, 'm> {
 
     #[inline(always)]
     fn aim(&self, frame: &Frame<'_>) -> Option<Aim> {
-        if frame.kind() != Kind::Data || frame.raw_body().len() < super::data_hash::COPIES_FROM {
+        if frame.kind() != Kind::Data || frame.raw_body().is_empty() {
             return None;
         }
         self.aimed(frame)
@@ -1777,7 +1788,7 @@ impl<'m> Inbox<'_, 'm> {
     }
 
     /// Hands one authenticated datagram to the session table, the shard route and the fetch or upload core, or merges an ownership frame into the shard routes, where the session table decides only whether a WrongOwner may withdraw a binding; an admitted DATA frame comes back for its lease once its body crc passed, when the fetch core wants it.
-    fn dispatch(&mut self, frame: &Authenticated<'_, '_>, now_us: u64) -> Taken {
+    fn dispatch(&mut self, frame: &Authenticated<'_, '_>, aim: Option<Aim>, now_us: u64) -> Taken {
         let header = frame.header();
         match header.kind {
             Kind::Challenge => match self.sessions.on_challenge(frame) {
@@ -1825,7 +1836,10 @@ impl<'m> Inbox<'_, 'm> {
                 };
                 match header.kind {
                     Kind::Data => {
-                        let wanted = self.fetch.wants(self.requests, session, &header);
+                        let wanted = match aim {
+                            Some(aim) => Some(aim.request.into()),
+                            None => self.fetch.wants(self.requests, session, &header),
+                        };
                         if wanted.is_some() && frame.check_body(self.crc).is_err() {
                             return Taken::Dropped;
                         }
