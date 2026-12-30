@@ -2058,6 +2058,18 @@ fn reset_fresh_on_a_host_with_an_owner_host_numbered_below_it_is_refused_by_name
     }
 }
 
+/// The premise of a lab takeover, what it is no evidence for, and the two
+/// limits of a lab pair's standby, written out.
+const PREMISE: &str = "both owner hosts held the volume's attachment from the start; the loss was a loss \
+    of the owner's processes, not of an instance; the listing was configured; a lab command nominated; the \
+    fixture clock ran. It is evidence for none of: a loss the control plane reports, a detector's \
+    nomination, a trusted clock, expiry across a takeover. Two limits of the lab pair stand beside it. \
+    The standby's attach record was written with no listing, for an attach that follows its record, while \
+    this host's instance held the attachment from the start, so the record stands for an absence that did \
+    not hold. And the standby that waits holds no disk handle, so a takeover's write commits in its wait \
+    and the device half runs in its next start: between that write and that start's preempt the former \
+    owner's registration holds the device's reservation";
+
 /// One `nominate` over `words`, with the table of the configuration's state directory as its store, a
 /// record whose children do not run, and no wait: a word that waited fails its case.
 fn nominate(words: &[&str]) -> (Option<u8>, String, String) {
@@ -2086,7 +2098,8 @@ fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2
     let config = path.to_str().expect("a path of text");
     let table = tabled(&state);
     let before = snapshot([&files, &state]);
-    let usage = format!("{}\n", crate::nominate::USAGE);
+    let usage = format!("{}\n", crate::nominate::usage());
+    assert!(usage.contains(PREMISE), "{usage}");
     let lines: [&[&str]; 4] = [
         &["nominate"],
         &["nominate", "--config"],
@@ -2142,9 +2155,11 @@ fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination
     }
     let (opens, (_, writes)) = (table.opens(), table.calls());
     let held = OwnerLock::acquire(&state).expect("the owner lock");
-    let owned = "kestrike-owner: nominate: the shard's record names host 7 owner, which is not the other \
-                 owner host the configuration lists\n";
-    assert_eq!(nominate(&words), failed(owned));
+    let owned = format!(
+        "kestrike-owner: nominate: the premise of this run: {PREMISE}\nkestrike-owner: nominate: the shard's \
+         record names host 7 owner, which is not the other owner host the configuration lists\n"
+    );
+    assert_eq!(nominate(&words), failed(&owned));
     drop(held);
     assert_eq!((table.opens(), table.calls().1), (opens + 1, writes));
     for dir in [files, state] {

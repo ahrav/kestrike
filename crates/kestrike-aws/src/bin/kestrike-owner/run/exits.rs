@@ -212,7 +212,15 @@ pub(crate) fn usage() -> String {
     }
     usage.push_str(
         "\n  behind a start or a stop that leaves a device unproven the process does not end: it keeps its \
-         custody and waits to be contained",
+         custody and waits to be contained\n  a host the records name standby, or name in no role, waits. Ahead of \
+         the wait the run stops its controller to its proven stop, so a waiting host holds no disk handle: \
+         the controller stays attached under its device lock, and no reservation command and no read or \
+         write is sent. Through the wait the host holds its port and, with no IOMMU, the mark of the boot. \
+         Behind a takeover's committed write the run ends with status 3, since that takeover's connect finds \
+         no handle: the device half of the takeover, its preempt among it, runs in the next start, and the \
+         open line is that start's, at a tenure above the former owner's. Between the takeover's write and \
+         that start's preempt the former owner's registration still holds the device's reservation, and the \
+         supervisor's backoff and one start lie in that time",
     );
     usage
 }

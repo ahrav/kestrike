@@ -100,7 +100,16 @@ const USAGE: &str = concat!(
     "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
-    "custody and waits to be contained",
+    "custody and waits to be contained\n",
+    "  a host the records name standby, or name in no role, waits. Ahead of the wait the run stops its ",
+    "controller to its proven stop, so a waiting host holds no disk handle: the controller stays attached ",
+    "under its device lock, and no reservation command and no read or write is sent. Through the wait the ",
+    "host holds its port and, with no IOMMU, the mark of the boot. Behind a takeover's committed write the ",
+    "run ends with status 3, since that takeover's connect finds no handle: the device half of the ",
+    "takeover, its preempt among it, runs in the next start, and the open line is that start's, at a ",
+    "tenure above the former owner's. Between the takeover's write and that start's preempt the former ",
+    "owner's registration still holds the device's reservation, and the supervisor's backoff and one start ",
+    "lie in that time",
 );
 
 /// The words of `--ended`, each with the label it names, written out: `none` and the eight labels of the

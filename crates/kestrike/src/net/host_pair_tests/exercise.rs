@@ -3,7 +3,8 @@
 //! default and run on the client host as the module's other client cases do, as root with the client's
 //! ENI bound by `kestrike-bind`; each drives the client through the module's helpers, which are generic
 //! over the transport, and the plain cases below run the same code over the module's simulated owner.
-//! The module also holds the exercise's two cases of the owner host, which its last section states.
+//! The module also holds the exercise's two cases of the owner host, which its last section states, and
+//! its section on the takeover states the cycle's step `successor` by its words.
 //!
 //! The owner is the lab owner's process under its supervisor, no case of this module. Its configuration
 //! names what the cases take from the module's constants: the endpoint of [`client_config`], the owner's
@@ -149,6 +150,78 @@
 //! it together with the case's own end. A read whose request gives no outcome inside the module's patience
 //! fails the case, and one whose request does not retire holds it to its caller's deadline: in both no
 //! `RESULT` line is printed, which a reader takes as no result.
+//!
+//! # The takeover
+//!
+//! A takeover's cycle runs over the two owner hosts of a lab pair. Both hold the volume's attachment from
+//! the cycle's start; each has its own bound interface with the client as its peer, its own state
+//! directory, configuration and unit, a lab build made on that host and one run of `init`, and the
+//! client's interface has both owners as peers. The lower-numbered owner host is the cycle's owner: its
+//! `reset --config FILE fresh` seeds the records. The other is the standby: its `reset --config FILE`
+//! ran in the cycle's `start` and seeds nothing, and a takeover seeds nothing. No step lays a local
+//! record on a host: the library's two writers alone write one, the fresh path's record step on the
+//! owner's host and the standby's enrollment on the standby's, and no command, carry or provision copies
+//! a state directory's local record from one host to the other.
+//!
+//! The cycle's step `successor` has three parts, in this order. No case of this module runs it, and its
+//! words on the owner's host have run under no service manager.
+//!
+//! 1. On the owner's host, as root, the hold and then the kill, with `<i>` the unit's instance as `start`
+//!    and `stop` take it from the configuration's file name:
+//!    `systemctl mask --runtime kestrike-owner@<i>.service`, behind which the service manager starts the
+//!    unit no more, the restart its `Restart=` names among the starts it refuses; then
+//!    `systemctl kill --signal=SIGKILL kestrike-owner@<i>.service`, which sends the signal to every
+//!    process of the unit's control group, the supervisor and the owner it started. No process of the
+//!    unit is asked to stop and none runs a stop. The part ends once
+//!    `systemctl show --property=ActiveState --value kestrike-owner@<i>.service` prints `failed` or
+//!    `inactive`. The unit stays masked through the cycle's release, whose last act on that host is
+//!    `systemctl unmask --runtime kestrike-owner@<i>.service`. The owner program's `kill` is not this
+//!    part's word: it ends the owner's child alone and leaves the supervisor to start the next.
+//! 2. On the standby's host: `kestrike-owner start --config FILE -- BIND-PROGRAM [WORD...]`, which ends
+//!    at 0 on a child that waits at the phase `Standby` and prints `standby_us`; then
+//!    `kestrike-owner nominate --config FILE`, which ends at 0 once the standby's record shows a child
+//!    that serves.
+//! 3. The router sets the serving host to the standby, and the client's `check` runs with both owners'
+//!    addresses and the takeover's carried files.
+//!
+//! The kill of part 1 ends processes that hold their devices' queues, as the kill of the owner side's
+//! second case does: the volume's controller and the host's card can go on writing into memory that was
+//! theirs. So the owner's host carries no other measured owner, no client of another run, no other job
+//! and no process whose memory matters, it is restored by a boot, and no time and no rate taken on it
+//! between the kill and that boot is counted. Under a configuration with `no_iommu` the killed owner
+//! lifts no mark of the boot, so a start of that host ahead of its boot is refused.
+//!
+//! The standby that waits holds no disk handle: ahead of its wait its `run` stops its controller to its
+//! proven stop, and the controller stays attached under its device lock with no reservation command and
+//! no read or write sent. It holds its port and, with `no_iommu`, the mark of the boot through the wait.
+//! A takeover's write commits in that wait, its connect finds no handle, and the run ends as a rerun,
+//! with status 3. The supervisor's next start, one backoff behind that end, runs the same-host restart
+//! over the record that names the standby's host owner, and that restart's lineage arm preempts the
+//! former owner's registration. So the open line that `check` holds is that start's, `opened warm` or
+//! `opened cold` at a tenure above the former owner's, and between the takeover's write and that start's
+//! preempt the former owner's registration still holds the device's reservation.
+//!
+//! The takeover's record is what the step's commands print and what its `check` is given and prints:
+//!
+//! - The premise line of `nominate`, on its standard error ahead of its first write
+//!   (`nominate: the premise of this run: ...`): both owner hosts held the volume's attachment from the
+//!   start; the loss was a loss of the owner's processes, not of an instance; the listing was configured;
+//!   a lab command nominated; the fixture clock ran. It is evidence for none of: a loss the control plane
+//!   reports, a detector's nomination, a trusted clock, expiry across a takeover. The line states two
+//!   limits of the lab pair beside it: the standby's attach record was written with no listing, for an
+//!   attach that follows its record, while the standby's instance held the attachment from the start, so
+//!   the record stands for an absence that did not hold; and the window between the takeover's write and
+//!   the next start's preempt, in which the former owner's registration holds the reservation.
+//! - The report line of `nominate`, `nominate volume=V incarnation=N serving_us=T witness=G.H.E`.
+//! - For each owner host that stands attached, its registrant file, `registrant` of its state directory:
+//!   the line its owner printed at its last accepted open,
+//!   `registrant volume=<id> incarnation=<n> local=<d> own=<d> holder=<d>`, with the digests of the pair
+//!   in the host's local record, of its own pair as the device's Report listed it, and of the pair that
+//!   Report named as the reservation's holder. `check` holds the two `local=` digests to differ
+//!   (`check:one-pair`). A reader of the standby's file sees that its Report named the standby's pair as
+//!   the holder where `holder=` equals `own=`, which the case does not compare.
+//! - The two open files and the `RESULT` line of the takeover's `check`, with its `WITHDRAWAL` line where
+//!   the former owner's record was carried.
 //!
 //! # The owner side
 //!

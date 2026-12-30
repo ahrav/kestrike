@@ -26,6 +26,9 @@
 //!   no other host to name.
 //! - NOTHING-OF-THE-OWNER: the word reads no status, record or report of the shard's owner and no evidence
 //!   that a host is gone. It reads the store's records and the standby's own record alone.
+//! - PREMISE-AHEAD: the word prints the premise of a lab takeover, what it is no evidence for and the two
+//!   limits of a lab pair's standby ([`PREMISE`]) on standard error on each run, ahead of the nomination's
+//!   first write, so the record of every run holds them. Its usage text holds the same words.
 //! - WAITS-HAVE-NO-BOUND: the word waits for the pair the standby's owner enrolls and for a child that
 //!   serves with no bound of its own, at looks a quarter of a second apart. Beside a host on which no
 //!   supervised owner waits, it waits until its caller's deadline ends it.
@@ -60,8 +63,21 @@ use crate::supervise::{FAILED, REFUSED, loaded, said};
 /// The nomination ran to a child of the standby that serves.
 pub(crate) const DONE: u8 = 0;
 
-/// The one command line this module answers, and what the word prints.
-pub(crate) const USAGE: &str = "\
+/// The premise of a lab takeover and what it is no evidence for, with the two limits of a lab pair's
+/// standby, in the words that every record of such a takeover holds.
+pub(crate) const PREMISE: &str = "both owner hosts held the volume's attachment from the start; the loss \
+    was a loss of the owner's processes, not of an instance; the listing was configured; a lab command \
+    nominated; the fixture clock ran. It is evidence for none of: a loss the control plane reports, a \
+    detector's nomination, a trusted clock, expiry across a takeover. Two limits of the lab pair stand \
+    beside it. The standby's attach record was written with no listing, for an attach that follows its \
+    record, while this host's instance held the attachment from the start, so the record stands for an \
+    absence that did not hold. And the standby that waits holds no disk handle, so a takeover's write \
+    commits in its wait and the device half runs in its next start: between that write and that start's \
+    preempt the former owner's registration holds the device's reservation";
+
+/// The one command line this module answers and what the word does and prints, ahead of the premise and
+/// the statuses.
+const FORMS: &str = "\
 usage: kestrike-owner nominate --config FILE
 nominate runs on the standby's host of a lab pair, beside that host's supervised owner while it waits. It \
 reads the host's verified assignment from the state directory under no owner lock, by the checks and the \
@@ -74,10 +90,19 @@ takes no owner lock and reads nothing of the shard's owner. It prints \
 witness, once the supervisor's record shows a child that serves, as start reads one: G, H and E are the \
 generation, the owner's host number and the attempt counter of the target the last witness named. It \
 waits with no bound of its own, and its caller's deadline ends it.
+The premise of every run, which the word prints on standard error ahead of its first write: ";
+
+/// The statuses, behind the premise.
+const STATUSES: &str = ".
 statuses:
   0  the nomination ran, and the supervisor's record shows a child that serves
   1  the word ended short behind a configuration it accepted
   2  the command line or the configuration is refused, and nothing was read or opened";
+
+/// The usage text: the form, what the word does, the premise and the statuses.
+pub(crate) fn usage() -> String {
+    format!("{FORMS}{PREMISE}{STATUSES}")
+}
 
 /// The wait between two looks at the store's records or at the supervisor's record.
 const LOOK: Duration = Duration::from_millis(250);
@@ -118,7 +143,7 @@ impl<S: Store> Nominate<'_, S> {
         let file = match rest {
             [flag, file] if flag == "--config" => Path::new(file),
             _ => {
-                let _ = writeln!(self.err, "{USAGE}");
+                let _ = writeln!(self.err, "{}", usage());
                 return Some(REFUSED);
             }
         };
@@ -181,6 +206,11 @@ impl<S: Store> Nominate<'_, S> {
         };
         let state = &config.state;
         let looks: (&mut dyn FnMut() -> _, &mut dyn FnMut() -> _) = (&mut wait, &mut serves);
+        // The premise stands ahead of the nomination's first write.
+        said(
+            self.err,
+            format_args!("nominate: the premise of this run: {PREMISE}"),
+        );
         let nominated = lab_nominate(&gate, state, store, &holder, &listed, &config.bounds, looks);
         let witness = match nominated {
             Ok(witness) => witness,
