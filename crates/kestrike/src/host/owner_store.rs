@@ -34,14 +34,14 @@ use crate::bind::{KEPT_ACT, KeptStaging, NvmeBinding, OwnerLock, staged_record};
 use crate::failover::attachments::InstanceId;
 use crate::failover::reconcile::Reconciler;
 use crate::failover::records::{
-    Ancestry, ERA, Host, Layout, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
+    Ancestry, ERA, EventKind, Host, Layout, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::soak::store::{attachable, reach};
 use crate::storage::OpenReason;
 use crate::storage::page_coverage::{ENTRY_LEN, fence_fits, page_len};
-use crate::storage::store::{Client, FileLog, Key, Store, Tracked, WatermarkLog};
+use crate::storage::store::{Client, FileLog, Key, Store, StoreError, Tracked, WatermarkLog};
 
 /// The name of the session's watermark log in the state directory.
 pub(crate) const WATERMARK_NAME: &str = "watermark";
@@ -237,7 +237,10 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// volume's record holds `seed`'s layout and that host's first attach, bound to its instance. Returns the
 /// line for the caller's operator. A call that finds the shard's record, as a second seed over one table
 /// does, creates nothing and returns that record's version where it names the same shard, generation,
-/// volume, owner, pages and reach.
+/// volume, owner, pages and reach. Behind the create the volume's record is read by the same session and
+/// held to the seed, since a create that finds the shard's record reads none: the line is returned only
+/// where that record stands, names the seed's shard and layout, and binds no attach of the seed's host to
+/// another instance.
 ///
 /// # Errors
 ///
@@ -245,8 +248,10 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// staging entry of the log that the sweep kept; keys with no coverage pages inside the store's limits
 /// and the create's bounds ([`paged`]); no
 /// watermark log, since a seed follows a reset (RESET-RECORDS-THE-LOG), and a log that `Client::open`
-/// refuses; and the refusal of the create: a record of the shard that names another owner or volume is
-/// refused `Conflict`.
+/// refuses; the refusal of the create: a record of the shard that names another owner or volume is
+/// refused `Conflict`; and, with nothing changed, a volume's record that is absent or does not read, that
+/// names another shard or layout, or that binds an attach of the seed's host to another instance, each of
+/// which a seed over a standing shard record would otherwise pass.
 pub(crate) fn seeded<S: Store>(
     lock: &mut OwnerLock,
     nvme: &NvmeBinding,
@@ -277,13 +282,40 @@ pub(crate) fn seeded<S: Store>(
         binding: None,
     };
     let client = Client::open(store, log).map_err(|error| unopened(&error))?;
-    let created = Reconciler::new(client).create_first(record, seed.layout, ERA, Some(instance));
+    let mut reconciler = Reconciler::new(client);
+    let created = reconciler.create_first(record, seed.layout, ERA, Some(instance));
     let read = created.map_err(|error| {
         format!(
             "owner store: the seed of shard {SHARD} and of volume {}: {error:?}",
             volume.as_str()
         )
     })?;
+    // A create that finds the shard's record returns it and reads no volume record, so the volume's record
+    // is read here, by the same session, and held to the seed.
+    let unfit = |what: &str| {
+        format!(
+            "owner store: behind the seed of shard {SHARD} the table's record of volume {} {what}; the \
+             seed changes nothing",
+            volume.as_str()
+        )
+    };
+    let held = match reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
+        Ok(held) => held,
+        Err(StoreError::Absent) => return Err(unfit("is absent")),
+        Err(error) => return Err(unfit(&format!("does not read: {error:?}"))),
+    };
+    let held = held.value();
+    if (held.shard, held.layout) != (Some(shard), seed.layout) {
+        return Err(unfit("names another shard or layout than the seed's"));
+    }
+    let attached = held.events.iter();
+    let mut attached =
+        attached.filter(|event| (event.kind, event.host) == (EventKind::Attach, host));
+    if attached.any(|event| event.instance != Some(instance)) {
+        return Err(unfit(
+            "binds the host's attach to another instance than the seed's",
+        ));
+    }
     Ok(format!(
         "shard {SHARD} at version {} names host {} owner of volume {}; coverage pages: {pages} of {page_cap} bytes",
         read.version().get(),

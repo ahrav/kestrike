@@ -19,7 +19,8 @@ use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{ENTRY_LEN, page_len};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{
-    Client, ITEM_LIMIT, Key, Read, Refusal, StoreError, Version, WatermarkLog, Write,
+    Client, ITEM_LIMIT, Key, Outcome, Read, Refusal, Store, StoreError, Version, WatermarkLog,
+    Write,
 };
 
 /// The volume and the instance of the sample mappings.
@@ -235,6 +236,69 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
         (read.version(), read.value().owner.get()),
         (Version::FIRST, 7)
     );
+}
+
+/// A seed over a standing shard record is held to the volume's record, which the create does not read
+/// there. The control is the matching repeat: the second seed of host 7 over its own records returns the
+/// first one's line. A seed of host 7 under another instance, and one with another layout, are each refused
+/// over those records, and a seed over a store that holds the shard's record and its page and no volume
+/// record, as a table whose volume record was emptied does, is refused as well. No refusal commits a write.
+/// A seed that read no volume record behind its create would return its line in all three.
+#[test]
+fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
+    let (state, nvme) = host("owner-store-fit");
+    let store = Shared::new();
+    let mut lock = reset(&state);
+    let line = seeded(&mut lock, &nvme, store.clone(), &seed(7)).expect("the first seed");
+    assert_eq!(seeded(&mut lock, &nvme, store.clone(), &seed(7)), Ok(line));
+    let keys = [
+        Key::Shard(shard()),
+        Key::Page(shard(), 0),
+        Key::Volume(volume()),
+    ];
+    let commits = |store: &Shared| keys.map(|key| store.0.borrow().commit_count(&key));
+    let unfit = |what: &str| {
+        Err(format!(
+            "owner store: behind the seed of shard 1 the table's record of volume {VOLUME} {what}; the \
+             seed changes nothing"
+        ))
+    };
+    let other = Seed {
+        owner: (
+            Host::new(7).unwrap(),
+            InstanceId::new("i-0fedcba9876543210").unwrap(),
+        ),
+        ..seed(7)
+    };
+    assert_eq!(
+        seeded(&mut lock, &nvme, store.clone(), &other),
+        unfit("binds the host's attach to another instance than the seed's")
+    );
+    let wider = Seed {
+        layout: Layout {
+            units: 128,
+            ..LAYOUT
+        },
+        ..seed(7)
+    };
+    assert_eq!(
+        seeded(&mut lock, &nvme, store.clone(), &wider),
+        unfit("names another shard or layout than the seed's")
+    );
+    assert_eq!(commits(&store), [1, 1, 1], "no refusal commits a write");
+
+    let (bare, nvme) = host("owner-store-fit-bare");
+    let mut emptied = Shared::new();
+    for key in &keys[..2] {
+        let value = store.0.borrow().current(key).unwrap().value.clone();
+        let created = emptied.write(key, &Write::Create(value));
+        assert_eq!(created, Outcome::Committed(Version::FIRST));
+    }
+    assert_eq!(
+        seeded(&mut reset(&bare), &nvme, emptied.clone(), &seed(7)),
+        unfit("is absent")
+    );
+    assert_eq!(commits(&emptied), [1, 1, 0], "no refusal commits a write");
 }
 
 /// A mapping the locked directory does not record, and one of a single reach, are refused ahead of the log
