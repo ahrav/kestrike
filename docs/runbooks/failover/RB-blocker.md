@@ -131,7 +131,10 @@ state run from the last status that renewed the clock while the count has not tu
 start once it has: behind a turned count a process reads silent as soon as its row is no fresh `Parked` or
 `Closing` one. A `Serving` status that names a tenure ends the count, and so does a sync that names another owner
 or another active volume for the shard. The agent keeps the count in memory, so an agent that restarts counts
-anew.
+anew. It also dates the silence of an owner that gives it no status from its own first sync, so an agent that
+starts again more often than each `RESTART_GRACE_US` (60 s) keeps the bit true beside an owner that is gone. No
+standby is nominated then, for as long as it goes on: a person gets the ticket `shard-silent` and the page
+`shard-unserved`. Read the journal of that host's agent beside the owner's, and end what stops the agent.
 
 **The takeover mark** keeps one role out of all three states (`took_over`, set in `Agent::sync` and read in
 `Agent::healthy`). The agent marks a role at the sync that first names this host owner of the shard with that
