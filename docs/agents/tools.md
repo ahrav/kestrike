@@ -4929,7 +4929,8 @@ section lists the commands and states how to read their lines.
 One refusal of `measure-judge fio-run` removes nothing, where its usage text says that a refusal behind the creates
 removes the `.part` name. A staged file that holds a byte or stands past offset 0 when the receipt is written, or
 whose offset or attributes are unread, is refused ahead of the write: the `.part` name and the name of `--receipt`
-are left as they are, and `--receipt` is not looked up.
+are left as they are, and this refusal looks `--receipt` up nowhere. A handle that takes no seek has no offset to
+read, and its length alone is held to 0.
 
 A `MEASURE` line holds `value`, `low` and `high` in one unit, which follows from the target's name:
 
