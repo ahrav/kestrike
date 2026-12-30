@@ -18,6 +18,10 @@
 //!   that passes the bound to [`Holding::unmapped`] once.
 //! - HEAD-WAIT: while [`Holding::waits`] returns `true` for an owner's range and the first owner's core is
 //!   active, the loop withholds that owner's ticks, preventing its incarnation starts and ends.
+//! - LEADER-ENDS-ALL: when [`Holding::leads`] returns `true`, the loop stops every owner at the end of range 0's
+//!   first incarnation, because every other range follows the tenure that range 0 serves.
+//! - FOLLOWER-GRACE: when [`Holding::leads`] returns `true` and range 0 serves, the loop stops every owner once
+//!   another range has been out of service for [`RESTART_GRACE_US`].
 
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -47,6 +51,11 @@ pub trait Holding {
     fn lend(&mut self, range: usize) -> Option<Self::Seat>;
 
     fn waits(&self, _range: usize) -> bool {
+        false
+    }
+
+    /// Returns `true` when every other range follows the tenure that range 0's owner serves, as on a shared volume.
+    fn leads(&self) -> bool {
         false
     }
 
@@ -148,6 +157,9 @@ pub enum Over {
     /// After an incarnation returns an `Ending` with [`Ending::last`] set to `true`, [`run`] returns `Full`
     /// when the holder reports [`Turn::Stopped`].
     Full,
+    /// [`run`] returns `Led` after LEADER-ENDS-ALL or FOLLOWER-GRACE stopped every owner and the holder reports
+    /// [`Turn::Stopped`].
+    Led,
     /// When every owner has exited with [`Ending::done`] recorded, [`run`] selects `Done` if the outcome is
     /// still unset. It returns the selected outcome when the holder reports [`Turn::Stopped`].
     Done,
@@ -187,6 +199,8 @@ struct Owner<'s, E> {
     entry: Option<E>,
     seen: (u64, u64),
     asked_us: Option<u64>,
+    /// `out_us` holds the clock reading at which the loop first saw range 0 serving while this owner was out.
+    out_us: Option<u64>,
     /// The first reading at which every owner below this one had passed.
     due_us: Option<u64>,
     /// The owners above this one wait for its arena no longer.
@@ -235,6 +249,7 @@ pub fn run<H: Holding, E: Send>(
             entry: None,
             seen: (0, 0),
             asked_us: None,
+            out_us: None,
             due_us: None,
             passed: false,
             ends: 0,
@@ -310,6 +325,9 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
         for at in 0..self.owners.len() {
             self.attend(at, now);
         }
+        if self.over.is_none() && self.holder.leads() {
+            self.lead(now);
+        }
         let lost = self.lost;
         let ended = |owner: &Owner<'s, E>| owner.exited && (owner.done || owner.held || lost);
         if self.owners.iter().all(ended) {
@@ -319,6 +337,25 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
             self.holder.close(now);
         }
         None
+    }
+
+    fn lead(&mut self, now: u64) {
+        let serves = |owner: &Owner<'s, E>, pulse: &Pulse| {
+            owner.running.is_some() && pulse.served.load(Ordering::Acquire)
+        };
+        let leading = serves(&self.owners[0], &self.pulses[0]);
+        let mut over = self.owners[0].ends > 0;
+        for (owner, pulse) in self.owners.iter_mut().zip(self.pulses).skip(1) {
+            if !leading || serves(owner, pulse) {
+                owner.out_us = None;
+                continue;
+            }
+            let out = now.saturating_sub(*owner.out_us.get_or_insert(now));
+            over |= out >= RESTART_GRACE_US;
+        }
+        if over {
+            self.over = Some(Over::Led);
+        }
     }
 
     fn attend(&mut self, at: usize, now: u64) {
@@ -520,6 +557,10 @@ impl<N: Native> Holding for Drive<'_, N> {
 
     fn waits(&self, range: usize) -> bool {
         Drive::waits(self, range)
+    }
+
+    fn leads(&self) -> bool {
+        Drive::leads(self)
     }
 
     fn turn(&mut self, now_us: u64) -> Turn {

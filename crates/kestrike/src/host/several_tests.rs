@@ -1049,6 +1049,45 @@ fn the_holder_s_turn_runs_under_the_serial_lock_and_is_passed_over_one_drain_bou
     );
 }
 
+struct Leads(bool);
+
+impl crate::host::owners::Holding for Leads {
+    type Seat = ();
+
+    fn lend(&mut self, _: usize) -> Option<()> {
+        None
+    }
+
+    fn leads(&self) -> bool {
+        self.0
+    }
+
+    fn turn(&mut self, _: u64) -> crate::storage::Turn {
+        crate::storage::Turn::Lending
+    }
+
+    fn close(&mut self, _: u64) {}
+
+    fn ended_proof(&mut self, _: usize) -> Option<crate::native::DeviceStopped> {
+        None
+    }
+}
+
+#[test]
+fn a_holder_whose_range_0_leads_leads_through_the_process_s_two_wrappers() {
+    use crate::host::owners::Holding;
+    let (serial, closing) = (super::Serial::default(), std::cell::Cell::new(false));
+    for leads in [false, true] {
+        let guarded = super::guarded(Leads(leads), &serial, &|_| {});
+        let watched = super::Watched {
+            holder: guarded,
+            closing: &closing,
+            said: &|_| {},
+        };
+        assert_eq!(watched.leads(), leads);
+    }
+}
+
 struct Lends {
     lent: Vec<bool>,
     closed: bool,

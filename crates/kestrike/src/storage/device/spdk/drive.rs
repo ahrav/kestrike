@@ -717,6 +717,12 @@ impl<'l, N: Native> Drive<'l, N> {
         self.closing.get_or_insert(now);
     }
 
+    /// Whether the holder registered a pair, so range 0's owner serves under the holder's tenure and the owner of each
+    /// other range follows it.
+    pub fn leads(&self) -> bool {
+        self.disk.own.is_some()
+    }
+
     pub fn waits(&self, range: usize) -> bool {
         let own = self.ranges.get(range).is_some_and(|held| held.own);
         range > 0 && !own && !matches!(self.head(), HeadSlots::Roots(..))

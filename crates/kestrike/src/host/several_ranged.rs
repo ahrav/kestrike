@@ -548,6 +548,10 @@ impl<H: Holding> Holding for Guarded<'_, H> {
         self.holder.waits(range)
     }
 
+    fn leads(&self) -> bool {
+        self.holder.leads()
+    }
+
     fn turn(&mut self, now_us: u64) -> Turn {
         let guard = self.serial.try_hold();
         if guard.is_some() {

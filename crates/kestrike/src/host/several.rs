@@ -414,6 +414,10 @@ impl<H: Holding> Holding for Watched<'_, H> {
         self.holder.waits(range)
     }
 
+    fn leads(&self) -> bool {
+        self.holder.leads()
+    }
+
     fn turn(&mut self, now_us: u64) -> Turn {
         let turned = self.holder.turn(now_us);
         if turned != Turn::Lending {

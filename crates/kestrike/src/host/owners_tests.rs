@@ -39,6 +39,7 @@ pub(crate) struct Stage {
     lent: [AtomicBool; OWNERS],
     left: [Mutex<Option<(DeviceLease, RangeTenure)>>; OWNERS],
     tenures: [AtomicU64; OWNERS],
+    leads: AtomicBool,
     closing: AtomicBool,
     pub(crate) stop: AtomicBool,
     pub(crate) words: [AtomicBool; OWNERS],
@@ -135,6 +136,10 @@ impl<'t> Holding for Held<'t> {
                 tenure: stage.tenures[range].fetch_add(1, Ordering::AcqRel) + 1,
             }
         })
+    }
+
+    fn leads(&self) -> bool {
+        self.stage.leads.load(Ordering::Acquire)
     }
 
     fn turn(&mut self, _: u64) -> Turn {
@@ -720,6 +725,108 @@ fn a_process_whose_every_owner_ended_for_good_closes_its_drive_with_no_stop_requ
     let closed = place(&lines, Line::Closed, "for good");
     let last = [0, 1].map(|owner| place(&lines, Line::Cleaned(owner), "for good"));
     assert!(last.iter().all(|ended| closed > *ended), "{lines:?}");
+}
+
+fn led(leads: bool, (leader, follower): (Way, Way), back_us: u64) -> (Over, Stage) {
+    let stage = Stage::default();
+    stage.leads.store(leads, Ordering::Release);
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        let first = start.ended.is_none();
+        let out = stage.at(Line::Cleaned(1)).map(|ended| ended + back_us);
+        if start.owner == 1 && !first && out.is_some_and(|until| stage.now() < until) {
+            stage.log(Line::Began {
+                owner: 1,
+                entry: None,
+                ended: start.ended,
+            });
+            stage.leave(1);
+            return Ending {
+                label: Some(Ended::Rerun),
+                planned: false,
+                unpublished: None,
+                entry: start.entry,
+                last: false,
+                held: false,
+                lost: false,
+                done: false,
+            };
+        }
+        let way = match (start.owner, first) {
+            (0, _) => leader,
+            (_, true) => follower,
+            (_, false) => Way::Planned,
+        };
+        let beside = start.owner == 0;
+        frame(
+            &stage,
+            start,
+            Part {
+                way,
+                beside,
+                ..PLANNED
+            },
+        )
+    };
+    let mut script = || {
+        let ended = [0, 1]
+            .iter()
+            .filter_map(|owner| stage.at(Line::Cleaned(*owner)));
+        let late = ended
+            .min()
+            .is_some_and(|ended| stage.now() >= ended + 3 * RESTART_GRACE_US);
+        if late && !stage.stop.swap(true, Ordering::AcqRel) {
+            stage.log(Line::AskedAll);
+        }
+    };
+    let over = ran(&stage, 2, &mut script, &body);
+    (over, stage)
+}
+
+#[test]
+fn the_end_of_the_owner_that_leads_ends_its_follower_and_starts_neither_again() {
+    let (over, stage) = led(true, (Way::Lost, Way::Planned), 0);
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!(over, Over::Led, "{lines:?}");
+    let starts = [0, 1].map(|owner| stage.count(began(owner)));
+    assert_eq!(starts, [1, 1], "{lines:?}");
+    assert!(
+        stage.at(Line::Told(1)).is_some(),
+        "the follower is told: {lines:?}"
+    );
+    assert_eq!(stage.at(Line::AskedAll), None, "{lines:?}");
+}
+
+#[test]
+fn a_follower_back_within_one_restart_grace_leaves_the_owner_that_leads_serving() {
+    let (over, stage) = led(true, (Way::Planned, Way::Lost), RESTART_GRACE_US / 2);
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!(over, Over::Requested, "{lines:?}");
+    assert_eq!(stage.count(began(0)), 1, "{lines:?}");
+    assert_eq!(stage.count(|line| *line == Line::Served(1)), 2, "{lines:?}");
+}
+
+#[test]
+fn a_follower_out_past_one_restart_grace_ends_the_owner_that_leads() {
+    let (over, stage) = led(true, (Way::Planned, Way::Lost), 2 * RESTART_GRACE_US);
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!(over, Over::Led, "{lines:?}");
+    let time = |wanted: Line| lines[place(&lines, wanted, "a follower out")].0;
+    let out = time(Line::Told(0)) - time(Line::Cleaned(1));
+    let within = RESTART_GRACE_US..2 * RESTART_GRACE_US;
+    assert!(
+        within.contains(&out),
+        "the leader is told {out} us behind it: {lines:?}"
+    );
+}
+
+#[test]
+fn control_owners_that_follow_nobody_outlive_the_first_one_s_end_and_a_sibling_out_past_the_grace()
+{
+    for ways in [(Way::Lost, Way::Planned), (Way::Planned, Way::Lost)] {
+        let (over, stage) = led(false, ways, 2 * RESTART_GRACE_US);
+        let lines = stage.lines.lock().unwrap().clone();
+        assert_eq!(over, Over::Requested, "{ways:?}: {lines:?}");
+    }
 }
 
 #[test]
