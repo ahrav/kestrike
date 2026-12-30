@@ -263,7 +263,7 @@ fn another_writer_s_file_at_the_name_stays_behind_a_refused_publication() {
     });
     let (refused, reached) = scripted(Vec::new(), observe, || published(&dir, &name, &line));
     assert!(reached.contains(&RecordStep::Rename), "{reached:?}");
-    let said = "another writer's file took the record's name behind the rename";
+    let said = "a look behind the rename found another file at the record's name";
     assert_eq!(refused, Err(said.to_owned()), "no removal");
     let stands = state::read(&dir, &name).unwrap();
     assert_eq!(stands.as_deref(), Some("another writer's\n"));
@@ -387,7 +387,7 @@ fn a_file_another_writer_renames_to_the_name_at_the_failed_sync_stays() {
         assert!(!reached.contains(&RecordStep::Unlink), "{row}: {reached:?}");
         let synced = (reached.iter()).filter(|at| **at == RecordStep::DirectorySync);
         assert_eq!(synced.count(), 2, "{row}: one further sync: {reached:?}");
-        let said = "another writer's file took the record's name behind the rename";
+        let said = "a look behind the rename found another file at the record's name";
         let handed = match again {
             false => said.to_owned(),
             true => format!("{said}; the entry's removal: {name}: {failed}"),

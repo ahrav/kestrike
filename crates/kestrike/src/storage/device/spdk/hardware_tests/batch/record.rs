@@ -38,7 +38,7 @@ pub(super) fn retired(dir: &Path, name: &str) -> Result<(), String> {
     }
 }
 
-/// `rolled_back` removes `wrote`, the file that a failed publication handed back, from `name` in `dir`, and no other entry. It removes through the cell's [`state::unlinked`], which takes the entry aside only while the name holds `wrote` by device and inode, compares it there again and unlinks the name aside, under the limit that its doc states. So an entry of another file stays, one of the same bytes included. Where the name is vacant or holds another file, `rolled_back` unlinks nothing, syncs the directory once and hands on the sync's error; a sync that passes there does not prove the changes of an earlier failed sync durable.
+/// `rolled_back` removes `wrote`, the file that a failed publication handed back, from `name` in `dir`, and no other entry. It removes through the cell's [`state::unlinked`], which takes the entry aside only while the name holds `wrote` by device and inode, compares it there again and unlinks the name aside, under the limit that its doc states. So an entry of another file stays, one of the same bytes included. An entry that takes the name between the comparison and the removal is not seen: where that is a further link of `wrote`, the record stands and `rolled_back` returns no error. Where the name is vacant or holds another file, `rolled_back` unlinks nothing, makes one further sync of the directory and hands on that sync's error; a sync that passes there does not prove the changes of an earlier failed sync durable.
 fn rolled_back(dir: &Path, name: &str, wrote: &File) -> Result<(), String> {
     let failed = |error: io::Error| format!("{name}: {:?}", error.kind());
     match state::unlinked(dir, name, wrote) {
@@ -48,18 +48,18 @@ fn rolled_back(dir: &Path, name: &str, wrote: &File) -> Result<(), String> {
     }
 }
 
-/// `published` publishes `line` at `name` in `dir` through the cell's [`state::published`]. Where the publication fails and hands back the file it wrote, [`rolled_back`] removes that file from the name, so the record that this run wrote stands for the checker only where that removal fails. Where it hands no file back, nothing is removed. Another writer's entry stays: the entry at the name where the publication failed ahead of its rename, an entry at the publication's staging name, and a file that the publication or the rollback found at the name behind the rename. Such a file can be a record that the checker reads.
+/// `published` publishes `line` at `name` in `dir` through the cell's [`state::published`]. Where the publication fails and hands back the file it wrote, [`rolled_back`] removes that file from the name. Where it hands no file back, nothing is removed. So the record that this run wrote stands for the checker behind a refusal where that removal fails or does not see it, and where the publication's unlock of the written file failed behind its rename, which hands no file back. Another writer's entry stays: the entry at the name where the publication failed ahead of its rename, an entry at the publication's staging name, and a file that the publication or the rollback found at the name behind the rename. Such a file can be a record that the checker reads.
 ///
 /// # Errors
 ///
-/// The publication's refusal, in words where the publication found another writer's file at the name behind its rename and else as the kind of its error, and behind it the refusal of the rollback where that failed.
+/// The publication's refusal, in words where a look behind the publication's rename found another file at the name than the one it wrote, and else as the kind of its error, and behind it the refusal of the rollback where that failed. Those words name no instant at which the other file came: it can have stood at the staging name, where the publication's own rename installed it.
 pub(super) fn published(dir: &Path, name: &str, line: &str) -> Result<(), String> {
     let (wrote, published) = state::published(dir, name, line.as_bytes());
     let Err(error) = published else {
         return Ok(());
     };
     let refused = match state::replaced(&error) {
-        true => "another writer's file took the record's name behind the rename".to_owned(),
+        true => "a look behind the rename found another file at the record's name".to_owned(),
         false => format!("{:?}", error.kind()),
     };
     let rolled = wrote.map_or(Ok(()), |wrote| rolled_back(dir, name, &wrote));
