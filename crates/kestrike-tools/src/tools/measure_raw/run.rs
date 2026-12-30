@@ -76,9 +76,10 @@ these variables, each UTF-8:
   KESTRIKE_CELL_DEVICE    the device fio writes, an absolute path that gives fio one device
                           word: a block device or a regular file that the command's user
                           opens for reading and writing. Its data is lost: fio's
-                          prefill writes the whole span. fio opens it by name: the caller
-                          keeps that name bound to one disposable device that nothing else
-                          uses until no process of the run uses it
+                          prefill writes the whole span. fio-run opens it by name later and
+                          fio writes the device of that open: the caller keeps that name
+                          bound to one disposable device that nothing else uses until no
+                          process of the run uses it
   KESTRIKE_CELL_BYTES     the workload's span, sizes.volume_gib * 2^30, in decimal digits
   KESTRIKE_CELL_STATE     the state directory, an absolute path that ends in the name of a
                           directory of the command's user with mode 0700 and no entry, with
@@ -295,10 +296,11 @@ the record takes its samples_sha256 and its receipt members from the bytes the j
 file that holds other bytes at that read refuses the run.
 It requires a receipt of form 1 with exactly that form's members,
 status 0, the SHA-256 of the samples, of the workload read and of the fio-job text it derives,
-KESTRIKE_CELL_DEVICE as its device, and as its arguments the six words of fio's command for
-this run: the fio program, the device's word, the span, the JSON format, ./cell-samples and
-./cell-job. It parses the samples once, from their first brace, for their fio version and
-their global file name. Samples that state a global file name state the device's word, and
+KESTRIKE_CELL_DEVICE as its device, a device word of the form /proc/self/fd/0/N, the name of
+the descriptor through which fio-run held the device, and as its arguments the six words of
+fio's command for this run: the fio program, that word, the span, the JSON format,
+./cell-samples and ./cell-job. It parses the samples once, from their first brace, for their
+fio version and their global file name. Samples that state a global file name state that word, and
 samples whose file name does not read, because they do not parse or the name is no string,
 bind no receipt. It syncs each file
 it reads there. It requires both copies to hold their admitted bytes, cell-job to hold the

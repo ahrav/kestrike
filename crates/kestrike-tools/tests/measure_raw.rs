@@ -15,9 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use kestrike_tools::measure::fio::device_word;
 use kestrike_tools::measure::reader::{Value, parse};
-use kestrike_tools::measure::tape::quoted;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::temp_dir::make_temp_dir;
 
@@ -65,6 +63,8 @@ const RECEIPT_MEMBERS: [&str; 5] = [
     "status",
 ];
 
+/// The stand-in writes the device word it was handed into the fixture `report` as the global file name,
+/// as fio states it, and then the fixture's bytes through the word of the output.
 const STAND_IN: &str = r#"#!/bin/bash
 dir=$(readlink -f "$0")
 dir=${dir%/*}
@@ -92,10 +92,11 @@ if [ "$1" = --version ]; then
   [ -f "$dir/release-status" ] && exit "$(cat "$dir/release-status")"
   exit 0
 fi
-out=
+out= device=
 for arg in "$@"; do
   case $arg in
     --output=*) out=${arg#--output=} ;;
+    --filename=*) device=${arg#--filename=} ;;
   esac
 done
 echo start >> "$dir/starts"
@@ -147,6 +148,7 @@ if [ -x "$dir/swap-behind" ]; then
     setsid "$dir/swap-behind" "$dir" "$state" < /dev/null > /dev/null 2>&1 &
   )
 fi
+sed -i "s|^\( *\"filename\" : \)\".*\"|\1\"$device\"|" "$dir/report" || exit 1
 cat "$dir/report" > "$out" || exit 1
 [ -f "$dir/status" ] && exit "$(cat "$dir/status")"
 exit 0
@@ -341,12 +343,7 @@ impl Cell {
         device.set_len(SPAN).expect("the device is sized");
         crate::stand_in::executable(&root.join("fio"), STAND_IN);
         fs::write(root.join("release"), "fio-3.32\n").expect("the release is written");
-        let output = String::from_utf8(golden("fio.json")).expect("UTF-8");
-        let named = "\"filename\" : \"/dev/made\"";
-        assert_eq!(output.matches(named).count(), 1);
-        let word = device_word(&at("device.img")).expect("the device path gives fio a word");
-        let report = output.replacen(named, &format!("\"filename\" : {}", quoted(&word)), 1);
-        fs::write(root.join("report"), report).expect("the report is written");
+        fs::write(root.join("report"), golden("fio.json")).expect("the report is written");
         let limit = (RESERVE_S + 235).to_string();
         let variables = vec![
             ("KESTRIKE_CELL_RUN", "noise-01".to_owned()),
@@ -1628,9 +1625,10 @@ fn a_run_whose_fio_or_judge_fails_records_exit_1_with_what_it_collected() {
         "{}",
         stderr(&run)
     );
-    assert_eq!(*member(&record, "samples_sha256"), digest(newer.as_bytes()));
+    let newer = fs::read(cell.at("report")).expect("the report reads");
+    assert_eq!(*member(&record, "samples_sha256"), digest(&newer));
     assert_eq!(*member(&record, "fio_version"), text("fio-3.33"));
-    assert_eq!(*member(&record, "output_sha256"), digest(newer.as_bytes()));
+    assert_eq!(*member(&record, "output_sha256"), digest(&newer));
     assert_eq!(*member(&record, "status"), Value::Integer(0));
     assert_eq!(cell.state(), FILES);
 }
