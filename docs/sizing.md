@@ -2990,7 +2990,10 @@ for the same units, and every other charge to the share stays under 200 MB
 a second. On a rotating disk a command carries up to 256 units, 1 MiB, which
 an `st1` volume counts as one operation. A pressed pass there goes at 64 MiB a
 second and one that nothing presses or waits for at 2: one write and one
-read-back a second. On an EBS
+read-back a second. Each read-back but the last leaves in one turn with the
+write of the run behind it. The two lie side by side on the disk, so a pass
+comes between the fills once for each run and not twice, and a command behind
+it waits for up to 2 MiB. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced

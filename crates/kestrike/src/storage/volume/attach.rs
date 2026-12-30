@@ -127,6 +127,7 @@ pub(super) struct Plan {
     cells: usize,
     /// Units one checkpoint-unit command carries at most.
     pass_run: u32,
+    joins_runs: bool,
     journal_run: u32,
     /// The checkpoint-unit read-back copy holds `unit_copy` bytes.
     unit_copy: usize,
@@ -426,6 +427,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `max(1, min(maintenance buffer length, long, io.bulk_room()) / UNIT_LEN)` units, where `long` is
     /// `max(min(long_write, long_read), geometry.max_transfer())`.
     pub(super) pass_run: u32,
+    pub(super) joins_runs: bool,
     /// `journal_run` caps each suffix-block command at
     /// `max(1, min(maintenance buffer length, max(long_write, geometry.max_transfer())) / UNIT_LEN)` units.
     pub(super) journal_run: u32,
@@ -694,6 +696,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 io,
                 cells,
                 pass_run,
+                joins_runs,
                 journal_run,
                 unit_copy,
                 read_share,
@@ -822,6 +825,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             write_max,
             write_part,
             pass_run,
+            joins_runs,
             journal_run,
             max_chunks,
             max_units,
@@ -1254,13 +1258,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .filter(|plan| plan.envelope > 0)
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
+        let bytes = (run_units * UNIT_LEN) as u64;
+        let joins_runs = AttachShape::joins_runs(facts.kind)
+            && composed.recovery.io.part(bulk_max.max(2 * bytes)).is_some();
+        let bulk_max = if joins_runs {
+            bulk_max.max(2 * bytes)
+        } else {
+            bulk_max
+        };
         let io = super::super::recovery::IoShare::of(composed.recovery.io, bulk_max).ok_or(
             AttachError::RecoveryLimits {
                 unit: bulk_max as u32,
             },
         )?;
         // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit command.
-        let bytes = (run_units * UNIT_LEN) as u64;
         let pass_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
         let long = maintenance.min(driven.long_write.max(geometry.max_transfer()));
         let journal_run = (long as usize / UNIT_LEN).max(1) as u32;
@@ -1278,6 +1289,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             io,
             cells,
             pass_run,
+            joins_runs,
             journal_run,
             unit_copy,
             read_share: facts.read_share,
