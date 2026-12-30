@@ -331,8 +331,13 @@ Pull requests and pushes to `main` run, in dependency order:
    `storage_unit` reads `storage_unit::storage::` and a test of `cell_unit`
    reads `cell_unit::storage::`, so a search of a log for a frame of such a
    test takes `net_unit::`, `failover_unit::`, `storage_unit::` or
-   `cell_unit::`. Those five
-   and the simulation worker's target each compile the whole tree, so the
+   `cell_unit::`.
+   A test module's declaration can be [wrapped](#test-wraps): the
+   target that keeps its tests and the simulation worker's then compile the
+   module, and every other target drops it with its fixtures.
+   The five unit test targets
+   and the simulation worker's target each compile the whole tree less
+   the modules that they drop, so the
    lane builds the worker's in `build-worker`, `net_unit` in `build-net`,
    `failover_unit` in `build-failover`, `storage_unit` in `build-storage`,
    `cell_unit` in `build-cell`,
@@ -1008,6 +1013,60 @@ full fault matrix runs on schedule and manual events and on changes to its
 scripts, inputs, or workflow. An unavailable or uncertain change comparison
 selects the full suite.
 
+### Test wraps
+
+Read this before you wrap or unwrap the declaration of a test module.
+`test_module! { mod x_tests; }` under its `cfg` hands the declaration to the
+`unit_test!` in scope at the call, by the macro of `crates/kestrike/src/mod.rs`.
+A plain declaration stays lawful. Wrap one only where all of this holds:
+
+- `net_unit`, `failover_unit` or `storage_unit` keeps the module's tests, and
+  the call stands below the `unit_test!` of its own file where that file
+  defines one.
+- The module compiles under `cfg(test)` alone, and no target that drops it
+  uses an item of it or of a module below it, a method it adds to a type
+  among them.
+- Neither it nor a module below it defines a `unit_test!`, imports one or names
+  a root macro, which each name that ends in `_unit_test` counts for. A module
+  that a `#[path]` mounts there a second time counts too.
+- The declaration has no doc comment and one attribute, `#[cfg(test)]` or
+  `#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]`, which
+  the call keeps. One without an attribute, in a test-only file, gains
+  `#[cfg(test)]` on its call.
+- No list of `frozen_paths`, in the `project.yaml` of `chaos/`,
+  `verification/invariants/` and `verification/checkpoint-recovery/`, covers
+  the declaring file or a file at or below the module.
+- No JSON record under `scripts/`, `verification/` or `chaos/` holds, as a whole
+  string, the path by which the test listings name the module or a module or
+  test below it. Neither check below judges this; search as with
+  `git grep -E '"(kestrike::)?storage::x_tests(::|")' -- scripts verification chaos`.
+- Its file stands outside `net/world_tests/`, and the declaring file is none
+  of `host/gate.rs`, `failover/reconcile.rs` and `failover/assignment.rs`,
+  where the closed-gates rule refuses the call.
+- Until the other work open there has landed, the declaring file stands outside
+  `bind/supervise/`, `failover/rollout_tests/`, each `hardware_tests/` and
+  `net/takeover_history_tests/fleet.rs` with `fleet/`.
+
+A call holds the visibility and the one `mod` item on one line, as above. No
+formatter reads the tokens between its braces: `weaken-orderings check` stops
+at every other layout, and `select-tests check` takes none for a declaration.
+Both read the macro's one definition and take no call by its name, so run both
+before you push a change of a wrap or of the definition. Neither lets the crate
+load a source that is no `.rs` file below its `src`, by a `#[path]`, an
+`include!` or a link: a second definition could stand there unread. Both refuse
+every other macro whose tokens hold a `mod`, in its definition or in a call.
+`select-tests check` reads a `mod` at a file's top level, in an inline module
+and in such a call, and refuses each other one, in a function's body or a block as
+well, a use of the name `test_module` for anything else, a `#[path]` that leads
+into `net` from outside it or into `src` itself, and a root macro in another
+form than the three that the crate's roots hold. It also holds the `unit_test!` of
+`crates/kestrike/src/mod.rs`: the file has one, which passes every token to
+`library_unit_test!`, ahead of each module and call of the file, and no root names
+`unit_test`. In `src` itself, declare a
+module by its name or put its file into a directory. Take a wrap out where the
+compiler or a reader refuses the module, and in the change by which a record
+comes to hold such a path.
+
 ### The litmus sets of the rc11 lane
 
 `bash scripts/rust-lane.sh rc11` runs two declared sets of litmus tests under
@@ -1451,7 +1510,10 @@ two judgments ask the same of a host of either architecture, as
 rule for such a declaration. The
 workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
 alone, so the `rust-format` entry is the one cover of the Rust sources outside
-them. The peak bound is stated for four test threads, the workflow's
+them. That check follows no declaration inside a macro's call, so the entry
+is also the one cover of a file that a wrapped declaration loads and of each
+file below it: a green `workspace` shows nothing of such a file's format.
+The peak bound is stated for four test threads, the workflow's
 `RUST_TEST_THREADS`, so a suite run on more threads is no input for
 it. The gate's suite runs outside the lane's hold, and
 its output shows the `ok` line of each case of `MOUNT_CASE`, which the
@@ -1872,7 +1934,8 @@ when the step's test selection or the nightly pin changes.
   of `kestrike`, the library's, `net_unit`, `failover_unit`,
   `storage_unit` and `cell_unit`, and builds them in a step each, `build`,
   `build-net`, `build-failover`, `build-storage` and `build-cell`, since each
-  compiles Kestrike's whole module tree and two of the sanitized
+  compiles Kestrike's whole module tree, less the wrapped modules it drops,
+  and two of the sanitized
   compilers at once pass a runner's
   memory. `select-tests check` holds the lane's targets to the
   crate's `unit_tests`. The check also holds the modules of
@@ -5094,6 +5157,8 @@ and the crate of every case but the last is `kestrike`.
 Read this section before you edit or repair the obligation catalog, and when
 `check` refuses another change. The rule stands in `AGENTS.md`, and `check`
 is `bash scripts/tool.sh select-tests check`.
+A change that gives a record the name of a [wrapped](#test-wraps)
+test module, or of a module or test below one, takes that wrap out.
 
 The obligation catalog,
 `verification/obligations.json`, stands in one form: its records in the byte
@@ -8274,6 +8339,7 @@ pull request that cites a mutation report, follow
 - Every ignored test of a target that `scripts/test-inventory.json` declares
   has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
+  a row for a test below a [wrapped](#test-wraps) module takes the wrap out;
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
   `baseline` revision. The driver and the check of `campaign-perf/bench/`
   are packages outside the workspace and the inventory, and the selector
@@ -8451,6 +8517,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   repeats. Each ID is the path cargo prints: its modules follow the `mod`
   declarations from the crate root (or the integration test's root) to
   that file, and its last name is a `#[test]` fn there outside comments.
+  A [wrapped](#test-wraps) declaration on that way comes out in the same change:
+  for a test below one, `admit` says `declares no #[test] fn`.
   Some test build meets every `cfg` on one way to the test together: the
   inner attributes that open each module from the root on, the attributes
   of each `mod` item passed and the test's own, weighed over a free choice
@@ -8903,7 +8971,7 @@ service there.
 
 The memory maximum bounds the compilers a job runs at once. The largest
 compilers are those of Kestrike's test targets, each of which compiles
-the crate's whole module tree: the simulation worker's, `net_unit`,
+the crate's whole module tree, less the wrapped modules it drops: the simulation worker's, `net_unit`,
 `failover_unit`, `storage_unit`, `cell_unit` and the library's test target. Beside them
 stands the compiler of the tools crate's library test target, which holds
 that crate's unit tests. The workspace lane builds the seven
@@ -9015,7 +9083,7 @@ and its 1,234 cases, left out, the target read 10,704 MiB, 560 MiB under
 that bound; with `net::world_tests` and its 977 cases left out it read
 12,068 MiB; and a target that held the cases of
 `net::takeover_history_tests` alone read 9,823 MiB, because each target
-compiles the tree's test support again.
+compiled the tree's test support again.
 The frame then grew to the service of 16 GiB and the bound of 15,360 MiB. On
 2026-12-26, on the tree of `main`'s commit `582758ce2a` and by the lane
 script of the commit `e6730f2b29`, two runs of the
@@ -9073,8 +9141,7 @@ first listing started the same compiles and passed its minute, where the lane
 ended. The second run read the copy and found each target built.
 
 The worker's target compiles the module tree under `cfg(test)` and keeps no
-unit test, so its compiler holds what every whole-tree target holds ahead of
-its own cases:
+unit test, so its compiler holds the whole test support and no unit test:
 
 | Day | Tree | Largest process of `build-worker`, MiB |
 | --- | --- | --- |
@@ -9090,8 +9157,8 @@ read 1,830 MiB at `c0718de0ab` and 2,066 MiB at `582758ce2a` in the frame of
 support was 5,587 MiB of a whole-tree compile at the first of those commits,
 about 6,140 MiB at `4bba9cee4e` and 6,149 MiB at the last, three
 quarters of the worker's figure: the fixtures and the items
-of the test modules other than the tests. Each target of the tree compiles
-that support again, whichever unit tests its root keeps.
+of the test modules other than the tests. At those commits each target of
+the tree compiled that support again, whichever unit tests its root kept.
 
 Between `c0718de0ab` and `582758ce2a`, 4.1 days apart by their commit times,
 the library's test target grew from 11,123 MiB to 13,196 MiB, 508 MiB a
@@ -9142,9 +9209,12 @@ of those of `failover` to `failover_unit`, of those of `storage` to
 `cell_unit` and of those of `host` to `failover_unit`, which had the room,
 each took a target's own cases off its compiler and left the test support in
 every target: a new target compiles that support again, about 6,140 MiB on
-2026-12-25, and takes a build step of its own. What the lane still lacks is
+2026-12-25, less the wrapped modules since then, and takes a build step of its own. What takes the support off a target is
 the split of the test support, so that a target compiles the support of the
-tests it keeps; no change has started it. Where unit tests do move, each lane
+tests it keeps. The [wrapped](#test-wraps) declarations of `net`,
+`storage` and `failover` are its first step. What waits: the test modules
+that a record names, that carry a `#[path]` or that a place named under [Test wraps](#test-wraps)
+keeps plain, those that `cell_unit` and the library keep, and the worker's own share. Where unit tests do move, each lane
 that runs tests of the moved module
 in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,
 the barrier and tag comparison scans, hardware and the ISA lanes) keeps them
