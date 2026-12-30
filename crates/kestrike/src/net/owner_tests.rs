@@ -16,9 +16,9 @@ use crate::storage::{
 use super::adapters::fills_written;
 use super::auth::{KeyEntry, KeyError};
 use super::client::{Client, ClientConfig, ClientMemory, SessionState};
-use super::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
+use super::datagram::{DatagramError, Datagrams, Outgoing, Payload, PeerId, Received};
 use super::fetch::{Decider, FetchConfig, GAP_WAIT_US, Outcome, Releases};
-use super::frame::{MAX_WINDOW, Status};
+use super::frame::{Kind, MAX_WINDOW, Status};
 use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::owner::{
     Blockers, Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig, OwnerError, OwnerRekeyError,
@@ -30,11 +30,90 @@ use super::packet::{PacketLease, PacketPool};
 use super::parked::FollowConfig;
 use super::put::PutConfig;
 use super::requests::{RequestId, RequestTable};
-use super::serve::ServeConfig;
+use super::serve::{Fragment, Frames, Out, ServeConfig};
 use super::session::{Caps, RekeyError};
 use super::upload::UploadOutcome;
 use crate::oracle::Obligation::{Bytes, Isolation, Resources};
 use crate::sim::round::{Act, Actor, afresh, push_each, round};
+
+thread_local! {
+    /// While set, an owner's data rounds on this thread hand over every frame whole, a run's frames among them.
+    pub(crate) static WHOLE_FRAMES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Frames that a case builds itself, each handed over whole.
+pub(super) struct Whole<I>(pub(super) I);
+
+impl<I: Iterator> Iterator for Whole<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<'c, 'a, I: Iterator<Item = Out<'c, 'a>>> Frames<'c, 'a> for Whole<I> {
+    fn follow<'b>(&mut self, _: &mut [Payload<'b, 'a>; 2]) -> Option<Fragment>
+    where
+        'c: 'b,
+    {
+        None
+    }
+}
+
+/// The frames of an owner's data round, whose DATA fragments [`Owner::staged_digests`] marks as the round takes them.
+pub(super) struct Watched<'f, F> {
+    pub(super) frames: &'f mut F,
+    pub(super) marks: &'f mut (u64, u64),
+}
+
+impl<F> Watched<'_, F> {
+    fn mark(&mut self, offset: u64, digested: bool) {
+        let index = offset / u64::from(super::geometry::FRAGMENT_LEN);
+        if index < u64::from(u64::BITS) {
+            let marks = if digested {
+                &mut self.marks.0
+            } else {
+                &mut self.marks.1
+            };
+            *marks |= 1 << index;
+        }
+    }
+}
+
+impl<'c, 'a, F: Frames<'c, 'a> + Iterator<Item = Out<'c, 'a>>> Iterator for Watched<'_, F> {
+    type Item = Out<'c, 'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let frame = self.frames.next()?;
+        if frame.header.kind == Kind::Data {
+            self.mark(frame.header.offset, frame.digest.is_some());
+        }
+        Some(frame)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.frames.size_hint()
+    }
+}
+
+impl<'c, 'a, F: Frames<'c, 'a>> Frames<'c, 'a> for Watched<'_, F> {
+    fn follow<'b>(&mut self, payload: &mut [Payload<'b, 'a>; 2]) -> Option<Fragment>
+    where
+        'c: 'b,
+    {
+        if WHOLE_FRAMES.get() {
+            return None;
+        }
+        let fragment = self.frames.follow(payload)?;
+        self.mark(fragment.offset, fragment.digest.is_some());
+        Some(fragment)
+    }
+}
 
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
 pub(crate) const PRINCIPALS: [u32; 2] = [0x0C11, 0x0C12];

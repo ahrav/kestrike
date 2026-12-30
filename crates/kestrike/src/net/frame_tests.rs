@@ -5,8 +5,8 @@ use crate::storage::record::mechanisms;
 
 use super::datagram::HEADER_LEN;
 use super::frame::{
-    AUTHENTICATED_LEN, Direction, Field, FrameError, Header, Kind, PUT_AHEAD, Status, canonical,
-    checked, encode, encode_with_body_crc, mac_input_for, parse, seal,
+    AUTHENTICATED_LEN, Direction, Field, FrameError, Header, InRun, Kind, Leader, PUT_AHEAD,
+    Status, canonical, checked, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
 
 use super::frame_reference::VERSION;
@@ -1854,6 +1854,39 @@ fn the_chain_join_encodes_and_parses_every_golden_header_as_the_bitwise_crc() {
 fn every_mechanism_encodes_and_parses_every_golden_header_as_the_bitwise_crc() {
     for (mechanism, crc) in mechanisms() {
         every_golden_header_encodes_and_parses_as_the_bitwise_crc(mechanism, crc);
+    }
+}
+
+/// Each frame of a body's run, written from the run's first, is the golden frame of its own fields: every index of a body of 31 fragments whose last is short, under sequences whose low and high bytes change.
+#[test]
+fn a_frame_written_from_its_run_s_first_is_the_golden_frame_of_its_own_fields() {
+    for (mechanism, crc) in mechanisms() {
+        for (first, sequence) in [(0, 41), (3, 0xFE), (17, 0xFFFF_FFFF_FFF0)] {
+            let golden = |index: u32| Raw {
+                sequence: sequence + u64::from(index - first),
+                tag: [0; 16],
+                ..Raw::data(64, 253_824 - 4_000, index)
+            };
+            let leader = golden(first).bytes();
+            let leader = Leader::of(leader.first_chunk().unwrap());
+            for index in first..31 {
+                let raw = golden(index);
+                let own = InRun {
+                    sequence: raw.sequence,
+                    index,
+                    offset: raw.offset,
+                    datagram_len: raw.payload.len() as u32,
+                    body_crc: bitwise_crc32c(&raw.payload),
+                };
+                let mut out = [0xA5; HEADER_LEN];
+                leader.encode_behind(crc, &own, &mut out);
+                assert_eq!(
+                    out[..],
+                    raw.bytes()[..HEADER_LEN],
+                    "{mechanism}: fragment {index} behind {first}"
+                );
+            }
+        }
     }
 }
 
