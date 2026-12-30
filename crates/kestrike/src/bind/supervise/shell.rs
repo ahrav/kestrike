@@ -288,10 +288,11 @@ pub struct Supervision<'s> {
     pub cell: &'s StatusCell,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
-    /// The stream that takes the shell's own lines, each handed over whole in one call, its line feed with
-    /// it, so a writer that takes a line whole or refuses it serves. A line it refuses is dropped. A write
-    /// that blocks holds the loop from its stop flag and from its child for as long, so the caller hands a
-    /// stream that does not.
+    /// The stream that takes the shell's own lines, each offered once and whole in one `write` call, its line
+    /// feed with it, so a writer that takes a line whole or refuses it serves. A line that it refuses, that
+    /// it takes a part of or that it answers as interrupted is dropped: the shell offers no line a second
+    /// time. A write that blocks holds the loop from its stop flag and from its child for as long, so the
+    /// caller hands a stream that does not.
     pub err: &'s mut dyn Write,
 }
 
@@ -576,9 +577,12 @@ impl Shell<'_> {
         self.read_us
     }
 
-    /// Hands `line` to the shell's error stream whole, its line feed with it, in one call.
+    /// Offers `line` to the shell's error stream once, whole and with its line feed, in one `write` call,
+    /// and drops the stream's answer: an error, `Interrupted` among them, and a part taken offer the line
+    /// no second time, where `write_all` would offer it again for as long as the stream answers
+    /// `Interrupted` and would hold the turn that said the line.
     fn say(&mut self, line: impl fmt::Display) {
-        let _ = self.err.write_all(format!("{SAID}{line}\n").as_bytes());
+        let _ = self.err.write(format!("{SAID}{line}\n").as_bytes());
     }
 
     /// One turn of the supervision's agent, where it built one (AGENT-TURN): the cell's statuses, the
