@@ -469,10 +469,12 @@ fn the_witness_writes_no_line_ahead_of_the_first_stop_call_which_prints_it_first
 }
 
 /// The stop case's lines behind its witness stand behind the start of the disable. The three hardware stop
-/// cases and the held-stop case run one schedule, which runs here over the stall case's stand-in with the
-/// schedule's eight commands. The schedule keeps its line of the witness's count and its census line for the
-/// first stop call, as the witness keeps its own: between the witness pick and the first stop call the driver
-/// holds accepted commands without staged terminals. Standard error is a pipe whose reading end does not wait.
+/// cases and the held-stop case run one schedule, which runs here with no hold over the stall case's stand-in
+/// with the schedule's eight commands. With no hold the schedule keeps its line of the witness's count and its
+/// census line for the first stop call, as the witness keeps its own: between the witness pick and the first
+/// stop call the driver holds accepted commands without staged terminals. Under a hold the line of the
+/// schedule's watch stands ahead of the stop and writes the kept lines with it, while SPDK withholds the
+/// commands. Standard error is a pipe whose reading end does not wait.
 /// Inside the driver's disconnect, the call of the first stop call that starts the disable, it holds the eight
 /// evidence lines that the schedule wrote ahead of the pick, one for each command, and no further byte. Behind
 /// the stop, the bytes that followed open with the witness's line, the schedule's line of the witness's count,
