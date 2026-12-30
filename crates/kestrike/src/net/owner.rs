@@ -640,7 +640,8 @@ thread_local! {
     /// Planted: a request is released while the device command of its read still holds its response buffers.
     pub(super) static RELEASE_UNDRAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TURN_STEPS: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
-    pub(super) static HOLD_VERDICTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static HOLD_VERDICTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static VERDICT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static HAND_OVER_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(HAND_OVER) };
 }
 
@@ -693,7 +694,7 @@ const SMALL_BYTES: u64 = 16_384;
 /// An upload of `SMALL_BYTES` has at most `SHORT_BODY` fragments, because a first fragment shorter than [`FRAGMENT_LEN`] adds one.
 const SHORT_BODY: u32 = (SMALL_BYTES / FRAGMENT_LEN as u64) as u32 + 1;
 
-/// `most` and `out` count reads, record bytes and response buffers, in that order.
+/// `most` and `out` count reads, record bytes and response buffers, in that order. A read counts its record bytes while the drive holds it, and its place and its buffers until its request releases it.
 struct Seats {
     most: (u32, u64, u32),
     out: (u32, u64, u32),
@@ -740,12 +741,12 @@ impl Seats {
         }
     }
 
-    /// When `out.0 == 0`, `fits` enforces only the read-count and response-buffer limits.
+    /// While the drive reads no record's bytes, `fits` enforces only the read-count and response-buffer limits.
     fn fits(&self, cost: Cost) -> bool {
         let (reads, bytes, buffers) = self.out;
         reads < self.most.0
             && buffers.saturating_add(cost.buffers) <= self.most.2
-            && (reads == 0 || bytes.saturating_add(cost.bytes) <= self.most.1)
+            && (bytes == 0 || bytes.saturating_add(cost.bytes) <= self.most.1)
     }
 
     fn asks(&self, bytes: u64, waited: bool) -> (Cost, bool) {
@@ -785,10 +786,17 @@ impl Seats {
         }
     }
 
+    /// `delivered` takes the bytes of the read at `slot` off `out` once. The caller first proves with [`Volume::read_drained`] that the drive holds no command of that read, because a failed or cancelled read delivers its `Done` while the drive can still hold one. The read keeps its place and its buffers until [`give`](Self::give).
+    fn delivered(&mut self, slot: u16) {
+        if let Some(cost) = self.costs.get_mut(usize::from(slot)) {
+            self.out.1 -= std::mem::take(&mut cost.bytes);
+        }
+    }
+
     fn give(&mut self, slot: u16) {
+        self.delivered(slot);
         if let Some(cost) = self.costs.get(usize::from(slot)) {
             self.out.0 -= 1;
-            self.out.1 -= cost.bytes;
             self.out.2 -= cost.buffers;
         }
     }
@@ -2577,11 +2585,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
-    pub(crate) fn turns_pay_a_pair(&mut self, pays: bool) {
-        self.volume.turns_pay_a_pair(pays);
-    }
-
-    #[cfg(test)]
     pub(crate) fn volume_write_room(&self) -> usize {
         self.volume.write_room() as usize
     }
@@ -2793,6 +2796,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn get_limits(&self) -> (u32, u64, u32) {
         self.seats.most
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gets_out(&self) -> (u32, u64, u32) {
+        self.seats.out
     }
 
     /// One turn at `now_us`, which is also the volume's tick value; it does bounded, nonblocking work outside the warm
@@ -4616,6 +4624,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         assert!(!self.checks.failed(), "a body checker's thread ended");
         #[cfg(test)]
         if HOLD_VERDICTS.get() {
+            VERDICT_HELD.set(true);
             return;
         }
         #[cfg(test)]
@@ -5819,6 +5828,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             sessions,
             config,
             walks,
+            seats,
             ..
         } = self;
         let endpoint = config.endpoint;
@@ -5874,6 +5884,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     };
                     if let Some(read) = bound[usize::from(id.slot())].as_mut() {
                         read.done = true;
+                    }
+                    if volume.read_drained(op) {
+                        seats.delivered(id.slot());
                     }
                     // `info` is present once the first extent's header
                     // verified, so a key mismatch without it is the first
@@ -7594,6 +7607,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(Box::new((self, blockers)));
         }
         let (report, puts) = (self.report(), self.put_report());
+        let volume = self.volume_report();
         let idle = BodyCheckers::start(1, &[], &self.ring);
         let idle = idle.expect("the inline checker starts no thread");
         drop(std::mem::replace(&mut self.checks, idle).end());
@@ -7605,6 +7619,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 disk,
                 transport: self.transport,
                 report,
+                volume,
                 puts,
                 tail: Tail::Unread,
             }),
@@ -7906,6 +7921,8 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     /// The caller must stop the transport's device before undoing the native [`ArenaRegistration`](crate::native::ArenaRegistration).
     pub transport: T,
     pub report: OwnerReport,
+    /// The volume's counters behind every poll of the drain.
+    pub volume: crate::storage::VolumeReport,
     /// The PUTs' counters as the owner's last poll left them, behind every terminal its stop took.
     pub puts: super::put::PutReport,
     /// [`Owner::shutdown`] sets `tail` to [`Tail::Unread`].

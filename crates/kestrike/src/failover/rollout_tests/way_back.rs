@@ -22,6 +22,8 @@ struct Return {
     gate: Gate,
     ticks: usize,
     landing: Vec<Action>,
+    /// The controller's log: each restart of the wave, a verified one included.
+    log: Vec<Action>,
     admitted: Vec<(usize, u64)>,
     last: Read,
 }
@@ -52,6 +54,7 @@ impl Return {
             gate,
             ticks: 0,
             landing: Vec::new(),
+            log: Vec::new(),
             admitted: Vec::new(),
             last: (State::Idle, None),
         }
@@ -74,6 +77,7 @@ impl Return {
         self.admitted
             .extend(hosts.map(|number| (self.ticks, number)));
         self.landing.extend(&outcome.admitted);
+        self.log.extend(&outcome.admitted);
         self.last = (outcome.state, outcome.reason);
         outcome
     }
@@ -89,10 +93,16 @@ impl Return {
     }
 
     fn succeed(&mut self) {
+        self.succeed_by(true, self.world.now_us + TICK_US);
+    }
+
+    fn succeed_by(&mut self, record: bool, now_us: u64) {
         let mut heir = Gate::new(self.bounds);
-        let now_us = self.world.now_us + TICK_US;
-        heir.rebuild(self.gate.logged(), [], self.gate.handover(), now_us)
-            .unwrap();
+        let (log, handed) = match record {
+            true => (self.gate.logged(), Some(self.gate.handover())),
+            false => (self.log.clone(), None),
+        };
+        heir.rebuild(log, [], handed, now_us).unwrap();
         self.gate = heir;
     }
 
@@ -423,6 +433,26 @@ fn a_successor_counts_each_pair_of_a_restart_that_another_gate_admitted() {
 }
 
 #[test]
+fn a_successor_goes_on_beside_the_owners_that_the_record_shows_out_ahead_and_one_over_the_log_holds()
+ {
+    for lost in [1, 2, WINDOW_TICKS + 1, WINDOW_TICKS + 2] {
+        for (record, ahead) in [(true, true), (false, false)] {
+            let mut run = beside(8, 1, 3, Shape::Starting);
+            run.until(1 + BOUND_TICKS + lost);
+            let name = format!("{lost} ticks behind the first admission, record {record}");
+            assert!(run.on_the_build() > 0 && !run.admitted.is_empty(), "{name}");
+            let begun = run.admitted.len();
+            run.succeed_by(record, run.world.now_us + TICK_US);
+            run.tick(vec![rollback(A, release(2, OLD))]);
+            run.until(3 * BOUND_TICKS + 8 * WINDOW_TICKS);
+            assert_eq!(run.admitted.len() > begun, ahead, "{name}: {:?}", run.last);
+            assert_eq!(run.on_the_build() == 0, ahead, "{name}");
+            assert_eq!(run.last == (State::Done, None), ahead, "{name}");
+        }
+    }
+}
+
+#[test]
 fn control_a_sound_rollback_reads_done_on_the_tick_on_which_a_start_over_the_same_zone_does() {
     for hosts in [8, 24, 40, 96] {
         for layout in [Layout::Paired, Layout::BareCanary, Layout::Pool] {
@@ -478,26 +508,35 @@ fn a_pair_that_was_out_ahead_asks_for_the_restarted_host_s_wait_entry_once_its_o
 }
 
 #[test]
-fn behind_a_successor_that_holds_for_a_pair_out_ahead_a_rollback_of_another_release_id_goes_on() {
-    let mut run = beside(8, 1, 3, Shape::Starting);
-    run.until(BOUND_TICKS + WINDOW_TICKS);
-    run.world.inputs.operator = true;
-    run.tick(Vec::new());
-    assert_eq!((run.admitted.len(), run.gate.unreleased().count()), (1, 0));
-    run.world.inputs.operator = false;
-    run.succeed();
-    let first = run.ticks + 1;
-    run.tick(vec![rollback(A, release(2, OLD))]);
-    run.until(first + 2 * BOUND_TICKS);
-    assert_eq!((run.admitted.len(), run.last), (1, OWNERLESS));
-    let renewed = run.ticks + 1;
-    run.tick(vec![rollback(A, release(3, OLD))]);
-    assert_eq!(run.admitted[1..], [(renewed, 2)]);
-    run.until(renewed + 8 * WINDOW_TICKS);
-    assert_eq!((run.last, run.on_the_build()), (OWNERLESS, 0));
-    Shape::Starting.returns(&mut run.world, shard(5));
-    run.until(renewed + 12 * WINDOW_TICKS);
-    assert_eq!(run.last, (State::Done, None));
+fn behind_a_gate_that_halts_over_the_controller_s_log_a_rollback_of_another_release_id_goes_on() {
+    for unreleased in [false, true] {
+        let mut run = beside(8, 1, 3, Shape::Starting);
+        run.until(BOUND_TICKS + WINDOW_TICKS);
+        run.world.inputs.operator = !unreleased;
+        run.tick(Vec::new());
+        run.world.inputs.operator = false;
+        assert_eq!(run.gate.unreleased().count(), usize::from(unreleased));
+        run.succeed_by(false, run.world.now_us + TICK_US);
+        run.tick(vec![rollback(A, release(2, OLD))]);
+        run.until(run.ticks + 2 * BOUND_TICKS);
+        let halted = (State::Halted, Some(Reason::ProgressUnverified));
+        let restarts = 1 + usize::from(unreleased);
+        assert_eq!((run.admitted.len(), run.last), (restarts, halted));
+        let another = || vec![rollback(A, release(3, OLD))];
+        let early = tick(&mut run.gate.clone(), &mut run.world, another());
+        assert_eq!(early.decisions, [Decision::Refused(Reason::Busy)]);
+        let standing: Vec<ExitOperation> = run.gate.unreleased().map(|action| action.id).collect();
+        let abandon = |id| Command::Abandon { id };
+        run.tick(standing.into_iter().map(abandon).collect());
+        run.tick(another());
+        run.until(run.ticks + 8 * WINDOW_TICKS);
+        assert_eq!((run.last, run.on_the_build()), (OWNERLESS, 0));
+        for number in 5..=7 {
+            Shape::Starting.returns(&mut run.world, shard(number));
+        }
+        run.until(run.ticks + 12 * WINDOW_TICKS);
+        assert_eq!(run.last, (State::Done, None));
+    }
 }
 
 #[test]

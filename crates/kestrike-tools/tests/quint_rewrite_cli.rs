@@ -67,7 +67,7 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("rewrite", &CASES, "payload-", Some("tail-typecheck"));
 }
 
-const CASES: [(&str, &str); 106] = [
+const CASES: [(&str, &str); 114] = [
     ("rewrite-typecheck", "ok"),
     ("rewrite-safety", "ok safety"),
     ("rewrite-third-tenure-safety", "ok safety"),
@@ -210,6 +210,22 @@ const CASES: [(&str, &str); 106] = [
     ),
     (
         "rewrite-reach-reset-between-the-submits-then-warm",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-second-command-refused-and-the-record-stays",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-new-hit-waits-through-the-second-read",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-second-read-fails-its-check-and-the-rewrite-goes",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-given-up-ahead-of-the-second-piece",
         "violation unreached",
     ),
     (
@@ -397,8 +413,20 @@ const CASES: [(&str, &str); 106] = [
         "violation FailedRecordLeaves",
     ),
     (
-        "rewrite-control-first-buffer-back-ahead-of-the-decision",
+        "rewrite-control-unsent-second-command-costs-the-record",
+        "violation UnsentCostsNoRecord",
+    ),
+    (
+        "rewrite-control-first-buffer-back-ahead-of-the-second-read",
         "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-control-second-piece-unchecked",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-control-new-hits-read-beside-the-second-read",
+        "violation NoReadStartsBehindTheDecision",
     ),
     (
         "rewrite-control-second-submit-asks-no-authority",
@@ -415,6 +443,10 @@ const CASES: [(&str, &str); 106] = [
     (
         "rewrite-control-no-count-ends-the-hold",
         "violation holdEnds",
+    ),
+    (
+        "rewrite-control-rewrite-outlives-its-second-read",
+        "violation progress",
     ),
     (
         "rewrite-control-deadline-goes-with-the-asking-hit",

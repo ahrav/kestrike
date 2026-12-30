@@ -186,20 +186,18 @@ impl Shape {
 #[derive(Debug, Clone, Copy, Default)]
 struct TakesAhead {
     epoch: u64,
-    single: u32,
+    stated: u16,
     larger: u32,
     cut: u16,
 }
 
 impl TakesAhead {
     fn of(session: Admitted, ready: &Header) -> Self {
-        let (single, larger) = (ready.put_ahead & 0xFF, ready.put_ahead >> 8);
-        let formed = single != 0 || ready.put_ahead == 0;
-        let (single, larger) = if formed { (single, larger) } else { (0, 0) };
+        let stated = formed_ahead(ready.put_ahead);
         Self {
             epoch: session.epoch,
-            single: u32::from(single),
-            larger: u32::from(larger).min(session.caps.window),
+            stated,
+            larger: u32::from(stated >> 8).min(session.caps.window),
             cut: ready.cut_ahead,
         }
     }
@@ -207,7 +205,7 @@ impl TakesAhead {
     fn ahead(&self, shape: Shape) -> (u32, u32) {
         let first = FragmentGeometry::ahead_first(self.cut, shape.total());
         match (shape.count(FRAGMENT_LEN), first) {
-            (1, _) => (FRAGMENT_LEN, self.single.min(1)),
+            (1, _) => (FRAGMENT_LEN, u32::from(sends_ahead(self.stated, 1).0)),
             (2.., Some(first)) if self.larger > 1 => (first, self.larger.min(shape.count(first))),
             _ => (FRAGMENT_LEN, 0),
         }
@@ -521,6 +519,16 @@ impl<'a> SourceSlot<'a> {
     }
 }
 
+pub(crate) fn formed_ahead(put_ahead: u16) -> u16 {
+    if put_ahead & 0xFF != 0 { put_ahead } else { 0 }
+}
+
+/// The first flag covers DATA of a one-fragment upload and the second covers PREPARE: each frame then leaves with BEGIN.
+pub(crate) fn sends_ahead(formed: u16, fragments: u32) -> (bool, bool) {
+    let single = formed & 0xFF != 0 && fragments == 1;
+    (single, single || formed >> 8 != 0 && fragments >= 2)
+}
+
 /// The client's uploads: their timers, due frames and source slots.
 ///
 /// - A slot on the free list holds no fragment and no device reference; every other slot is on the chain of the upload whose fragment it holds, ascending by index.
@@ -644,8 +652,8 @@ impl<'a> UploadCore<'a> {
     #[cfg(test)]
     pub(super) fn reread(&mut self, read: fn(u16) -> u16) {
         let takes = &mut self.takes_ahead;
-        let word = read((takes.single | takes.larger << 8) as u16);
-        (takes.single, takes.larger) = (u32::from(word & 0xFF), u32::from(word >> 8));
+        takes.stated = read(takes.stated);
+        takes.larger = u32::from(takes.stated >> 8);
     }
 
     pub(super) fn holds_share(
@@ -664,7 +672,7 @@ impl<'a> UploadCore<'a> {
 
     pub(super) fn share(&self, epoch: u64) -> u32 {
         match self.takes_ahead.epoch == epoch {
-            true => self.takes_ahead.single.saturating_sub(1),
+            true => u32::from(self.takes_ahead.stated & 0xFF).saturating_sub(1),
             false => 0,
         }
     }
@@ -817,7 +825,9 @@ impl<'a> UploadCore<'a> {
             0..AHEAD_SLOTS => (FRAGMENT_LEN, 0),
             _ => takes.ahead(shape),
         };
-        let early = ahead != 0 || (takes.larger != 0 && shape.count(FRAGMENT_LEN) >= 2);
+        let fragments = shape.count(FRAGMENT_LEN);
+        let (_, lengths) = sends_ahead(takes.stated, fragments);
+        let early = ahead != 0 || (lengths && fragments >= 2);
         match (upload.phase, upload.shape) {
             (Phase::Begin, _) if !early => Err(PrepareRefused::Phase),
             (_, Some(prepared)) if prepared == shape => Ok(()),

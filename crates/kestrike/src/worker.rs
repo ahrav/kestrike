@@ -4367,8 +4367,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     /// Fresh worker processes branch and explore recorded histories at turn
     /// and script milestones. c4 records no upload and advances its clock
-    /// once after several turns; h5-put's step 3 returns `STAY` before it
-    /// completes. Each branch forks two suffixes, and every child is
+    /// several times, each time behind further turns; h5-put's step 3
+    /// returns `STAY` before it completes. Each branch forks two suffixes, and every child is
     /// credited: c4 at `turn-0`, at `turn-1` (twice, alike) and at
     /// `script-5`, h5-put at `script-3`, the faulted upload at `turn-0`,
     /// before any upload state, and at `turn-3`, whose upload is not
@@ -4425,7 +4425,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             ("c4", "turn-0", 1, "none", "c4-turn-0", 2),
             ("c4", "turn-1", 2, "none", "c4-turn-1", 2),
             ("c4", "turn-1", 2, "none", "c4-turn-1-again", 2),
-            ("c4", "script-5", 2, "none", "c4-script-5", 2),
+            ("c4", "script-5", 3, "none", "c4-script-5", 2),
             ("h5-put", "script-3", 2, "none", "h5-script-3", 1),
             ("cluster-broad", "turn-1", 2, "none", "cluster-turn-1", 2),
             ("faulted", "turn-0", 1, "none", "faulted-turn-0", 2),
@@ -4454,10 +4454,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         if printed[1] != printed[2] {
             return Err(format!("{} against {}", printed[1], printed[2]));
         }
-        for (profile, name) in [
-            ("c4", "turn-1"),
-            ("c4", "script-5"),
-            ("cluster-broad", "turn-1"),
+        for (profile, name, boundary) in [
+            ("c4", "turn-1", 2),
+            ("c4", "script-5", 3),
+            ("cluster-broad", "turn-1", 2),
         ] {
             let output = format!("explore-{profile}-{name}");
             let (code, text, _) = run(("--explore", profile, name), &[], &output)?;
@@ -4472,7 +4472,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             }
             if code != Some(COUNTS)
                 || !text.contains(&format!(
-                    "\nwitness: {name} holds=true boundary=2 upload=none "
+                    "\nwitness: {name} holds=true boundary={boundary} upload=none "
                 ))
                 || !text.lines().any(|line| line.starts_with("leaf: "))
                 || !credited

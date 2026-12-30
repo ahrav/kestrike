@@ -4,7 +4,7 @@ super::binding::head_form! {
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::super::attach_tests::CONFIG;
 use super::super::super::disk::attached;
@@ -298,6 +298,10 @@ pub(super) fn ground() -> Ground {
     }
 }
 
+/// The scripted drivers attached so far: two that live at once need two addresses, and the lives of other cases run
+/// beside this one's.
+static ATTACHED: AtomicU64 = AtomicU64::new(0);
+
 pub(super) struct Lived {
     pub(super) report: Report,
     pub(super) phases: Vec<Stated>,
@@ -337,7 +341,9 @@ pub(super) fn lived_beside(
     ground.media = Some(Rc::clone(&sim.media));
     let control = Control::default();
     let ahead = ground.registry.borrow().reports();
-    let admin = ScriptedAdmin::attached("scripted:seconds", Some(bytes(counters(1))));
+    ground.registry.borrow_mut().admin = None;
+    let address = format!("scripted:seconds-{}", ATTACHED.fetch_add(1, Ordering::Relaxed));
+    let admin = ScriptedAdmin::attached(&address, Some(bytes(counters(1))));
     let page = admin.handle().expect("a volume's statistics handle");
     ground.registry.borrow_mut().admin = Some(admin);
     let device = RefCell::new(Shared {

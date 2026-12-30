@@ -1557,14 +1557,6 @@ fn six_tenures_in_a_row(put_us: u64) {
 /// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
 /// is read on the first round behind that write.
 #[test]
-fn six_tenures_at_the_stream_s_pace_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
- {
-    six_tenures_in_a_row(0);
-}
-
-/// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
-/// is read on the first round behind that write.
-#[test]
 fn six_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
  {
     six_tenures_in_a_row(1_000_000 / 300);

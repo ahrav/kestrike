@@ -2390,8 +2390,9 @@ when the step's test selection or the nightly pin changes.
   case-seconds at eight workers, in a run of the family's 541 TLC cases
   four at a time that took 19,521, on a 32-vCPU Graviton4
   (Neoverse V2) host under those builds, beside builds and tests, and with
-  which the restart schedule's six searches stand at 9,827,428 distinct
-  states,
+  which the restart schedule's six searches stood at 9,827,428 distinct
+  states, where the step of a further ask of a throttled bump leaves them at
+  9,841,869,
   the two tenure cases that read the takeover fence from the attach entries,
   which took 389 case-seconds one case at a time at eight workers on that
   host under those builds, beside a build: 383 in the search and 6 in its
@@ -2460,13 +2461,13 @@ when the step's test selection or the nightly pin changes.
   the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
   workers, two cases at a time beside builds, on that host, each of the seven
   safety searches 152 to 185 seconds for 11,093,232 distinct states,
-  the 106 rewrite cases, of which 74 took 1,513 case-seconds at eight workers on eight
+  the 114 rewrite cases, of which 74 took 1,513 case-seconds at eight workers on eight
   CPUs, one case at a time beside three such runs on the other CPUs of a 32-vCPU
   share of a Graviton4 host under the same versions,
   `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
-  and `rewrite-broad-both-keys-safety` 220 for 13,295,532, and the 32 of a record in
-  two commands and of the hit that asked took 510 there, one case at a time beside a
-  build, `rewrite-two-commands-fill-safety` 114 for 5,976,964,
+  and `rewrite-broad-both-keys-safety` 220 for 13,295,532, and the 40 of a record in
+  two commands and of the hit that asked took 631 there, four cases at a time,
+  `rewrite-two-commands-fill-safety` 130 for 6,232,836,
   the 118 tail cases, which took 4,116 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
@@ -2486,6 +2487,13 @@ when the step's test selection or the nightly pin changes.
   the 96 put, identity and settle cases, which took 726 seconds at eight
   workers on a shared 128-core development host, the two `put-beside-`
   cases, which took 5 seconds each there,
+  the six settle cases of `supersede`, which took 26 case-seconds at eight
+  workers one case at a time on a 32-vCPU share of a Graviton4 host under the
+  same versions,
+  the twelve window cases of a caller that lends its memory, which took 176
+  case-seconds at eight workers one case at a time beside builds on that host
+  under the same versions, `window-safety-lent` 108 seconds for 4,428,726
+  distinct states,
   and the 207 gate, grace, visit, extent, lookup and escrow cases, which took
   707 seconds at eight workers on an 18-core Apple silicon workstation, under
   macOS builds of Node.js v24.22.0 and the pinned JDK version. The runner has
@@ -2549,21 +2557,25 @@ when the step's test selection or the nightly pin changes.
   non-exempt aarch64 compilation of kestrike has the feature; it says
   nothing about the flags of a deployed binary built outside the repository.
 - The `fuzz` and `fuzz-smoke` lanes build the instrumented worker, a release
-  build of the `sim_worker` test target, at 16 codegen units
-  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane sets on that
-  build and names in `pins.txt`), while the release profile builds one unit.
+  build of the `sim_worker` test target, at 16 codegen units and with
+  link-time optimization off (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`, which the lane sets on that build and
+  names in `pins.txt`), while the release profile builds one unit and sets
+  `lto = "fat"`.
   The target holds Kestrike's module tree, the worker ships nowhere,
   and `fuzz-smoke` builds it on a runner whose step ends at 12288 MiB, so the
-  build keeps the count it had before the profile named one.
+  build keeps the form it had before the profile named either.
 - The tag comparison inspection lanes, `tag-compare-x86-64` and
   `tag-compare-aarch64` (`bash scripts/tool.sh scan-tag-compare`), stay pending
   (`if: false && ...` and `PENDING_JOBS`) until the security and build owner
   confirms the inspected artifact and procedure on the pull request. The
   inspected artifact is the library test executable of a release build at
-  16 codegen units (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane
+  16 codegen units and with link-time optimization off
+  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`, which the lane
   sets and its build identity records), while the release profile that ships
-  builds one unit: at one unit the compiler of the library test target does
-  not fit a build runner's memory.
+  builds one unit and sets `lto = "fat"`: at one unit the compiler of the
+  library test target does not fit a build runner's memory.
   Activation replaces each `if:` with the heavy jobs' condition and moves both
   to `HEAVY_JOBS`; their summaries also report no coverage credit while pending.
 - Quarantine runs after preflight, independent of the workspace, as a
@@ -2939,10 +2951,12 @@ output, so the step reads the run's reports under `evidence/tsan/tsan-run/`
 and the control's under `evidence/tsan/tsan-control/`.
 
 Four things the runtime does at a process's start, at a thread's start and
-at a process's exit change what a test reads, and the tests carry their fit
-to it, with no skip added beside the filters. The entry of 2026-12-24 on
-the cases that ThreadSanitizer's runtime ended, failed or reported on, under
-"Tests" in `docs/DECISIONS.md` gives each reason.
+at a process's exit, and two calls it answers itself, change what a test
+reads, and the tests carry their fit to it, with no skip added beside the
+filters. The entry of 2026-12-24 on
+the cases that ThreadSanitizer's runtime ended, failed or reported on, and
+the entry of 2026-12-30 on the two calls, under
+"Tests" in `docs/DECISIONS.md` give each reason.
 
 - At each thread's start the runtime reads the thread's attributes with
   `pthread_getattr_np` and ends the process where that read fails. A test
@@ -2973,6 +2987,16 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   one-case child started through `crate::exact_child::run` waits up to two
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
+- The runtime's allocator serves `realloc`, and it moves an allocation that
+  shrinks. Under `cfg(kestrike_tsan)`, as under `cfg(kestrike_asan)`,
+  `a_move_releases_the_draining_slots_where_they_stand` of
+  `crates/kestrike/src/storage/cache/coverage/tests.rs` takes the slots'
+  address again behind their release.
+- The runtime answers `mlock` with 0 and locks nothing. Under that cfg
+  `the_linux_platform_locks_this_program_or_names_the_limit_it_read` of
+  `crates/kestrike/src/storage/os/program_tests.rs` requires that the
+  program's own range reads unlocked, and leaves the count of locked bytes
+  unread.
 
 One case reads nothing in the step for a reason that is none of the four:
 the runtime's allocator stands in the C library's place, so `mallinfo2`
@@ -8231,8 +8255,9 @@ pull request that cites a mutation report, follow
   workspace target directory with `-contract` appended, as
   `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
   with `RUSTFLAGS="--cfg loom"`, where `--release` makes the tool
-  `reproduce-test` build at the lane's 16 codegen units
-  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in
+  `reproduce-test` build at the lane's 16 codegen units and with link-time
+  optimization off (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`) and record both in
   `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,

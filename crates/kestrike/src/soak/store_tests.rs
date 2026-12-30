@@ -974,10 +974,14 @@ fn a_lab_owner_s_client_opens_over_a_single_reach_mapping_where_the_acceptance_s
         let refused = Err(format!(
             "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: SingleReachCheck::Unsupplied"
         ));
-        assert_eq!(owner_client(&mut lock, &nvme).map(drop), refused, "{kind}");
+        assert_eq!(
+            owner_client(&mut lock, &nvme, 0).map(drop),
+            refused,
+            "{kind}"
+        );
         let beside = assume_supplies(other);
         assert_eq!(
-            owner_client(&mut lock, &nvme).map(drop),
+            owner_client(&mut lock, &nvme, 0).map(drop),
             refused,
             "{kind} beside {other}"
         );
@@ -988,7 +992,7 @@ fn a_lab_owner_s_client_opens_over_a_single_reach_mapping_where_the_acceptance_s
         );
         let _assumed = assume_supplies(kind);
         open(&mut lock, &nvme).expect("the soak's first run creates the record");
-        let (_, mut client, (shard, ..)) = owner_client(&mut lock, &nvme).unwrap();
+        let (_, mut client, (shard, ..)) = owner_client(&mut lock, &nvme, 0).unwrap();
         let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
         assert_eq!(read.value().reach, reach, "{kind}");
         drop(client);

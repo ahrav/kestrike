@@ -139,7 +139,7 @@ use serde_json::Value;
 use super::IO_UNIT;
 use super::capture_replay_tests::{int, parsed};
 use super::checkpoint::tests::{
-    Inline, SESSION, entry, layout, load_limits, prefix, read, slot_reader, tenure, tenure_of,
+    SESSION, entry, layout, load_limits, prefix, read, tenure, tenure_of, whole_entries,
 };
 use super::checkpoint::{
     CaptureEpoch, Checkpoint, PossiblyNamed, StagedCheckpoint, certify, encode, publish,
@@ -155,7 +155,7 @@ use super::recovery::delta::{self, Cause, PART_HEADER, Record, identity_of, room
 use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
 use super::recovery::{
-    Capture, CaptureEntry, CaptureError, CutIntact, GuardedLoad, LSN_SHIFT, SideCap, reusable,
+    Capture, CaptureEntry, CaptureError, CutIntact, LSN_SHIFT, SideCap, reusable,
 };
 use super::store::Client;
 use super::store::sim::{MemLog, Shared};
@@ -643,23 +643,6 @@ impl World<'_> {
     fn set_over(&mut self, named: Option<NamedCheckpoint>) {
         let (tenure, layout) = (tenure_of(self.possible), *self.possible.layout());
         *self.possible = PossiblyNamed::new(tenure, layout, named);
-    }
-
-    /// The entries of the checkpoint `named` as the slot reader loads them from the image with no suffix behind them,
-    /// in [`canonical`] order; `None` where the slot does not decode whole, the reader withholds an entry for its
-    /// session or the load's guard refuses them. `checkpoint_tests.rs` keeps its own loop over a reader private.
-    fn checkpoint(&self, named: NamedCheckpoint) -> Option<Vec<CaptureEntry>> {
-        let mut reader = slot_reader(self.possible.layout(), named, load_limits(SLOTS), 1);
-        while let Some(range) = reader.next_read() {
-            let start = range.start() as usize;
-            reader.complete(range, &self.image[start..start + range.byte_len() as usize]);
-        }
-        let load = reader.load();
-        let whole = load.damage.is_none() && load.slot_withheld == 0;
-        match load.load() {
-            GuardedLoad::Warm(entries) if whole => Some(entries),
-            _ => None,
-        }
     }
 }
 
@@ -1350,7 +1333,9 @@ impl Replay {
             brought.then(|| self.entries[&m.id].clone())
         });
         let base: Option<Vec<_>> = base.collect();
-        match base.is_some() && base.map(canonical) == world.checkpoint(named) {
+        let (layout, limits) = (world.possible.layout(), load_limits(SLOTS));
+        let loaded = || whole_entries(layout, named, limits, world.image);
+        match base.is_some() && base.map(canonical) == loaded() {
             true => Ok(()),
             false => Err("checkpoint entries".into()),
         }

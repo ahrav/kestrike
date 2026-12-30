@@ -690,6 +690,11 @@ impl Sim {
         };
         logs.iter().map(left).sum()
     }
+
+    fn live(&self) -> u64 {
+        let logs = self.logs.lock().unwrap();
+        logs.iter().map(|log| log.live_bytes() as u64).sum()
+    }
 }
 
 fn position(lines: &[Line], from: usize, wanted: impl Fn(&Line) -> bool) -> usize {
@@ -1074,6 +1079,11 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
             assert!(
                 kept.storage == 0 && kept.arena > 0,
                 "{act:?}: the storage is finalized and the arena stays registered and mapped: {lines:?}"
+            );
+            assert_eq!(
+                sim.live(),
+                kept.arena,
+                "{act:?}: a thread that the owner left behind can still read the arena: {lines:?}"
             );
             assert_eq!(
                 (unwound, noted, unproven, undone),

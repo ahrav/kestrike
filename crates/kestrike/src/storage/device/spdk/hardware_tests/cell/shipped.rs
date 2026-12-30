@@ -331,6 +331,7 @@ impl Plan {
             volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             owners,
             clock: ClockSource::Fixture,
+            store_call_us: 0,
             attachment: instance,
         };
         let facts = AttachShape::facts(drive.kind);

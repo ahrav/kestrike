@@ -67,6 +67,7 @@ fn planned(published: bool) -> Ended {
 /// With `behind` set, the test reads the tenure following a planned restart that ended `behind` blocks above the
 /// predecessor's checkpoint.
 fn asked_in_the_first_pass(behind: Option<u64>, at: At) -> (Ended, u64) {
+    let _memory = super::holding_mib(1_720);
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: MEMBERS,
