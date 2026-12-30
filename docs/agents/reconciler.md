@@ -4736,8 +4736,9 @@ well. Either read meets the store's part of the warm-up rule, while the
 settle time and the other sources still apply. A shard record is the
 exception at or below the version the store
 client's watermark holds for it, such as an older version a stale read
-returns, and the mark outlasts a restart, since `run` reloads the
-watermark: bytes there that do not decode are a
+returns or a record of a later format than the build reads, behind a way
+back of the executable. The mark outlasts a restart, since `run` reloads
+the watermark: bytes there that do not decode are a
 regression (WATERMARK in `crates/kestrike/src/storage/store/client.rs`).
 That shard's error reads `Regression(Value(...))`, the client withdraws,
 every later read returns `Withdrawn`, and the run exits 3 after the tick.
@@ -6233,6 +6234,17 @@ line of the second block, in the shell that holds the lock or, in a new
 shell of root, behind that block's lines up to the answer. From a file of
 format 2 under the former executable the way back below leads back as
 well.
+
+Ahead of a way back, hold the `reads=` ranges of the former build's
+lines `family=ShardRecord`, `family=VolumeRecord`, `family=Census` and
+`family=Receipt` to those of the build that ran. Where a range of the
+former build ends below the later one's, read the `format:` line of
+each record of that family with `kestrike-record`: one above the former
+range stays in the table, and the way back waits for it. Over such a
+shard record the former build ends at exit 3 at every start
+([RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
+step 3), over a volume record or a receipt it leaves the shard unread,
+and over the census every shard of the zone.
 
 The way back puts both files back, in two blocks of the same form. The
 first keeps the file that it replaces, the new build's, under a name of
