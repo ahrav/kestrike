@@ -13,7 +13,7 @@
 //! While a child runs, `tla_check::run::Java::observe` checks the record after each successful child poll.
 //! `lane-supervise` passes a record-reading predicate to its own poll while waiting for the command's launch and exit. Its post-exit drain passes the same predicate for the grace period between TERM and KILL.
 //! While `chaos-run-scenario` waits for a campaign command, `Stopper::followed` reads [`Interrupt::deliveries`] before each pause.
-//! The fixture writers `standbys_fixtures`, `tenure_fixtures` and `loss_fixtures` install these
+//! The pooled fixture writers, each tool that runs through `fixtures::write_pooled`, install these
 //! handlers where their jobs run under a limit. While such a job starts and runs,
 //! `fixtures::quint` passes its read of the record to [`polled`].
 //! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;

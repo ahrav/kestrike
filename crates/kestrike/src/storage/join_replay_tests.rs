@@ -1258,7 +1258,7 @@ fn a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused() {
 fn generated_join_traces_replay() {
     use crate::bind::fixture::ReplayScratch;
 
-    let traces = ReplayScratch::tool("join", "joins_fixtures", &[]);
+    let traces = ReplayScratch::tool("join", "joins_fixtures", &["--timeout", "0"]);
     let mut steps = 0;
     for run in &RUNS {
         let generated = traces.trace(run.witness);

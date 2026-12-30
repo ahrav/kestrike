@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -238,6 +238,7 @@ fn staged(
     let read = |source: &Source| {
         let path = top.join("quint").join(source.file);
         let (bytes, _) = bounded_file(&path).map_err(at(&path))?;
+        std::str::from_utf8(&bytes).map_err(at(&path))?;
         let digest = crate::python::hexdigest(&bytes);
         Ok((*source, bytes, digest))
     };
@@ -412,7 +413,7 @@ impl Job<'_> {
         write::write_inputs(model, trace, &directory, self.text, close)?;
         for (source, bytes, _) in &self.sources {
             let path = directory.join(source.file);
-            laid(&path, bytes).map_err(at(&path))?;
+            write::laid(&path, bytes, close).map_err(at(&path))?;
         }
         let (main, init) = match self.pool.style {
             PoolStyle::Standard => (None, None),
@@ -463,14 +464,6 @@ impl Job<'_> {
         trace_fields(&mut record, self.pool.style, trace);
         record
     }
-}
-
-/// `laid` writes `bytes` to a new file at `path`.
-fn laid(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write::fits(bytes.len())?;
-    let mut new = fs::File::create_new(path)?;
-    let written = new.write_all(bytes);
-    written.and(close(new))
 }
 
 /// `told` formats `failure` for the job report.

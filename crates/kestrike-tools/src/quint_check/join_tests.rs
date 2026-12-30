@@ -7,7 +7,7 @@ use super::super::coverage::tests::{
     recorded_commands_give_the_scripts_argv_or_refuse, recorded_from, source,
 };
 use super::super::forms::declaration;
-use super::super::keyops::tests::planted;
+use super::super::keyops::tests::bound;
 use super::super::names_tests;
 use super::super::{CaseFields, DISPATCH, Depth};
 use super::*;
@@ -534,6 +534,11 @@ fn a_module_name_is_literal_text_and_a_module_whose_braces_a_mutation_removes_re
             .to_string(),
         "joins.qnt declares no module a.b"
     );
+    let commented = "/*\nmodule a {\n}\n*/\nmodule a {\n  x\n}\n";
+    assert_eq!(
+        module_text(commented, "a").unwrap_err().to_string(),
+        "joins.qnt opens the module a more than once"
+    );
     let case = Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         mutations: vec![("}".into(), String::new())],
@@ -927,6 +932,11 @@ fn the_replay_declares_a_trace_for_each_witness_with_its_steps() {
     assert_eq!((declared.directory(), declared.key()), (fixtures, "joins"));
     let names: Vec<&str> = declared.traces().iter().map(|trace| trace.name()).collect();
     assert_eq!(names, WITNESSED.map(|(witness, _)| witness));
+    // The family's default bound is that of the last trace alone.
+    let (member, stated) = DISPATCH.stated(&replay).unwrap();
+    let stated = crate::json::line_sorted(&Value::Object(stated));
+    let wanted = r#"{"witnessLostMidPass": {"BOUND": 11}, "witnessRefusedInPass": {"BOUND": 12}, "witnessReuseAfterDurable": {"BOUND": 25}, "witnessSavedExcluded": {"BOUND": 18}, "witnessSavedKept": {"BOUND": 16}}"#;
+    assert_eq!((member, stated.as_str()), ("trace_bounds", wanted));
     let row = PROJECTIONS.iter().find(|row| row.name == "capture-suffix");
     let row = row.unwrap();
     assert!(names.iter().all(|name| row.witnesses.contains(name)));
@@ -934,41 +944,12 @@ fn the_replay_declares_a_trace_for_each_witness_with_its_steps() {
 
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
-    let replay = replay();
-    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
-    let committed = source().parent().unwrap().join(declared.directory());
-    let first = WITNESSED[0].0;
-    for (defect, refusal) in [
-        ("clean", None),
-        (
-            "missing",
-            Some("join_replay_fixtures: fixture names differ from the declaration"),
-        ),
-        (
-            "extra",
-            Some("join_replay_fixtures: fixture names differ from the declaration"),
-        ),
-        (
-            "short",
-            Some("witnessSavedExcluded: fixture stopped before its final action"),
-        ),
-        (
-            "recipe",
-            Some("witnessSavedExcluded: fixture model, recipe or bounds drifted"),
-        ),
-        (
-            "digest",
-            Some("witnessSavedExcluded: fixture model, recipe or bounds drifted"),
-        ),
-    ] {
-        let inputs = planted(&replay, &committed, (first, "joins", "joins.qnt"), defect);
-        let refused = inputs.err().map(|refusal| refusal.to_string());
-        assert_eq!(refused.as_deref(), refusal, "{defect}");
-    }
+    bound(&replay(), (WITNESSED[0].0, "joins", "joins.qnt"));
 }
 
 /// A trace pins the whole of `joins.qnt` and of both sources: a line behind the last module of any of them, which no
-/// case text of the projection holds, refuses the replay.
+/// case text of the projection holds, refuses the replay. The replay hands over the bytes that it pins, a carriage
+/// return among them.
 #[test]
 fn a_change_of_any_of_the_three_pinned_files_refuses_the_replay() {
     let replay = replay();
@@ -989,7 +970,10 @@ fn a_change_of_any_of_the_three_pinned_files_refuses_the_replay() {
     assert_eq!(DISPATCH.inputs(&replay, &quint).unwrap().len(), files.len());
     for file in files {
         let kept = std::fs::read_to_string(quint.join(file)).unwrap();
-        std::fs::write(quint.join(file), format!("{kept}// one line more\n")).unwrap();
+        let changed = format!("{kept}// one line more\r\n");
+        std::fs::write(quint.join(file), &changed).unwrap();
+        let handed = (FAMILY.inputs)(&replay, &quint).unwrap();
+        assert!(handed.contains(&(file.to_owned(), changed)), "{file}");
         let refused = DISPATCH.inputs(&replay, &quint).unwrap_err().to_string();
         assert_eq!(
             refused, "witnessSavedExcluded: fixture model, recipe or bounds drifted",
