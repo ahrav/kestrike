@@ -384,6 +384,13 @@ fn spent(resends: &[u64], drew: u64, fetch: &FetchConfig) -> Option<(Outcome, De
     })
 }
 
+/// The silence that spends a count under `fetch`: `attempts` resends and
+/// the wait behind the last, each of the capped length, behind one capped
+/// wait at the most to the first of them.
+fn silence_us(fetch: &FetchConfig) -> u64 {
+    capped_us(fetch) * (u64::from(fetch.attempts) + 2)
+}
+
 /// An owner that stops answering one of two GETs parked side by side: both
 /// resend past their fourth resend with every frame answered, and from the
 /// cut on the link loses each PARKED frame that names the first GET, while
@@ -425,8 +432,7 @@ fn a_get_whose_owner_stops_answering_ends_owner_unavailable_by_its_own_wait() {
             "premise: the first GET's last answer came behind its fourth resend, at the capped wait: {of_silent:?}"
         );
         let last = of_silent[of_silent.len() - 1];
-        // The silence that spends the count: `attempts` resends and the wait behind the last, each of the capped length, behind one capped wait at the most to the first of them.
-        let silence = capped * (u64::from(fetch.attempts) + 2);
+        let silence = silence_us(&fetch);
         let cut = wire.answers.len();
         let lose = |header: &Header| header.kind == Kind::Parked && header.request == silent_wire;
         while scene.turn * TURN_US <= last + silence && scene.clients[1].outcome(silent).is_none() {
@@ -2001,7 +2007,7 @@ fn an_owner_that_closes_under_a_parked_get_sends_nothing_and_its_reader_ends_the
         let closed = scene.turn * TURN_US;
         let _ = scene.owner.close(closed);
         let top = wire.top;
-        let silence = capped * (u64::from(fetch.attempts) + 2);
+        let silence = silence_us(&fetch);
         while scene.turn * TURN_US <= closed + silence && scene.clients[1].outcome(id).is_none() {
             turn_watched(&mut scene, &mut wire, |_| false);
         }
