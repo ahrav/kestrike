@@ -7988,7 +7988,7 @@
              "Where the next incarnation then reaches its bootstrap over the cleared record, that bootstrap is cold. It can still refuse, ahead of its bootstrap, as at the attempt limit (`exhausted` in `failover/restart.rs`), or at it: the clear does not ensure that it opens.": 1,
              "A start behind a drop that reaches its bootstrap finds it cold,": 1,
              "fences every coverage page again and opens cold, where its own checks pass and its bootstrap refuses nothing,": 1,
-             "A dropping incarnation that unwinds behind the commit ends as a rerun in the place of the hold.": 1},
+             "An incarnation whose fallback unwinds behind the commit ends `Rerun(Unwound)` in the place of the hold": 1},
    "out": ["cold at the next incarnation", "the next incarnation opens cold", "the next incarnation then opens cold", "A start behind a drop opens cold"]},
   {"case": "a_committed_runbook_gives_a_cold_bootstrap_behind_a_cleared_checkpoint_its_condition",
    "document": "docs/runbooks/failover/RB-unknown-write.md",
@@ -8023,6 +8023,6 @@
   {"case": "a_committed_runbook_gives_a_cold_bootstrap_behind_a_cleared_checkpoint_its_condition",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"flat": true}],
-   "in": ["The cold fallback covers the `stale-write` of a checkpoint with a data unit, and the suffix past its region where every read passed, among other refusals. Behind its committed clear a bootstrap that an incarnation reaches over the cleared record is cold"],
+   "in": ["The cold fallback covers the `stale-write` of a checkpoint with a data unit, and the suffix past its region where every read passed, among other refusals. The label does not say it: the fallback asks the cause `saved` or `limit` and each further condition of its section, and a slot of a later version reads `stale-write` with no cause and holds. Behind its committed clear a bootstrap that an incarnation reaches over the cleared record is cold"],
    "out": ["cold at the next incarnation", "the next incarnation opens cold"]}
 ]}

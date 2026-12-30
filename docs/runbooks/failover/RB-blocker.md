@@ -552,7 +552,9 @@ row: the row keeps the state its record gives, and reads class `silent` where th
 the owner's host is not read lost (step 1). No code ends a hold that parked. The park ends on a stop request, on a role read
 that returns a standby, an unnamed or the fresh role, on a role read that fails on a withdrawn store client, or on
 a role read that unwinds; a read of the restart role or of a retired role keeps it (`wait` and `wait_with` in
-`host/serve.rs`). The process's next start refuses again while its Report reads the same. The volume stays active
+`host/serve.rs`). The process's next start refuses again while its Report reads the same. Behind a role read that
+unwound (`Rerun(Unwound)`) a lab `run` ends with status 9, and no start follows until an operator has made the
+`reset`. The volume stays active
 and retained, and the shard stays unavailable until an operator acts or the
 volume is lost (`failover/restart.rs`, `Check::Unheld`).
 
@@ -1477,8 +1479,12 @@ names only a checkpoint of the record's current
 session. The dropping incarnation ends held; the next one bumps `E`,
 fences every coverage page again and opens cold, where its own checks pass and its bootstrap refuses nothing, so the
 record then reads the same `g`, `E` two higher than before
-the refused restart, and no checkpoint. A dropping incarnation that unwinds behind the commit ends as a rerun in the
-place of the hold. After a crash or an unanswered write the next start reads either record, and where it acquires its
+the refused restart, and no checkpoint. An incarnation whose fallback unwinds behind the commit
+ends `Rerun(Unwound)` in the place of the hold (`settle`, module `host::incarnation`), and no next start follows by
+itself on a lab host: the `run` ends with status 9, an end of its store cycle that is not proven, behind which the
+supervisor starts no child and the unit stays down until an operator has made the `reset`
+([RB-activation](RB-activation.md) states what follows status 9). An unanswered write ends a lab `run` with status 9 as well. After a crash or an
+unanswered write the next start reads either record, and where it acquires its
 tenure its bootstrap follows the record that it read: cold over the cleared one, and over one that still names the
 checkpoint a warm load that is judged anew. A clear that commits between that read and the start's bump refuses the
 bump, and the start ends held. A store client that adopted the dropped
@@ -1511,7 +1517,8 @@ in `Unbrought::unpublished` for the supervisor's hand-over, and its entry reads 
 an unanswered write, a log write that failed behind the commit and a regression put no held status out. Where the
 attempt itself unwinds, `settle` (module `host::incarnation`) ends the incarnation `Rerun(Unwound)` and puts no held
 status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; the attempt
-records no drop, also where its clear committed. A next incarnation that passes its restart's own checks takes the
+records no drop, also where its clear committed. On a lab host that end is status 9, and no start follows it until an
+operator has made the `reset`. A next incarnation that passes its restart's own checks takes the
 cold bootstrap where the clear committed, and the warm load again where the record still names the checkpoint. The entry
 of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner,
 reads no `unloadable`, serves an empty index, which refills from the origin, and reads the dropped load's
@@ -1888,8 +1895,8 @@ byte for the shard's coverage: a start reads that table through its fencing's ow
 budget nothing for it. The first
 start under such a change loads warm where the retained history fits the changed values. Where its load
 refuses with the cause `Limit`, the start holds with the checkpoint named, unless the fallback above commits
-its clear behind its gates. Behind a committed clear the next fenced incarnation takes the cold path with no
-operator, whose own checks of the roots and commands can still end it short of `Live`,
+its clear behind its gates. Behind a committed clear a bootstrap that an incarnation reaches over the
+cleared record takes the cold path with no operator, whose own checks of the roots and commands can still end it short of `Live`,
 and putting the line back afterwards does not return what the cleared record named. A rollout halts at its
 canary where its grading reads the refusal; a start outside a rollout has no such halt. An operator who means
 to give the pool up for a smaller plan or a lower cap has no procedure for it in this runbook
@@ -1916,9 +1923,9 @@ and wrote nothing to the device.
 
 **What the next incarnation does by itself.** Where every condition of
 [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) holds, the refusing incarnation clears the
-checkpoint, the cut and the ancestry in one exact-version write, and the next incarnation takes the cold path and,
-where that opens the volume, refills
-from the origin. Each INVALIDATE the predecessor acknowledged stays held by its coverage page, which the clear
+checkpoint, the cut and the ancestry in one exact-version write. Where that write commits, a bootstrap that an
+incarnation reaches over the cleared record takes the cold path and, where that opens the volume, refills from the
+origin. Each INVALIDATE the predecessor acknowledged stays held by its coverage page, which the clear
 does not write. Where a condition holds the drop (a root read that failed, a root pair the cold decision refuses,
 a spent record, a lost device, an authority that withdrew), the checkpoint stays named and the entry reads
 `unloadable` again at the next start. On a device of shared reach the warm gate passes a root pair of two format

@@ -487,7 +487,9 @@ lost data unit, and so does a unit or a block whose two reads returned other byt
 [the cold fallback](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) states. RB-blocker's step 3
 sends an `unreadable` entry to its [step K1](RB-blocker.md#step-k1-read-the-hold-and-escalate), which tells the
 suffix past its region from the other causes. The cold fallback covers the `stale-write` of a checkpoint with a data
-unit, and the suffix past its region where every read passed, among other refusals. Behind its committed clear a
+unit, and the suffix past its region where every read passed, among other refusals. The label does not say it: the fallback
+asks the cause `saved` or `limit` and each further condition of its section, and a slot of a later version reads
+`stale-write` with no cause and holds. Behind its committed clear a
 bootstrap that an incarnation reaches over the cleared record is cold
 ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)); a load with an unread unit or
 block stays held.
