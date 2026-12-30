@@ -1165,7 +1165,9 @@ struct Admitted {
     latched: Latched,
     rebooted: bool,
     owes: bool,
-    own: bool,
+    /// The admission on the clock that this gate's spells count in: a record carries both onto the successor's
+    /// clock ([`Gate::parted`]). `None` for a row that a rebuild took from the log.
+    own_us: Option<u64>,
     /// UNSENT: this gate admitted the restart and the phase has attempted no copy of it.
     unsent: bool,
     ended: Option<InstanceId>,
@@ -2142,9 +2144,7 @@ impl Gate {
             still_us: self.still_us,
             began: self.began.clone(),
             named: self.named.clone(),
-            rolls: self.rolls.clone(),
             superseded: self.superseded.clone(),
-            spells: self.spells.clone(),
             unkept: self.unkept,
             moves: self.moves.clone(),
             ended: self.ended.clone(),
@@ -2162,6 +2162,15 @@ impl Gate {
             .map(|row| (row.action.id.bytes(), row.action))
             .collect();
         self.leave(&left);
+        let ticked_us = self.ticked_us;
+        let moved = |at_us: u64| match ticked_us.checked_sub(at_us) {
+            Some(ago_us) => now_us.checked_sub(ago_us),
+            None => now_us.checked_add(at_us.saturating_sub(ticked_us)),
+        };
+        self.spells.carry(&moved);
+        for until_us in self.rolls.values_mut() {
+            *until_us = moved(*until_us).unwrap_or_default();
+        }
         for admitted in &mut self.actions {
             if admitted.progress == Progress::Unverified {
                 admitted.stood_us = admitted.stood(self.ticked_us);
@@ -2170,7 +2179,7 @@ impl Gate {
             admitted.action.admitted_us = now_us;
             admitted.resumed_us = admitted.resumed_us.map(|_| now_us);
             admitted.unsent = false;
-            admitted.own = false;
+            admitted.own_us = admitted.own_us.and_then(moved);
         }
         if let Some(started) = self.wave.as_mut() {
             started.lapsed = true;
@@ -2186,7 +2195,6 @@ impl Gate {
             began: Began::default(),
             named: BTreeSet::new(),
             superseded: BTreeSet::new(),
-            spells: Spells::default(),
             unkept: false,
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -2444,7 +2452,7 @@ impl Gate {
                 latched: Latched::default(),
                 rebooted: false,
                 owes: self.seeded.is_some(),
-                own: false,
+                own_us: None,
                 unsent: false,
                 ended: None,
                 tenure_read: None,
@@ -5235,7 +5243,7 @@ impl Gate {
             latched: Latched::default(),
             rebooted: false,
             owes: false,
-            own: true,
+            own_us: Some(action.admitted_us),
             unsent: target(&action).is_none(),
             ended: None,
             tenure_read: Some((action.shard.1, action.shard.2)),
