@@ -2292,7 +2292,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 62] = [
+const UNJUDGED: [&str; 72] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -2301,7 +2301,14 @@ const UNJUDGED: [&str; 62] = [
     "load-refused-clock",
     "retention-damage",
     "read-defect",
+    "read-failed",
+    "write-failed",
+    "read-failed-byte",
+    "write-failed-byte",
+    "holds-refused",
+    "volume-slot-bound",
     "owner-report-stale",
+    "serving-window-closed",
     "chain-at-cap",
     "handoff-due",
     "exit-restarting",
@@ -2322,6 +2329,7 @@ const UNJUDGED: [&str; 62] = [
     "enumeration-unlisted",
     "replacement-issued",
     "replacement-exhausted",
+    "volume-unjudged",
     "report-schema",
     "report-label",
     "stale-serving",
@@ -2332,6 +2340,7 @@ const UNJUDGED: [&str; 62] = [
     "shard-unserved",
     "status-absent",
     "status-late",
+    "surveys-late",
     "budget-attempts",
     "budget-generation",
     "budget-lsn",
@@ -2353,6 +2362,7 @@ const UNJUDGED: [&str; 62] = [
     "unit-disputed",
     "block-disputed",
     "frames-other-version",
+    "statuses-other-version",
     "first-format-held",
     "record-uncompletable",
 ];

@@ -106,6 +106,16 @@ pub const BACKOFF_CAP_US: u64 = 8_000_000;
 /// Three publish tries a hand-over.
 pub const PUBLISH_TRIES: u32 = 3;
 
+/// The environment name under which a launch gives its child the start's `spaced` bit.
+pub const SPACED_NAME: &str = "KESTRIKE_OWNER_SPACED";
+
+/// `launch` encodes `spaced` as `"1"` for `true` and `"0"` for `false`.
+pub(crate) const SPACED_WORDS: [&str; 2] = ["1", "0"];
+
+pub fn spaced_of(word: Option<&std::ffi::OsStr>) -> bool {
+    word.is_some_and(|word| word == SPACED_WORDS[0])
+}
+
 /// The values a [`Policy`] is built from. Every time is in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Terms {
@@ -361,7 +371,6 @@ pub enum Output {
     /// one its end carries.
     Start {
         incarnation: Incarnation,
-        /// The exit label of the volume's last end, and `None` for a first start and behind a death by signal.
         /// Behind a start the caller could not carry out, which it answers with an end under the label that
         /// start carried, it is that label again.
         ended: Option<Ended>,
@@ -602,11 +611,17 @@ impl Core {
         self.streak
     }
 
-    /// The exit label of the last end that started a backoff, and `None` before any such end and behind a death
-    /// by signal. The end that answers a start the caller could not carry out carries the label that start
+    /// The end that answers a start the caller could not carry out carries the label that start
     /// carried, so that label stands behind it.
     pub const fn ended(&self) -> Option<Ended> {
         self.ended
+    }
+
+    /// `spaced` returns `true` for the first start. For later starts, `now_us` must exceed the last incarnation
+    /// by at least [`ROLL_LEAST_US`]. Call `spaced` before `step(Event::Tick { now_us })` to compare against the
+    /// previous incarnation; a start updates `self.last`.
+    pub fn spaced(&self, now_us: u64) -> bool {
+        (self.last).is_none_or(|last| now_us.saturating_sub(last.get()) >= ROLL_LEAST_US)
     }
 
     /// Takes one event and returns what the caller does for it. The arm is the one the transition table lists

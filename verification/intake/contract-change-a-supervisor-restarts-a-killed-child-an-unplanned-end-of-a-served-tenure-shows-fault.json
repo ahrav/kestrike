@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-supervisor-restarts-a-killed-child-an-unplanned-end-of-a-served-tenure-shows-fault",
+  "kind": "contract-change",
+  "changed": "The invariant of a-supervisor-restarts-a-killed-child in verification/obligations.json gains one clause, and the record gains one test. The clause names what the next start's words carry behind a child that served and exited as a rerun that nobody planned: fault, where they carried rerun, the word behind a planned end. The core and the record's end line read rerun as before. The deploy gate counts the ends of owners under fault alone, so a build whose owners ended so passed every host. The case fails on the earlier shell at the second start's words.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-supervisor-restarts-a-killed-child",
+    "reason": "That record states what the start behind each kind of end carries on its command line."
+  }
+}

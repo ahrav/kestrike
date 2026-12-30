@@ -50,9 +50,12 @@ struct Place {
 /// `git` returns the command with the start error when Git cannot start, and the command with its
 /// exit status and its standard error when Git exits other than 0.
 fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let environ = crate::kani::top::bounded(top, &std::env::vars_os().collect())?;
     let output = Command::new("git")
         .current_dir(top)
         .args(args)
+        .env_clear()
+        .envs(environ)
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_GRAFT_FILE", "")
         .stdin(Stdio::null())

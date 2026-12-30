@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger-a-prefix-that-ends-ahead-of-the-fill",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger names a third way in which a key whose covered INVALIDATE is held with no acknowledgment may read missing. The old words: \"may read missing where the cut's store holds its coverage page or the served prefix holds the removal\". The new words: \"may read missing where the cut's store holds its coverage page, or where the served prefix holds the removal or ends ahead of the key's own FILL\". The judge prefix_and_marks of crates/kestrike/src/host/duties_power_cut_tests.rs leaves such a key in both sides of the prefix comparison where the store holds no coverage page of it, and the state behind a prefix that ends ahead of the key's FILL lacks the key. The references of single-reach-power-cuts-check-the-restart-s-served-set and of a-power-cut-at-a-round-boundary-restarts-on-a-durable-prefix-of-the-ledger take the same words. No code, test, control or judgment changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The judge, its cases and its controls stand, and the clause now names every way in which the judge passes such a key as missing: no property is added, removed or re-pointed."
+  }
+}

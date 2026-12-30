@@ -23,7 +23,13 @@ RestartPreventExitStatus=2 9
 KillMode=control-group
 KillSignal=SIGTERM
 TimeoutStopSec=40
-# The owner locks its hugepage arena.
+# A kernel memory kill of the owner leaves the supervisor running. The supervisor reads the kill as its child's
+# end and starts the next incarnation under its policy. On a host with no IOMMU that incarnation meets the mark
+# of the boot and proves the volume's controller and the recorded network function quiet. Where both proofs
+# pass, it removes the mark and ends, and the incarnation behind it serves. Where a claim or a proof is refused,
+# it ends refused, and each later one does, until a start's proofs pass or the host restarts.
+OOMPolicy=continue
+# The owner locks its hugepage arena and the readable mappings of each file it maps executable.
 LimitMEMLOCK=infinity
 # A dump of an owner holds the wire key ring, the store client's credentials and cached object bytes. The limit is
 # 1 byte, soft and hard, and the owner inherits it: a limit of zero is ignored where the host's core pattern pipes

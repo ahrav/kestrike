@@ -22,10 +22,9 @@
 //!    initialize end it with status 1. Each stands ahead of the owner lock and of the first device, store or
 //!    port.
 //!    `time_namespace::check` runs after `Plan::of` and before `plan.storage`.
-//! 3. The two handoffs in front of the process's streams are made and the stop guard is installed, which
-//!    stands until the run's last line is drained. The start then binds its thread to the owner's CPU,
-//!    which it sampled once beside the recovery CPUs, and takes the state directory's owner lock. An end
-//!    here is status 1.
+//! 3. Startup sets up both stream handoffs, installs the stop guard, and acquires the state directory's owner
+//!    lock. The stop guard remains active until the run's last line drains. Failure to acquire the owner lock
+//!    ends the run with status 1.
 //! 4. Under the lock it reads the mark of the boot, at its name and at each name a removal set it aside to.
 //! 5. The verified assignment, the qualification and both lab gates and the file store's client follow. An
 //!    end here is status 1.
@@ -64,13 +63,6 @@
 //! - A mark of the running boot is lifted by a proven stop of this process alone, and a mark of another boot
 //!   by the admission that reads it stale. The run reads no option, no environment word and no operator's
 //!   word for a mark.
-//! - Behind a start or a stop that leaves a device in reach of memory, of the controller or of the port, and
-//!   behind a bring-up or an incarnation that unwinds, on a host with an IOMMU and on one without, the
-//!   process does not end: it prints the cause once, keeps its custody, the owner lock and the arena where
-//!   the release left it mapped, releases nothing and starts nothing again, and waits to be contained. So
-//!   does a teardown that passes its deadline, whatever its stops had proven. No status of the table names
-//!   such an end. On a listed host the mark stands beside the held process, and where that process is ended
-//!   from outside the boot's next start is refused with status 10.
 //! - A store request that ends unknown or fails as unavailable ends the cycle: the tenure ends on the turn
 //!   that reads it, the run ends with the cycle's status, and the next start follows a reset. So ends a run
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one

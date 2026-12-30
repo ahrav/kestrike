@@ -35,6 +35,10 @@
 //! never waits behind another job. The thread of a new worker starts
 //! outside the set's lock, so a call never waits for another call's
 //! thread start either.
+//!
+//! An owner whose calls must start no thread starts its workers ahead of
+//! them, each by a `reserve`, and hands each job by `offer`, which takes
+//! a worker that stands idle or is refused and starts none.
 
 use std::io;
 use std::mem;
@@ -148,6 +152,77 @@ impl Workers {
         Ok(())
     }
 
+    /// `reserve` starts one worker that stands idle, while the set holds
+    /// fewer than `cap`, and hands it no job: the worker's thread waits
+    /// for the first job an `offer` or a `run` hands it, and the set
+    /// counts the worker as idle from this call's return. The bounds are
+    /// those of `run`. A worker whose thread has ended leaves the set for
+    /// the orphans first, unjoined. The new worker's thread starts outside
+    /// the set's lock, with its place in the set taken, so no other call
+    /// waits for the start: the call takes the set's lock for the
+    /// admission and again to put the worker into the set, and the
+    /// orphans' list for its count.
+    ///
+    /// # Errors
+    ///
+    /// `WouldBlock` when the set holds `cap` workers, those that are
+    /// starting among them, or when `LIVE_ORPHANS` orphans are still in
+    /// their jobs, or the operating system's error for a worker thread
+    /// that cannot start. The set then holds the workers it held, and the
+    /// place of a thread that did not start is free again.
+    pub fn reserve(&self) -> io::Result<()> {
+        {
+            let mut workers = lock(&self.workers);
+            if workers.iter().any(|worker| worker.handle.is_finished()) {
+                let ended = workers.extract_if(.., |worker| worker.handle.is_finished());
+                ORPHANS.keep(ended.map(|worker| worker.handle));
+            }
+            let full = workers.len() + self.starting.load(Ordering::Relaxed) >= self.cap;
+            if full || orphans_at_their_cap() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.starting.fetch_add(1, Ordering::Relaxed);
+        }
+        let started = self.start_idle();
+        let mut workers = lock(&self.workers);
+        self.starting.fetch_sub(1, Ordering::Relaxed);
+        workers.push(started?);
+        Ok(())
+    }
+
+    /// `offer` hands `job` to a worker that stands idle and returns
+    /// without waiting for the job. It starts no thread, joins none and
+    /// waits for none: under the set's lock it reads the workers' flags
+    /// and sends the job on the idle worker's channel, which has no bound,
+    /// and it takes no other lock of this crate. The worker counts as busy
+    /// until `job` has returned and its captures have dropped, and a panic
+    /// in `job` ends the job and not the worker, as in `run`.
+    ///
+    /// # Errors
+    ///
+    /// `WouldBlock` when no worker of the set stands idle: for an empty
+    /// set, and for a set whose workers are each inside a job, still
+    /// starting, or ended. `job` is then dropped by the calling thread
+    /// without having run, and the set holds the workers it held.
+    pub fn offer(&self, job: impl FnOnce() + Send + 'static) -> io::Result<()> {
+        let job: Job = Box::new(job);
+        let workers = lock(&self.workers);
+        let idle = workers
+            .iter()
+            .find(|worker| !worker.busy.load(Ordering::Acquire));
+        let Some(idle) = idle else {
+            return Err(io::ErrorKind::WouldBlock.into());
+        };
+        idle.busy.store(true, Ordering::Release);
+        // A panic leaves the loop only from inside a job, where the worker
+        // reads busy, and a reserved worker holds its channel from its
+        // thread's start.
+        idle.jobs
+            .send(job)
+            .expect("a worker that reads idle holds its channel");
+        Ok(())
+    }
+
     /// Starts a worker's thread, busy from its start with `job`.
     fn start(&self, job: Job) -> io::Result<Worker> {
         let (jobs, queue) = mpsc::channel::<Job>();
@@ -158,6 +233,17 @@ impl Workers {
             .spawn(move || work(&queue, &clears))?;
         jobs.send(job)
             .expect("a worker holds its channel until the channel closes");
+        Ok(Worker { jobs, handle, busy })
+    }
+
+    /// Starts a worker's thread that stands idle, its channel empty.
+    fn start_idle(&self) -> io::Result<Worker> {
+        let (jobs, queue) = mpsc::channel::<Job>();
+        let busy = Arc::new(AtomicBool::new(false));
+        let clears = Arc::clone(&busy);
+        let handle = thread::Builder::new()
+            .name(self.name.to_owned())
+            .spawn(move || work(&queue, &clears))?;
         Ok(Worker { jobs, handle, busy })
     }
 }

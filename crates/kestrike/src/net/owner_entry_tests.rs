@@ -1003,6 +1003,7 @@ fn an_open_suffix_log_gives_the_entry_its_backlog() {
             queue_blocks: 8,
             oldest_ns: 1 << 40,
             uncertified: 16,
+            rest_ns: 50_000_000,
         };
         let own = Suffix {
             session: 7,

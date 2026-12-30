@@ -12,7 +12,7 @@ use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
-use kestrike::storage::store::{Item, Key, Store, Version, Write};
+use kestrike::storage::store::{Ask, CallTimes, Item, Key, Outcome, Pace, Store, Version, Write};
 
 use super::{Failures, Marks, NoReports, Noted, Refused, Sources};
 
@@ -174,6 +174,31 @@ impl Exchange for Short {
         Err(Fault::Transport)
     }
 
+    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        let size = u64::try_from(writes.len()).ok().and_then(Version::new);
+        writes.iter().map(|_| size.ok_or(Fault::Unsent)).collect()
+    }
+
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        _: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        let silent = writes.iter().map(|_| Err(Fault::Transport)).collect();
+        (silent, Pace::Silent)
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        Some(CallTimes {
+            slow: 3,
+            longest_us: 400_000,
+        })
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        Some(us + 2_000)
+    }
+
     fn limit(&self, key: &str) -> usize {
         self.0 - key.len()
     }
@@ -189,6 +214,65 @@ fn the_store_class_over_a_noting_exchange_states_the_limit_its_exchange_states_f
     let noted = Noted::new(Short(1_000), &Failures::default(), &Marks::new(clock));
     let page = Key::Page(Shard::new(7).unwrap(), 10);
     assert_eq!(Dynamo(noted).limit(&page), 1_000 - "page#7#10".len());
+}
+
+#[test]
+fn the_store_class_over_a_noting_exchange_pauses_as_its_exchange_pauses() {
+    let noted = Noted::new(Short(1_000), &Failures::default(), &Marks::new(|| Ok(0)));
+    assert_eq!(Dynamo(noted).pause(5_000), Some(7_000));
+}
+
+#[test]
+fn the_store_class_over_a_noting_exchange_sends_a_group_of_writes_as_its_exchange_sends_it() {
+    let noted = Noted::new(Short(1_000), &Failures::default(), &Marks::new(|| Ok(0)));
+    let page = |at| {
+        (
+            Key::Page(Shard::new(7).unwrap(), at),
+            Write::Create(vec![1]),
+        )
+    };
+    let outcomes = Dynamo(noted).write_all(&[page(0), page(1), page(2), page(3)]);
+    assert_eq!(outcomes, [Outcome::Committed(Version::new(4).unwrap()); 4]);
+}
+
+#[test]
+fn the_store_class_over_a_noting_exchange_sends_a_short_ask_under_the_full_deadline_and_states_its_exchange_s_call_times()
+ {
+    let noted = Noted::new(Short(1_000), &Failures::default(), &Marks::new(|| Ok(0)));
+    let mut store = Dynamo(noted);
+    let page = Key::Page(Shard::new(7).unwrap(), 0);
+    let (outcomes, pace) = store.write_asked(&[(page, Write::Create(vec![1]))], Ask::Short);
+    assert_eq!(outcomes, [Outcome::Committed(Version::new(1).unwrap())]);
+    assert_eq!(pace, Pace::Slow, "a write of the reconciler is asked once");
+    let times = CallTimes {
+        slow: 3,
+        longest_us: 400_000,
+    };
+    assert_eq!(store.call_times(), Some(times));
+}
+
+#[test]
+fn the_noting_exchange_defines_each_method_of_the_exchange_trait() {
+    fn names<'t>(text: &'t str, head: &str) -> Vec<&'t str> {
+        let block = text.split_once(head).map_or("", |(_, rest)| rest);
+        let block = block.split_once("\n}\n").map_or("", |(block, _)| block);
+        let named = |line: &'t str| line.strip_prefix("    fn ")?.split(['(', '<']).next();
+        block.lines().filter_map(named).collect()
+    }
+    let exchange = include_str!("../../kestrike/src/storage/store/dynamo.rs");
+    let of_trait = names(exchange, "\npub trait Exchange {\n");
+    let of_noted = names(include_str!("sources.rs"), " Exchange for Noted<X, C> {\n");
+    for listing in [&of_trait, &of_noted] {
+        let found = listing.contains(&"get") && listing.contains(&"namespace");
+        assert!(found, "a block of the two reads {listing:?}");
+    }
+    let lacks: Vec<_> = (of_trait.iter())
+        .filter(|name| !of_noted.contains(name))
+        .collect();
+    assert!(
+        lacks.is_empty(),
+        "the noting exchange takes the trait's default for {lacks:?} of {of_trait:?}"
+    );
 }
 
 struct Answers(Vec<Result<Option<Item>, Fault>>);

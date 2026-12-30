@@ -1032,7 +1032,7 @@ fn restart_over_native<'l>(
         .map_err(|refused| refused.check);
     let disk = match fencer.release() {
         Release::Driver(disk) => Some(disk),
-        Release::Unconnected => None,
+        Release::Unconnected | Release::Refused => None,
         Release::Outstanding(_) => panic!("the single-reach fencer submits no command"),
     };
     (run, disk)
@@ -2345,9 +2345,13 @@ fn fresh_over_native(
         .map(drop)
         .err()
         .map(|refused| refused.check);
+    let released = fencer.release();
     assert!(
-        matches!(fencer.release(), Release::Unconnected),
-        "{rewrite:?}: no driver attached"
+        match connected.get() {
+            true => matches!(released, Release::Refused),
+            false => matches!(released, Release::Unconnected),
+        },
+        "{rewrite:?}: no driver attached, and the release says whether the connect ran"
     );
     drop(held);
     FreshRun {
@@ -3491,6 +3495,10 @@ unsafe impl Disk for Recording<'_> {
     fn attach_facts(&self) -> Option<&crate::storage::AttachFacts> {
         self.0.attach_facts()
     }
+
+    fn ring(&mut self) -> u32 {
+        self.0.ring()
+    }
 }
 
 #[test]
@@ -4236,7 +4244,7 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, qpair: Qpair) {
             (0, true),
             "{entries} entries: the warm attempt writes nothing to the medium, so the checkpoint and its roots stand as the tenure left them"
         );
-        let live = match volume.begin_replay(storage.feed_contract(), 0) {
+        let live = match crate::storage::store_tests::replay_fixture(volume) {
             Ok(Readiness::Replaying) => volume.complete_replay(),
             began => began,
         };

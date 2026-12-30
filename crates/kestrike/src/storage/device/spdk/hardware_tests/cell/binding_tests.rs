@@ -726,6 +726,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("device_tests.rs".to_owned(), 1),
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
+        ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
@@ -1364,6 +1365,64 @@ fn the_native_library_s_patch_sets_are_named_in_the_binding_file_alone() {
     }
 }
 
+/// `binding.rs` is the one file of the executor that names the binder's rule of the staging names its owner lock's acquisition sweeps. Each form defines `swept` once: the head form hands the name to that rule, and the start form answers `false` for every name, since the start commit's acquisition sweeps nothing. A file of the executor that named the rule outside the binding file would stop the start form's build, whose bind module holds no such item.
+#[test]
+fn the_binder_s_swept_staging_name_rule_is_named_in_the_binding_file_alone() {
+    let rule = concat!("swept", "_name");
+    let names = |text: &str| text.contains(rule);
+    assert!(names(&format!("    bind::{rule}(name)")));
+    assert!(!names("        binding::swept(spelled)"));
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["binding_start.rs", "measure.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        assert_eq!(text.matches("fn swept(").count(), 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(recipe.matches("| `swept` | ").count(), 1);
+    assert_eq!(names(head), head != start, "binding.rs");
+    let stated = "pub(crate) fn swept(_name: &[u8]) -> bool {\n    false\n}\n";
+    assert_eq!(start.matches(stated).count(), 1, "binding_start.rs");
+    let digest = "0123456789abcdef".repeat(4);
+    let refused = format!("authority-refused-{digest}.tmp");
+    let unconfirmed = format!("authority-unconfirmed-{digest}.tmp");
+    let taken = [
+        "mappings.tmp",
+        "authority.tmp",
+        refused.as_str(),
+        unconfirmed.as_str(),
+    ];
+    for name in taken {
+        let held = super::binding::swept(name.as_bytes());
+        assert_eq!(held, head != start, "{name}");
+    }
+    let short = format!("authority-refused-{}.tmp", "0".repeat(63));
+    let upper = format!("authority-refused-{}.tmp", digest.to_uppercase());
+    let free = [
+        "notes.tmp",
+        "authority",
+        "authority.TMP",
+        short.as_str(),
+        "Authority.tmp",
+        upper.as_str(),
+        "authority.tmp.tmp",
+    ];
+    for name in free {
+        assert!(!super::binding::swept(name.as_bytes()), "{name}");
+    }
+}
+
 #[test]
 fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_reads_it_twice() {
     use super::binding::attach_budget;
@@ -1647,6 +1706,8 @@ const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
+const DEVICE: &str = "device";
+const FORMAT_ID: &str = "format-id";
 const PATCHES: &str = "patches";
 const BUDGET: &str = "budget";
 const CLOCKED: &str = "clock";
@@ -1779,7 +1840,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
-const REPLACEMENTS: [(&str, &str, &str); 77] = [
+const REPLACEMENTS: [(&str, &str, &str); 83] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1803,6 +1864,17 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
         concat!(
             "    self, BindError, BindRequest, Controller, IdentityError, Mappings, MappingsError, NvmeBinding,\n",
             "    VfioPosture, WcManifest, serial_of,\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "pub(crate) use crate::",
+            "bind::{Census, Kernel, Started, SysfsKernel};\n",
+        ),
+        concat!(
+            "pub(crate) use crate::",
+            "bind::{Kernel, Started, SysfsKernel};\n",
         ),
     ),
     (
@@ -2403,6 +2475,11 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "    bind::staged_record(name)\n",
             "}\n",
             "\n",
+            "pub(crate) fn swept(name: &[u8]) -> bool {\n",
+            "    bind::swept",
+            "_name(name)\n",
+            "}\n",
+            "\n",
             "pub(crate) fn install_refused(error: &io::Error) -> bool {\n",
             "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
             "}\n",
@@ -2484,6 +2561,10 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "\n",
             "pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {\n",
             "    name.strip_suffix(b\".tmp\")\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn swept(_name: &[u8]) -> bool {\n",
+            "    false\n",
             "}\n",
             "\n",
             "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
@@ -2708,12 +2789,22 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
     (
         ADAPTER,
         concat!(
+            "    fn start_listing<'k>(\n",
+            "        &'k self,\n",
+            "        program: &str,\n",
+            "        args: &[&str],\n",
+            "        stdout: Option<usize>,\n",
+            "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
+            "        self.kernel.start_listing(program, args, stdout)\n",
+            "    }\n",
+            "\n",
             "    fn start_settled_listing<'k>(\n",
             "        &'k self,\n",
             "        program: &str,\n",
             "        args: &[&str],\n",
+            "        census: Option<Box<Census<'k>>>,\n",
             "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
-            "        self.kernel.start_settled_listing(program, args)\n",
+            "        self.kernel.start_settled_listing(program, args, census)\n",
             "    }\n",
             "\n",
         ),
@@ -2951,6 +3042,45 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
         concat!("    let _ = volume;\n", "    None\n"),
     ),
     (
+        DEVICE,
+        concat!("pub(crate) struct DeviceDir(bind::Held", "Directory);\n"),
+        "pub(crate) struct DeviceDir(File);\n",
+    ),
+    (
+        DEVICE,
+        concat!(
+            "        let parent = bind::Held",
+            "Directory::containing(dir);\n",
+            "        match parent.and_then(|(parent, name)| parent.subdirectory(name)) {\n",
+        ),
+        concat!(
+            "        let name = dir.file_name();\n",
+            "        if !name.is_some_and(|name| dir.as_os_str().as_bytes().ends_with(name.as_bytes())) {\n",
+            "            return Err(io::ErrorKind::InvalidInput.into());\n",
+            "        }\n",
+            "        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;\n",
+            "        match (OpenOptions::new().read(true).custom_flags(flags)).open(dir) {\n",
+        ),
+    ),
+    (
+        DEVICE,
+        "        self.0.anchored()\n",
+        "        descriptor_path(&self.0)\n",
+    ),
+    (
+        FORMAT_ID,
+        "pub(crate) const FORMAT_IDS: bool = true;\n",
+        "pub(crate) const FORMAT_IDS: bool = false;\n",
+    ),
+    (
+        FORMAT_ID,
+        concat!(
+            "    (volume.format",
+            "_id()).map(|format| u128::from_be_bytes(format.bytes()))\n",
+        ),
+        concat!("    let _ = volume;\n", "    None\n"),
+    ),
+    (
         PATCHES,
         concat!(
             "pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {\n",
@@ -3080,8 +3210,76 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "    })\n",
             "}\n",
             "\n",
-            "/// The host's plan of a start over a device of `kind`.\n",
-            "fn plan_of(kind: DeviceKind) -> crate::host::plan::Plan {\n",
+            "/// The grant of the host's plan for the rates stated of a run's volume, beside the reservation limits the run's owner serves under. A rated run derives the bounds of its attach from the two: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes. A run that states no rate derives them from the plan of no rate.\n",
+            "#[derive(Debug, Clone, Copy, PartialEq)]\n",
+            "pub(crate) struct Rated {\n",
+            "    pub(crate) host: crate::storage::HostGrant,\n",
+            "    pub(crate) limits: ReservationLimits,\n",
+            "}\n",
+            "\n",
+            "/// The two variables a refusal of the volume's rates names.\n",
+            "pub(crate) const RATES: &str = \"KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC\";\n",
+            "\n",
+            "/// The grant of the plan of an owner's start on the kind `kind` whose volume states `rates`, the operations and the bytes of a second, under `limits`. `None` where no rate is stated. [`Plan::starting`](crate::host::plan::Plan::starting) decides: a rate that an owner's start refuses is refused here in the plan's words, and a rate it plans is taken.\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// Each error starts with [`RATES`]: a kind the product plans no start for, then the plan's refusal.\n",
+            "pub(crate) fn granted(\n",
+            "    kind: &str,\n",
+            "    rates: Option<(u64, u64)>,\n",
+            "    limits: ReservationLimits,\n",
+            ") -> Result<Option<Rated>, String> {\n",
+            "    granted_by(kind, rates, limits, crate::host::plan::Plan::starting)\n",
+            "}\n",
+            "\n",
+            "/// [`granted`] with `start` as the constructor that decides on the rates.\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// Those of [`granted`].\n",
+            "pub(crate) fn granted_by(\n",
+            "    kind: &str,\n",
+            "    rates: Option<(u64, u64)>,\n",
+            "    limits: ReservationLimits,\n",
+            "    start: crate::host::plan::sizing::Planner,\n",
+            ") -> Result<Option<Rated>, String> {\n",
+            "    let Some((operations, bytes)) = rates else {\n",
+            "        return Ok(None);\n",
+            "    };\n",
+            "    let refused = |why: String| format!(\"{RATES}: {why}\");\n",
+            "    let kind = DeviceKind::parse(kind)\n",
+            "        .ok_or_else(|| refused(format!(\"the product plans no start for the kind {kind}\")))?;\n",
+            "    let rates = (Some(operations), Some(bytes));\n",
+            "    let plan = plan_of(kind, rates, Some(limits), start);\n",
+            "    let host = plan.map_err(|plan| refused(plan.to_string()))?.grant();\n",
+            "    Ok(Some(Rated { host, limits }))\n",
+            "}\n",
+            "\n",
+            "/// The plan a run over a device of `kind` derives the bounds of its attach from: the plan of the rates `rated` holds, under its limits, or the plan of no rate. [`Plan::of`](crate::host::plan::Plan::of) makes it, which plans the table of a rate that [`granted`] admitted.\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// The plan's refusal, in its words.\n",
+            "fn planned(kind: DeviceKind, rated: Option<&Rated>) -> Result<crate::host::plan::Plan, String> {\n",
+            "    let (rates, limits) = match rated {\n",
+            "        Some(rated) => (\n",
+            "            (rated.host.operations, rated.host.bytes),\n",
+            "            Some(rated.limits),\n",
+            "        ),\n",
+            "        None => ((None, None), None),\n",
+            "    };\n",
+            "    let plan = plan_of(kind, rates, limits, crate::host::plan::Plan::of);\n",
+            "    plan.map_err(|refused| refused.to_string())\n",
+            "}\n",
+            "\n",
+            "/// The plan that `plan` makes of a start over a device of `kind` whose volume states `rates`, under `limits` where they are given and under the plan's own where they are not.\n",
+            "fn plan_of(\n",
+            "    kind: DeviceKind,\n",
+            "    rates: (Option<u64>, Option<u64>),\n",
+            "    limits: Option<ReservationLimits>,\n",
+            "    plan: crate::host::plan::sizing::Planner,\n",
+            ") -> Result<crate::host::plan::Plan, crate::host::plan::Refused> {\n",
             "    let row = bind::identities().find(|&(listed, _, _)| listed == kind);\n",
             "    let mapped = NvmeBinding {\n",
             "        volume: String::new(),\n",
@@ -3095,11 +3293,17 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "        serial: String::new(),\n",
             "        pci: row.map_or((0, 0), |(_, _, pci)| pci),\n",
             "    };\n",
-            "    crate::host::plan::sizing::unrated(&mapped).expect(\"each kind plans with no rate stated\")\n",
+            "    crate::host::plan::sizing::rated(&mapped, rates, limits, plan)\n",
             "}\n",
             "\n",
-            "pub(crate) fn shape_of(kind: DeviceKind) -> crate::storage::AttachShape {\n",
-            "    plan_of(kind).shaped().shape\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// The refusal of [`planned`]. A kind plans with no rate stated.\n",
+            "pub(crate) fn shape_of(\n",
+            "    kind: DeviceKind,\n",
+            "    rated: Option<&Rated>,\n",
+            ") -> Result<crate::storage::AttachShape, String> {\n",
+            "    Ok(planned(kind, rated)?.shaped().shape)\n",
             "}\n",
             "\n",
             "/// The memory node of `processor`, where the host states one.\n",
@@ -3117,23 +3321,69 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "}\n",
             "\n",
             "/// The storage poll of the host's plan for a volume of `kind`.\n",
-            "pub(crate) fn tick(kind: &str) -> crate::storage::TickConfig {\n",
-            "    let plan = |kind| plan_of(kind).tick();\n",
-            "    DeviceKind::parse(kind).map_or(super::super::TICK, plan)\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// The refusal of [`planned`].\n",
+            "pub(crate) fn tick(\n",
+            "    kind: &str,\n",
+            "    rated: Option<&Rated>,\n",
+            ") -> Result<crate::storage::TickConfig, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(super::super::TICK);\n",
+            "    };\n",
+            "    Ok(planned(kind, rated)?.tick())\n",
             "}\n",
             "\n",
             "/// The read and write buffers of the host's plan for a volume of `kind`.\n",
-            "pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {\n",
-            "    let shaped = DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped());\n",
-            "    shaped.map(|shaped| (shaped.read_buffers, shaped.write_buffers))\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// The refusal of [`planned`].\n",
+            "pub(crate) fn buffers(kind: &str, rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(None);\n",
+            "    };\n",
+            "    let shaped = planned(kind, rated)?.shaped();\n",
+            "    Ok(Some((shaped.read_buffers, shaped.write_buffers)))\n",
             "}\n",
             "\n",
-            "pub(crate) fn puts(kind: &str) -> Option<u32> {\n",
-            "    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)\n",
+            "pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(None);\n",
+            "    };\n",
+            "    Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))\n",
             "}\n",
             "\n",
-            "pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {\n",
-            "    DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// The refusal of [`planned`].\n",
+            "pub(crate) fn puts(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(None);\n",
+            "    };\n",
+            "    Ok(Some(planned(kind, rated)?.shaped().puts))\n",
+            "}\n",
+            "\n",
+            "/// `keeps` reports whether the plan configures kept tails, regardless of the place count.\n",
+            "pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(false);\n",
+            "    };\n",
+            "    Ok(planned(kind, rated)?.kept_tails().is_some())\n",
+            "}\n",
+            "\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// The refusal of [`planned`].\n",
+            "pub(crate) fn selected(\n",
+            "    kind: &str,\n",
+            "    rated: Option<&Rated>,\n",
+            ") -> Result<Option<serde_json::Value>, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(None);\n",
+            "    };\n",
+            "    Ok(Some(members_of(&shape_of(kind, rated)?)))\n",
             "}\n",
             "\n",
             "/// The events one poll of the owner over `volume` may push.\n",
@@ -3197,16 +3447,17 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "    }\n",
             "}\n",
             "\n",
-            "/// `None` for a driver that states no kind and for one the plan's shape cannot lower to.\n",
+            "/// `None` for a driver that states no kind, for one the plan's shape cannot lower to and for a kind whose plan under `rated` is refused.\n",
             "pub(crate) fn product<D: crate::storage::Disk>(\n",
             "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            "    rated: Option<&Rated>,\n",
             ") -> Option<Bounds> {\n",
             "    use crate::storage::{AttachShape, DriverGrant, ReadShape};\n",
             "    let reads = volume.read_shape();\n",
             "    let table = volume.table_mut();\n",
             "    let kind = table.attach_facts()?.kind;\n",
             "    let limits = table.reservation_limits();\n",
-            "    let plan = plan_of(kind);\n",
+            "    let plan = planned(kind, rated).ok()?;\n",
             "    let driver = DriverGrant::of(table.geometry(), limits);\n",
             "    let asked = DriverGrant {\n",
             "        queue: DriverGrant::expected(kind, None).queue,\n",
@@ -3251,9 +3502,21 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "/// Holds `volume` to the open writes of the host's plan, as the serving start does behind its attach.\n",
             "pub(crate) fn bounded<D: crate::storage::Disk>(\n",
             "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            "    rated: Option<&Rated>,\n",
             ") {\n",
-            "    if let Some(product) = product(volume) {\n",
+            "    if let Some(product) = product(volume, rated) {\n",
             "        volume.bound_open_writes(product.open_writes);\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// Holds `volume` to the open writes of the plan of `rated`'s rates where the attach's rig bounded it. A rig whose shape is the host's plan bounds its volume by the plan of no rate, and an attach leaves the bound unset on every other volume, which then keeps none.\n",
+            "pub(crate) fn rebounded<D: crate::storage::Disk>(\n",
+            "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            "    rated: &Rated,\n",
+            ") {\n",
+            "    let (_, _, _, open_writes) = volume.run_bounds();\n",
+            "    if open_writes != u32::MAX {\n",
+            "        bounded(volume, Some(rated));\n",
             "    }\n",
             "}\n",
             "\n",
@@ -3261,8 +3524,9 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "pub(crate) fn compared<D: crate::storage::Disk>(\n",
             "    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
             "    arena: &crate::storage::BufferArena<TestPlatform>,\n",
+            "    rated: Option<&Rated>,\n",
             ") -> Option<(serde_json::Value, serde_json::Value)> {\n",
-            "    let (ran, product) = (ran(volume, arena), product(volume)?);\n",
+            "    let (ran, product) = (ran(volume, arena), product(volume, rated)?);\n",
             "    Some((serde_json::json!(ran), serde_json::json!(product)))\n",
             "}\n",
             "\n",
@@ -3271,12 +3535,14 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "    arena: &crate::storage::BufferArena<TestPlatform>,\n",
             "    disk: &D,\n",
             "    depth: u16,\n",
+            "    rated: Option<&Rated>,\n",
             ") -> Option<bool> {\n",
             "    use crate::storage::device::ShapeHeld;\n",
             "    use crate::storage::{AttachShape, HostGrant};\n",
             "    let facts = disk.attach_facts();\n",
             "    let kind = facts.map(|facts| facts.kind);\n",
-            "    let host = kind.map_or(HostGrant::UNSTATED, HostGrant::planned);\n",
+            "    let planned = || kind.map_or(HostGrant::UNSTATED, HostGrant::planned);\n",
+            "    let host = rated.map_or_else(planned, |rated| rated.host);\n",
             "    let driver = (disk.geometry(), disk.reservation_limits());\n",
             "    let held = ShapeHeld::of(storage, arena);\n",
             "    let shaped = AttachShape::admit_derived(&held, driver, kind, depth, &host);\n",
@@ -3316,8 +3582,29 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "    \"shared\"\n",
             "}\n",
             "\n",
-            "pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {\n",
-            "    None\n",
+            "/// A type with no value: the start commit's crate plans no start, so no start-form run states a rate.\n",
+            "pub(crate) enum Rated {}\n",
+            "\n",
+            "pub(crate) const RATES: &str = \"KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC\";\n",
+            "\n",
+            "pub(crate) fn granted(\n",
+            "    _kind: &str,\n",
+            "    rates: Option<(u64, u64)>,\n",
+            "    _limits: ReservationLimits,\n",
+            ") -> Result<Option<Rated>, String> {\n",
+            "    match rates {\n",
+            "        None => Ok(None),\n",
+            "        Some(_) => Err(format!(\n",
+            "            \"{RATES}: the start commit's crate plans no start from a rate\"\n",
+            "        )),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn selected(\n",
+            "    _kind: &str,\n",
+            "    _rated: Option<&Rated>,\n",
+            ") -> Result<Option<serde_json::Value>, String> {\n",
+            "    Ok(None)\n",
             "}\n",
             "\n",
             "pub(crate) fn node_of(_processor: u32) -> Option<u32> {\n",
@@ -3328,16 +3615,27 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "    TestPlatform::heap(4096)\n",
             "}\n",
             "\n",
-            "pub(crate) fn tick(_kind: &str) -> crate::storage::TickConfig {\n",
-            "    super::super::TICK\n",
+            "pub(crate) fn tick(\n",
+            "    _kind: &str,\n",
+            "    _rated: Option<&Rated>,\n",
+            ") -> Result<crate::storage::TickConfig, String> {\n",
+            "    Ok(super::super::TICK)\n",
             "}\n",
             "\n",
-            "pub(crate) fn buffers(_kind: &str) -> Option<(u32, u32)> {\n",
-            "    None\n",
+            "pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {\n",
+            "    Ok(None)\n",
             "}\n",
             "\n",
-            "pub(crate) fn puts(_kind: &str) -> Option<u32> {\n",
-            "    None\n",
+            "pub(crate) fn read_buffer(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
+            "    Ok(None)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
+            "    Ok(None)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn keeps(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {\n",
+            "    Ok(false)\n",
             "}\n",
             "\n",
             "pub(crate) fn events<D: crate::storage::Disk>(\n",
@@ -3348,12 +3646,20 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "\n",
             "pub(crate) fn bounded<D: crate::storage::Disk>(\n",
             "    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            "    _rated: Option<&Rated>,\n",
+            ") {\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn rebounded<D: crate::storage::Disk>(\n",
+            "    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            "    _rated: &Rated,\n",
             ") {\n",
             "}\n",
             "\n",
             "pub(crate) fn compared<D: crate::storage::Disk>(\n",
             "    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
             "    _arena: &crate::storage::BufferArena<TestPlatform>,\n",
+            "    _rated: Option<&Rated>,\n",
             ") -> Option<(serde_json::Value, serde_json::Value)> {\n",
             "    None\n",
             "}\n",
@@ -3363,6 +3669,7 @@ const REPLACEMENTS: [(&str, &str, &str); 77] = [
             "    _arena: &crate::storage::BufferArena<TestPlatform>,\n",
             "    _disk: &D,\n",
             "    _depth: u16,\n",
+            "    _rated: Option<&Rated>,\n",
             ") -> Option<bool> {\n",
             "    None\n",
         ),
@@ -4703,12 +5010,13 @@ fn tick_uses(warm: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_five_uses_alone() {
+fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
     let named = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
         "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
+        "pub(super) const ORDER_RUN: usize = match INSTALL_RUN {",
         "let run = |at: usize| (entries - at).min(INSTALL_RUN);",
         "let mut left = INSTALL_RUN;",
         "let run = (extents(lane) - marks.marked).min(INSTALL_RUN);",
@@ -12093,7 +12401,7 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     let lock = locked(&state);
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let unread = match before.0.starts_with(b"format=3\n") {
-        true => "the mappings file: OtherVersion { record: 3, build: 4 }",
+        true => "the mappings file: OtherVersion { record: 3, build: 5 }",
         false => "the mappings file: Version",
     };
     let read = held(&lock, pair).unwrap_err();
@@ -15744,7 +16052,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
 /// `UNREAD` supplies a zero-microsecond read offset for `Settled`.
 static UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-struct Settled<'s> {
+pub(crate) struct Settled<'s> {
     opened: std::time::Instant,
     waited: std::cell::Cell<std::time::Duration>,
     settles: std::cell::Cell<u32>,
@@ -15754,7 +16062,7 @@ struct Settled<'s> {
 }
 
 impl<'s> Settled<'s> {
-    fn new(settled: &'s dyn Fn(u32), read_us: &'s std::sync::atomic::AtomicU64) -> Self {
+    pub(crate) fn new(settled: &'s dyn Fn(u32), read_us: &'s std::sync::atomic::AtomicU64) -> Self {
         Self {
             opened: std::time::Instant::now(),
             waited: std::cell::Cell::new(std::time::Duration::ZERO),
@@ -15807,12 +16115,22 @@ impl Kernel for &Settled<'_> {
     }
 
     super::binding::head_form! {
+        fn start_listing<'k>(
+            &'k self,
+            program: &str,
+            args: &[&str],
+            stdout: Option<usize>,
+        ) -> io::Result<Box<dyn Started + 'k>> {
+            SysfsKernel.start_listing(program, args, stdout)
+        }
+
         fn start_settled_listing<'k>(
             &'k self,
             program: &str,
             args: &[&str],
+            census: Option<Box<super::binding::Census<'k>>>,
         ) -> io::Result<Box<dyn Started + 'k>> {
-            SysfsKernel.start_settled_listing(program, args)
+            SysfsKernel.start_settled_listing(program, args, census)
         }
 
         fn open_device(&self, node: &std::path::Path, claim: bool) -> io::Result<std::fs::File> {

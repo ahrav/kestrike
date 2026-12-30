@@ -328,7 +328,9 @@ fn handed<D: Disk>(released: &Release<'_, D>) -> Handed {
                 closed: owned.admission == Admission::Closed,
             }
         }
-        Release::Unconnected => panic!("a trial hands back its driver or its table"),
+        Release::Unconnected | Release::Refused => {
+            panic!("a trial hands back its driver or its table")
+        }
     }
 }
 
@@ -467,6 +469,10 @@ unsafe impl Disk for Ordered {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
     }
 }
 

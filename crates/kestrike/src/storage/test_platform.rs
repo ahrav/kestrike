@@ -198,6 +198,12 @@ impl Log {
         self.0.lock().unwrap().live.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn live_bytes(&self) -> usize {
+        let log = self.0.lock().unwrap();
+        log.live.iter().map(|range| range.len).sum()
+    }
+
     /// Bases and extents of every successful mapping of either kind, in
     /// order, for release oracles that cover hugepage mappings too.
     #[cfg(test)]
@@ -461,6 +467,21 @@ unsafe impl Platform for TestPlatform {
         }
     }
 
+    fn map_held_hugepages(
+        &self,
+        file: std::os::fd::BorrowedFd<'_>,
+        len: usize,
+        size: HugepageSize,
+    ) -> Result<NonNull<u8>, OsCode> {
+        self.record(Op::MapHuge(size), None, 0, len)?;
+        match self.backing {
+            Backing::Linux(linux) => {
+                self.note_mapped(linux.map_held_hugepages(file, len, size)?, None)
+            }
+            Backing::Heap { .. } => self.heap_map(len, size.bytes(), 0),
+        }
+    }
+
     unsafe fn advise_huge_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
         self.record(Op::AdviseHuge, None, base.as_ptr() as usize, len)?;
         match self.backing {
@@ -696,6 +717,110 @@ impl super::Storage<TestPlatform> {
         let record = super::recovery::suffix_tests::widest();
         self.with_suffix(|log| log.append(now, &record)).ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn probe_evicted(&self, victims: u64) {
+        let evicted = &self.maintain.evicted;
+        evicted.fetch_add(victims, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The probe models an evicting fill with REMOVE and INSERT records for planted entries, appended at `now` in
+    /// nanoseconds. The probe returns `None` when the storage is closed or its capture mutex is busy or poisoned.
+    #[cfg(test)]
+    pub(crate) fn probe_fill(&self, now: u64) -> Option<Result<u64, super::SuffixRefusal>> {
+        use super::recovery::delta::{Cause, Record};
+        use super::recovery::delta_tests::{remove, wide};
+        let removed = remove(&wide(0, 8, 1), Cause::Evict);
+        let inserted = Record::Insert(wide(1, 9, 1));
+        self.with_suffix(|log| {
+            log.append(now, &removed)
+                .and_then(|_| log.append(now, &inserted))
+        })
+        .ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_fill_of(
+        &self,
+        now: u64,
+        n: u64,
+    ) -> Option<Result<u64, super::SuffixRefusal>> {
+        use super::recovery::delta::{Cause, Record};
+        use super::recovery::delta_tests::{remove, wide};
+        let of = |n: u64| wide(n as usize, 8 * n, 1);
+        let removed = remove(&of(n), Cause::Evict);
+        let inserted = Record::Insert(of(n + (1 << 21)));
+        let taken = self.with_suffix(|log| {
+            log.append(now, &removed)
+                .and_then(|_| log.append(now, &inserted))
+        });
+        (taken.ok()).map(|taken| taken.map(|at| at >> super::recovery::LSN_SHIFT))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_tails(
+        &self,
+        record: &crate::failover::records::ShardRecord,
+        layout: &crate::failover::records::Layout,
+        read: impl FnMut(u64, &mut [u8; super::IO_UNIT]) -> bool,
+    ) -> (Vec<u64>, Vec<u64>) {
+        use super::recovery::delta_replay::{Hole, patch};
+        use super::recovery::delta_replay_tests::limits;
+        let tenure = self.with_suffix(|log| log.tenure());
+        let (shard, session) = tenure.expect("the capture mutex").expect("an open log");
+        let atomic = super::device::BlockWrite::Atomic;
+        let reader = (super::record::Crc32c::detect(), shard, session + 2);
+        let mut limits = limits();
+        limits.slot_count = 1 << 22;
+        let ancestry = record.ancestry.as_slice();
+        let replayed = patch(
+            atomic,
+            reader,
+            (layout, &limits),
+            record.cut,
+            ancestry,
+            read,
+        );
+        let (_, report, ..) = replayed.expect("the limits");
+        let lsns = |holes: &[Hole]| holes.iter().map(|hole| hole.lsn).collect();
+        (lsns(&report.damage), lsns(&report.tails))
+    }
+}
+
+/// The first holes that a start's replay finds at or above LSN `from` in `medium`, a volume's bytes, by the shard
+/// record `record` over `layout`: the LSNs of those that end a suffix as its unflushed tail, and of those that are
+/// damage.
+#[cfg(test)]
+pub(crate) fn journal_holes(
+    medium: &[u8],
+    record: &crate::failover::records::ShardRecord,
+    layout: &crate::failover::records::Layout,
+    from: u64,
+) -> (Vec<u64>, Vec<u64>) {
+    use super::recovery::{delta_replay::replay, delta_replay_tests::limits, delta_tests::SESSION};
+    let j = super::recovery::delta::blocks(layout);
+    let first = layout.units - j;
+    let ancestry = record.ancestry.as_slice();
+    let reader = (ancestry.iter().map(|suffix| suffix.session))
+        .fold(SESSION, u64::max)
+        .saturating_add(1);
+    let load = replay(
+        (super::Crc32c::detect(), record.shard, reader),
+        (layout, &limits()),
+        Vec::new(),
+        from.max(record.cut),
+        ancestry,
+        |lsn, unit| {
+            let at = (first + lsn % j) as usize * super::IO_UNIT;
+            unit.copy_from_slice(&medium[at..at + super::IO_UNIT]);
+            true
+        },
+    )
+    .expect("the fixture's limits are valid");
+    let lsns = |holes: &[super::recovery::delta_replay::Hole]| {
+        holes.iter().map(|hole| hole.lsn).collect::<Vec<u64>>()
+    };
+    (lsns(&load.report.tails), lsns(&load.report.damage))
 }
 
 impl TestPlatform {

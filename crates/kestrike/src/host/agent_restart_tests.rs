@@ -268,6 +268,7 @@ impl Zone {
             let Mail { beats, probes } = std::mem::take(&mut self.mail[at]);
             let inputs = Inputs {
                 statuses: &statuses[at],
+                other_version_statuses: 0,
                 heartbeats: &slices(&beats),
                 probes: &slices(&probes),
                 sync: synced.then_some(Synced {
@@ -277,6 +278,8 @@ impl Zone {
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
+                unread: None,
+                attempts: None,
             };
             let out = agent.turn(now, inputs);
             for (to, bytes) in out.heartbeats {
