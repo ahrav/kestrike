@@ -1451,6 +1451,14 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
             Some(custody),
             "{arm}: the custody the stop was handed"
         );
+        // The connector counts each call ahead of its result. The count is the row's own, by what its connect
+        // meets, and not read from the custody: none where the sequence refused ahead of its connect, one
+        // where the connect refused or attached.
+        let connects = match meets {
+            Meets::Nothing => 0,
+            Meets::Config | Meets::Behind(_) => 1,
+        };
+        assert_eq!(ran.connects, connects, "{arm}: the connector's calls");
         assert!(
             !ran.told_ahead,
             "{arm}: no parked status stood in the cell as the stop ran"
