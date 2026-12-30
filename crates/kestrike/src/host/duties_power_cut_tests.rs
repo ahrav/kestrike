@@ -5375,7 +5375,8 @@ fn run_of_nvme() -> u64 {
 
 fn timed_cuts(late: u64, arms: &[(bool, usize)], draws: u64) {
     let run = run_of_nvme();
-    for &(blocks, prior) in arms {
+    on_case_threads(arms.len(), |at| {
+        let (blocks, prior) = arms[at];
         let shape = Shape {
             late: Some(late),
             blocks,
@@ -5402,7 +5403,7 @@ fn timed_cuts(late: u64, arms: &[(bool, usize)], draws: u64) {
                 "{name}: each shape of a torn command is reached: {commands:?}"
             );
         }
-    }
+    });
 }
 
 const OWNERS: [(bool, usize); 3] = [(false, 1), (true, 1), (true, 0)];

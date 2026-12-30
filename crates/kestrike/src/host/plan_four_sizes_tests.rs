@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
 use super::{
-    Round, Stepping, UploadOutcome, classed_hdd, classed_serving, holding_mib, opened, put,
-    turning_key,
+    Round, Stepping, UploadOutcome, classed_hdd, classed_serving, holding_mib, on_threads, opened,
+    put, turning_key,
 };
 use crate::host::serve::loop_tests::ROUND_US;
 use crate::storage::IO_UNIT;
@@ -100,6 +100,7 @@ fn paced(seed: u64, answer_us: u64, bytes_a_second: u64) -> Paced {
             return;
         }
         rounds += 1;
+        (classed.3).blank_behind(&classed.2.layout(), round.now);
         let now = rounds * ROUND_US;
         round.control.set_capture_bound(1 << 16);
         if rounds == 1 {
@@ -201,8 +202,8 @@ fn stated(paced: &Paced) -> String {
 #[test]
 fn an_hdd_owner_at_nine_tenths_of_its_rate_fills_its_commands_and_sends_a_short_one_behind_no_write_alone()
  {
-    let _memory = holding_mib(640);
-    for (seed, answer_us) in [(7, 1_300), (11, 2_000)] {
+    on_threads([(7, 1_300), (11, 2_000)], |(seed, answer_us)| {
+        let _memory = holding_mib(350);
         let paced = paced(seed, answer_us, NINE_TENTHS);
         let stated = format!("seed {seed}, {answer_us} us: {}", stated(&paced));
         println!("{stated}");
@@ -216,14 +217,14 @@ fn an_hdd_owner_at_nine_tenths_of_its_rate_fills_its_commands_and_sends_a_short_
             paced.out_at_short
         );
         assert!(paced.operations * 100 <= whole * 108, "{stated}");
-    }
+    });
 }
 
 #[test]
 fn an_hdd_owner_at_half_of_its_rate_sends_a_short_command_beside_one_write_and_beside_no_second_one()
  {
-    let _memory = holding_mib(640);
-    for (seed, answer_us) in [(7, 1_300), (11, 2_000)] {
+    on_threads([(7, 1_300), (11, 2_000)], |(seed, answer_us)| {
+        let _memory = holding_mib(290);
         let paced = paced(seed, answer_us, HALF);
         let stated = format!("seed {seed}, {answer_us} us: {}", stated(&paced));
         println!("{stated}");
@@ -236,5 +237,5 @@ fn an_hdd_owner_at_half_of_its_rate_sends_a_short_command_beside_one_write_and_b
             paced.out_at_short
         );
         assert!(beside(1) > 100, "{stated}: {} beside one", beside(1));
-    }
+    });
 }
