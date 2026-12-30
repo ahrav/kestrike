@@ -807,6 +807,9 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     assert_eq!(made["phases"][1]["stated_rate"], 1_000);
     assert_eq!(made["phases"][1]["pace"], "half");
     assert_eq!(made["phases"][0]["owner_refused"], refusals(0));
+    let dropped = [0, 1].map(|at| made["phases"][at]["dropped_by"].clone());
+    assert_eq!(dropped, [json!({}), json!({"Unauthenticated": 1})]);
+    assert_eq!(made.get("dropped_by"), None);
     assert_eq!(made["phases"][1]["passes"], json!({"begun": 0}));
     assert_eq!(made["phases"][0]["commands"], json!({"writes": 40}));
     assert_eq!(made.get("owner_refused"), None);
