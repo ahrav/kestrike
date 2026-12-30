@@ -71,6 +71,53 @@ const fn level0_words(slot_count: usize) -> usize {
     if words == 0 { 1 } else { words }
 }
 
+/// Levels of the set for `slot_count` slots, level 0 and the root among them: one where level 0 is one word.
+pub(crate) const fn levels(slot_count: usize) -> usize {
+    let mut levels = 1;
+    let mut level = level0_words(slot_count);
+    while level > 1 {
+        levels += 1;
+        level = level.div_ceil(FANOUT);
+    }
+    levels
+}
+
+/// The first set bit at or after `from` in the set that `table` holds for `slot_count` slots, as [`words`] lays it
+/// out, or `None` past the last set bit: climbs from level 0 while the word's bits at or after the position
+/// are clear, then descends through each level's lowest set bit. `from` lies in a word of level 0. The search reads
+/// one word of each level it climbs to and one of each level it descends through, at most `2 * levels - 1` words.
+#[inline(always)]
+pub(crate) fn first_at_or_after(table: &[u64], slot_count: usize, from: usize) -> Option<usize> {
+    let (mut base, mut len, mut index) = (0, level0_words(slot_count), from);
+    let mut bases = [0usize; LEVELS_MAX];
+    let mut level = 0;
+    let found = loop {
+        bases[level] = base;
+        let word = table[base + index / FANOUT] & (u64::MAX << (index % FANOUT));
+        if word != 0 {
+            break index / FANOUT * FANOUT + word.trailing_zeros() as usize;
+        }
+        if len == 1 {
+            return None;
+        }
+        // Positions after this word, at the level above.
+        index = index / FANOUT + 1;
+        base += len;
+        len = len.div_ceil(FANOUT);
+        level += 1;
+        if index >= len * FANOUT {
+            return None;
+        }
+    };
+    let mut position = found;
+    while level > 0 {
+        level -= 1;
+        let word = table[bases[level] + position];
+        position = position * FANOUT + word.trailing_zeros() as usize;
+    }
+    Some(position)
+}
+
 /// The first slot of the window `fingerprint` places a key in: one of the
 /// `slot_count / WINDOW` whole windows, `floor(windows * fingerprint /
 /// 2^64)`. The high bits weigh `2^32` times the low ones, so fingerprints
@@ -224,39 +271,10 @@ impl<'a> FreeSlots<'a> {
     }
 
     /// The first set bit at or after `from`, or `None` past the last set
-    /// bit: climbs from level 0 while the word's bits at or after the
-    /// position are clear, then descends through each level's lowest set
-    /// bit.
+    /// bit, as [`first_at_or_after`] finds it.
     #[inline(always)]
     fn first_at_or_after(&self, from: usize) -> Option<usize> {
-        let (mut base, mut len, mut index) = (0, self.level0_words(), from);
-        let mut bases = [0usize; LEVELS_MAX];
-        let mut level = 0;
-        let found = loop {
-            bases[level] = base;
-            let word = self.words[base + index / FANOUT] & (u64::MAX << (index % FANOUT));
-            if word != 0 {
-                break index / FANOUT * FANOUT + word.trailing_zeros() as usize;
-            }
-            if len == 1 {
-                return None;
-            }
-            // Positions after this word, at the level above.
-            index = index / FANOUT + 1;
-            base += len;
-            len = len.div_ceil(FANOUT);
-            level += 1;
-            if index >= len * FANOUT {
-                return None;
-            }
-        };
-        let mut position = found;
-        while level > 0 {
-            level -= 1;
-            let word = self.words[bases[level] + position];
-            position = position * FANOUT + word.trailing_zeros() as usize;
-        }
-        Some(position)
+        first_at_or_after(self.words, self.slot_count, from)
     }
 }
 

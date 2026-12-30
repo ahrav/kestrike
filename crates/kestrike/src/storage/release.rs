@@ -167,7 +167,7 @@ use super::layout::IO_UNIT;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::pending::{
-    Cohort, Funds, Levels, Parked, Published, Retired, Walked, mark_parked, parked_flag,
+    Cohort, Funds, Levels, Parked, Published, Retired, Scanned, Walked, mark_parked, parked_flag,
     unmark_parked_slot, walk,
 };
 use super::prefetch::hint;
@@ -1621,6 +1621,20 @@ impl Levels for PassCohort<'_, '_, '_, '_> {
             .first_marked(groups),
             Pass::Parked => Parked::<_, Published>::new(tables.parked_slots, tables.parked_summary)
                 .first_marked(groups),
+        }
+    }
+
+    #[inline(always)]
+    fn scan(&mut self, groups: Range<usize>, affordable: usize) -> Scanned {
+        let tables = &*self.walk.tables;
+        match self.pass {
+            Pass::Retired => Retired {
+                bits: tables.retired,
+                summary: tables.retired_summary,
+            }
+            .scan(groups, affordable),
+            Pass::Parked => Parked::<_, Published>::new(tables.parked_slots, tables.parked_summary)
+                .scan(groups, affordable),
         }
     }
 }

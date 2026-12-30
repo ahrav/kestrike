@@ -331,7 +331,10 @@ pub(crate) struct TableImage {
     retired: Field<u64>,
     /// One bit per word of `retired`, set exactly while that word holds a
     /// retired slot outside the waiting set, so a search skips 4096 slots
-    /// per zero summary word.
+    /// per zero summary word; and above those words, every further level
+    /// of the radix tree that the `free` module lays out over the words of
+    /// `retired`, so a search passes any run of zero summary words in a
+    /// bounded count of reads.
     retired_summary: Field<u64>,
     /// The waiting set: one bit per slot, set under the gate by service's
     /// retired pass, while admission is open, for a retired slot that no
@@ -404,7 +407,7 @@ pub struct TableInventory {
     /// slot.
     pub retired: (usize, usize),
     /// Offset and count of the words of its summary, one bit per bitmap
-    /// word.
+    /// word, and of the tree's levels above it.
     pub retired_summary: (usize, usize),
     /// Offset and count of the words of the waiting set, one bit per slot.
     pub waiting: (usize, usize),
@@ -463,7 +466,8 @@ pub(crate) struct Tables<'a> {
     free_slots: &'a mut [u64],
     /// One bit per slot, set exactly while the slot's state is `Retired`.
     pub retired: &'a mut [u64],
-    /// One bit per word of `retired`, set exactly while the word holds a retired slot outside the waiting set.
+    /// One bit per word of `retired`, set exactly while the word holds a retired slot outside the waiting set, and
+    /// the levels above those words, as [`free::words`] lays them out for the words of `retired`.
     pub retired_summary: &'a mut [u64],
     /// One bit per slot the waiting set marks.
     pub waiting: &'a mut [u64],
@@ -795,7 +799,36 @@ impl Tables<'_> {
     pub(crate) fn mark_retired(&mut self, slot: usize) {
         let word = slot / 64;
         self.retired[word] |= 1 << (slot % 64);
-        self.retired_summary[word / 64] |= 1 << (word % 64);
+        self.summarize(word);
+    }
+
+    /// The retired set's summary and the levels above it, as a set of the words of `retired`.
+    #[inline(always)]
+    fn summary(&mut self) -> FreeSlots<'_> {
+        FreeSlots::attach(&mut *self.retired_summary, self.retired.len())
+    }
+
+    /// Sets the summary bit of `word`, which holds a retired slot outside the waiting set, and each bit above it
+    /// whose word was zero.
+    #[inline(always)]
+    fn summarize(&mut self, word: usize) {
+        let mut summary = self.summary();
+        if !summary.contains(word) {
+            summary.give(word);
+        }
+    }
+
+    /// Clears the summary bit of `word` where the waiting set marks every retired slot it holds, and each bit
+    /// above it whose word became zero.
+    #[inline(always)]
+    fn unsummarize(&mut self, word: usize) {
+        if self.retired[word] & !self.waiting[word] != 0 {
+            return;
+        }
+        let mut summary = self.summary();
+        if summary.contains(word) {
+            summary.take(word);
+        }
     }
 
     /// Unmarks `slot`, whose state the caller just moved out of `Retired`.
@@ -811,9 +844,7 @@ impl Tables<'_> {
             "a waiting mark on a slot leaving the retired set"
         );
         self.retired[word] &= !(1 << (slot % 64));
-        if self.retired[word] & !self.waiting[word] == 0 {
-            self.retired_summary[word / 64] &= !(1 << (word % 64));
-        }
+        self.unsummarize(word);
     }
 
     #[inline(always)]
@@ -869,9 +900,7 @@ impl Tables<'_> {
         let word = slot / 64;
         self.waiting[word] |= 1 << (slot % 64);
         self.state.waiting += 1;
-        if self.retired[word] & !self.waiting[word] == 0 {
-            self.retired_summary[word / 64] &= !(1 << (word % 64));
-        }
+        self.unsummarize(word);
     }
 
     /// Whether the waiting set marks `slot`.
@@ -941,7 +970,7 @@ impl Tables<'_> {
         if marked {
             self.waiting[word] &= !bit;
             self.state.waiting -= 1;
-            self.retired_summary[word / 64] |= 1 << (word % 64);
+            self.summarize(word);
         }
         marked
     }
@@ -1035,7 +1064,7 @@ impl TableImage {
         let telemetry = layout.field::<Telemetry>(1)?;
         let retired_words = slot_count.div_ceil(64);
         let retired = layout.field::<u64>(retired_words)?;
-        let retired_summary = layout.field::<u64>(retired_words.div_ceil(64))?;
+        let retired_summary = layout.field::<u64>(free::words(retired_words))?;
         let waiting = layout.field::<u64>(retired_words)?;
         let parked_slots = layout.field::<AtomicU64>(retired_words)?;
         let parked_summary = layout.field::<AtomicU64>(retired_words.div_ceil(64))?;
@@ -1668,6 +1697,23 @@ mod tests {
             .filter(|&slot| slot <= LARGE)
             .collect();
         check_retired_search(LARGE, &marked, |slot| edges.contains(&slot));
+        // More than 4,096 bitmap words, so the summary lies under two further levels and a search climbs to the
+        // root between the members of the two halves.
+        const DEEP: usize = 64 * 4096 + 3 * 4096 + 150;
+        let marked = [
+            0,
+            64 * 4096 - 1,
+            64 * 4096,
+            64 * 4096 + 2 * 4096 + 5,
+            DEEP - 1,
+        ];
+        let edges: Vec<usize> = marked
+            .iter()
+            .flat_map(|&slot| [slot.saturating_sub(1), slot, slot + 1])
+            .chain([4096, 63 * 4096, 64 * 4096 + 4096, DEEP])
+            .filter(|&slot| slot <= DEEP)
+            .collect();
+        check_retired_search(DEEP, &marked, |slot| edges.contains(&slot));
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1737,6 +1783,7 @@ mod tests {
                     filled += usize::from(retired != 0 && retired == waiting);
                     shared += usize::from(waiting != 0 && retired != waiting);
                 }
+                assert_levels_agree(tables.retired_summary, tables.retired.len());
             }
             let marks = known
                 .iter()
@@ -1749,6 +1796,25 @@ mod tests {
             );
             access.release();
         }
+    }
+
+    /// Holds each level of `summary` above its first to the level below it: one bit for each word of that level,
+    /// set exactly where the word is nonzero, up to one root word. Level 0 holds a bit for each of `positions`.
+    fn assert_levels_agree(summary: &[u64], positions: usize) {
+        let (mut base, mut len) = (0, positions.div_ceil(64).max(1));
+        while len > 1 {
+            let above = base + len;
+            for word in 0..len.div_ceil(64) * 64 {
+                let marked = summary[above + word / 64] >> (word % 64) & 1 == 1;
+                let nonzero = word < len && summary[base + word] != 0;
+                assert_eq!(
+                    marked, nonzero,
+                    "the bit above word {word} of the level at {base}"
+                );
+            }
+            (base, len) = (above, len.div_ceil(64));
+        }
+        assert_eq!(base + 1, summary.len(), "the root is the table's last word");
     }
 
     /// Marks `marked` one at a time, then clears them all, comparing the
@@ -1779,6 +1845,7 @@ mod tests {
                 let summarized = tables.retired_summary[word / 64] >> (word % 64) & 1 == 1;
                 assert_eq!(summarized, bits != 0, "{round} word {word}");
             }
+            assert_levels_agree(tables.retired_summary, tables.retired.len());
             for &start in bounds.iter().filter(|&&slot| slot < slots) {
                 for &end in bounds.iter().filter(|&&slot| slot > start) {
                     assert_eq!(

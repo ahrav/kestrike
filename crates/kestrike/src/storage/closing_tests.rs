@@ -720,26 +720,9 @@ fn a_found_pair_naming_another_incarnation_poisons_the_shard_during_the_sweep() 
     assert_eq!(storage.live_pool().unwrap().refs(id.slot_index()), 1);
 }
 
-/// The returned group count makes `extent_bound` equal the number of probes a
-/// retired pass makes after visiting held slots of bitmap word 0: summary
-/// word 1, then one probe per `SCAN_WORDS` later summary words, rounding up.
-/// The bound grows with the slot count, so the count is found by
-/// iteration.
-fn held_volume_groups() -> usize {
-    use super::pending::SCAN_WORDS;
-    let mut groups = 100;
-    for _ in 0..8 {
-        let bound = held_volume_storage(groups)
-            .pool_report()
-            .unwrap()
-            .extent_bound;
-        if bound == 1 + (groups - 2).div_ceil(SCAN_WORDS) {
-            return groups;
-        }
-        groups = SCAN_WORDS * (bound - 2) + 3;
-    }
-    panic!("no group count matches its extent work bound");
-}
+/// Summary groups of the held volume: three, so the retired pass enters an empty group behind the held slots'
+/// and searches the groups behind that one.
+const HELD_GROUPS: usize = 3;
 
 fn held_volume_storage(groups: usize) -> Storage<TestPlatform> {
     let config = super::config::StorageConfig {
@@ -754,20 +737,33 @@ fn held_volume_storage(groups: usize) -> Storage<TestPlatform> {
     )
 }
 
+/// What one volume-stage call over the held volume left.
+struct HeldStage {
+    report: ClosingReport,
+    /// Steps of the call's allowance left.
+    left: usize,
+    /// The held retired slots, each under a lease.
+    held: usize,
+    /// The storage's extent work bound.
+    bound: usize,
+    /// The report of the call behind it, widely funded.
+    next: ClosingReport,
+}
+
 /// One volume-stage call on a closed engine whose retired pass, from slot
 /// 0, reads summary word 0 and bitmap word 0, visits held retired slots of
-/// that word and then reads summary words to the end of its lap, with the
-/// cursor gate, the service spend and `extra` steps: the report, the steps
-/// left and the next call's report. The held slots' leases keep each visit
-/// a bundle with no return, and their count lifts the spend to the service
-/// minimum; after the last visit the bound it checked pays exactly the
-/// remaining probes.
-fn held_volume_stage(groups: usize, extra: usize) -> (ClosingReport, usize, ClosingReport) {
-    let storage = held_volume_storage(groups);
+/// that word, reads summary word 1 and searches the groups behind it, with
+/// the cursor gate and the steps that fund the pass's last visit, less
+/// `under`. The held slots' leases keep each visit a bundle with no
+/// return, and their count lifts the funding a slot's bundle above the
+/// service minimum. A visit is funded while its bundle and the extent
+/// bound are covered, and behind the last one the pass makes two probes.
+fn held_volume_stage(under: usize) -> HeldStage {
+    let storage = held_volume_storage(HELD_GROUPS);
     let bound = storage.pool_report().unwrap().extent_bound;
     let held =
-        (storage.service_minimum() - SERVICE_CONTROLS - 2 - bound).div_ceil(SERVICE_PER_SLOT);
-    assert!((1..=64).contains(&held), "{held}");
+        (storage.service_minimum() - SERVICE_CONTROLS - 2 - bound).div_ceil(SERVICE_PER_SLOT) + 1;
+    assert!((2..=64).contains(&held), "{held}");
     let mut leases = Vec::new();
     for n in 0..held {
         let completed = super::publish_tests::completed(&storage, key(n as u8 + 1));
@@ -784,34 +780,58 @@ fn held_volume_stage(groups: usize, extra: usize) -> (ClosingReport, usize, Clos
     storage
         .close_service(&mut WorkBudget::new(1 + 1 + all))
         .unwrap();
-    let spend = SERVICE_CONTROLS + 2 + held * SERVICE_PER_SLOT + bound;
-    assert!(spend >= storage.service_minimum());
-    let mut allowance = WorkBudget::new(1 + spend + extra);
+    let funding = SERVICE_CONTROLS + 2 + held * SERVICE_PER_SLOT + bound;
+    assert!(funding - under >= storage.service_minimum());
+    let mut allowance = WorkBudget::new(1 + funding - under);
     let report = storage.close_service(&mut allowance).unwrap();
     let next = storage.close_service(&mut WorkBudget::new(4096)).unwrap();
     drop(leases);
-    (report, allowance.remaining(), next)
+    HeldStage {
+        report,
+        left: allowance.remaining(),
+        held,
+        bound,
+        next,
+    }
 }
 
-/// A pool pass ends with one observation of the pool's pending marks, and
-/// that observation is a paid step: an allowance that pays the cursor gate
-/// and the service call's whole spend covers every position and stops
-/// short of the read, which the next call makes; one step more completes
-/// the stage in one call.
+/// A pool pass visits a held slot while the allowance covers the slot's
+/// bundle and the extent bound: an allowance that pays the cursor gate and
+/// funds the pass's last visit covers every position and ends the stage
+/// with its one observation of the pool's pending marks, and one step
+/// fewer leaves the last held slot unvisited and the stage open for the
+/// next call. Behind its last visit the pass makes two probes whatever the
+/// table's length, so an allowance that funds that visit never ends at the
+/// observation: the call that covers every position makes it.
 #[test]
-fn a_pool_pass_pays_for_its_blocker_observation() {
-    let groups = held_volume_groups();
-    let (short, left, next) = held_volume_stage(groups, 0);
-    assert_eq!(short.started_in, CloseStage::Volume, "{short:?}");
-    assert!(short.budget_exhausted && !short.complete, "{short:?}");
-    assert!(short.blockers.held_slots > 0, "{short:?}");
-    assert_eq!(left, 0);
-    assert_eq!(next.started_in, CloseStage::Volume, "{next:?}");
-    assert_eq!(next.slots_visited, 0, "{next:?}");
-    let (exact, left, next) = held_volume_stage(groups, 1);
-    assert_eq!(exact.started_in, CloseStage::Volume, "{exact:?}");
-    assert_eq!(left, 0);
-    assert_eq!(next.started_in, CloseStage::Certify, "{next:?}");
+fn a_pool_pass_visits_its_last_held_slot_at_the_step_that_funds_it_and_ends_the_stage() {
+    let short = held_volume_stage(1);
+    let report = short.report;
+    assert_eq!(report.started_in, CloseStage::Volume, "{report:?}");
+    assert!(report.budget_exhausted && !report.complete, "{report:?}");
+    assert_eq!(report.slots_visited, short.held - 1, "{report:?}");
+    assert_eq!(
+        short.left,
+        SERVICE_PER_SLOT + short.bound - 1,
+        "the pass stopped in front of its last held slot, a step short of the slot's bundle and the bound"
+    );
+    assert_eq!(
+        short.next.started_in,
+        CloseStage::Volume,
+        "{:?}",
+        short.next
+    );
+    assert!(short.next.slots_visited > 0, "{:?}", short.next);
+    let exact = held_volume_stage(0);
+    let report = exact.report;
+    assert_eq!(report.started_in, CloseStage::Volume, "{report:?}");
+    assert_eq!(report.slots_visited, exact.held, "{report:?}");
+    assert!(
+        report.complete || exact.next.started_in == CloseStage::Certify,
+        "the call that visited every held slot made the stage's observation with the steps the bound left, \
+         and the stage ended: {report:?}, then {:?}",
+        exact.next
+    );
 }
 
 /// One funded call completes a pool pass over eight retired slots: both

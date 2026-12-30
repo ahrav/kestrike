@@ -12717,70 +12717,94 @@ fn full_table_passes() {
     );
 }
 
+/// The rounds of [`calls_short_beside_22_puts`].
+const PUT_ROUNDS: u64 = 20_000;
+
+/// A full owner of `keys` keys under `engine_bytes` on a pool of 65,536 units behind the layout that a volume of
+/// `planned_bytes` gives those keys, beside the 11 fills that 22 PUTs end
+/// in 4 rounds, with one maintenance call a round at the storage's least: the calls of `PUT_ROUNDS` that stopped at
+/// the bound, and that least.
+fn calls_short_beside_22_puts(keys: u64, engine_bytes: u64, planned_bytes: u64) -> (u64, usize) {
+    use crate::storage::{Maintained, WorkBudget};
+    const POOL_UNITS: u64 = 65_536;
+    let sized = |volume_bytes| Config {
+        keys_max: keys,
+        volume_bytes,
+        engine_bytes,
+        ..configured()
+    };
+    let prefix = planned_on(&sized(planned_bytes), DeviceKind::Nvme)
+        .expect("the keys plan")
+        .layout()
+        .units;
+    let config = sized((prefix + POOL_UNITS) * IO_UNIT as u64);
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let least = storage.maintain_minimum();
+    let work = || WorkBudget::new(1 << 16);
+    let mut laid = 0_u64;
+    let mut fill = || {
+        let Ok(reserved) = storage.reserve(Some(4), Some(16_384), &mut work()) else {
+            return false;
+        };
+        let Ok(completed) = reserved.complete(numbered(laid), u64::MAX, &mut work()) else {
+            panic!("{keys} keys: object {laid} binds");
+        };
+        assert!(completed.publish(4, &mut work()).is_ok(), "{keys} keys");
+        laid += 1;
+        true
+    };
+    while fill() {}
+    for _ in 0..4_000 {
+        let rested = storage.maintain(&mut WorkBudget::new(least));
+        assert!(rested.is_ok(), "{keys} keys: {rested:?}");
+    }
+    let (mut waiting, mut published, mut short) = (0_u64, 0_u64, 0_u64);
+    for round in 0..PUT_ROUNDS {
+        waiting += [3, 3, 3, 2][(round % 4) as usize];
+        while waiting > 0 && fill() {
+            (waiting, published) = (waiting - 1, published + 1);
+        }
+        match storage.maintain(&mut WorkBudget::new(least)) {
+            Ok(Maintained::Open(report)) => short += u64::from(report.budget_exhausted),
+            other => panic!("{keys} keys: an open report: {other:?}"),
+        }
+    }
+    assert_eq!(
+        published,
+        11 * PUT_ROUNDS / 4,
+        "{keys} keys: premise: each of the 11 fills that 22 PUTs end in 4 rounds finds its units"
+    );
+    (short, least)
+}
+
 #[test]
 fn a_full_owner_of_1_000_000_keys_runs_each_maintenance_call_to_its_last_stage_beside_22_puts() {
-    use crate::storage::{Maintained, WorkBudget};
-    const ROUNDS: u64 = 20_000;
-    const POOL_UNITS: u64 = 65_536;
     for keys in [65_536_u64, 1_000_000] {
-        let sized = |volume_bytes| Config {
-            keys_max: keys,
-            volume_bytes,
-            ..configured()
-        };
-        let prefix = planned_on(&sized(1 << 30), DeviceKind::Nvme)
-            .expect("the keys plan")
-            .layout()
-            .units;
-        let config = sized((prefix + POOL_UNITS) * IO_UNIT as u64);
-        let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
-        let storage = plan.storage(TestPlatform::heap(4096));
-        let storage = storage.expect("the storage initializes");
-        set_clock(&storage, &[Some(1)]);
-        let least = storage.maintain_minimum();
-        let work = || WorkBudget::new(1 << 16);
-        let mut laid = 0_u64;
-        let mut fill = || {
-            let Ok(reserved) = storage.reserve(Some(4), Some(16_384), &mut work()) else {
-                return false;
-            };
-            let Ok(completed) = reserved.complete(numbered(laid), u64::MAX, &mut work()) else {
-                panic!("{keys} keys: object {laid} binds");
-            };
-            assert!(completed.publish(4, &mut work()).is_ok(), "{keys} keys");
-            laid += 1;
-            true
-        };
-        while fill() {}
-        for _ in 0..4_000 {
-            let rested = storage.maintain(&mut WorkBudget::new(least));
-            assert!(rested.is_ok(), "{keys} keys: {rested:?}");
-        }
-        let (mut waiting, mut published, mut short) = (0_u64, 0_u64, 0_u64);
-        for round in 0..ROUNDS {
-            waiting += [3, 3, 3, 2][(round % 4) as usize];
-            while waiting > 0 && fill() {
-                (waiting, published) = (waiting - 1, published + 1);
-            }
-            match storage.maintain(&mut WorkBudget::new(least)) {
-                Ok(Maintained::Open(report)) => short += u64::from(report.budget_exhausted),
-                other => panic!("{keys} keys: an open report: {other:?}"),
-            }
-        }
-        assert_eq!(
-            published,
-            11 * ROUNDS / 4,
-            "{keys} keys: premise: each of the 11 fills that 22 PUTs end in 4 rounds finds its units"
-        );
+        let (short, least) = calls_short_beside_22_puts(keys, ENGINE_BYTES, 1 << 30);
         assert!(
-            short * 100 < ROUNDS,
-            "{keys} keys: {short} of {ROUNDS} calls at the storage's least of {least} steps stopped at the \
+            short * 100 < PUT_ROUNDS,
+            "{keys} keys: {short} of {PUT_ROUNDS} calls at the storage's least of {least} steps stopped at the \
              bound; a call \
              returns the slots its last eviction retired and evicts as many again inside the least \
              allowance at either table length. The wrong form charges the slot service a step for each \
              summary word of the table, 245 at 1,000,064 slots, and ends each call in front of a stage"
         );
     }
+}
+
+#[test]
+fn a_full_owner_of_8_000_000_keys_runs_each_maintenance_call_to_its_last_stage_beside_22_puts() {
+    let (short, least) = calls_short_beside_22_puts(8_000_000, 4 << 30, 1 << 36);
+    assert!(
+        short * 100 < PUT_ROUNDS,
+        "{short} of {PUT_ROUNDS} calls at the storage's least of {least} steps stopped at the bound; behind an \
+         empty summary word the retired pass finds the next marked one in one search, whatever the table's \
+         length. The wrong form scans the summary words behind it at a probe for each eight, 245 probes at \
+         8,007,080 slots, and ends 19,594 of the 20,000 calls in front of a stage"
+    );
 }
 
 /// What [`full_owner_turns`] met.

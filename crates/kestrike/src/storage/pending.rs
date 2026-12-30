@@ -4,7 +4,12 @@
 //! summary of one bit per bitmap word. The retired set marks the slots
 //! whose state is `Retired`, and its summary marks the bitmap words that
 //! hold a retired slot outside the waiting set; the gate holder writes both
-//! levels in the same hold as the state or waiting-mark change. The parked set marks the slots a park
+//! levels in the same hold as the state or waiting-mark change. The retired
+//! set's summary is level 0 of a radix tree over the bitmap's words, laid
+//! out as the `free` module lays out the free-slot set: each level above
+//! holds one bit per word of the level below, set exactly while that word
+//! is nonzero, up to one root word, and the gate holder writes those levels
+//! with the summary. The parked set marks the slots a park
 //! flagged without the gate. A park sets its slot's bit and then the bit's
 //! summary bit, each with `Release`; only the gate holder clears either.
 //! A clear can leave a summary bit beside a zero bitmap word, so the
@@ -26,13 +31,18 @@
 //! bitmap word when the summary marks it, each read one probe the cohort
 //! funds before it is made, and hands on each member of a bitmap word from
 //! the bits it read, so it makes at most one probe of each word. After an
-//! empty summary word, the walk scans the following summary words in one
-//! run bounded by the probes the funds afford, loading them eight at a
-//! time, and charges one probe for each [`SCAN_WORDS`] words up to and
-//! including the first marked one, rounding up.
+//! empty summary word, the walk of the parked set scans the following
+//! summary words in one run bounded by the probes the funds afford, loading
+//! them eight at a time, and charges one probe for each [`SCAN_WORDS`] words
+//! up to and including the first marked one, rounding up. The walk of the
+//! retired set searches its radix tree for the next marked summary word
+//! instead: the search reads at most two words of each level less one,
+//! whatever the count of summary words between, and is charged one probe
+//! for each [`SCAN_WORDS`] of that bound, one probe for a table under
+//! `2^30` slots.
 //! A summary word covers [`GROUP_SLOTS`] slots, so the probes a
-//! walk makes depend on the configured slot count and on where the members
-//! lie; a stale parked summary bit costs one bitmap probe, in the walk that
+//! walk of the parked set makes depend on the configured slot count and on
+//! where the members lie; a stale parked summary bit costs one bitmap probe, in the walk that
 //! reads it and repairs it. A walk the cohort stops short reports the
 //! position its funded probes reached, or the member it refused, which is
 //! where the next walk resumes.
@@ -42,6 +52,7 @@ use std::ops::Range;
 use std::sync::atomic::Ordering;
 
 use super::credit::BitWord;
+use super::free;
 use super::word::ABANDONED;
 
 /// The orderings of the parked set's writes, and whether a stale clear
@@ -95,9 +106,9 @@ pub(crate) enum Walked {
 }
 
 /// The probes a walk may make. The walk asks before every read, so each
-/// read it makes is one the caller funded; a scan of consecutive summary
-/// words calls `affordable` once and passes its probe count to `spend`:
-/// one probe per full or partial batch of [`SCAN_WORDS`] words.
+/// read it makes is one the caller funded; a scan of the summary words
+/// behind an empty one calls `affordable` once and passes the probes
+/// [`Levels::scan`] counted to `spend`.
 pub(crate) trait Funds {
     /// Probes the caller would still fund.
     fn affordable(&self) -> usize;
@@ -127,12 +138,58 @@ pub(crate) trait Levels {
     /// words of `groups` as long as it reports the first marked word in
     /// index order.
     fn first_marked(&mut self, groups: Range<usize>) -> Option<(usize, u64)>;
+    /// Looks for the first marked summary word of `groups` on at most
+    /// `affordable` probes. This form scans the words in one run, as many
+    /// as the probes fund at [`SCAN_WORDS`] words a probe, and counts one
+    /// probe for each [`SCAN_WORDS`] words up to and including the marked
+    /// one, rounding up.
+    #[inline(always)]
+    fn scan(&mut self, groups: Range<usize>, affordable: usize) -> Scanned {
+        let first = groups.start;
+        let funded = affordable.saturating_mul(SCAN_WORDS);
+        let limit = groups.end.min(first.saturating_add(funded));
+        match self.first_marked(first..limit) {
+            Some((found, bits)) => Scanned {
+                marked: Some((found, bits)),
+                reached: found,
+                probes: (found - first + 1).div_ceil(SCAN_WORDS),
+            },
+            None => Scanned {
+                marked: None,
+                reached: limit,
+                probes: (limit - first).div_ceil(SCAN_WORDS),
+            },
+        }
+    }
 }
 
-/// The retired set, read under the pool gate that writes it.
+/// What a [`Levels::scan`] of the summary words of a run of groups met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Scanned {
+    /// The run's first marked summary word and its bits. With `None`, every
+    /// summary word of the run below `reached` is clear.
+    pub marked: Option<(usize, u64)>,
+    /// The marked group, or the group the scan stopped in front of: the
+    /// run's end, or the first group its probes left unread.
+    pub reached: usize,
+    /// The probes the scan made, at most the count it was afforded.
+    pub probes: usize,
+}
+
+/// The retired set, read under the pool gate that writes it. `summary`
+/// holds every level of the radix tree over the words of `bits`, as
+/// [`free::words`] lays them out for `bits.len()` positions: its level 0 is
+/// the summary, one bit per bitmap word.
 pub(crate) struct Retired<'a> {
     pub bits: &'a [u64],
     pub summary: &'a [u64],
+}
+
+/// Probes one search of the retired set's radix tree over `words` bitmap
+/// words is charged: one for each [`SCAN_WORDS`] of the `2 * levels - 1`
+/// words that [`free::first_at_or_after`] reads at the most.
+pub(crate) const fn search_probes(words: usize) -> usize {
+    (2 * free::levels(words) - 1).div_ceil(SCAN_WORDS)
 }
 
 impl Levels for Retired<'_> {
@@ -146,12 +203,38 @@ impl Levels for Retired<'_> {
         self.bits[word]
     }
 
+    /// The first marked summary word of `groups`, found through the levels
+    /// above the summary.
     #[inline(always)]
     fn first_marked(&mut self, groups: Range<usize>) -> Option<(usize, u64)> {
-        let first = groups.start;
-        let words = &self.summary[groups];
-        let (at, marks) = first_nonzero(words, |word| *word)?;
-        Some((first + at, marks))
+        if groups.is_empty() {
+            return None;
+        }
+        let word = free::first_at_or_after(self.summary, self.bits.len(), groups.start * 64)?;
+        let group = word / 64;
+        (group < groups.end).then(|| (group, self.summary[group]))
+    }
+
+    /// One search of the tree covers the whole run, for
+    /// [`search_probes`] probes. A run the funds cannot search is left
+    /// unread from its first group.
+    #[inline(always)]
+    fn scan(&mut self, groups: Range<usize>, affordable: usize) -> Scanned {
+        let probes = search_probes(self.bits.len());
+        if groups.is_empty() || affordable < probes {
+            return Scanned {
+                marked: None,
+                reached: groups.start,
+                probes: 0,
+            };
+        }
+        let end = groups.end;
+        let marked = self.first_marked(groups);
+        Scanned {
+            marked,
+            reached: marked.map_or(end, |(group, _)| group),
+            probes,
+        }
     }
 }
 
@@ -321,9 +404,9 @@ pub(crate) trait Cohort: Levels + Funds {
 /// most the slot count, and reports where it stopped. A summary word is
 /// read as the walk enters its group and a bitmap word when the summary
 /// marks it; the cohort's funds approve every read before it is made.
-/// After an empty summary word, the following words of groups that start
-/// below `end` are scanned up to the first marked one or as many as the
-/// funds afford. The walk hands each member of a bitmap
+/// After an empty summary word, [`Levels::scan`] looks through the
+/// following words of groups that start below `end` for the first marked
+/// one, on as many probes as the funds afford. The walk hands each member of a bitmap
 /// word to the cohort from the bits it read; a member's visit writes at
 /// most its own bit and its word's summary bit, so the summary bits the
 /// walk holds for later words stay current. In the parked set the walk sees
@@ -340,24 +423,15 @@ pub(crate) fn walk(cohort: &mut impl Cohort, start: usize, end: usize) -> Walked
         let mut group = at / GROUP_SLOTS;
         let mut marks = cohort.summary(group) & (u64::MAX << (at / 64 % 64));
         if marks == 0 {
-            // The groups that start below `end` after this one, as many as
-            // the funds afford.
+            // The groups that start below `end` after this one, on the
+            // probes the funds afford.
             let (first, groups) = (group + 1, end.div_ceil(GROUP_SLOTS));
-            let funded = cohort.affordable().saturating_mul(SCAN_WORDS);
-            let limit = groups.min(first.saturating_add(funded));
-            match cohort.first_marked(first..limit) {
-                Some((found, bits)) => {
-                    cohort.spend((found - first + 1).div_ceil(SCAN_WORDS));
-                    (group, at, marks) = (found, found * GROUP_SLOTS, bits);
-                }
-                None => {
-                    cohort.spend((limit - first).div_ceil(SCAN_WORDS));
-                    return if limit == groups {
-                        Walked::Clear
-                    } else {
-                        Walked::Short(limit * GROUP_SLOTS)
-                    };
-                }
+            let scanned = cohort.scan(first..groups, cohort.affordable());
+            cohort.spend(scanned.probes);
+            match scanned.marked {
+                Some((found, bits)) => (group, at, marks) = (found, found * GROUP_SLOTS, bits),
+                None if scanned.reached == groups => return Walked::Clear,
+                None => return Walked::Short(scanned.reached * GROUP_SLOTS),
             }
         }
         while marks != 0 {
@@ -422,6 +496,10 @@ impl<L: Levels, F: Funds, D> Levels for Every<'_, L, F, D> {
 
     fn first_marked(&mut self, groups: Range<usize>) -> Option<(usize, u64)> {
         self.levels.first_marked(groups)
+    }
+
+    fn scan(&mut self, groups: Range<usize>, affordable: usize) -> Scanned {
+        self.levels.scan(groups, affordable)
     }
 }
 
@@ -501,18 +579,41 @@ impl Funds for Counted {
 pub(crate) mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use super::super::free::{self, FreeSlots};
     use super::{
         Counted, Every, GROUP_SLOTS, Levels, Parked, Published, Retired, SCAN_WORDS, Seek, Walked,
-        mark_parked, seek, walk,
+        mark_parked, search_probes, seek, walk,
     };
 
     /// Three summary groups and a partial fourth, so searches cross group
     /// boundaries and end inside a group.
     const SLOTS: usize = 3 * GROUP_SLOTS + 700;
 
-    /// The member a search from `start` finds below `end`, and the probes
-    /// it makes.
+    /// The member a search of the parked set from `start` finds below
+    /// `end`, and the probes it makes: a scan of summary words costs a
+    /// probe for each eight.
     fn expected(marked: &[usize], start: usize, end: usize) -> (Seek, usize) {
+        expected_at(marked, start, end, |scanned| scanned.div_ceil(SCAN_WORDS))
+    }
+
+    /// The member a search of the retired set from `start` finds below
+    /// `end`, and the probes it makes: a search behind an empty summary
+    /// word costs one probe whatever the run it passes, in a table whose
+    /// tree holds four levels or fewer.
+    fn expected_by_tree(marked: &[usize], start: usize, end: usize) -> (Seek, usize) {
+        expected_at(marked, start, end, |_| 1)
+    }
+
+    /// The member a search from `start` finds below `end`, and the probes
+    /// it makes where a run of `scanned` summary words behind an empty one,
+    /// the first marked one among them, costs `charge(scanned)` and an
+    /// empty run nothing.
+    fn expected_at(
+        marked: &[usize],
+        start: usize,
+        end: usize,
+        charge: impl Fn(usize) -> usize,
+    ) -> (Seek, usize) {
         let marked_words = |at: usize| -> Vec<usize> {
             (at / 64..(at / GROUP_SLOTS + 1) * 64)
                 .filter(|word| marked.iter().any(|slot| slot / 64 == *word))
@@ -528,7 +629,9 @@ pub(crate) mod tests {
                 let found = (first..groups)
                     .find(|group| marked.iter().any(|slot| slot / GROUP_SLOTS == *group));
                 let scanned = found.map_or(groups - first, |group| group - first + 1);
-                probes += scanned.div_ceil(SCAN_WORDS);
+                if scanned != 0 {
+                    probes += charge(scanned);
+                }
                 let Some(group) = found else {
                     return (Seek::Clear, probes);
                 };
@@ -562,12 +665,17 @@ pub(crate) mod tests {
         retired_levels_of(SLOTS, marked)
     }
 
+    /// The retired set marking `marked`: its bitmap, and its summary with
+    /// the levels above it, as the gate holder's writes leave them.
     fn retired_levels_of(slots: usize, marked: &[usize]) -> (Vec<u64>, Vec<u64>) {
         let mut bits = vec![0u64; slots.div_ceil(64)];
-        let mut summary = vec![0u64; bits.len().div_ceil(64)];
+        let mut summary = vec![0u64; free::words(bits.len())];
+        let mut words = FreeSlots::attach(&mut summary, bits.len());
         for &slot in marked {
             bits[slot / 64] |= 1 << (slot % 64);
-            summary[slot / 64 / 64] |= 1 << (slot / 64 % 64);
+            if !words.contains(slot / 64) {
+                words.give(slot / 64);
+            }
         }
         (bits, summary)
     }
@@ -614,7 +722,7 @@ pub(crate) mod tests {
                 assert_eq!(found, scan, "{start}..{end}");
                 assert_eq!(
                     (found, probes),
-                    expected(&marked, start, end),
+                    expected_by_tree(&marked, start, end),
                     "{start}..{end}"
                 );
             }
@@ -684,10 +792,10 @@ pub(crate) mod tests {
     fn a_short_search_resumes_where_its_funded_probes_reached() {
         let marked = [2 * GROUP_SLOTS + 77];
         let (bits, summary) = retired_levels(&marked);
-        let (_, needed) = expected(&marked, 5, SLOTS);
+        let (_, needed) = expected_by_tree(&marked, 5, SLOTS);
         assert_eq!(
             needed, 3,
-            "summary 0, one probe for the scan of summaries 1 and 2, and one word probe"
+            "summary 0, one probe for the search behind it, and one word probe"
         );
         for funded in 0..needed {
             let mut levels = Retired {
@@ -707,7 +815,7 @@ pub(crate) mod tests {
                 funded + rest,
                 needed + usize::from(funded != 0),
                 "{funded} funded, resumed at {at}: a search resumed at group 1 reads summary 1 alone ahead \
-                 of its scan, and one resumed at the member's word reads summary 2 again"
+                 of its search, and one resumed at the member's word reads summary 2 again"
             );
         }
     }
@@ -771,12 +879,19 @@ pub(crate) mod tests {
 
     /// Over forty-one summary groups, a walk of either set finds the member
     /// a slot-by-slot scan finds and charges exactly the probes the positions
-    /// call for, wherever the scan of empty summary words meets the marked
-    /// word: within an eight-word chunk, at its edges, or in the remainder.
+    /// call for: in the parked set by where the scan of empty summary words
+    /// meets the marked word, within an eight-word chunk, at its edges, or
+    /// in the remainder, and in the retired set one probe for each search
+    /// behind an empty summary word.
     #[test]
     fn the_summary_scan_charges_the_words_it_examines_in_either_set() {
         let marked = chunk_members();
         let (bits, summary) = retired_levels_of(LARGE, &marked);
+        assert_eq!(
+            search_probes(bits.len()),
+            1,
+            "premise: a search of this table's tree reads eight words or fewer"
+        );
         let (parked_bits, parked_summary) = parked_levels_of(LARGE, &marked);
         let mut edges: Vec<usize> = (0..=41)
             .map(|group| group * GROUP_SLOTS)
@@ -788,18 +903,25 @@ pub(crate) mod tests {
         edges.dedup();
         for &start in &edges {
             for &end in edges.iter().filter(|&&end| end > start) {
-                let oracle = expected(&marked, start, end);
                 let mut funds = Counted::unbounded();
                 let mut retired = Retired {
                     bits: &bits,
                     summary: &summary,
                 };
                 let found = seek(&mut retired, start, end, &mut funds);
-                assert_eq!((found, funds.probes), oracle, "retired {start}..{end}");
+                assert_eq!(
+                    (found, funds.probes),
+                    expected_by_tree(&marked, start, end),
+                    "retired {start}..{end}"
+                );
                 let mut funds = Counted::unbounded();
                 let mut parked = Parked::<_, Published>::new(&parked_bits, &parked_summary);
                 let found = seek(&mut parked, start, end, &mut funds);
-                assert_eq!((found, funds.probes), oracle, "parked {start}..{end}");
+                assert_eq!(
+                    (found, funds.probes),
+                    expected(&marked, start, end),
+                    "parked {start}..{end}"
+                );
             }
         }
     }
@@ -847,21 +969,72 @@ pub(crate) mod tests {
             assert_eq!(walked, Walked::Clear);
             assert_eq!(found, marked, "parked {parked}");
             assert_eq!(
-                funds.probes, 24,
+                funds.probes,
+                if parked { 24 } else { 22 },
                 "parked {parked}: by hand, the groups 0, 2, 5, 9, 10, 20, 31 and 40 are entered at a \
-                 probe each, their scans of 1, 2, 3, 0, 9, 10, 8 and 0 summary \
-                 words cost 1, 1, 1, 0, 2, 2, 1 and 0, and the eight marked bitmap words one each; the \
-                 wrong form charges each of the 41 summary words a probe and reads 49"
+                 probe each and the eight marked bitmap words cost one each; the parked set's scans of \
+                 1, 2, 3, 0, 9, 10, 8 and 0 summary words cost 1, 1, 1, 0, 2, 2, 1 and 0, and the \
+                 retired set's six searches one each; the wrong form charges each of the 41 summary \
+                 words a probe and reads 49"
             );
         }
     }
 
+    /// A table of a million slots, and three members of it in the summary
+    /// groups 0, 100 and 244.
+    const TABLE: usize = 1_000_064;
+    const SPARSE: [usize; 3] = [77, 100 * GROUP_SLOTS + 77, 244 * GROUP_SLOTS + 77];
+
     #[test]
-    fn a_walk_of_three_members_over_a_million_slots_is_charged_37_probes() {
-        const TABLE: usize = 1_000_064;
-        let marked = [77, 100 * GROUP_SLOTS + 77, 244 * GROUP_SLOTS + 77];
-        let (bits, summary) = retired_levels_of(TABLE, &marked);
+    fn a_walk_of_three_parked_members_over_a_million_slots_is_charged_37_probes() {
+        let (bits, summary) = parked_levels_of(TABLE, &SPARSE);
         assert_eq!(summary.len(), 245, "premise: the table's summary words");
+        let walked_with = |mut funds: Counted| {
+            let mut levels = Parked::<_, Published>::new(&bits, &summary);
+            let mut found = Vec::new();
+            let walked = walk(
+                &mut Every {
+                    levels: &mut levels,
+                    funds: &mut funds,
+                    decide: |slot| {
+                        found.push(slot);
+                        true
+                    },
+                },
+                0,
+                TABLE,
+            );
+            (walked, found, funds.probes)
+        };
+        assert_eq!(
+            walked_with(Counted::unbounded()),
+            (Walked::Clear, SPARSE.to_vec(), 37),
+            "by hand: summary 0 and a bitmap word; summary 1, 13 probes for the 99 summaries 2 to 100 \
+             and a bitmap word; summary 101, 18 probes for the 143 summaries 102 to 244 and a bitmap \
+             word. The wrong form charges each summary word a probe, 248 in all, and one that rounds \
+             a scan down charges 35"
+        );
+        assert_eq!(
+            walked_with(Counted::new(15)),
+            (Walked::Short(98 * GROUP_SLOTS), vec![77], 15),
+            "behind summary 0, its bitmap word and summary 1, twelve probes read the 96 summaries 2 to \
+             97 and no more"
+        );
+        assert_eq!(
+            walked_with(Counted::new(16)),
+            (Walked::Short(100 * GROUP_SLOTS + 64), vec![77], 16),
+            "thirteen probes reach summary 100, and its bitmap word is unfunded"
+        );
+    }
+
+    #[test]
+    fn a_walk_of_three_retired_members_over_a_million_slots_is_charged_8_probes() {
+        let (bits, summary) = retired_levels_of(TABLE, &SPARSE);
+        assert_eq!(
+            (bits.len().div_ceil(64), summary.len()),
+            (245, 245 + 4 + 1),
+            "premise: the table's summary words, and the words of the two levels above them"
+        );
         let walked_with = |mut funds: Counted| {
             let mut levels = Retired {
                 bits: &bits,
@@ -884,23 +1057,44 @@ pub(crate) mod tests {
         };
         assert_eq!(
             walked_with(Counted::unbounded()),
-            (Walked::Clear, marked.to_vec(), 37),
-            "by hand: summary 0 and a bitmap word; summary 1, 13 probes for the 99 summaries 2 to 100 \
-             and a bitmap word; summary 101, 18 probes for the 143 summaries 102 to 244 and a bitmap \
-             word. The wrong form charges each summary word a probe, 248 in all, and one that rounds \
-             a scan down charges 35"
+            (Walked::Clear, SPARSE.to_vec(), 8),
+            "by hand: summary 0 and a bitmap word; summary 1, one probe for the search that passes the \
+             99 summaries 2 to 100, and a bitmap word; summary 101, one probe for the search that \
+             passes the 143 summaries 102 to 244, and a bitmap word. The wrong form scans those \
+             summaries at a probe for each eight and charges 37"
         );
         assert_eq!(
-            walked_with(Counted::new(15)),
-            (Walked::Short(98 * GROUP_SLOTS), vec![77], 15),
-            "behind summary 0, its bitmap word and summary 1, twelve probes read the 96 summaries 2 to \
-             97 and no more"
+            walked_with(Counted::new(3)),
+            (Walked::Short(2 * GROUP_SLOTS), vec![77], 3),
+            "behind summary 0, its bitmap word and summary 1, no probe is left for the search, which \
+             reads nothing"
         );
         assert_eq!(
-            walked_with(Counted::new(16)),
-            (Walked::Short(100 * GROUP_SLOTS + 64), vec![77], 16),
-            "thirteen probes reach summary 100, and its bitmap word is unfunded"
+            walked_with(Counted::new(4)),
+            (Walked::Short(100 * GROUP_SLOTS + 64), vec![77], 4),
+            "the search reaches summary 100, and its bitmap word is unfunded"
         );
+    }
+
+    /// A search of the retired set's tree is charged by the words it can
+    /// read: one probe up to four levels, which hold `2^24` bitmap words,
+    /// and two at five.
+    #[test]
+    fn a_search_of_the_tree_is_charged_one_probe_for_each_eight_words_it_can_read() {
+        for (words, levels, probes) in [
+            (1, 1, 1),
+            (64, 1, 1),
+            (65, 2, 1),
+            (1 << 12, 2, 1),
+            ((1 << 12) + 1, 3, 1),
+            (1 << 18, 3, 1),
+            (1 << 24, 4, 1),
+            ((1 << 24) + 1, 5, 2),
+            (1 << 25, 5, 2),
+        ] {
+            assert_eq!(free::levels(words), levels, "{words} bitmap words");
+            assert_eq!(search_probes(words), probes, "{words} bitmap words");
+        }
     }
 
     /// Funds short of the member stop the walk where the funded probes
@@ -908,21 +1102,19 @@ pub(crate) mod tests {
     /// first unfunded group while the scan of empty summary words runs out,
     /// and on the member's bitmap word when only its read is unfunded. A walk
     /// resumed there reaches the member, repeating only the summary read that
-    /// led to an unfunded bitmap read.
+    /// led to an unfunded bitmap read. The set is the parked one, whose walk
+    /// scans its summary words.
     #[test]
     fn funds_that_run_out_inside_the_summary_scan_stop_on_the_first_unfunded_group() {
         let member = 12 * GROUP_SLOTS + 77;
-        let (bits, summary) = retired_levels_of(LARGE, &[member]);
+        let (bits, summary) = parked_levels_of(LARGE, &[member]);
         let (_, needed) = expected(&[member], 5, LARGE);
         assert_eq!(
             needed, 4,
             "summary 0, two probes for the scan of the twelve summaries 1 to 12, and one word probe"
         );
         for funded in 0..needed {
-            let mut levels = Retired {
-                bits: &bits,
-                summary: &summary,
-            };
+            let mut levels = Parked::<_, Published>::new(&bits, &summary);
             let mut short = Counted::new(funded);
             let Seek::Short(at) = seek(&mut levels, 5, LARGE, &mut short) else {
                 panic!("{funded} probes reached the member");

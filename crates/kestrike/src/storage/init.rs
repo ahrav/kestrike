@@ -879,7 +879,8 @@ mod tests {
             place(8, 8, super::super::free::words(slots));
             place(size_of::<Telemetry>(), align_of::<Telemetry>(), 1);
             place(8, 8, slots.div_ceil(64));
-            place(8, 8, slots.div_ceil(64).div_ceil(64));
+            // The retired set's summary with the levels above it.
+            place(8, 8, super::super::free::words(slots.div_ceil(64)));
             // The waiting set beside the retired bitmap.
             place(8, 8, slots.div_ceil(64));
             place(8, 8, slots.div_ceil(64));

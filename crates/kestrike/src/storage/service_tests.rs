@@ -987,11 +987,12 @@ fn a_distant_sparse_obligation_is_reached_across_capacities_with_every_probe_cha
     }
     assert_eq!(
         (calls_by_groups, probes_by_groups),
-        (vec![1, 1, 1], vec![2, 4, 18]),
+        (vec![1, 1, 1], vec![2, 3, 3]),
         "by hand, for tables of 1, 16 and 128 summary groups with the member in the last slot: summary \
-         word 0, a probe for each eight summary words behind it (none, 2 for 15 and 16 for 127), and \
-         the member's bitmap word, inside one call at the minimum; the wrong form charges each summary \
-         word a probe, 17 and 129, and takes more calls on the larger table"
+         word 0, one probe for the search of the summary words behind it (none where the table is one \
+         group), and the member's bitmap word, inside one call at the minimum; the wrong form scans \
+         those summary words at a probe for each eight, 4 and 18 probes in all, and one that charges \
+         each summary word a probe takes more calls on the larger table"
     );
 }
 
