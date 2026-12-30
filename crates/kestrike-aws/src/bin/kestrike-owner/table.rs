@@ -1,7 +1,7 @@
 //! The owner's store over the table its configuration names, the one store two owner hosts read. The lab cfg
 //! alone compiles the module, so a default build of the binary holds no code that opens a table.
 //!
-//! [`opened`] builds what the reconciler service builds for its own table: the AWS client over HTTPS with the
+//! [`opened`] builds, from the settings [`settings`] gives, what the reconciler service builds for its own table: the AWS client over HTTPS with the
 //! credentials of the host's role (`Role::instance`, the one credential source), the table by its
 //! `DescribeTable` call (`Table::open`, which refuses a table keyed otherwise than by `pk` alone and one that
 //! lists replicas), and the kernel crate's `Dynamo` over it. The client's configuration is the AWS crate's
@@ -25,13 +25,15 @@ use kestrike_aws::{Client, DYNAMODB, Https, Role, Service, SystemClock, Table};
 /// The store the process's own invocation opens.
 pub(crate) type Store = Dynamo<Table<Https, SystemClock>>;
 
-/// The store over the table `config` names in its Region.
+/// The store client's settings for `config`, with the table's name: the AWS crate's DynamoDB class in the
+/// configuration's Region, under the deadline of one request that the configuration states in
+/// microseconds. The call makes no client and sends nothing, and [`opened`] builds from its value alone.
 ///
 /// # Errors
 ///
 /// As the text its caller prints to its operator: a Region or a request deadline the AWS client's
-/// configuration refuses, which names both, and the words of `Table::open`'s refusal behind the table's name.
-pub(crate) fn opened(config: &Config) -> Result<Store, String> {
+/// configuration refuses, which names both behind the table's name.
+pub(crate) fn settings(config: &Config) -> Result<(kestrike_aws::Config, &str), String> {
     let (table, region) = (&config.table, &config.region);
     let service = Service {
         deadline: Duration::from_micros(config.store_request_deadline_us),
@@ -41,6 +43,17 @@ pub(crate) fn opened(config: &Config) -> Result<Store, String> {
         let request = config.store_request_deadline_us;
         format!("the table {table}: the store client takes no Region {region} with a request of {request} us")
     })?;
+    Ok((aws, table))
+}
+
+/// The store over the table `config` names in its Region, built from [`settings`].
+///
+/// # Errors
+///
+/// As the text its caller prints to its operator: the refusals of [`settings`], and the words of
+/// `Table::open`'s refusal behind the table's name.
+pub(crate) fn opened(config: &Config) -> Result<Store, String> {
+    let ((aws, table), region) = (settings(config)?, &config.region);
     let client = Client::new(aws, Https::new(), Role::instance(), SystemClock);
     let opened = Table::open(client, table);
     opened

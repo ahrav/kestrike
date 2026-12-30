@@ -814,8 +814,32 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
 /// endpoint or deadline from: a Region outside the form of a Region's label, and a request deadline of
 /// zero. Each refusal names the table, the Region and the request's deadline. The loader holds a file to
 /// both forms; the open judges the values it is given again, and builds no client over a refused one.
+///
+/// The settings the open builds from are held with no client made. For the lab's configuration, whose
+/// request deadline is 4,000 us, they are the DynamoDB class under a deadline of 4 ms in `us-east-1`, whose
+/// endpoint is `dynamodb.us-east-1.amazonaws.com`, with the table `kestrike-lab`. Settings that took the
+/// file's microseconds for milliseconds state a deadline of 4 s, and fail the comparison. The open is held
+/// to those settings by the module's text: it calls the settings once and builds its client and its table
+/// from that call's two values, and no case sends the table's open a request.
 #[test]
 fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does_not_take() {
+    let service = kestrike_aws::Service {
+        deadline: std::time::Duration::from_millis(4),
+        ..kestrike_aws::DYNAMODB
+    };
+    let expected = kestrike_aws::Config::new(service, "us-east-1").expect("the class in a Region");
+    assert_eq!(expected.host(), "dynamodb.us-east-1.amazonaws.com");
+    let lab = configured(INSTANCE);
+    assert_eq!(crate::table::settings(&lab), Ok((expected, "kestrike-lab")));
+    let module = include_str!("table.rs");
+    for built in [
+        "let ((aws, table), region) = (settings(config)?, &config.region);",
+        "let client = Client::new(aws, Https::new(), Role::instance(), SystemClock);",
+        "let opened = Table::open(client, table);",
+    ] {
+        assert_eq!(module.matches(built).count(), 1, "{built}");
+    }
+    assert_eq!(module.matches("Client::new(").count(), 1, "one client");
     let unformed = Config {
         region: "US_EAST_1".to_owned(),
         ..configured(INSTANCE)
