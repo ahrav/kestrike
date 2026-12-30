@@ -3,11 +3,12 @@
 //! The fixture records submit arguments and callback origins, including the
 //! enclosing native call and the submission each callback belongs to.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use spdk_sys as sys;
@@ -246,7 +247,8 @@ pub(super) struct Script {
     /// sector size known, an accepted read fills its whole range with zeros.
     pub(super) medium: bool,
     /// The modeled medium's written sectors, by LBA, each one sector long; a sector it lacks reads as zeros.
-    pub(super) media: BTreeMap<u64, Vec<u8>>,
+    pub(super) media: Sectors,
+    shared: Option<Medium>,
     /// The sectors that writes replaced in `media`, oldest first: the write's position in `submits`, the LBA, and the
     /// bytes `media` held there before the write. `None` marks an LBA that was absent from `media`.
     replaced: Vec<(usize, u64, Option<Vec<u8>>)>,
@@ -306,6 +308,13 @@ pub(super) struct Script {
 }
 
 impl Script {
+    fn sectors<R>(&mut self, act: impl FnOnce(&mut Sectors) -> R) -> R {
+        match &self.shared {
+            Some(shared) => act(&mut shared.lock().unwrap()),
+            None => act(&mut self.media),
+        }
+    }
+
     /// Whether the next accepted command completes with success.
     fn succeeds(&self) -> bool {
         self.submit_rc.front().is_none_or(|rc| *rc == 0)
@@ -375,18 +384,25 @@ pub(crate) fn scripted_medium() {
     SCRIPT.with_borrow_mut(|script| script.medium = true);
 }
 
-pub(crate) type Sectors = BTreeMap<u64, Vec<u8>>;
+type Sectors = BTreeMap<u64, Vec<u8>>;
 
-pub(crate) fn scripted_range(media: Sectors, sector: usize) {
+pub(crate) type Medium = Arc<Mutex<Sectors>>;
+
+pub(crate) fn scripted_range(drive: Medium, sector: usize) {
+    RINGS_ELSEWHERE.set(true);
     SCRIPT.with_borrow_mut(|script| {
-        (script.medium, script.media, script.attached_sector) = (true, media, Some(sector));
+        (script.medium, script.shared, script.attached_sector) = (true, Some(drive), Some(sector));
         script.registers.clear();
         script.registers.resize(1 << 12, ready_masks());
     });
 }
 
-pub(crate) fn scripted_media() -> Sectors {
-    SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.media))
+pub(crate) fn scripted_written() -> Vec<(u64, u32)> {
+    SCRIPT.with_borrow(|script| {
+        let taken = |sent: &&Submitted| sent.write && sent.rc == 0;
+        let sent = script.submits.iter().filter(taken);
+        sent.map(|sent| (sent.lba, sent.count)).collect()
+    })
 }
 
 pub(crate) fn scripted_loss() {
@@ -457,6 +473,7 @@ thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
     static SCRIPTED_SECTORS: RefCell<Vec<([usize; 2], usize)>> = const { RefCell::new(Vec::new()) };
     static RINGS: RefCell<Vec<DeviceRing>> = const { RefCell::new(Vec::new()) };
+    static RINGS_ELSEWHERE: Cell<bool> = const { Cell::new(false) };
 }
 
 struct DeviceRing {
@@ -505,6 +522,9 @@ pub(super) fn scripted_rings(pairs: u32, entries: u32) -> Vec<NonNull<sys::spdk_
 fn take_posted(qpair: usize, most: usize) -> usize {
     RINGS.with_borrow_mut(|rings| {
         let ring = rings.iter_mut().rfind(|ring| ring.qpair == qpair);
+        if ring.is_none() && RINGS_ELSEWHERE.get() {
+            return most;
+        }
         let ring = ring.expect("a poll names a live completion ring");
         let taken = ring.posted.min(most);
         ring.posted -= taken;
@@ -519,6 +539,9 @@ pub(super) fn live_rings() -> usize {
 pub(super) fn post(qpair: usize, count: u32) {
     RINGS.with_borrow_mut(|rings| {
         let ring = rings.iter_mut().rfind(|ring| ring.qpair == qpair);
+        if ring.is_none() && RINGS_ELSEWHERE.get() {
+            return;
+        }
         let ring = ring.expect("the device posts to a live completion ring");
         for _ in 0..count {
             let entry = sys::spdk_nvme_cpl {
@@ -834,7 +857,7 @@ fn submit(
 }
 
 fn land(script: &mut Script, lba: u64, bytes: Vec<u8>) {
-    let replaced = script.media.insert(lba, bytes);
+    let replaced = script.sectors(|media| media.insert(lba, bytes));
     let submission = script.submits.len();
     script.replaced.push((submission, lba, replaced));
 }
@@ -846,10 +869,10 @@ pub(super) fn cut_power(lands: impl Fn(u64) -> bool) -> Vec<(u64, u32)> {
             if !waiting.contains(&submission) || lands(lba) {
                 continue;
             }
-            match held {
-                Some(bytes) => script.media.insert(lba, bytes),
-                None => script.media.remove(&lba),
-            };
+            script.sectors(|media| match held {
+                Some(bytes) => media.insert(lba, bytes),
+                None => media.remove(&lba),
+            });
         }
         (waiting.iter().map(|&at| &script.submits[at]))
             .filter(|sent| sent.write)
@@ -1236,24 +1259,26 @@ unsafe impl Native for Scripted {
         callback: sys::spdk_nvme_cmd_cb,
         arg: *mut c_void,
     ) -> i32 {
-        SCRIPT.with_borrow(|script| {
+        SCRIPT.with_borrow_mut(|script| {
             let refused = script.submit_rc.front().is_some_and(|&rc| rc != 0);
             if let Some(sector) = modeled(script, arg) {
                 let zeros = vec![0; sector];
-                for at in 0..u64::from(count) {
-                    let bytes = script.media.get(&(lba + at)).unwrap_or(&zeros);
-                    assert_eq!(bytes.len(), sector, "a modeled sector holds one sector");
-                    let offset = usize::try_from(at).unwrap() * sector;
-                    // SAFETY: the driver supplied `count` sectors of writable payload for this read, and
-                    // `offset + sector` lies within them; `bytes` holds `sector` bytes.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            bytes.as_ptr(),
-                            payload.cast::<u8>().add(offset),
-                            sector,
-                        )
-                    };
-                }
+                script.sectors(|media| {
+                    for at in 0..u64::from(count) {
+                        let bytes = media.get(&(lba + at)).unwrap_or(&zeros);
+                        assert_eq!(bytes.len(), sector, "a modeled sector holds one sector");
+                        let offset = usize::try_from(at).unwrap() * sector;
+                        // SAFETY: the driver supplied `count` sectors of writable payload for this read, and
+                        // `offset + sector` lies within them; `bytes` holds `sector` bytes.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                bytes.as_ptr(),
+                                payload.cast::<u8>().add(offset),
+                                sector,
+                            )
+                        };
+                    }
+                });
             } else if let (false, Some(sector)) =
                 (refused, sector_of(arg).or(script.attached_sector))
             {

@@ -1440,6 +1440,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/several.rs",
+     "symbol": "pub fn unanswered",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/plan.rs",
      "symbol": "pub fn dataplane",
      "sha256": null

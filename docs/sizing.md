@@ -1656,6 +1656,11 @@ tree take for each owner of one `nvme` drive:
   leave room for them.
 - **Queue pairs.** The owners share the pairs that the drive's controller grants
   in equal parts, and a drive that grants fewer than one an owner is refused.
+- **Restarts of one owner.** On a host with no IOMMU an owner starts once in
+  a process, since the file of its arena stands until the drive closes. Behind
+  its first end, a planned roll among them, its range serves nothing until the
+  process starts again, and that ends every owner of the drive
+  ([one owner of several](runbooks/failover/RB-hold-device.md#one-owner-of-several-that-share-a-drive)).
 - **An unanswered command.** One owner's command that the drive leaves
   unanswered ends its neighbours' service too, 30 s behind that owner's end,
   since only the disable of the drive's controller ends the command.

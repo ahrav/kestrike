@@ -2,12 +2,11 @@ use std::cell::{Cell, RefCell};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use super::{Given, RangeServes};
 use crate::bind::authority_tests::{Placement, Setup, private};
-use crate::bind::mappings_tests::eni;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, HeldStart, Mappings, Marks, OwnerLock, Seating};
 use crate::failover::assignment::{Assignment, AuthenticatedAssignment, Content};
 use crate::failover::assignment_tests::{HOST_KEY, sample};
@@ -35,29 +34,36 @@ use crate::host::several_start::{Readied, Site, Unreadied, readied};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 use crate::host::time_namespace::Source;
 use crate::native::bringup_tests::PEERS;
-use crate::native::bringup_tests::owner_ports::{Rigged, cards, record, registered};
+use crate::native::bringup_tests::owner_ports::{Calls, Rigged, cards, record, registered};
 use crate::native::bringup_tests::several::{Raise, raised};
 use crate::native::{
-    ArenaRegistration, DmaObserved, DmaPolicy, Handoff, Registrations, Stage, Watchdog,
-    registration_tests,
+    ArenaRegistration, DmaObserved, DmaPolicy, Handoff, Registrations, Stage, StartupReport,
+    Watchdog, registration_tests,
 };
+use crate::net::owner_tests::{CROWD, OWNER, crowd_entries};
 use crate::net::ownership::ShardGeneration;
-use crate::net::{KeyEntry, Keys};
+use crate::net::{Keys, Outcome, UploadOutcome};
 use crate::soak::STORE_DIR;
 use crate::soak::store::RangesStore;
 use crate::storage::device::held::HeldDrive;
 use crate::storage::device::held::tests::{DRIVE, NVME, rig};
 use crate::storage::device::{
-    Scripted, Sectors, assume_supplies, scripted_loss, scripted_media, scripted_range,
+    Medium, Scripted, assume_supplies, scripted_loss, scripted_range, scripted_written,
 };
 use crate::storage::page_coverage::page_len;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{BootClock, BufferArena, EngineBudget, ServingClock, ValidatedBufferConfig};
+use crate::storage::warm_sim::object_key;
+use crate::storage::{
+    BootClock, BufferArena, EngineBudget, PacketLayout, ServingClock, ValidatedBufferConfig,
+};
+use caller::Errand;
+
+#[path = "range_serves_caller_tests.rs"]
+mod caller;
 
 const OWNERS: u8 = 2;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
-const KEY: [u8; 32] = [0x5a; 32];
 
 struct Listing(String);
 
@@ -74,7 +80,9 @@ impl<'e> Frames for Heap<'e> {
     type Env = &'e Registrations;
 
     fn platform(&self) -> TestPlatform {
-        TestPlatform::heap(4096)
+        let platform = TestPlatform::heap(4096);
+        platform.ticks(&[Some(1_000_000_000)]);
+        platform
     }
 
     fn env(&self) -> &'e Registrations {
@@ -109,8 +117,9 @@ impl<'e> Frames for Heap<'e> {
 struct Threaded<'w, S> {
     inner: S,
     leaks: Option<usize>,
-    media: &'w [Mutex<Sectors>],
+    medium: &'w Medium,
     sector: usize,
+    wrote: &'w [Mutex<Vec<(u64, u32)>>],
 }
 
 impl<'e, S, Q> Serves<TestPlatform, Scripted, Q> for Threaded<'_, S>
@@ -127,14 +136,13 @@ where
         frame: Frame<'l, '_, 't, TestPlatform, Scripted, Q::Up<'t>>,
     ) -> Tenure<S::Client, S::Returned<'l>> {
         let _assumed = assume_supplies(DeviceKind::Nvme);
-        let medium = &self.media[frame.owner];
-        let held = || medium.lock().unwrap_or_else(PoisonError::into_inner);
-        scripted_range(std::mem::take(&mut held()), self.sector);
+        let owner = frame.owner;
+        scripted_range(Arc::clone(self.medium), self.sector);
         if self.leaks == Some(frame.owner) {
             std::mem::forget(frame.storage.register().expect("a reader of the storage"));
         }
         let tenure = self.inner.serve(ports, frame);
-        *held() = scripted_media();
+        *self.wrote[owner].lock().unwrap() = scripted_written();
         tenure
     }
 }
@@ -143,10 +151,12 @@ pub(crate) struct World {
     setup: Setup,
     several: Several,
     locks: PathBuf,
-    media: Vec<Mutex<Sectors>>,
+    medium: Medium,
     sector: usize,
+    wrote: [Mutex<Vec<(u64, u32)>>; 2],
     drive: Mappings,
     cards: [Mappings; 2],
+    errands: Option<Arc<[Errand]>>,
     pub(crate) deaf: Option<usize>,
     pub(crate) fails: Option<Stage>,
     pub(crate) loses: Option<usize>,
@@ -177,7 +187,7 @@ impl World {
         let entry = drive.nvme.clone().unwrap();
         let (address, port) = PEERS[0];
         let client = Peer {
-            principal: 11,
+            principal: CROWD[0],
             address: std::net::SocketAddrV4::new(address, port),
         };
         let files = setup.state.with_file_name("files");
@@ -185,7 +195,8 @@ impl World {
         let config = Config {
             state: setup.state.clone(),
             clients: vec![client],
-            put: vec![11],
+            put: vec![CROWD[0]],
+            endpoint: OWNER.endpoint,
             keys: files.join("principals.1"),
             no_iommu,
             ..shared_by(OWNERS)
@@ -199,11 +210,9 @@ impl World {
         for ((card, planned), content) in cards.iter().zip(several.owners()).zip(signed) {
             let state = &planned.config.state;
             made(state);
-            let mut function = eni(0);
-            function.eni.bdf = card.eni.as_ref().unwrap().eni.bdf.clone();
             let own = Mappings {
                 nvme: None,
-                eni: Some(function),
+                eni: card.eni.clone(),
                 marks: Marks::default(),
                 ..drive.clone()
             };
@@ -238,10 +247,12 @@ impl World {
         Self {
             several,
             locks,
-            media: (0..OWNERS).map(|_| Mutex::default()).collect(),
+            medium: Medium::default(),
             sector: entry.sector_size as usize,
+            wrote: Default::default(),
             drive,
             cards,
+            errands: None,
             deaf: None,
             fails: None,
             loses: None,
@@ -261,6 +272,18 @@ fn unreadable(record: &Path) {
 }
 
 impl World {
+    fn called(self) -> (Self, Arc<[Errand]>) {
+        let errand = |(owner, card): (usize, &Mappings)| {
+            Errand::new(card.clone(), object_key(1), object(owner))
+        };
+        let errands: Arc<[Errand]> = self.cards.iter().enumerate().map(errand).collect();
+        let called = Self {
+            errands: Some(Arc::clone(&errands)),
+            ..self
+        };
+        (called, errands)
+    }
+
     pub(crate) fn holds_two_budgets_alone(&self) {
         let bytes = self.several.cost().unwrap().memory();
         let text = format!("MemTotal: {} kB\n", bytes.div_ceil(1024));
@@ -302,6 +325,13 @@ pub(crate) struct Seen {
 impl Seen {
     fn served(&self, owner: usize) -> bool {
         self.statuses[owner].iter().any(Status::served)
+    }
+
+    fn stopped(&self, owner: usize, range: &str) -> bool {
+        let own = format!("owner {owner}: ");
+        let ends = format!("on range {range} ended Stopped, as planned");
+        let last = self.said.iter().rfind(|line| line.starts_with(&own));
+        last.is_some_and(|line| line.ends_with(&ends))
     }
 
     fn proven(&self) -> Option<Way> {
@@ -396,16 +426,12 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let first = &several.owners()[0].plan;
     let cells: Vec<StatusCell> = (0..OWNERS).map(|_| StatusCell::default()).collect();
     let words: Vec<AtomicBool> = (0..OWNERS).map(|_| AtomicBool::new(false)).collect();
-    let entries = [KeyEntry {
-        principal: 11,
-        key: &KEY,
-    }];
-    let principals = [11];
+    let entries = crowd_entries();
     let keys = Keys {
-        principals: &principals,
-        entries: &entries,
+        principals: &CROWD[..1],
+        entries: &entries[..1],
         epoch: EPOCH,
-        put: &principals,
+        put: &CROWD[..1],
     };
     let handoff = |name| Handoff::over(std::io::stderr(), name, 256, 4096).unwrap();
     let (out, err) = (handoff("opens"), handoff("lines"));
@@ -437,8 +463,9 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
             pause: &std::thread::sleep,
         }),
         leaks: world.leaks,
-        media: &world.media,
+        medium: &world.medium,
         sector: world.sector,
+        wrote: &world.wrote,
     };
     let ranges: Vec<Owned<'_>> = (words.iter().zip(&cells))
         .map(|(stop, cell)| Owned { stop, cell })
@@ -480,8 +507,16 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
         fails: world.fails,
     };
     let held = Cell::new(None);
+    let records = ready.cards().records();
+    let (errands, port) = (world.errands.as_ref(), first.dataplane().port);
+    let calls = errands.map(|errands| {
+        move |owner: usize, report: &StartupReport, layout: PacketLayout| {
+            caller::far(Arc::clone(errands), (owner, port), report, layout)
+        }
+    });
+    let calls = calls.as_ref().map(|calls| calls as Calls<'_>);
     let ended = raised(&raise, &mut stage, |lent| {
-        let ports: Rigged<'_> = cards(lent.registrations, &world.cards, first.dataplane());
+        let ports: Rigged<'_> = cards(lent.registrations, &records, first.dataplane(), calls);
         if let Some(deaf) = world.deaf {
             ports.deafen(deaf);
         }
@@ -527,6 +562,23 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     }
 }
 
+const WORDS: u64 = 5_000;
+const RANGE: u64 = 32 << 30;
+
+fn tag(owner: usize) -> u32 {
+    0x6F77_6E30 + owner as u32
+}
+
+fn object(owner: usize) -> Vec<u8> {
+    let word = |at: u64| (u64::from(tag(owner)) << 32 | at).to_le_bytes();
+    (0..WORDS).flat_map(word).collect()
+}
+
+fn until(done: impl Fn() -> bool) -> impl Fn(&Now<'_>) -> bool {
+    let began = Instant::now();
+    move |_| done() || began.elapsed() > Duration::from_secs(20)
+}
+
 fn in_a_child(name: &str, case: fn()) {
     crate::exact_child::run(
         &format!("host::range_serves::tests::{name}"),
@@ -559,13 +611,7 @@ fn two_owners_of_one_drive_each_come_to_live_and_a_stop_of_all_ends_both_clean()
                 (Phase::Serving, None, true),
                 "owner {owner}: the relay's cell takes the status of the turn that read the stop"
             );
-            let own = |line: &&String| line.starts_with(&format!("owner {owner}: "));
-            let told: Vec<&String> = seen.said.iter().filter(own).collect();
-            let ends = format!("on range {} ended Stopped, as planned", planned.range);
-            assert!(
-                told.last().is_some_and(|line| line.ends_with(&ends)),
-                "{told:#?}"
-            );
+            assert!(seen.stopped(owner, &planned.range), "{:#?}", seen.said);
         }
     });
 }
@@ -751,6 +797,58 @@ fn an_owner_in_its_backoff_when_a_neighbour_s_port_is_lost_is_named_once_as_star
 }
 
 #[test]
+fn two_owners_of_one_drive_fill_one_key_and_each_reads_its_own_bytes_back_from_its_own_range() {
+    let name =
+        "two_owners_of_one_drive_fill_one_key_and_each_reads_its_own_bytes_back_from_its_own_range";
+    in_a_child(name, || {
+        let (world, errands) = World::new(6).called();
+        let read = || errands.iter().all(|errand| errand.got().read.is_some());
+        let seen = run(&world, until(read));
+        let (medium, sector) = (world.medium.lock().unwrap(), world.sector as u64);
+        for (owner, errand) in errands.iter().enumerate() {
+            let got = errand.got();
+            assert_eq!(
+                (got.filled, got.read),
+                (Some(UploadOutcome::Published), Some(Outcome::Complete)),
+                "owner {owner}: {:#?}",
+                seen.said
+            );
+            assert!(
+                got.bytes == errand.object,
+                "owner {owner} hits its own bytes"
+            );
+            let base = owner as u64 * RANGE;
+            let within = |lba: u64, count: u32| {
+                base <= lba * sector && (lba + u64::from(count)) * sector <= base + RANGE
+            };
+            let wrote = world.wrote[owner].lock().unwrap();
+            let astray: Vec<_> = wrote.iter().filter(|(lba, n)| !within(*lba, *n)).collect();
+            assert!(
+                !wrote.is_empty() && astray.is_empty(),
+                "owner {owner} writes in its own range alone: {astray:?}"
+            );
+            let own = |half: &&[u8; 4]| **half == tag(owner).to_le_bytes();
+            let words = |bytes: &[u8]| bytes.as_chunks().0.iter().filter(own).count();
+            let (mut inside, mut outside) = (0, 0);
+            for (lba, bytes) in medium.iter() {
+                match within(*lba, 1) {
+                    true => inside += words(bytes),
+                    false => outside += words(bytes),
+                }
+            }
+            assert_eq!(
+                (inside as u64, outside),
+                (WORDS, 0),
+                "owner {owner}: the words of its object on the drive, inside its range and outside"
+            );
+            let range = &world.several.owners()[owner].range;
+            assert!(seen.stopped(owner, range), "{:#?}", seen.said);
+        }
+        assert_eq!(seen.proven(), Some(Way::Asked), "{:#?}", seen.said);
+    });
+}
+
+#[test]
 fn an_owner_starts_again_in_one_process_where_the_host_s_iommu_contains_the_devices_whatever_the_file_admits()
  {
     let name = "an_owner_starts_again_in_one_process_where_the_host_s_iommu_contains_the_devices_whatever_the_file_admits";
@@ -780,6 +878,37 @@ fn an_owner_starts_again_in_one_process_where_the_host_s_iommu_contains_the_devi
         );
         let refused = seen.said.iter().any(|line| line.contains(" is refused"));
         assert!(!refused, "{:#?}", seen.said);
+    });
+}
+
+#[test]
+fn each_owner_opens_the_function_of_its_own_record_and_the_shard_of_its_own_number() {
+    let name = "each_owner_opens_the_function_of_its_own_record_and_the_shard_of_its_own_number";
+    in_a_child(name, || {
+        let (world, errands) = World::new(7).called();
+        let answered = || errands.iter().all(|errand| errand.got().session);
+        let seen = run(&world, until(answered));
+        let own = [
+            ("0000:77:00.0", "vol-0123456789abcd20", 1),
+            ("0000:77:01.0", "vol-0123456789abcd21", 2),
+        ];
+        for (owner, (function, volume, shard)) in own.into_iter().enumerate() {
+            let got = errands[owner].got();
+            assert_eq!(
+                (&*got.function, got.session),
+                (function, true),
+                "owner {owner} opens its own function and answers at that function's address: {:#?}",
+                seen.said
+            );
+            let statuses = &seen.statuses[owner];
+            let named =
+                |status: &Status| (status.volume.as_str(), status.shard.get()) == (volume, shard);
+            assert!(
+                !statuses.is_empty() && statuses.iter().all(named),
+                "owner {owner} opens the shard of its own number: {statuses:?}"
+            );
+            assert!(seen.stopped(owner, volume), "{:#?}", seen.said);
+        }
     });
 }
 
