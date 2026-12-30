@@ -3746,7 +3746,7 @@ mod plan_word {
             let sum: u64 = sum.expect("the budgets' sum").1.parse().unwrap();
             assert_eq!(sum / 1_000_000, megabytes, "{kind}: {}", lines[3]);
             let queue =
-                (kind == "hdd").then_some("queue open_writes=32 open_writes_at_64_entries=16");
+                (kind == "hdd").then_some("queue open_writes=29 open_writes_at_64_entries=16");
             assert_eq!(lines.get(7).copied(), queue, "{kind}");
         }
     }

@@ -981,6 +981,34 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn write_part_bytes(kind: DeviceKind) -> Option<u32> {
+        Self::part_bytes(kind)
+    }
+
+    pub(crate) const fn read_part_bytes(kind: DeviceKind) -> Option<u32> {
+        match kind {
+            DeviceKind::Hdd => Some(32_768),
+            DeviceKind::Nvme | DeviceKind::Ebs => None,
+        }
+    }
+
+    pub(crate) fn reads_out(kind: DeviceKind) -> u32 {
+        Self::facts(kind).reads.map_or(0, |gets| gets + 1)
+    }
+
+    pub(crate) fn queue_commands(kind: DeviceKind) -> Option<u32> {
+        let each = parts::count(Self::expected_grant(kind), Self::part_bytes(kind)?);
+        parts::of_table(Self::asked(kind), each, LONG_PARTS)
+    }
+
+    fn writes_beside_reads(kind: DeviceKind) -> Option<u32> {
+        let each = |part| parts::count(Self::expected_grant(kind), part);
+        let read = each(Self::read_part_bytes(kind)?);
+        let write = each(Self::write_part_bytes(kind)?);
+        let kept = Self::reads_out(kind) * read + LONG_PARTS.max(write);
+        Some(Self::queue_commands(kind)?.saturating_sub(kept) / write)
+    }
+
     /// The bytes of writes a second from which on a volume of `kind` and `capacity` bytes is near its full rate:
     /// three quarters of it. An `st1` volume carries 40 MiB a second for each TiB, and 500 MiB at the most.
     pub(crate) const fn near_full_rate(kind: DeviceKind, capacity: u64) -> Option<u64> {
@@ -998,8 +1026,7 @@ impl AttachShape {
         let facts = Self::facts(kind);
         let (part, gets) = Self::part_bytes(kind).zip(facts.reads)?;
         let each = parts::count(facts.transfer, part);
-        let whole = parts::of_table(Self::asked(kind), each, LONG_PARTS)?;
-        match commands < whole {
+        match commands < Self::queue_commands(kind)? {
             true => Shares::of(commands, (gets, each), LONG_PARTS),
             false => None,
         }
@@ -1499,7 +1526,10 @@ impl AttachShape {
             None => today,
         };
         // The caller's bound holds every result, the kind's shape of today among them.
-        let open_writes = shaped.open_writes.min(host.open_writes.unwrap_or(u32::MAX));
+        let beside = kind.and_then(Self::writes_beside_reads);
+        let open_writes = (shaped.open_writes)
+            .min(host.open_writes.unwrap_or(u32::MAX))
+            .min(beside.unwrap_or(u32::MAX));
         if open_writes == 0 {
             return Err(ShapeRefusal::BelowToday {
                 member: ShapeMember::OpenWrites,
