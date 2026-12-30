@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 
 use super::ahead::{Ahead, Put, Step};
 use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
-use super::memory::{Far, Memory, Rings};
+use super::memory::{Far, Memory, Port, Rings};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
-    ASK_AGAIN_US, Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Prepares, Setup, TTL_MS,
-    UNSENT, Watch, Wire,
+    self, ASK_AGAIN_US, Board, Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Prepares,
+    Setup, TTL_MS, UNSENT, Watch, Wire,
 };
+use super::shipped::Seats;
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
@@ -428,6 +429,32 @@ fn a_peer_asks_its_part_of_the_common_gets_less_eight_and_of_few_all_of_it() {
         [76, 4, 7, 8],
         "the gets that one of two peers asks at once"
     );
+}
+
+/// Rejects a thread for both clients of one of several owners that asks the common places as two threads do. It gives the clients' receipts by turns, so more ended gets still hold their places when it asks anew than each client leaves free.
+#[test]
+fn one_thread_for_both_clients_asks_the_places_of_each_alone_and_two_threads_ask_the_common_ones() {
+    let mut config = OWNER;
+    (config.peer_requests, config.peer_put_reserve) = (42 + 30, 30);
+    (config.common_gets, config.caps.slots) = (84, 42 + 84 + 30);
+    let wire = Wire {
+        endpoint: OWNER.endpoint,
+        peers: PRINCIPALS.map(|principal| (principal, [0; 32])),
+        epoch: 1,
+        config,
+    };
+    let gets = |peers: &[usize], watch| {
+        let seats = Seats {
+            peers: peers.to_vec(),
+            watch,
+            ..Seats::unplaced()
+        };
+        wire.asked_from(&seats).bounds().1[GETS]
+    };
+    assert_eq!(gets(&[7], Watch::At(5)), 42);
+    assert_eq!(gets(&[7, 5], Watch::Second), 42);
+    assert_eq!(gets(&[7, 8], Watch::At(5)), 76);
+    assert_eq!(gets(&[7, 5, 8], Watch::Second), 76);
 }
 
 #[test]
@@ -1639,4 +1666,83 @@ fn a_body_of_thirty_fragments_leaves_eight_in_a_piece() {
         let whole = [0..8, 8..16, 16..24, 24..FRAGMENTS].map(Vec::from_iter);
         assert_eq!(pieces, whole);
     });
+}
+
+/// Ends the shared watching thread of a case whose check fails.
+struct Stops([Arc<peer::Shared>; 2]);
+
+impl Drop for Stops {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|shared| shared.stops());
+    }
+}
+
+/// Whether the datagram that `port` hands over at once reaches its owner within `wait`.
+fn crosses<'a>(
+    owner: &mut Memory<'a>,
+    port: &mut Port,
+    pool: &PacketPool<'a>,
+    wait: Duration,
+) -> bool {
+    let mut taken = || {
+        let (mut into, mut meta) = ([const { None }; 4], [Received::default(); 4]);
+        owner
+            .receive(pool, &mut into, &mut meta)
+            .expect("open rings")
+    };
+    assert_eq!(taken(), 0, "a receive with nothing sent posts the buffers");
+    let mut inside = port.enter().expect("open rings");
+    let posted = inside.acquire().expect("a posted buffer");
+    inside.hand_at(posted, b"timed", loads::clock().expect("a reading"), &[]);
+    drop(inside);
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        if taken() > 0 {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    false
+}
+
+/// A thread that ended at the first owner's stop would leave the second owner's datagram in its ring, and one that kept
+/// the stopped owner's lanes would hand that owner's over.
+#[test]
+fn a_shared_watching_thread_leaves_a_stopped_owner_and_serves_the_other_on() {
+    let cpus = crate::host::plan::recovery_cpus().unwrap().0;
+    let cpu = cpus.cpus().last().expect("a processor of this process");
+    let packets = [(); 2].map(|()| packet_arena(8, 16384));
+    let pools = [0, 1].map(|at| {
+        PacketPool::new(&packets[at], PoolKind::PacketReceive, 6).expect("a receive pool")
+    });
+    let shared = Stops([(); 2].map(|()| Arc::default()));
+    let mut sides = [0, 1].map(|at| {
+        let rings = Rings::new(4, 4);
+        let owner = Memory::over(Arc::clone(&rings));
+        let mut far = Far::over(rings);
+        let watcher = far.watcher(4);
+        Board::join(cpu, watcher, &shared.0[at]).expect("the thread on the processor");
+        let [port, _] = far.ports;
+        (owner, port)
+    });
+    let mut served = |at: usize, wait: Duration| {
+        let (owner, port) = &mut sides[at];
+        crosses(owner, port, &pools[at], wait)
+    };
+    assert_eq!([0, 1].map(|at| served(at, PATIENCE)), [true; 2]);
+    shared.0[0].stops();
+    assert!(peer::left(&shared.0[0], PATIENCE), "the stopped owner");
+    assert!(!peer::left(&shared.0[1], Duration::ZERO), "the other one");
+    assert!(served(1, PATIENCE), "the thread serves the other owner on");
+    assert!(!served(0, Duration::from_millis(50)));
+    shared.0[1].stops();
+    assert!(peer::left(&shared.0[1], PATIENCE), "the last owner");
+}
+
+/// An owner whose watching thread stands still ends with an error in place of a wait for good.
+#[test]
+fn the_wait_for_a_watching_thread_to_leave_an_owner_ends() {
+    let (began, wait) = (Instant::now(), Duration::from_millis(20));
+    assert!(!peer::left(&peer::Shared::default(), wait));
+    assert!(began.elapsed() >= wait);
 }
