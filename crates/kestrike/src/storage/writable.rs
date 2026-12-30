@@ -219,6 +219,7 @@ pub enum ReceiveError {
     /// under is busy.
     TableFull,
     /// Admission or the volume is closed; the owner keeps its extent and record for abort.
+    /// A later receive returns `Closed` if publication returned the fill bound or an `Incomplete` refusal ended the fill.
     Closed,
     /// The volume has yet to open: its bootstrap has persisted neither both RESET roots nor a warm
     /// load's allocation-readiness commit.
@@ -1033,7 +1034,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// # Errors
     ///
-    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `LengthExceeded` when `input` runs past the payload, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
+    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `LengthExceeded` when `input` runs past the payload, `Closed` for a fill with no write set that its publication handed back bound or ended with an `Incomplete` refusal, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
     ///
     /// # Panics
     ///
@@ -1714,6 +1715,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             return Err(ReceiveError::LengthExceeded);
         }
         if self.staging.is_none() {
+            // Each fill gets one write set. Publication ends that set even when a busy gate returns the fill bound.
+            if self.bound != 0 || self.spent {
+                return Err(ReceiveError::Closed);
+            }
             let locator = self.locate(0).ok_or(ReceiveError::TableFull)?;
             let first = volume
                 .acquire_fill_buffer(locator.len_units())
