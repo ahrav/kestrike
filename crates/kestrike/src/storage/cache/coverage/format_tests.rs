@@ -425,6 +425,60 @@ fn the_hold_counts_every_page_neither_fenced_nor_read_in_the_pass() {
     assert_eq!(held(&store, 1), (fenced, 2));
 }
 
+/// Every page check stands ahead of the width. Over three format-1 pages of which the last reads saturated, a pass
+/// at a width of one reads all three and refuses the shard at page 2, which lies beyond the one page it would
+/// write. It sends no write, and every page stands as planted. A pass that checked only the pages its width lets
+/// it write would store page 0 in format 2 beside the refused page.
+#[test]
+fn a_page_beyond_the_write_width_refuses_the_shard_ahead_of_any_write() {
+    let pages = [
+        stored(1, earlier().get(), false, &[]),
+        stored(1, earlier().get(), false, &[]),
+        stored(1, earlier().get(), true, &[]),
+    ];
+    let (store, record) = planted(&pages);
+    let (mut client, requests) = counted(&store);
+    let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
+    let opened = requests.seen();
+    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1);
+    assert_eq!(passed.map(|_| ()), Err(Withdraw::Placement { page: 2 }));
+    assert_eq!(
+        requests.seen(),
+        (opened.0 + 3, opened.1),
+        "no write went out"
+    );
+    assert_as_planted(&store, &pages, "a width of one");
+}
+
+/// The hold asks every page the pass read, not the pages its width lets it write. The shard holds an empty page
+/// of format 2, one of format 1 and a third whose read returns no value. A pass at a width of one read a format-1
+/// page beside an unread one, so it is held and writes nothing. A hold that asked only the one page the width
+/// would write, page 0 in page order, would store it while page 2 can still refuse the shard.
+#[test]
+fn a_pass_at_a_narrow_width_is_held_by_a_format_1_page_it_would_not_write() {
+    let pages = [
+        stored(2, earlier().get(), false, &[]),
+        stored(1, earlier().get(), false, &[]),
+        stored(2, earlier().get(), false, &[]),
+    ];
+    let (store, record) = planted(&pages);
+    let (mut client, requests) = counted(&store);
+    let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
+    let opened = requests.seen();
+    for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+        store.schedule(arm);
+    }
+    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1).unwrap();
+    assert!(passed.held_back && passed.prefixed && !passed.every);
+    assert_eq!((passed.written, passed.unread, passed.unfenced), (0, 1, 3));
+    assert_eq!(
+        requests.seen(),
+        (opened.0 + 3, opened.1),
+        "no write went out"
+    );
+    assert_as_planted(&store, &pages, "a width of one");
+}
+
 /// A store that applies every parked write ahead of the first write it is handed, so a write that an earlier
 /// writer sent and whose reply was unknown commits between a fence pass's reads and its writes.
 struct Late(Shared);

@@ -64,18 +64,26 @@
 //!   against a write it sent. A format-1 write that commits between a pass's read of a page and its fence write
 //!   fails that page's write alone, since a fence write is conditioned on the version the pass read, and the next
 //!   read of the page can then refuse a shard whose other pages the pass stored in format 2; no entry of the late
-//!   write is lost. Over the shard of both formats that this leaves, a later tenure writes its fence to the pages
-//!   of each pass that reads no page of format 1, and withdraws at the pass that reads the refused page, with no
+//!   write is lost. Over the shard of both formats that this leaves, a later tenure writes its fence to pages of
+//!   each pass that reads no page of format 1, and withdraws at the pass that reads the refused page, with no
 //!   write of that pass: a withdrawal for a page's placement does not show that the tenure wrote no page. The
 //!   reads of two passes do not add up: a start over a shard that holds a page of format 1 fences that page only in
 //!   a pass that reads every page not yet fenced, so a store that answers fewer reads a pass than such a shard has
-//!   unfenced pages leaves its start unresolved. How that start ends follows the store. Under a store with a clock
-//!   it waits behind each such pass, which it charges to no store call, until [`FENCE_SPAN_US`] has passed with no
-//!   page gained, or [`FENCE_LIMIT_US`] since it began. Under a store with no clock each such pass is charged to
-//!   the start's store calls, `rounds` passes of the shard, and the start ends when they are spent. A read that
-//!   returns another store error than an unavailable one, and a page whose check withdraws, end the start at that
-//!   pass, also where it is the first. Behind held pages such a start narrows the pages a pass writes and not the
-//!   pages it reads: the width bounds how many of the pages it read a pass writes, never which pass may write.
+//!   unfenced pages leaves its start unresolved. A pass that read a page of format 1 beside a page neither fenced
+//!   nor read in it is a held pass, and it writes nothing. How a start of held passes ends follows the store.
+//!   Under a store with a clock a held pass is charged to no store call and the start waits behind it, until
+//!   [`FENCE_SPAN_US`] has passed with no page gained, or [`FENCE_LIMIT_US`] since it began, or the store
+//!   refuses the wait: a pause that returns no instant, as a store's does where the wait would reach the deadline
+//!   of an ask it saved, ends the start at once. Under a store with no clock each held pass is charged to the
+//!   start's store calls, `rounds` passes of the shard, and the start ends when they are spent. A pass that read
+//!   no page of format 1 is no held pass, also where it left a page unread: it writes at most its width of the
+//!   pages it read and is charged as any pass is. A read that returns another store error than an unavailable
+//!   one, and a page whose check withdraws, end the start at that pass, also where it is the first. While a page
+//!   of format 1 that a pass read stands unfenced, each pass reads every unfenced page, and the page limit bounds
+//!   the pages it writes and not the pages it reads: the pages of format 1 it read ahead of the others, each
+//!   group in page order. The width bounds how many of the pages it read a pass writes, never which pass may
+//!   write. A pass that read every unfenced page and left none of format 1 ends that, and the passes carry by the
+//!   page limit again.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -1917,8 +1925,12 @@ struct Passed {
     /// The call read a page of format 1 while a page of the shard was neither fenced nor read in it, so it wrote
     /// nothing (PLACEMENT).
     held_back: bool,
-    /// The call read a page of format 1.
+    /// A page of format 1 that the call read is unfenced behind it: the call was held, the width left the page
+    /// unwritten, or its write did not commit. A write that failed its condition or whose outcome is unknown
+    /// leaves its page unknown to the fencing, so the page counts here.
     prefixed: bool,
+    /// The call read every page of the shard that was unfenced as it began.
+    every: bool,
     /// The pages the call read and checked and left unwritten, since its write width was spent; `unfenced` counts
     /// them.
     deferred: usize,
@@ -2332,12 +2344,15 @@ impl Fencing {
         let started = client.pause(0);
         let mut gained = started;
         // `most` is the width the loop narrows behind held pages and doubles behind a pass with none: the unfenced
-        // pages a pass carries. Once a pass has read a page of format 1, `whole` holds: every later pass carries
-        // every unfenced page, and `most` bounds the pages it writes. PLACEMENT: a pass that read a page of format 1
-        // writes only where it read every unfenced page; the width bounds how many of the pages it read a pass
-        // writes, never which pass may write.
+        // pages a pass carries. While a page of format 1 that a pass read stands unfenced, `whole` holds: each pass
+        // carries every unfenced page, and `most` bounds the pages it writes. PLACEMENT: a pass that read a page of
+        // format 1 writes only where it read every unfenced page; the width bounds how many of the pages it read a
+        // pass writes, never which pass may write. A pass that read every unfenced page and left none of format 1
+        // lowers `whole`, and the passes carry by `most` again.
         let mut most = fencing.known.len();
         let mut whole = false;
+        // A write of this start was throttled or failed its condition.
+        let mut pressed = false;
         let groups = |pages: usize| (pages as u64).div_ceil(AT_ONCE as u64);
         loop {
             let unfenced = (0..record.pages.get()).filter(|&page| fencing.known(page).is_none());
@@ -2345,27 +2360,48 @@ impl Fencing {
                 true => unfenced.collect(),
                 false => unfenced.take(most).collect(),
             };
-            let pass = groups(carried.len()) + groups(carried.len().min(most));
-            if pass > calls {
+            let reads = groups(carried.len());
+            // Under `whole` the read is owed in full, so the store calls left behind it bound the pages the pass
+            // writes: the start goes on while they pay the read and one write call.
+            let width = match whole {
+                true => {
+                    let paid = calls.saturating_sub(reads).saturating_mul(AT_ONCE as u64);
+                    most.min(usize::try_from(paid).unwrap_or(usize::MAX))
+                }
+                false => most,
+            };
+            let pass = reads + groups(carried.len().min(width));
+            if width == 0 || pass > calls {
                 break;
             }
             let before = fencing.fenced;
             let passed =
-                (fencing.fence_pages(client, &carried, most)).map_err(FenceRefused::Fence)?;
+                (fencing.fence_pages(client, &carried, width)).map_err(FenceRefused::Fence)?;
             if fencing.complete() {
                 return Ok(fencing);
             }
-            whole |= passed.prefixed;
+            let rose = passed.prefixed && !whole;
+            whole = passed.prefixed || (whole && !passed.every);
+            // Failed reads narrow `most` while it bounds a pass's reads. They say nothing of the store's writes, so
+            // where no write of the start was held, the first pass that writes under `whole` offers every page.
+            if rose && !pressed {
+                most = fencing.known.len();
+            }
             if fencing.fenced > before
                 && let (Some(begun), Some(now)) = (started, client.pause(0))
             {
                 gained = Some(now);
                 client.gained(begun, now);
             }
+            let stalled = match started {
+                Some(_) => passed.throttled + passed.outpaced,
+                None => passed.throttled,
+            };
+            pressed |= passed.throttled + passed.outpaced > 0;
             let held = match started {
                 Some(_) if passed.held_back => passed.unfenced,
-                Some(_) => passed.throttled + passed.unread + passed.outpaced,
-                None => passed.throttled,
+                Some(_) => stalled + passed.unread,
+                None => stalled,
             };
             // A page the width left unwritten is no page the pass failed to fence, so it spends no call.
             if passed.unfenced - passed.deferred > held {
@@ -2373,10 +2409,30 @@ impl Fencing {
             }
             if held == 0 {
                 most = most.saturating_mul(2);
+                // The next pass reads every unfenced page again, so the limit stands ahead of it, with no wait.
+                if whole
+                    && let (Some(begun), Some(now)) = (started, client.pause(0))
+                    && now.saturating_sub(begun) >= FENCE_LIMIT_US
+                {
+                    break;
+                }
                 continue;
             }
-            if !passed.held_back && held * 2 >= passed.written + passed.unread {
-                most = passed.answered.max(1);
+            match whole {
+                // Each pass pays the read of every unfenced page, so it gains most by offering every page it read:
+                // a held write narrows the offer to one page only where the pass's writes answered none, and the
+                // answered count of a pass of many store calls is no width.
+                true if stalled > 0 => {
+                    most = match passed.answered {
+                        0 => 1,
+                        _ => fencing.known.len(),
+                    };
+                }
+                true => {}
+                false if held * 2 >= passed.written + passed.unread => {
+                    most = passed.answered.max(1);
+                }
+                false => {}
             }
             let wait = match passed.unread {
                 0 => FENCE_PACE_US,
@@ -2669,9 +2725,10 @@ impl Fencing {
     /// zero, as an empty page's fence and a seal do, or be an activated session ([`Session::is_activated`]); any
     /// other fence refuses the page as [`Withdraw::Malformed`].
     /// The first page that withdraws ends the reads: [`Client::read_until`] reads a group of pages at a time, and no
-    /// group is read behind the one that held that page. The step then writes the first `width` read pages back,
+    /// group is read behind the one that held that page. The step then writes `width` of the read pages back, the
+    /// pages of format 1 ahead of the others and each group in page order,
     /// each with the tenure's session as its fence, in format 2, by an exact-version compare-and-swap on its read
-    /// version; it drops the reads beyond `width`, and a later call reads those pages again. Where
+    /// version; it drops the other reads, and a later call reads those pages again. Where
     /// a page read in this call is stored in format 1 and a page of the shard is neither fenced nor read in this
     /// call, it writes nothing (PLACEMENT): `width` bounds how many of the pages it read a call writes, never which
     /// call may write. The returned [`Passed`] counts page writes and remaining unfenced input
@@ -2752,10 +2809,29 @@ impl Fencing {
                 ..Passed::default()
             });
         }
-        // The hold stands ahead of the width: the pass read every page it may write beside, and it writes the
-        // first `width` of them.
+        // The hold stands ahead of the width: the pass read every page it may write beside. Where the width leaves
+        // read pages unwritten, the pass writes the pages of format 1 ahead of the others, each group in page order
+        // and all of them sent in page order: a pass at a narrow width then stores in format 2 the pages that hold
+        // every pass to the whole read, and not the lowest pages again.
+        let every = self.fenced + basis.len() == self.known.len();
         let deferred = basis.len().saturating_sub(width);
-        basis.truncate(width);
+        let of_format_1 = (basis.iter())
+            .filter(|(_, read)| read.value().format == PageFormat::Prefix)
+            .count();
+        if deferred > 0 {
+            let (mut first, mut others) =
+                (width.min(of_format_1), width.saturating_sub(of_format_1));
+            basis.retain(|(_, read)| {
+                let left = match read.value().format {
+                    PageFormat::Prefix => &mut first,
+                    PageFormat::Hashed => &mut others,
+                };
+                let chosen = *left > 0;
+                *left -= usize::from(chosen);
+                chosen
+            });
+        }
+        let beyond = of_format_1 > width;
         let own = self.own;
         let written = client.fence_within(
             bytes,
@@ -2772,7 +2848,7 @@ impl Fencing {
         let mut passed = Passed {
             written: basis.len(),
             unread,
-            prefixed,
+            every,
             deferred,
             ..Passed::default()
         };
@@ -2793,6 +2869,10 @@ impl Fencing {
         }
         let unfenced = pages.iter().filter(|&&page| self.known(page).is_none());
         passed.unfenced = unfenced.count();
+        passed.prefixed = beyond
+            || (basis.iter()).any(|(page, read)| {
+                read.value().format == PageFormat::Prefix && self.known(*page).is_none()
+            });
         Ok(passed)
     }
 
