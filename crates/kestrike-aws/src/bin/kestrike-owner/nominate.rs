@@ -111,9 +111,10 @@ pub(crate) const LIMIT: &str = "the fence's mark is a lab command's; no detach w
 
 /// What starts a lab takeover and what a nomination did, in the words that every record of one holds.
 pub(crate) const STARTED: &str = "in the standby's wait the mark that this command writes starts the \
-    takeover, and a witness with no mark starts one that its first step refuses with no write and no \
-    device command, so a run cannot tell from its records which of the two that wait took first; what \
-    this nomination does is the designation, the witness and the fence";
+    takeover, or a mark that it finds standing behind a nomination that stopped, whose cycle does not \
+    count; a witness with no mark starts a takeover that is refused with no write and no device \
+    command, so a run cannot tell from its records which of the two that wait took first; what this \
+    nomination does is the designation, the witness and the fence";
 
 /// The one command line this module answers and what the word does and prints, ahead of the premise, the
 /// limit and the statuses.
@@ -141,8 +142,10 @@ this host's boot clock, and whether or not this host's owner took the file, it \
 writes the takeover fence of the owner the shard's record names: the end of that owner's attach entry, \
 over a listing that names both instances of the pair, and then the fence's mark, behind two listings of \
 this host's configured instance, the first stated 300 s behind the end's return and the second 300 s \
-behind the first, on this host's boot clock. A nomination so takes 600 s at the least, and no option, \
-configuration member or environment value shortens it. It takes no owner lock and reads nothing of the \
+behind the first, on this host's boot clock. A nomination that writes the mark so takes 600 s at the \
+least, and no option, configuration member or environment value shortens it. One that finds the \
+former owner's mark standing follows a nomination that stopped: it waits no settle time and writes no \
+mark, and its cycle does not count. It takes no owner lock and reads nothing of the \
 shard's owner. It prints \
 `nominate volume=V incarnation=N serving_us=T witness=G.H.E`, with `witness=none` where it wrote no \
 witness, once the supervisor's record shows a child that serves, as start reads one: G, H and E are the \
@@ -150,8 +153,13 @@ generation, the owner's host number and the attempt counter of the target the la
 waits for the pair and for the service with no bound of its own, and its caller's \
 deadline ends it.
 A cycle counts only where the former owner's processes are ended and its unit is held stopped ahead of \
-nominate and through the cycle's release. A nominate that stops behind the end of the owner's attach \
-entry, or whose write ends unknown, ends the cycle: the store is reset ahead of the next start of either \
+nominate and through the cycle's release. One nominate runs at a time over a state directory: a \
+second replaces the watermark log of the first, which then ends on that log behind whatever it had \
+written. A nominate that stops behind the end of the owner's attach \
+entry, or whose write ends unknown, ends the cycle. A mark that committed behind an unknown answer \
+starts the takeover all the same, so behind such a nominate the standby's supervisor can have started \
+its next child by itself, and nothing holds that start: the operator stops the standby's unit, \
+discards the cycle and resets the store ahead of the next cycle's first start of either \
 owner. The store's records are copied nowhere, no zone loop and no run that reads a control plane's \
 listing opens a store that held such a mark, and the volume holds a lab's own data and is wiped ahead of \
 any use outside the lab.

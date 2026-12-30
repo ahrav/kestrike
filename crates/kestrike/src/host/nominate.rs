@@ -43,11 +43,16 @@
 //!   `Reconciler::mark_deposed`, whose newest listing is stated anew. The two listings of the mark and
 //!   its newest listing are the caller's statement, the standby's configured instance alone. No option
 //!   shortens a settle time, and a retry behind a moved target waits both again. A mark that stands is
-//!   written no second time. A lab build so does not hold the sentence of TAKEOVER-FENCE "so no CAS or
+//!   written no second time: a nomination that finds it follows one that stopped behind its mark, waits
+//!   no settle time and writes none, and the mark it found starts the takeover. A nomination whose
+//!   mark's write ended unknown, or that stops behind its mark, leaves a mark that starts a takeover in
+//!   the standby's wait by itself; nothing in this module holds that start, and the word's usage says
+//!   what its operator does. A lab build so does not hold the sentence of TAKEOVER-FENCE "so no CAS or
 //!   preempt of this takeover precedes the control-plane detach of the predecessor": no detach is asked
 //!   of a control plane. The witness stands ahead of the fence: a witness with no mark starts a takeover
-//!   that its first step refuses with no write and no device command, and the mark then starts the
-//!   takeover, so a run cannot tell from its records which of the two the standby's wait took first.
+//!   that is refused with no write and no device command, by the takeover's first step or by a refusal
+//!   of the standby's local record ahead of it, and the mark then starts the takeover, so a run cannot
+//!   tell from its records which of the two the standby's wait took first.
 //! - STALE-RETRIES: a step that finds another `(g, owner, E)` than the one read ahead of it, a write that
 //!   lost its version condition, and a second read that shows another target each start again at the read
 //!   of the target. The attach record and the end of the owner's entry each write the shard's record back
@@ -92,7 +97,9 @@
 //!   nomination in another one ends by name with nothing written.
 //! - OWN-LOG: the store client of a nomination works under a watermark log of its own, the file
 //!   [`NOMINATE_LOG`] of the standby's state directory, which [`session`] records empty at each
-//!   nomination's start: a nomination uses no value that an earlier one read. It takes no owner lock and
+//!   nomination's start: a nomination uses no value that an earlier one read. One nomination runs at a
+//!   time over a state directory, as its caller owes: a second replaces the first's log, and the first
+//!   then ends on a log error behind whatever it wrote. It takes no owner lock and
 //!   opens no file of the store session's log, which the standby's owner holds under its lock.
 
 use std::io;

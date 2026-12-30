@@ -2083,10 +2083,11 @@ const LIMIT: &str = "the fence's mark is a lab command's; no detach was asked of
     docs/storage-assumptions.md";
 
 /// What starts a lab takeover and what a nomination did, written out.
-const STARTED: &str = "in the standby's wait the mark that this command writes starts the takeover, and \
-    a witness with no mark starts one that its first step refuses with no write and no device command, \
-    so a run cannot tell from its records which of the two that wait took first; what this nomination \
-    does is the designation, the witness and the fence";
+const STARTED: &str = "in the standby's wait the mark that this command writes starts the takeover, or \
+    a mark that it finds standing behind a nomination that stopped, whose cycle does not count; a \
+    witness with no mark starts a takeover that is refused with no write and no device command, so a \
+    run cannot tell from its records which of the two that wait took first; what this nomination does \
+    is the designation, the witness and the fence";
 
 /// One `nominate` over `words`, with the table of the configuration's state directory as its store, a
 /// record whose children do not run, and no wait: a word that waited fails its case.
