@@ -6,6 +6,7 @@ mod doubt;
 mod family;
 mod handoff;
 mod head;
+mod held;
 mod marks;
 mod pause;
 mod ready;
@@ -25,6 +26,8 @@ mod doubt_tests;
 mod handoff_tests;
 #[cfg(test)]
 mod head_tests;
+#[cfg(test)]
+mod held_tests;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
@@ -48,6 +51,7 @@ pub use again::*;
 pub use doubt::*;
 use handoff::*;
 pub use head::*;
+pub use held::*;
 pub use marks::*;
 pub use pause::*;
 pub use ready::*;

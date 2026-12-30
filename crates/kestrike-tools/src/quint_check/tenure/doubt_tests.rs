@@ -28,19 +28,20 @@ fn source() -> PathBuf {
 }
 
 #[test]
-fn the_added_rows_place_the_cases_of_a_mark_in_doubt_directly_ahead_of_the_handoff_replay() {
+fn the_added_rows_place_the_cases_of_a_mark_in_doubt_directly_ahead_of_the_cases_of_a_held_listing()
+{
     let built = doubt_cases().unwrap();
     let names: Vec<&str> = built.iter().map(|c| c.fields().name.as_str()).collect();
     assert_eq!(names, CASES.map(|row| row.0));
     let family = super::cases::family_cases().unwrap();
-    let (last, ahead) = family.split_last().unwrap();
-    assert_eq!(last.fields().name, "tenure-handoff-replay");
+    let behind = held_cases().unwrap().len() + 1;
+    let ahead = &family[..family.len() - behind];
     assert_eq!(ahead[ahead.len() - built.len()..], built);
     let rows: Vec<_> = ADDED.iter().filter(|row| row.family == "tenure").collect();
-    let (last, rows) = rows.split_last().unwrap();
+    let (next, rows) = (rows[rows.len() - behind], &rows[..rows.len() - behind]);
     assert_eq!(
-        (last.name.as_str(), last.after.as_str()),
-        ("tenure-handoff-replay", names[5])
+        (next.name.as_str(), next.after.as_str()),
+        ("tenure-list-safety", names[5])
     );
     let rows = &rows[rows.len() - names.len()..];
     let added: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();

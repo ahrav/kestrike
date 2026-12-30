@@ -2134,19 +2134,21 @@ refuses a string of more than 20,000,000 characters. The case then fails at
 its compile with `error: error`, which the runner reports as an outcome other
 than the declared one. The family's reclaim searches stand closest to that
 limit. `tenure-reclaim-afterDecidedPreempt`, the largest of the family, is
-19,839,512 bytes of `quint compile --target json` over its case directory
-and passes, and `tenure-reclaim-ended-h3` is 19,787,139. With the three
+19,879,729 bytes of `quint compile --target json` over its case directory
+and passes. With the three
 frames of the restart state spelled out in each action
 `tenure-reclaim-ended-h3` failed at 20,053,273, and
 `tenure-reclaim-serving-h3` failed at 20,161,649 with the state of a start
 as three fields of the reclaim record. So that state stands in a variable of
 its own (`st`), the frames stand under names (`unchangedHolder`,
 `unchangedCard`, `unchangedActs`), `pauseSafety` stands apart from `safety`,
-and the steps of a pause and of a mark in doubt stand in schedules of their
-own, whose actions the instance of a reclaim case leaves out. The two fields
-that `st` holds for a mark in doubt cost the largest case 12,569 bytes. A
-change that adds a step to `reclaimStep`, a conjunct to `safety` or a field
-to the reclaim record is held to that size first.
+and the steps of a pause, of a mark in doubt and of a held listing stand in
+schedules of their own, whose actions the instance of a reclaim case leaves
+out. The two fields
+that `st` holds for a mark in doubt cost the largest case 12,569 bytes, and
+the three of a held listing with the gone mark's look at it 40,217. A change
+that adds a step to `reclaimStep`, a conjunct to `safety` or a field to the
+reclaim record is held to that size first.
 
 ### A fence's mark in doubt
 
@@ -2214,6 +2216,54 @@ What these checks do not say:
   attach.
 - Every other schedule takes the detach, its listings and the mark in one
   step (`fenceMark`) with the mark acknowledged.
+
+### A listing held beside the one under judgment
+
+The owner's attachment listing runs on a thread of its own (`Lister` in
+`host/lane.rs`, `list` in `host/duties.rs`). A view goes out with the last
+listing the owner adopted, and the lister can adopt the next one while that
+view is out. So an owner holds two listings at once: the one its view judges
+and the one its next view will take. The reconciler's gone mark of an ended
+attach rests on the premise that its second clean listing follows the record
+read of every owner poll whose listing showed the instance. The premise has
+to cover each listing an owner holds.
+
+The listing schedule, `listStep` from `reclaimInit`, takes the reclaim of an
+attach beside these steps:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `listAgain` | While a view is out, or while the owner holds a listing for its next view, the owner adopts the current listing beside it, stamped with the owner and `E` its read saw (`st.listing`). A newer listing replaces a held one. | The lister's adoption of a listing beside a view. |
+| `viewNext` | With no view out, the held listing goes under judgment as `readListing` leaves one. | A view's submission, which takes the listing adopted ahead of it. |
+| `markGone(i)` | The mark waits until neither held listing shows the entry's instance (`heldBeside`). | The settle time between the reconciler's clean listings, which the owner's periods keep above the age of each held listing (`LISTING_HOLD_US`). |
+
+`readListing` starts a poll in this schedule only while the owner holds no
+listing for its next view. The shard record keeps its tenure.
+
+[The tables of a held listing](../crates/kestrike-tools/src/quint_check/tenure/held.rs)
+declare four cases, which the family lists directly ahead of
+`tenure-handoff-replay`. Each checks the ten properties of the reclaim
+schedule, `EndedAttachNeverRetires` among them:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-list-safety` | The properties hold over the listing schedule to `BOUND = 30`: 116,592 distinct states. The bound cuts the search, eighteen turns behind the run below. |
+| `tenure-reach-witnessTwoListingsHeld` | An owner holds two listings that show the instance of an ended entry whose detach completed. |
+| `tenure-run-goneWaitsForTheHeldListing` | The entry of `h3` ends and loses its pair. The view goes out, the lister adopts the next listing, and the detach completes. The first view keeps the volume, the next view goes out with the held listing and keeps it, and the gone mark follows. |
+| `tenure-run-goneWaitsForTheHeldListing-gone-asks-the-view-alone` | A gone mark that asks the listing under judgment alone is written behind the first view. The second view judges a listing that shows the instance of a gone entry, retires the volume and breaks `EndedAttachNeverRetires`. |
+
+What these checks do not say:
+
+- The model takes the premise and measures no time. The code bounds each
+  held listing by its age at the judgment and holds the reconciler's least
+  settle time to that age (`DETACH_SETTLE_FLOOR_US == LISTING_HOLD_US`).
+- The schedule keeps the shard record's tenure: no takeover, restart or
+  transfer steps beside a held listing, so the stamp of a held listing meets
+  no later tenure.
+- The owner holds one listing beside the one under judgment.
+- The search is cut at its bound.
+- Every other schedule starts each poll by its own listing read
+  (`readListing`) and holds no listing beside it.
 
 ### Reclaim schedule
 

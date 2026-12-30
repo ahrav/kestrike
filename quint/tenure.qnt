@@ -253,7 +253,10 @@ module tenure {
   /// closing write changes none of them, so `stale` holds the one further comparison an exact write makes.
   /// Two further fields hold a fence's mark in doubt: the host whose mark write is out with its commit open, "" for
   /// none (`markOut`), and the host whose volume record the loop owes a write-back, "" for none (`markOwed`).
-  type Start = { page: int, stale: Set[int], paused: Set[int], markOut: str, markOwed: str }
+  /// Three hold the listing an owner adopted while its view was out: the listing (`listing`) and the owner and `E`
+  /// its read saw (`listedBy`, "" for none, and `listedE`).
+  type Start = { page: int, stale: Set[int], paused: Set[int], markOut: str, markOwed: str,
+    listing: Set[str], listedBy: str, listedE: int }
   pure val EVENTS = Set("reset", "abort", "queueDelete")
   pure val VOLUMES = Set("v1", "v2", "v3", "v4")
   /// A stale attacher is a fleet host whose attach event the volume record holds; an unrecorded one is software
@@ -383,7 +386,8 @@ module tenure {
     detaches: Set(), absent: Set(), unshown: Set(), roleEnds: Set(), spared: Set(), endedPolls: Set(),
     rereads: Set(), report2s: Set(), rekeys: Set(), judged: Set()
   }
-  pure val ST0: Start = { page: 0, stale: Set(), paused: Set(), markOut: "", markOwed: "" }
+  pure val ST0: Start = { page: 0, stale: Set(), paused: Set(), markOut: "", markOwed: "",
+    listing: Set(), listedBy: "", listedE: 0 }
   action init = all {
     rec' = { g: 1, active: "v1", owner: "h1", e: 0, spare: "v2", spareHost: "h2", standby: "h2" },
     pending' = Set(), decided' = Map(), procs' = Map(), activations' = Set(), history' = Set((1, "v1")), bumps' = Set(),
@@ -718,16 +722,18 @@ module tenure {
   /// The reconciler marks ended entry `i` gone once its detach completed and its clean listings no longer show its
   /// host's instance. The model's listing is consistent, and its second clean listing follows the record read of
   /// every owner poll whose listing read showed the instance: the premise that an owner poll's two reads take less
-  /// time than the interval between the reconciler's two clean listings. An entry behind the takeover fence's mark,
-  /// whose detach that fence completed, is released the same way once its pair dropped (`released`), and a gone
-  /// entry's attach request reads `detached`.
+  /// time than the interval between the reconciler's two clean listings. The premise covers each listing an owner
+  /// holds, the one under judgment and the one adopted beside it for the next view (`heldBeside`). An entry behind
+  /// the takeover fence's mark, whose detach that fence completed, is released the same way once its pair dropped
+  /// (`released`), and a gone entry's attach request reads `detached`.
   action markGone(i: int): bool = {
     val a = rc.attaches.get(i)
     val clean = a.req == "detached" and not(listed.get(rec.active).contains(a.host)) and not(rc.pollRead.contains(a.host))
     val released = a.req == "deposed" and not(a.pair)
       and Set(a.host).intersect(listed.get(rec.active).union(rc.pollRead)) == Set()
     all {
-      rc.attaches.keys().contains(i), a.state == "ended", clean or released, advance("markGone", i), unchangedRestart,
+      rc.attaches.keys().contains(i), a.state == "ended", clean or released, not(heldBeside(a.host)),
+      advance("markGone", i), unchangedRestart,
       unchangedShard, rc' = withEntry(i, { ...a, state: "gone", req: "detached" }), unchangedAttachments,
     }
   }
@@ -870,6 +876,23 @@ module tenure {
     unchangedShard, rc' = { ...rc, pollRead: listed.get(rec.active), poller: rec.owner, pollE: rec.e },
     unchangedAttachments,
   }
+  /// The owner's lister adopts a newer listing while a view is out, or while the owner holds one for its next view
+  /// (`Lister` in `host/lane.rs`, `list` in `host/duties.rs`): the owner holds that listing beside the one under
+  /// judgment, stamped with the owner and `E` its read saw. A newer listing replaces a held one.
+  action listAgain = all {
+    rc.poller != "" or st.listedBy != "", not(retired.contains(rec.active)), turned("listAgain", 0), rc' = rc,
+    unchangedRestart, unchangedShard, unchangedAttachments,
+    st' = { ...st, listing: listed.get(rec.active), listedBy: rec.owner, listedE: rec.e },
+  }
+  /// The owner's next view goes out with the listing it holds: that listing stands under judgment as `readListing`
+  /// leaves one, and the owner holds none beside it.
+  action viewNext = all {
+    rc.poller == "", st.listedBy != "", turned("viewNext", 0), unchangedRestart, unchangedShard, unchangedAttachments,
+    rc' = { ...rc, pollRead: st.listing, poller: st.listedBy, pollE: st.listedE },
+    st' = { ...st, listing: Set(), listedBy: "", listedE: 0 },
+  }
+  /// Whether the listing an owner holds for its next view shows host `h`.
+  def heldBeside(h: str): bool = st.listing.contains(h)
   /// Whether the open poll's tenure is the record's: the owner and `E` its listing read saw.
   def pollCurrent: bool = rc.poller == rec.owner and rc.pollE == rec.e
   /// The poll's record read finds another tenure than the one that read the listing, another owner or the same host at
@@ -2139,6 +2162,23 @@ module tenure {
     settleMark,
   }
 
+  /// The listing schedule over `reclaimInit`: the reclaim of an attach, from its record through its end, its pair's
+  /// drop, its detach and its gone mark, beside an owner whose lister adopts a newer listing while a view is out
+  /// (`listAgain`) and whose next view takes the held listing (`viewNext`). A poll starts by `readListing` only
+  /// while the owner holds no listing for its next view. The shard record keeps its tenure.
+  action listStep = any {
+    nondet h = HOSTS.oneOf()
+    recordAttach(h),
+    nondet i = rc.attaches.keys().oneOf()
+    any { attachRequest(i, true), attachRequest(i, false), lateLand(i), enroll(i), endRead(i), endWrite(i), dropPair(i),
+      detachRequest(i), detachDone(i), markGone(i) },
+    all { st.listedBy == "", readListing },
+    listAgain,
+    viewNext,
+    pollEntries,
+    reportPoll,
+  }
+
   /// The handoff schedule over `reclaimInit`, whose owner serves past its FB with a named standby: the owner's
   /// planned exit, which drains, resumes, restarts or withdraws and transfers, the transfer's outcomes, the
   /// record-named owner's restart with its lineage arm, standby designations and takeovers racing the transfer,
@@ -2476,6 +2516,11 @@ module tenure {
   /// READY-COVERS-RECLAIM or registers the issuer's key ahead of the decision by a second unended process of the
   /// issuer's host.
   val witnessEndedPreemptMovesHolder = ev.act == "endedPreemptLands" and rc.spared.exists(s => s._3)
+  /// An owner holds two listings that show the instance of an ended entry whose detach completed: the one under
+  /// judgment and the one adopted beside it.
+  val witnessTwoListingsHeld = rc.poller != "" and st.listedBy != "" and rc.attaches.keys().exists(i =>
+    rc.attaches.get(i).req == "detached" and rc.attaches.get(i).state == "ended"
+    and rc.pollRead.contains(rc.attaches.get(i).host) and st.listing.contains(rc.attaches.get(i).host))
   /// A mark in doubt lands in this step while its host's instance is listed again.
   val witnessMarkLandsOverRelisting = ev.act == "markLand"
     and listed.get(rec.active).contains(rc.attaches.get(ev.id).host)

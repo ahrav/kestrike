@@ -34315,6 +34315,25 @@
       "reference": "quint/tenure.qnt freshReport and freshWrite, with freshWrite under restartStep at BOUND 15; freshReport stands for the host ID, Register, Acquire and fresh Report as one step, and the activation record, Confirm and page fences as the first medium write"
     },
     {
+      "id": "tenure-gone-waits-for-each-held-listing-model",
+      "property": "FP-SLOT-07; EndedAttachNeverRetires; AttachAfterGone",
+      "transition": "an owner whose lister adopts a newer listing while a view is out with the last one (listAgain) and whose next view takes the held listing (viewNext), beside the reclaim of an attach through its end, its pair's drop, its detach and its gone mark (markGone), in the tenure model under listStep",
+      "invariant": "no poll retires the volume over the listed instance of a recorded attach (EndedAttachNeverRetires) while an owner holds two listings, the one under judgment and the one adopted beside it for the next view: the gone mark of an ended entry waits until neither held listing shows the entry's instance (goneWaitsForTheHeldListing, witnessTwoListingsHeld), which is the premise that the reconciler's second clean listing follows the record read of every owner poll whose listing showed the instance, stated for each listing an owner holds; a gone mark that asks the listing under judgment alone is written behind the first view, and the second view judges a listing that shows the instance of a gone entry and retires the volume (gone-asks-the-view-alone); the ten properties of the reclaim schedule hold over the schedule. LIMITS: the code bounds each held listing by its age at the judgment (LISTING_HOLD_US in host/duties.rs) and holds the reconciler's least settle time to that age, which the model takes as the premise and does not measure; the schedule keeps the shard record's tenure, so the stamp of a held listing is compared with no later tenure and pollSuperseded is no step of it; the owner holds one listing beside the one under judgment, and a newer one replaces it; the search is cut at its bound; every other schedule starts each poll by its own listing read and holds none beside it",
+      "job": "quint",
+      "tests": [
+        "tenure-list-safety",
+        "tenure-reach-witnessTwoListingsHeld",
+        "tenure-run-goneWaitsForTheHeldListing"
+      ],
+      "controls": [
+        {
+          "test": "tenure-run-goneWaitsForTheHeldListing-gone-asks-the-view-alone",
+          "violation": "violation EndedAttachNeverRetires"
+        }
+      ],
+      "reference": "quint/tenure.qnt listAgain, viewNext, heldBeside and markGone under listStep at BOUND 30, which cuts the search eighteen turns behind the run, with each run at its recipe length; the cases are the rows of crates/kestrike-tools/src/quint_check/tenure/held.rs, and each checks the conjunction of the reclaim schedule's ten properties; the code's lister is Lister in crates/kestrike/src/host/lane.rs, and a view takes the listing adopted ahead of its submission (list and view in crates/kestrike/src/host/duties.rs)"
+    },
+    {
       "id": "tenure-mark-in-doubt-settles-model",
       "property": "TAKEOVER-FENCE; SettledMarkNeverLands; TakeoverBehindFence",
       "transition": "the takeover fence's detach of a host (fenceDetach), its mark as an exact-version write of the volume record whose commit is acknowledged or stays open (markSend), that write's later landing (markLand), a detached host that the provider lists again (relist) and the loop's write-back of the record (settleMark), beside the named standby's takeover, in the tenure model under markStep",
