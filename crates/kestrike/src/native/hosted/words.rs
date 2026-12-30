@@ -370,6 +370,8 @@ fn put_again(
 ) -> (Ended, Option<Publisher>, u32, Option<u16>) {
     let rest_us = u64::try_from(REST.as_micros()).unwrap_or(u64::MAX);
     let (mut attempts, mut refused) = (0_u32, None);
+    // The latest attempt that ended `Published` under a session the word did not read, with its owner.
+    let mut unread = None;
     loop {
         attempts = attempts.saturating_add(1);
         let mut ahead = Vec::new();
@@ -379,30 +381,42 @@ fn put_again(
             READ.with_borrow_mut(|act| act.iter_mut().for_each(|act| act()));
             lend_put(handle, object, deadline_us)
         });
-        if let Some(Ok(published)) = &ended
-            && published.outcome() == Outcome::Published
-        {
-            #[cfg(test)]
-            if let Some(act) = PUBLISHED.take() {
-                act();
+        let publisher = match &ended {
+            Some(Ok(published)) if published.outcome() == Outcome::Published => {
+                #[cfg(test)]
+                if let Some(act) = PUBLISHED.take() {
+                    act();
+                }
+                Some(Publisher::of(published, &ahead, &sessions(handle)))
             }
-            let publisher = Publisher::of(published, &ahead, &sessions(handle));
-            return (ended, Some(publisher), attempts, None);
-        }
+            _ => None,
+        };
         if let Some(Ok(failed)) = &ended
             && failed.outcome() == Outcome::Failed
         {
             refused = failed.status().or(refused);
         }
-        let more = matches!(&ended, Some(Ok(completion)) if again(completion.outcome()));
-        if !more || handle.now_us().saturating_add(rest_us) >= deadline_us {
-            return (ended, None, attempts, refused);
+        // A put that published under a session the word did not read is put again, as one whose ending `again` names.
+        let more = match publisher {
+            Some(publisher) => publisher.session.is_none(),
+            None => matches!(&ended, Some(Ok(completion)) if again(completion.outcome())),
+        };
+        if more && handle.now_us().saturating_add(rest_us) < deadline_us {
+            std::thread::sleep(REST);
+            // A sleep that ran late gives no leave to submit at or behind the deadline.
+            if handle.now_us() < deadline_us {
+                if let Some(publisher) = publisher {
+                    unread = Some((ended, publisher));
+                }
+                continue;
+            }
         }
-        std::thread::sleep(REST);
-        // A sleep that ran late gives no leave to submit at or behind the deadline.
-        if handle.now_us() >= deadline_us {
-            return (ended, None, attempts, refused);
-        }
+        // An attempt that published stands ahead of each later one that did not.
+        return match (publisher, unread) {
+            (Some(publisher), _) => (ended, Some(publisher), attempts, None),
+            (None, Some((published, publisher))) => (published, Some(publisher), attempts, None),
+            (None, None) => (ended, None, attempts, refused),
+        };
     }
 }
 
