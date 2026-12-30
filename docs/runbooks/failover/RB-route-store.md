@@ -313,7 +313,14 @@ escalated to `{escalation_store}` with the lines that its read printed. The othe
   every shard read: no row reads `Unobserved` for it, `complete.store` can read true, and `store-unread` stays
   quiet. It leaves the membership of every listed volume unknown for every shard (`Lookup::unknown` in
   `failover/zone_loop/observe.rs`), so while it lasts no lone volume loss in the zone is decided either, and such
-  a loss reads `LossUnconfirmed`. That volume counts nothing beside a loss.
+  a loss reads `LossUnconfirmed`. That volume counts nothing beside a loss. The unit's journal names the record:
+  behind the status line of the tick that first met it, the run prints
+  `tick <n>: looked-up record <key> does not decode (<word>); read it with kestrike-record '<key>'`, once for each
+  record and each word, and one line that names three and counts the others where a tick finds more
+  ([the reconciler guide](../../agents/reconciler.md#undecoded-lookups)). No line says that the record decodes again: the decoder on
+  the same key says it. A line that reads `(Version)` can stand for a record of a later format, as the comparison
+  below reads one: hold the record's `format:` line to the `reads=` range of `family=VolumeRecord` for a `volume#`
+  key and of `family=Receipt` for a `replacement#` key.
 - A shard whose active volume, spare or later-generation replacement volume has no record stays unread the same
   way (`Unobserved`, `StoreUnavailable`, `Absent`): its shard record or receipt names a volume id whose
   `volume#<volume id>` key the store holds nothing under. The absence counts as answered, so the warm-up hold
