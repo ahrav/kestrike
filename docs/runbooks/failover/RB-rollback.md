@@ -1193,7 +1193,10 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   in `failover/rollout/gate.rs`), so that `gate.state` reads one of five states, each under its variant name and
   its reason as a label, as [RB-wave](RB-wave.md) step 3 states. `Admitting`: the tick admitted a
   restart or the retry of a resumed action. `Verifying`: an action is unreleased, a restart of this release lacks
-  full evidence, or the next candidate waits out a cap, the spacing, the canary or a busy host. `Held` with its
+  full evidence, or the next candidate waits out a cap, the spacing, the canary or a busy host.
+  That wait can last for the life of a hold: an exit still reported as `waiting` beside a withdrawal other
+  than `planned` can account for `busy` on the candidate's own host or, on a partner host, count against a cap.
+  `Held` with its
   reason: a zone hold input stands, a zone host's build is unknown (`stale`), a resumed action waits for its
   retry, a candidate's refusal does not wait, a first retry or candidate waits or a delivery is withheld beside a standing move outside the gate, on a view without the verified inventory of the zone's shard records, which reads `store` ([RB-wave](RB-wave.md), What the code does), or, on a later tick, the authorization has expired. `Halted` with
   its reason: a halt input stands; the tick latches again after it takes the command, so a rollback that cleared a

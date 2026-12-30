@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 125 |
+| Revision | 126 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -11,7 +11,7 @@
 | Global abort | A step would name a replacement standby, create a volume, or act on an unknown transfer outcome before a record read issued after it. |
 | Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{report_viewer}`; `{store_read_role}`; for step 1's Deviation on a target that runs the owner program, read access to `{owner_config}` on the owner's host and on the target's, as the owner's user or as root, the two paths from `{owner_inventory}`; for step 4's Deviation on a stopped outgoing instance, `{ec2_read_role}` for the volume's row and the zone's instance control `{instance_control}` for the start. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
-| Highest effect and overlays | REVERSIBLE (by a second handoff once enrollment names the former owner standby); the point of no return is the transfer write |
+| Highest effect and overlays | REVERSIBLE (a second handoff back requires the target to serve as owner and the former owner to be named standby); refusals include busy and owner-not-serving; non-serving target, step 4; the point of no return is the transfer write |
 | Execution ownership | `{oncall}` executes. Step C1 is held by the operator of each client host of the shard, a person no parameter of the operator file names: `TBD - BLOCKS EXECUTION`. |
 | Verification | For a confirmed non-enqueue at step 2: the enqueue result (readback: `TBD - BLOCKS EXECUTION`) is recorded as `Closed` or `Full` against the request's id, with no decision to record. For a handoff refused by the gate at step 2: the decision and its reason are recorded beside a read of the shard record issued after the refusal, which names the owner at step 1's `(g, E)` or another tenure that no write of this procedure made, and for `receipts` the escalation is acknowledged. For a moved shard: the shard record names the target owner at `E + 2` or above and the target's entry reads `serving` at the record's tenure; the former owner's exit reads `exited`, or the former owner keeps reporting `withdrawn` or `waiting` and that status is recorded, or its reports stopped and the missing exit is recorded: the record and the target's entry verify the service, whatever the former owner reports. The gate verifies that handoff's action only once a report of the former owner showed the exit `withdrawn`, `waiting` or `exited` under the action's id in an entry for its shard whose `entries.withdrawal` read `planned` when the gate read the report as fresh, one tick of the gate read the record at exactly `E + 2` with the target's entry at that tenure reporting `entries.recovery.kind` `lineage` and `entries.recovery.outcome` `completed`, beside `entries.ended` `role-changed` where the target's report is of schema 10 or of a later one (step 4, condition 6), and a new standby is enrolled, with the shard row `Protected`, the target's entry counts a served read and `{wave_window_us}` has passed since the admission (step 4 lists every condition); until then the action keeps its slot, and an action whose gate holds neither reading is released by an approved `Abandon` alone, whose target proof reads `TBD - BLOCKS EXECUTION` while the former owner's host is live ([RB-wave](RB-wave.md) step 7). The gate checks that the entry with the matching exit gives `planned` as its withdrawal cause, not that the former owner submitted its transfer write or that the write moved the record, so the release alone certifies neither a recovery expectation on the handoff nor an exact membership. For a shard that resumed in place: the shard record still names the original owner at its `(g, E)`, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`; a retry that verifies has moved the shard, and the first branch then applies. For a shard whose owner restarted once on its own tenure, after a refused transfer write or an unknown one that left the record at its tenure (step 3): the shard record names the original owner at its generation and at a higher attempt counter, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`. For a drained host: no shard record names it owner, and no record names it standby where step 5's check 5 named another host or none; a drain in which it gained such a role is recorded as open, with the gained role and the acknowledged escalation. |
 | Escalation | `{escalation_owner}` |
@@ -144,6 +144,13 @@
   `{directory_file}`. The gate admits a handoff to any
   host that is not retired, a `draining` one included (`failover/zone_loop/deploy.rs`), so a target under another
   drain is refused here: the handoff would give a drained host a new role.
+  For a new handoff, check two readings in the named standby's fresh report (`{report_viewer}`):
+  the gate needs the fields of the wait's entry together (`entries.shard`
+  and `entries.volume` match the shard and its active volume, `entries.role` is `standby`, and
+  `entries.named` is `true`) and room in the host's `headroom.recovery` (`used` below `limit`);
+  if the gate reaches that gauge and finds `unavailable` or full (`used` equals `limit`), read
+  `headroom` on the handoff command's `Refused` decision in `TickOutcome.decisions`
+  (`ZoneLoop::deployed` readback: `TBD - BLOCKS EXECUTION`), not from `gate.reason` in `status.json`.
 - **Action:** read both records; read the target's report entry (`entries.phase` `standby`, role standby,
   `entries.named` true and `entries.readiness` other than `detached`: an entry in another phase, `parked`
   among them, is no standby to the gate, which refuses the handoff `enrolling`) and the shard row in
@@ -360,6 +367,18 @@
   exit or roll the detail names to end, or for the named action's release, or for the end of a named abandoned action's request, and send again. A wait for a named move takes the bound of the wait for a `HostMoved` behind `store`, below, counted and started again as that one is: past it with the named move still standing, record the handoff as refused `busy`, with no resend, with the decision and its detail, and escalate to `{escalation_owner}`. The shard's unreleased
   action stays through the `Resume` of the `takeover` halt that the change of owner latched
   ([RB-wave](RB-wave.md) step 5), until its own evidence or an `Abandon` releases it.
+  `Refused` with `owner-in-flight`: check whether the sending host or its target stands by for another owner
+  whose exit reads `waiting` beside the withdrawal `unheld`.
+  `Refused` with `standby-in-flight`: check the standbys named by the shards the outgoing host owns;
+  a standby host whose own exit stays `waiting` beside the withdrawal `unheld` can remain
+  in flight while the gate still sees that entry.
+  `Refused` with `host-cap`: with the sending host counted once, more than `{wave_hosts}` hosts would take a place
+  under the cap ([RB-wave](RB-wave.md#what-the-code-does), What the code does, states which host takes one); look for a
+  partner whose exit stays `waiting` beside a withdrawal other than `planned`, since its report can keep that host in
+  the count for the life of the hold.
+  `Refused` with `handoff-cap`: with the requested handoff included, the transfer count exceeds `{wave_handoffs}`;
+  even after a partner's handoff is abandoned, its exit can count as a transfer for the life of a hold
+  if the report keeps showing `waiting` beside a withdrawal other than `planned`.
   `Refused` with `spacing`: the gate admitted another action on the owner host, released or not, or first rebuilt, less than
   `{wave_spacing_us}` ago; wait out the rest and send again. The admission checks read the whole owner host: a
   ready standby for every shard it owns, and a serving owner with no roll due or active for every shard it stands
@@ -1207,6 +1226,19 @@
   that started between the two handoffs holds no count of the first. The page `moved-unserved` fires for that
   count on a loop outside its warm-up hold. A loop under the hold, as the reconciler service of this tree is for
   a run whose every admitted directory listed a host, counts the shard in `part.moved_unserved` and pages nobody.
+  A second handoff back requires the target to serve as owner and the former owner to be named standby. Apply steps 1
+  and 2 to that handoff. Read the reason in the gate's `Refused` decision for a `Handoff` back under a new id: if
+  earlier checks pass, `busy` while the first action occupies the target, or `owner-not-serving` after release if the
+  target's fresh report has no owner entry for this shard and active volume at the record's tenure or the first such
+  entry is not `serving`, is withheld or has a refusal. Until the target serves, send no handoff back: for a restart
+  hold follow the matching signal above; for `Local::Ended` read
+  [the ended-target section](#a-transfer-to-an-ended-target) with
+  [the `need-fresh` conditions](RB-route-recovery.md#reading-owner-attach-ended-beside-need-fresh); for a refused load
+  use [RB-blocker](RB-blocker.md) step 3 on its step 2 fields or [RB-route-recovery](RB-route-recovery.md) on
+  `load-refused` or `load-refused-clock`; for host loss follow
+  [RB-route-standby-capacity](RB-route-standby-capacity.md) on `need-fresh` or [RB-blocker](RB-blocker.md) on its
+  entry conditions ([Q1](RB-blocker.md#step-q1-read-the-premise) on `Protected` with `QuorumUnreachable`); without a
+  matching route escalate to `{escalation_owner}` with the shard-record read.
 - **Evidence:** four records, kept apart: the current owner and tenure, as the shard record names them; the
   service on that owner, as this step's Action reads the target's entry; the disposition of the gate's handoff
   slot, held while the gate's action list shows the action, or its retry under the derived id (step 3),
