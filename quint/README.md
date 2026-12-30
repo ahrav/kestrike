@@ -17804,3 +17804,155 @@ the volume's record, a journal and a checkpoint slot, the drain of a range
 beside living siblings, a third host, a store that returns an older record, the
 time from an admission to the datagram's leaving the host and a client killed on
 a host with no IOMMU are absent.
+
+## Shared page answered ahead of its write
+
+[tails.qnt](tails.qnt) models a page of last bytes that several objects share, where
+a fill is answered ahead of that page's write. A fill lays its first page on a unit of
+its own and the last 1 to 128 bytes of its body on one row of the open page. It is
+answered behind the good end of its own unit: the index names it, and its row stands
+in the writer's list in memory. Its INSERT names the page, so it joins the journal
+behind the page's good end. Until then the object stands in memory alone.
+
+Two models hold this form, and each statement has one of them as its owner.
+
+| Model | What it holds |
+|---|---|
+| [tail.qnt](tail.qnt), [the shared tail page model](#shared-tail-page-model) | The two steps of the publication, the REMOVE of a recorded earlier version at the answer, the INSERT that is dropped for a fill that left, the failed page that takes its pending fills out, the planned stop that journals each object, and the return of the units. |
+| `tails.qnt` | What a read takes for the row, the end of the wait for the INSERT, a bad end of the page in two steps, the count of a stop that ends inside its bound, and the journal against the index, key by key. |
+
+`tails.qnt` takes the two steps of the publication as its ground and restates no
+property of `tail.qnt`. Its instance is three fills over two keys, two slots and two
+pages, in one tenure that writes and one that reads behind a start. A fill's number is
+its version and stands for its bytes.
+
+| Step | What it does |
+|---|---|
+| `begin` | A fill takes its own unit, whose write leaves, the lowest free slot, and a row of the open page. Where no page is open it opens the lowest blank one. |
+| `endOwn`, `abandon` | The terminal of the own unit's write, good or bad. A fill with no answer can end: its client left, or the owner refused its publication. Its row stays on the page. |
+| `answer` | Behind the good end of the own unit. Ahead of the page's end the object joins the index with its row in the list, and its INSERT waits. The REMOVE of a recorded version that it replaces joins the journal in this step, and a version whose own INSERT still waits loses that INSERT for good. Behind the page's good end the answer is one record with the INSERT. A version that an INVALIDATE covers gets no answer. |
+| `send`, `endPage` | The one write of the open page, and its terminal: good with the whole page on the drive, or bad with none, a part or the whole of it there. |
+| `record` | The INSERT, behind the page's good end. The row leaves the list, and a read takes it from the page. |
+| `expire`, `leave` | The wait for the INSERT ends, and from there the object gets none. An object whose wait ended, or whose page ended badly, leaves the index and the list in a step of its own. Until then a read still takes its row from the list. |
+| `invalidate` | An acknowledged INVALIDATE of a key covers each version that a fill has begun. A recorded object leaves with its REMOVE in the journal. One whose INSERT waits leaves with no record, and that INSERT is dropped for good. Its row stays in the list until its page ends. |
+| `beginHit`, `endHit` | A read takes the object from the index and then its row: from the list while the list holds it, asked by the object's whole identity, else from the page on the drive. |
+| `flush` | The journal's next record becomes durable. |
+| `stop`, `endStop` | A requested stop takes no fill, answers none and sends the open page. Pages end and INSERTs join the journal while it waits. At the end of its wait it counts the answered objects whose INSERT still waits. |
+| `cut`, `recover` | A power cut, or the end of the stopped owner: a page under its write lands whole, in part or not, the memory is gone, and the journal keeps its durable records. The next start installs those records in order and leaves out each version that an acknowledged INVALIDATE covers. The tenure behind it serves reads alone. |
+
+### What the model of the answered page keeps
+
+Each property is a state invariant and a conjunct of `safety`, and each has one control,
+a single text replacement of the model's copy that breaks it at the last step of its
+recipe.
+
+| Property | Guarantee | Control |
+|---|---|---|
+| `HitServesItsOwnBytes` | The index gives a key an object that was put under it. A read takes from the list the row of its own object, also where an earlier object of its slot still has a row there, and each object under a read has its first page on the drive. | `tails-control-row-asked-by-the-slot`: the list hands a read the first row of the object's slot. A second object of a slot then reads the row of the first. |
+| `SoundObjectIsServed` | A read fails its check only over a page that ended badly. A read that began ahead of an INVALIDATE, or of a later version, of its object still finds the row in the list. | `tails-control-row-asked-under-the-slot-s-mark`: the list is asked only while the slot's mark says that the INSERT waits. A removal clears the mark, and the read goes to a page that is not on the drive. |
+| `JournalNamesTheIndex` | For each key the journal of the writing tenure names the object of the index or none. A flush of that journal therefore leaves a later start no version that the index did not hold. | `tails-control-INVALIDATE-leaves-the-waiting-INSERT`: the INVALIDATE takes the object out of the index and leaves its INSERT waiting, so the journal later names an object that the index does not hold. |
+| `LostIsAMiss` | Each object of the index can be read, behind a start as well: its first page is on the drive, and its row is in the list or on the drive. An answered object whose page ended badly keeps its row in the list until it leaves the index. | `tails-control-bad-end-keeps-its-objects-in-the-index`: a bad end takes the rows of its page out of the list and leaves the objects in the index. |
+| `StopCountsItsLosses` | The count of a stop that ends inside its bound is the number of objects in the index that no INSERT of the journal names. | `tails-control-stop-counts-no-answered-object`: the stop counts none. |
+
+Two of the five controls stand in the family `tail` in that model's form, and stay
+here because their property would have no failing case without them:
+`tail-control-dropped-INSERT-that-still-comes` beside
+`tails-control-INVALIDATE-leaves-the-waiting-INSERT`, for `JournalNamesTheIndex`, and
+`tail-control-failed-page-s-answered-fills-stay-visible` beside
+`tails-control-bad-end-keeps-its-objects-in-the-index`, for `LostIsAMiss`. An INSERT
+ahead of the page's end and a REMOVE that waits for the page's end have their controls
+in the family `tail` alone.
+
+A read does not show an INVALIDATE that leaves the INSERT waiting. The index of the
+tenure holds no such object, and the next start leaves the version out by the
+coverage. The journal shows it: it names a version that the index does not hold, and a
+load that omits an entry by its coverage counts that entry.
+
+The premises:
+
+- UNIT: a unit that a fill or a page took stays taken for the run. No step gives one
+  back, and the model says nothing of when one may come back.
+- SLOT: a slot goes to a new fill once its object left the index, or its fill ended
+  with no answer, and no read holds it. The row of the earlier object can still stand
+  in the list then.
+- COMPLETED-LANDS and DURABLE: a write that ended with success landed whole, and it is
+  on the drive behind every cut, as a flushed journal record is.
+- SEAL: a page that landed in part fails its seal, and a read takes no row of it.
+- COVERAGE: an INVALIDATE is acknowledged behind the committed write of its coverage,
+  which every later start reads.
+
+### What a cut costs behind an answer
+
+A power cut takes what stands in memory alone. An object that was answered and has no
+durable INSERT is gone at the next start, with its page whole on the drive or not, and
+its key is a miss (`tails-reach-cut-behind-an-answer-leaves-the-key-a-miss`). Where
+that object replaced a recorded version, the REMOVE of that version joined the journal
+at the answer. A cut ahead of the REMOVE's flush leaves the earlier INSERT alone on
+the drive, and the next start serves the earlier version again
+(`tails-reach-replaced-version-read-again-where-the-cut-took-its-REMOVE`). Both are
+the stated limit of every fill, with a shared page and without one:
+[the durability guarantees](../docs/durability-guarantees.md) give the records of the
+unflushed tail as what a power cut finds, and an acknowledged REPLACE in it reverts
+its key. An acknowledged INVALIDATE is no part of that limit, since its coverage is
+committed ahead of its acknowledgment.
+
+### The cases of the answered page
+
+[The family `tails`](../crates/kestrike-tools/src/quint_check/tails.rs) has 17 cases:
+the typecheck, one search, ten directed runs and the five controls. `tails-safety`
+checks `safety` over the whole state graph of the instance, with two reads under way
+at the most: 4,801,111 distinct states at a depth of 29. `BOUND` is 0 there, and the
+model counts no step. A directed run and a control bind `BOUND` to the length of their
+recipe and declare a trace of one state more, so each ends at its recipe's last
+action.
+
+| Directed run | What it reaches |
+|---|---|
+| `tails-reach-read-takes-the-row-from-the-list-ahead-of-the-page` | A read of an answered object while its page is open: the row comes from the list, and nothing of the page is on the drive. |
+| `tails-reach-read-takes-the-row-from-the-page-behind-the-record` | A read behind the INSERT: the list holds no row, and the read takes it from the page. |
+| `tails-reach-read-across-an-INVALIDATE-takes-the-row-from-the-list` | A read takes the object, an INVALIDATE takes it out of the index, and the read then finds the row in the list, whose entry stays until the page ends. |
+| `tails-reach-second-object-of-a-slot-takes-its-own-row` | An object leaves the index by an INVALIDATE while its page is open, a later fill takes its slot and is answered, and a read of the later object takes its own row beside the earlier one's. |
+| `tails-reach-wait-for-the-INSERT-ends-and-the-object-leaves` | The page landed, the wait for the INSERT ends, and the object leaves with no record, its page whole on the drive. |
+| `tails-reach-object-of-a-failed-page-is-read-from-the-list-until-it-leaves` | A page ends badly with a part of it on the drive. A read of its answered object still takes the row from the list, and the object then leaves with no record. |
+| `tails-reach-page-lands-for-the-answered-object-beside-a-fill-with-no-answer` | Two fills share a page and one ends with no answer. The page lands with both rows, and the answered object is recorded and read from it. |
+| `tails-reach-stop-counts-the-answered-object-with-no-INSERT` | Two objects are answered, a stop sends their page, one INSERT joins the journal, and the stop's wait ends with a count of 1. |
+| `tails-reach-cut-behind-an-answer-leaves-the-key-a-miss` | [A cut behind an answer](#what-a-cut-costs-behind-an-answer), with the page whole on the drive. |
+| `tails-reach-replaced-version-read-again-where-the-cut-took-its-REMOVE` | A cut ahead of the flush of the REMOVE that the later version's answer queued: the next start reads the earlier version again. |
+
+The seventeen cases gave their outcomes under `quint-check` in 173 and in 176 seconds
+over two runs, one case at a time with eight workers on a 32-vCPU share of a Graviton4
+host with no other run beside them, with the aarch64 builds of the pinned releases.
+The search took 102 seconds in each run and each other case under 5.
+
+### What the model of the answered page leaves out
+
+The model has no clock. The page's wait behind its first row, the 50,000 microseconds
+in which a refused INSERT is tried again and the stop's bound are an order of steps:
+`send`, `expire` and `endStop` can come at any step. It checks no liveness, so it does
+not show that an object whose page ended badly leaves. An INSERT that the journal
+refuses for a while is a `record` that comes at a later step, and a removal that the
+index refuses for a while is a `leave` that comes at a later step; the model counts no
+attempt. The list has room for every answered object of the instance, where the
+writer's holds 256 and answers a fill that finds it full behind its page, which is the
+`answer` behind the page's good end. A row lies in the list alone: a slot with a place
+in the table of kept last bytes keeps the row there for as long as its object lives,
+under the same compare of the object's identity, and the model has no such place. An
+eviction takes the road of the INVALIDATE without its coverage and is no step. A stop
+ends its tenure, where the owner can resume a drain and take fills again. A checkpoint
+is no part of the model, since no property here asks for one.
+
+SLOT asks less than the writer's code holds, and less than `tail.qnt`, where a slot
+stays held to the end of its page's write
+(`tail-control-slot-used-again-ahead-of-the-tail-page-s-end`). In the code an entry of
+the list keeps a read right on its object for as long as it holds a row, a slot comes
+back at zero rights alone, and the place beside a slot is cleared in that return. So
+the code has no two rows on one slot, and `tails-control-row-asked-by-the-slot` shows
+what the compare of the identity holds without that right.
+
+Two slots let two fills be under way at one time. A search with three slots, one for
+each fill, and one read is no case: by hand it ended once with 7,097,361 distinct
+states at a depth of 29 in 145 seconds and nothing broken.
+
+The return of a unit, the MOVE of a member to another page, the count of a page's
+members and the pass that reads it: set down. No trace ties a step of the model to a
+function of the writer.
