@@ -1036,8 +1036,10 @@ operations wait at the client, and each ends by its deadline. The owner holds a 
 and its puts on places apart: 2 places for the gets of each of two
 clients beside 4 common ones, 8 for the gets of an owner's one client, and 2 for a client's
 puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
-that cap. A get past its client's own places that finds no common one ends in pressure and a put past
-its client's places ends `Failed`, each with status 7, whatever the other kind holds. A get
+that cap. A get past its client's own places that finds no common one ends in pressure with
+status 7, whatever its client's puts hold. A put past its client's places waits at the client,
+since the owner's READY states their count. Toward an owner on `hdd`, which states none, and at
+a client of an earlier build it ends `Failed` with status 7. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places.
@@ -1610,6 +1612,20 @@ in 32 ([Under a stated rate](#under-a-stated-rate)). The mark falls with `object
 since the plan builds it from the units of the largest object. So fewer
 objects rest on the volume than the table above gives, and the plan refuses a
 volume whose units do not hold the mark and one largest object beside it.
+
+**What a slow drive costs an owner's puts.** A put holds its place at the
+owner from its BEGIN until its object is published, and that waits for the
+write of its body. So a drive whose writes are slow and do not fail slows the
+puts and by itself refuses none: in one write time an owner publishes at most
+its 23 puts, and a client at most its 11. In one run on a simulated drive two
+clients kept 11 puts of 4,096 bytes each in flight for 2 s of slow writes.
+They published 1,078 a second at 20 ms a write, 440 at 50 ms and 110 at 200 ms,
+the median put took one write time, and none was refused. With the journal full
+beside them a put took up to two write times. A client's further put waits at
+the client, and ends `NotStarted` where its deadline comes first. The same rule
+holds on `ebs` and on `hdd` at their own counts of puts, and on `hdd` a put past
+the client's count ends `Failed` with status 7. Act on the drive: a restart of
+the owner meets the same one.
 
 **What a slow store costs an owner.** What a removal frees returns once the
 store has acknowledged a certified end above it, so the reserve has to last
@@ -2284,6 +2300,9 @@ every reach:
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A
+  region goes on to 65,539 blocks on `nvme` and on `hdd`, and to 65,539 or
+  262,147 where a volume's rate or its passes ask for it
+  ([The delta region of a volume](#the-delta-region-of-a-volume)). A
   PUT's publication, an invalidation, an eviction and an expiry are each a
   change. The log seals a block when the next record no longer fits it. It
   also seals a block whose oldest record has reached the age the plan gives
@@ -3132,13 +3151,16 @@ Two rules for a planner follow from the two bounds:
   commands on an EBS volume (`CapturePolicy::in_runs` in
   `crates/kestrike/src/storage/recovery/capture_policy.rs`; `UNIT_ENTRIES` in
   `crates/kestrike/src/failover/records.rs`). The roll stops fills while
-  its pass runs. At 4,096 keys or more the layout holds 16,387 delta blocks
-  whatever the keys, so there the share of changes that an owner refuses
-  for its passes grows with its keys times its changes a second times the
-  device's answer time; below 4,096 keys the blocks grow with the keys, and
-  the share does not grow with them. This page gives a pass no length in
-  seconds, since the plan holds no answer time of a device. A roll that has
-  not withdrawn the tenure inside 10 seconds resumes it in place.
+  its pass runs. The least region of an EBS volume holds 16,387 delta
+  blocks from 4,096 keys on, that of the other kinds 65,539 from 16,384 keys
+  on, and a longer one stands where the volume's rate or its passes ask for
+  it ([The delta region of a volume](#the-delta-region-of-a-volume)). Over a
+  region of one length the share of changes that an owner refuses for its
+  passes grows with its keys times its changes a second times the device's
+  answer time, and a longer region lowers it. While the blocks still grow
+  with the keys, the share does not grow with them. This page gives a pass no
+  length in seconds, since the plan holds no answer time of a device. A roll
+  that has not withdrawn the tenure inside 10 seconds resumes it in place.
 - **The time a suffix step takes bounds the changes a second.** A suffix
   step reserves the log 2,048 blocks above its head, and
   the owner sends a step ahead of its period once the head stands within
@@ -3492,9 +3514,10 @@ document gives the time in which an owner is dark across a restart.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
   of owners.
 - Rest more objects on a larger volume once the keys bind.
-- Record more than 16,387 delta blocks of changes in a tenure that takes
-  each block once, as a tenure does behind a write of its metadata area that
-  ended without a success the device posted
+- Record more blocks of changes than its delta region holds, 16,387, 65,539
+  or 262,147 by the volume, in a tenure that takes each block once, as a
+  tenure does behind a write of its metadata area that ended without a
+  success the device posted
   ([How a tenure ends](#how-a-tenure-ends)).
 - Release an invalidated key's entry: coverage never shrinks, and a
   saturated page refuses its keys for the shard's life.

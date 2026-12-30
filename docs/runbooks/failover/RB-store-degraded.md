@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 91 |
+| Revision | 92 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -55,12 +55,25 @@
   `Rerun::Withdrawn`. Where that end comes ahead of the tenure's third refused write, `store-refused-rate`
   stays silent. The store denies each rerun's bump as well: the rerun holds with no entry in the host's
   reports, so no row that reads an entry fires for it, and its signals are `producer-missing` and
-  `shard-silent` ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)). A shared-reach owner whose
-  reads fail and whose writes commit serves and takes mutations as before, and `store-unavailable-rate` fires
-  for it. A store-wide outage fails each serving owner's reads, two a view, so `store-unavailable-rate` opens
+  `shard-silent` ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)). A store-wide outage fails each
+  serving owner's reads, two a view, so `store-unavailable-rate` opens
   one ticket for each serving owner behind six failed views, beside `store-unread` for the reconciler's own
   reads. Read `store-unread` first: where it stands for the zone, the owners' tickets are that one outage, and
   they are folded into its ticket.
+- **A shared-reach owner whose reads fail and whose writes commit keeps its tenure and loses its service in two
+  parts.** Its GETs read as misses once its last own shard-record read is more than 5 s old and a peer of its zone
+  reports a later one (the next item): its writes do not renew that age. Its changes end once its journal is full. A
+  checkpoint pass starts, and its Publish leaves, only behind a view that read the shard record, and a journal gets
+  its blocks back behind a Publish alone. So the owner takes fills and INVALIDATEs until no block is left, and from
+  then on it ends each PUT with status 5 (`ObjectPressure`) and declines each INVALIDATE of a cached key. No roll
+  starts, since a roll waits for the same view. Three signs tell the parts apart. `store-unavailable-rate` says that
+  reads fail. `entries.withheld` true, and `shard-unserved` where it lasts, say that GETs read as misses. `publication-stuck` beside a rising `entries.store.unavailable` says that
+  the journal runs full, and changes can still go on for a while. For each of them go to step 1's branch for one
+  owner, and leave the owner running: a restart reads the shard record first and ends there while reads fail, and it
+  gives up what the owner still serves. Behind the first view that reads the record again the same tenure publishes
+  and takes changes, with no operator act. In a simulated run over a small journal, with no peer, the owner took 17
+  fills, then refused each change and served each hit, and took changes again 5 status periods behind the reads'
+  return. How long a journal lasts follows from its region and its load.
 - A serving owner of shared reach keeps answering GETs in a store-wide outage. It answers GETs as misses only when its own
   shard-record read is older than `W_US` (5 s) and an admitted peer of its zone reports a successful
   shard-record read more than `M_US` (1 s) after this tenure's first failed one, and only while that peer read
@@ -395,8 +408,10 @@
     service count as `refused` too, as step 3's Action states. A count that still rises is escalated to
     `{escalation_owner}` with the shard, the owner's host and the counters: a denial goes to the role's
     owner, and `entries.store.refused` that rises in each report beside an `entries.store.unavailable` that
-    stands still points to a denied or rejected write, since the owner's reads return. Go on to step 2 only
-    where another owner's entries or the provider's check show an outage.
+    stands still points to a denied or rejected write, since the owner's reads return. An
+    `entries.store.unavailable` that rises while the two others stand still points to failed reads alone: issue no
+    restart, and read the owner's course in [the first section](#what-the-code-does-during-an-outage). Go on to step 2
+    only where another owner's entries or the provider's check show an outage.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}` where
