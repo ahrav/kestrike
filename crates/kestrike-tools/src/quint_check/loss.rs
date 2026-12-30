@@ -133,6 +133,19 @@ fn flipped() -> Vec<String> {
     [created(), acts(&["lose(3)"]), flip()].concat()
 }
 
+fn returned() -> Vec<String> {
+    [created(), acts(&["relent(1)"])].concat()
+}
+
+fn withdrawing_fenced() -> Vec<String> {
+    [
+        fenced(),
+        acts(&["withdraw(2, 1)"]),
+        acts(&["request(2)"; 3]),
+    ]
+    .concat()
+}
+
 fn stale() -> Vec<String> {
     [
         issued(),
@@ -184,10 +197,39 @@ struct Root {
     name: &'static str,
     prefix: Vec<String>,
     free: i64,
+    /// The action the root's `rooted` wrapper admits at every turn behind its prefix.
+    moves: &'static str,
 }
 
+impl Root {
+    /// The conjunction the root's search holds: the model's `safety` under [`FREE`], and under [`WITHDRAWING`]
+    /// its `withdrawnSafety`, which leaves out the one statement that holds of `step` alone.
+    fn holds(&self) -> &'static str {
+        if self.moves == FREE {
+            "safety"
+        } else {
+            "withdrawnSafety"
+        }
+    }
+}
+
+/// The scheduler that adds a loop's withdrawal, the operator's abandon and retirement by hand and the return
+/// of a lost volume to [`FREE`].
+const WITHDRAWING: &str = "withdrawing";
+
 fn roots() -> Vec<Root> {
-    let root = |name, prefix, free| Root { name, prefix, free };
+    let root = |name, prefix, free| Root {
+        name,
+        prefix,
+        free,
+        moves: FREE,
+    };
+    let withdrawing = |name, prefix, free| Root {
+        name,
+        prefix,
+        free,
+        moves: WITHDRAWING,
+    };
     vec![
         root("init", Vec::new(), 13),
         root("opened", opened(), 9),
@@ -204,6 +246,9 @@ fn roots() -> Vec<Root> {
         root("flipped", flipped(), 9),
         root("dueling", dueling(), 9),
         root("stale", stale(), 9),
+        withdrawing("withdrawing-created", returned(), 6),
+        withdrawing("withdrawing-spared", spared(), 6),
+        withdrawing("withdrawing-fenced", withdrawing_fenced(), 6),
     ]
 }
 
@@ -303,6 +348,26 @@ const STANDS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "withdrawing-created",
+        concat!(
+            r#"receipts.get(1).phase == "created" and receipts.get(1).vol == 3 "#,
+            "and volRecs.get(3).state == PROVISIONED and volumes.get(1).health == RETURNED and ",
+            all_idle!()
+        ),
+    ),
+    (
+        "withdrawing-spared",
+        r#"shardRecs.get(1).spare == 3 and processes.get(1).op == "flip" and processes.get(1).pc == "reread""#,
+    ),
+    (
+        "withdrawing-fenced",
+        concat!(
+            r#"processes.get(2).op == "withdraw" and processes.get(2).pc == "unspare" "#,
+            r#"and processes.get(2).vol == 3 and processes.get(1).op == "flip" "#,
+            r#"and processes.get(1).pc == "recheck" and shardRecs.get(1).spare == 3"#
+        ),
+    ),
+    (
         "stale",
         concat!(
             r#"st.procs.get(2).pc == "call" and st.procs.get(2).rc.attempt == 1 and st.procs.get(1) == IDLE "#,
@@ -355,6 +420,9 @@ const WITNESSES: &[(&str, &str)] = &[
     ("witnessBothHeld", "held"),
     ("witnessAbandonNamedActive", "flipped"),
     ("witnessAbandonNamedSpare", "fenced"),
+    ("witnessSpareWithdrawn", "withdrawing-fenced"),
+    ("witnessHandRefusesSpare", "withdrawing-spared"),
+    ("witnessRetiredByHand", "withdrawing-created"),
     ("witnessReleaseAbsent", "init"),
     ("witnessReleaseUnheld", "opened"),
     ("witnessRetireForeignUnnamed", "init"),
@@ -480,6 +548,42 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
                 "volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1} and shardRecs.get(1) == {g: 2, active: 3, spare: 0, ver: 3} ",
                 "and shardRecs.get(2) == {g: 1, active: 2, spare: 0, ver: 1} and spareWrites.size() == 1 ",
                 r#"and ev.op == "flip" and ev.pc == "volume" and ev.res == "conflict" and ev.vol == 1"#
+            ),
+        ),
+    ]
+}
+
+/// The directed runs that take a turn of [`WITHDRAWING`]. The replay binds no trace of them.
+fn withdrawn_runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
+    vec![
+        (
+            "loss-run-withdrawn-spare",
+            [
+                spared(),
+                acts(&["relent(1)", "withdraw(2, 1)"]),
+                acts(&["request(2)"; 8]),
+                acts(&["request(1)"]),
+            ]
+            .concat(),
+            concat!(
+                r#"receipts.get(1).attempt == 2 and receipts.get(1).phase == "open" "#,
+                "and volRecs.get(3).state == RETIRED ",
+                "and shardRecs.get(1) == {g: 1, active: 1, spare: 0, ver: 3} ",
+                "and volumes.get(1).health == RETURNED and volumes.get(3).health == AVAILABLE ",
+                r#"and ev.op == "flip" and ev.res == "conflict""#
+            ),
+        ),
+        (
+            "loss-run-abandon-by-hand",
+            [
+                created(),
+                acts(&["withdraw(0, 1)"]),
+                acts(&["request(0)"; 7]),
+            ]
+            .concat(),
+            concat!(
+                r#"ev.rw and ev.op == "abandon" and ev.proc == OPERATOR and receipts.get(1).attempt == 2 "#,
+                "and volRecs.get(3).state == RETIRED and volumes.get(3).health == AVAILABLE"
             ),
         ),
     ]
@@ -972,6 +1076,10 @@ fn mutants() -> Vec<(&'static str, &'static str, &'static str, Mutations)> {
             " and p.lost.contains(r.vol)",
             "",
         )]),
+        ("withdrawal-ignores-version", "namedActiveNotRetired", "withdrawing-fenced", vec![pair(
+            "else s.shards.get(p.shard).ver == p.sver\n",
+            "else p.pc == \"unspare\" or s.shards.get(p.shard).ver == p.sver\n",
+        )]),
         ("unknown-raises-attempt", "madeIsRecorded", "issued", vec![pair(
             LOST_REPLY,
             r#"val after = if (not(reply)) {...proc, pc: "raise"}"#,
@@ -1211,12 +1319,16 @@ fn stand(root: &str) -> Result<&'static str, Refusal> {
 const FREE: &str = "step";
 
 /// The turn a `rooted` wrapper scripts behind its prefix where it holds the root's stand: the
-/// stand ahead of [`FREE`].
-fn guarded(stand: &str) -> String {
-    format!("{stand}, {FREE}")
+/// stand ahead of `moves`.
+fn guarded(stand: &str, moves: &str) -> String {
+    format!("{stand}, {moves}")
 }
 
 fn rooted(prefix: &[String], stand: Option<&str>) -> String {
+    rooted_under(prefix, stand, FREE)
+}
+
+fn rooted_under(prefix: &[String], stand: Option<&str>, moves: &str) -> String {
     let len = prefix.len();
     let mut action = String::from("  action rooted = any {\n");
     for (at, step) in prefix.iter().enumerate() {
@@ -1226,10 +1338,10 @@ fn rooted(prefix: &[String], stand: Option<&str>) -> String {
     match stand.filter(|stand| !stand.is_empty()) {
         Some(stand) => writeln!(
             action,
-            "    all {{ turn == {len}, {} }},\n    all {{ turn > {len}, {FREE} }},",
-            guarded(stand)
+            "    all {{ turn == {len}, {} }},\n    all {{ turn > {len}, {moves} }},",
+            guarded(stand, moves)
         ),
-        None => writeln!(action, "    all {{ turn >= {len}, {FREE} }},"),
+        None => writeln!(action, "    all {{ turn >= {len}, {moves} }},"),
     }
     .expect("a String takes every write");
     action.push_str("  }\n");
@@ -1242,23 +1354,26 @@ fn rooted(prefix: &[String], stand: Option<&str>) -> String {
 static GENERATED: LazyLock<Vec<Case>> =
     LazyLock::new(|| generate(&roots(), &checkpoints()).unwrap_or_default());
 
-/// Each wrapper [`rooted`] writes over the family's roots with the turns it scripts, written
-/// once a process in the roots' order: a root's wrapper with the root's prefix, then the
-/// wrapper that holds the root's stand, which scripts the stand ahead of [`FREE`] as one turn
-/// more.
+/// Each wrapper [`rooted_under`] writes over the family's roots with the turns it scripts and the
+/// action it admits behind them, written once a process in the roots' order: a root's wrapper
+/// with the root's prefix, then the wrapper that holds the root's stand, which scripts the stand
+/// ahead of the root's action as one turn more.
 #[cfg(target_os = "linux")]
-static WRAPPERS: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
+static WRAPPERS: LazyLock<Vec<(String, Vec<String>, &'static str)>> = LazyLock::new(|| {
     let mut wrappers = Vec::new();
     for root in roots() {
-        wrappers.push((rooted(&root.prefix, None), root.prefix.clone()));
+        let moves = root.moves;
+        let plain = rooted_under(&root.prefix, None, moves);
+        wrappers.push((plain, root.prefix.clone(), moves));
         if let Some(stand) = stand_of(root.name) {
             let turns = root
                 .prefix
                 .iter()
                 .cloned()
-                .chain([guarded(stand)])
+                .chain([guarded(stand, moves)])
                 .collect();
-            wrappers.push((rooted(&root.prefix, Some(stand)), turns));
+            let held = rooted_under(&root.prefix, Some(stand), moves);
+            wrappers.push((held, turns, moves));
         }
     }
     wrappers
@@ -1266,9 +1381,9 @@ static WRAPPERS: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
 
 /// `stepped` states what the `rooted` wrapper of the search `case` scripts: the turns of the
 /// wrapper of [`WRAPPERS`] that the case's `extra` opens with, a root's prefix and one turn
-/// more for a wrapper that holds the root's stand. Behind those turns runs [`FREE`], the
-/// model's `step`, from the model's own `init` and over the model as the case's `mutations`
-/// leave it. A case the command runs under another step or under none states nothing, and
+/// more for a wrapper that holds the root's stand. Behind those turns runs the root's action,
+/// the model's `step` or its `withdrawing`, from the model's own `init` and over the model as
+/// the case's `mutations` leave it. A case the command runs under another step or under none states nothing, and
 /// neither does a case that is none of [`GENERATED`]: a text that opens with a wrapper and
 /// goes on otherwise than the generator writes it can narrow the action the wrapper names.
 #[cfg(target_os = "linux")]
@@ -1277,12 +1392,12 @@ pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     if f.step.as_deref() != Some("rooted") || !GENERATED.contains(case) {
         return None;
     }
-    let carried = |(wrapper, _): &&(String, Vec<String>)| f.extra.starts_with(wrapper);
-    let (_, turns) = WRAPPERS.iter().find(carried)?;
+    let carried = |(wrapper, _, _): &&(String, Vec<String>, &str)| f.extra.starts_with(wrapper);
+    let (_, turns, moves) = WRAPPERS.iter().find(carried)?;
     Some(Stepped {
         step: "rooted".into(),
         turns: turns.clone(),
-        action: FREE.into(),
+        action: (*moves).into(),
         model_init: true,
         reduced: false,
     })
@@ -1349,8 +1464,9 @@ fn generate(
             settings: bounded(&limit),
             step: Some("rooted".into()),
             extra: format!(
-                "{}  val rootSafety = safety{conjunct}\n",
-                rooted(&root.prefix, None)
+                "{}  val rootSafety = {}{conjunct}\n",
+                rooted_under(&root.prefix, None, root.moves),
+                root.holds()
             ),
             depth: Some(Depth::after(&limit)),
             ..declaration(format!("loss-safety-{}", root.name))
@@ -1366,7 +1482,7 @@ fn generate(
             after: Some((root.prefix.len() + 1).into()),
             extra: format!(
                 "{}  val unreached = not({witness})\n",
-                rooted(&root.prefix, None)
+                rooted_under(&root.prefix, None, root.moves)
             ),
             ..declaration(format!("loss-reach-{witness}"))
         })?);
@@ -1394,6 +1510,17 @@ fn generate(
             .collect();
         cases.extend(checked(name, recipe, &points, outcome)?);
     }
+    for (name, recipe, outcome) in withdrawn_runs() {
+        let [run, reached] = checked(name, &recipe, &[], outcome)?;
+        let len = recipe.len();
+        let run = Case::try_from(CaseFields {
+            extra: format!(
+                "  val runSafety = withdrawnSafety and (turn == {len} implies ({outcome}))\n"
+            ),
+            ..run.fields().clone()
+        })?;
+        cases.extend([run, reached]);
+    }
     for (name, statement, root, mutations) in mutants() {
         let stand = stand_of(root);
         let root = find(roots, root)?;
@@ -1403,7 +1530,7 @@ fn generate(
             settings: bounded(bound(root)?),
             step: Some("rooted".into()),
             after: Some((root.prefix.len() + 1).into()),
-            extra: rooted(&root.prefix, stand),
+            extra: rooted_under(&root.prefix, stand, root.moves),
             mutations,
             ..declaration(format!("loss-mutant-{name}"))
         })?);
@@ -1544,7 +1671,7 @@ pub(crate) fn replay_jobs() -> Result<Vec<Trace>, Refusal> {
             Vec::new(),
         ));
     }
-    for root in roots() {
+    for root in roots().into_iter().filter(|root| root.moves == FREE) {
         let seeds = match root.name {
             "issued" | "released" | "failed" => [0x7900, 0x7901, 0x7902, 0x7904],
             "racing" => [0x7900, 0x7902, 0x7903, 0x7904],
