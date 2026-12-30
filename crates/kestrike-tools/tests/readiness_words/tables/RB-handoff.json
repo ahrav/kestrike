@@ -1050,7 +1050,7 @@
   {"case": "a_committed_handoff_names_the_three_causes_of_a_refusal_digest_or_incompatible",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn command("}, {"before": "\n    }\n"}],
-   "count": {"Command::Resume { .. } => {\n                if self.unsurveyed() {\n                    return (Decision::Refused(Reason::Rebuilding), None);\n                }\n                self.halt = None;\n                self.changed |= self.began.against;\n                if let Some(started) = self.wave.as_mut() {\n                    started.ends.own = 0;\n                    started.ends.beside.clear();\n                }\n                Decision::Accepted": 1}},
+   "count": {"Command::Resume { .. } => {\n                if self.unsurveyed() {\n                    return (Decision::Refused(Reason::Rebuilding), None);\n                }\n                let told = self.halt.take() == Some(Reason::HitsLost);\n                self.changed |= self.began.against;\n                if let Some(started) = self.wave.as_mut() {\n                    started.ends.own = 0;\n                    started.ends.beside.clear();\n                    if told {\n                        started.hits = Hits::Read;\n                    }\n                }\n                Decision::Accepted": 1}},
   {"case": "a_committed_handoff_names_the_three_causes_of_a_refusal_digest_or_incompatible",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn check_in_place("}, {"before": "\n    }\n"}],

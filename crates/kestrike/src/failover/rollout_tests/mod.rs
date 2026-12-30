@@ -38,6 +38,8 @@ mod gate;
 mod handed;
 mod handover;
 mod histories;
+mod hits_kept;
+mod hits_waves;
 mod host_move;
 mod landed;
 mod left;
@@ -322,7 +324,8 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
             ActivatedEpoch::new(record.attempts * 2).unwrap(),
         )),
         serving: Some(Serving::Serving),
-        served: Some(10),
+        served: Some(1_000),
+        missed: Some(0),
         read_defects: Some(0),
         metadata: Some(Metadata::Open),
         retention: kept(),
