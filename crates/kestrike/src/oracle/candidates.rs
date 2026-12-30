@@ -333,7 +333,12 @@ fn ended_before_in(earlier: &Row, row: &Row, segment: Tenure, log: &ActivationLo
 
 /// The latest whole-second sample a live operation of clock domain
 /// `segment` took before `row` was invoked on `row`'s timeline.
-fn sample_before_in(rows: &[&Row], row: &Row, segment: Tenure, log: &ActivationLog) -> Option<u64> {
+pub(crate) fn sample_before_in(
+    rows: &[&Row],
+    row: &Row,
+    segment: Tenure,
+    log: &ActivationLog,
+) -> Option<u64> {
     rows.iter()
         .filter_map(|earlier| earlier.sample().map(|sample| (earlier, sample)))
         .filter(|(earlier, _)| {
