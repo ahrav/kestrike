@@ -30,7 +30,7 @@ use crate::scratch_support::{judged, scratch_root};
 pub(crate) use children::LIMIT;
 use kestrike_tools::ownership;
 use references::{
-    LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
+    LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unheld, unresolved,
 };
 use workflow::{
     ACTION, BASE_REF_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, Quote, REPO, RUNNER_TEMP, Workflow,
@@ -2842,6 +2842,79 @@ fn reference_check_reports_a_missing_chaos_path_and_a_missing_bare_root() {
         "# Guide\n\nRead `chaos/gone.md` under `chaos/`, beside `scripts/`.\n",
     );
     assert_eq!(unresolved(&doc, root), ["chaos/gone.md", "chaos/"]);
+}
+
+/// The names that a document of [`cited_names_stand_in_the_files_that_the_guides_name_for_them`] cites in
+/// a Rust file which does not hold them: the row `answer` of the displaced writer model pairs the model's
+/// line with a case's name, and the file it names holds no case of that name.
+const UNHELD: [(&str, &[&str]); 1] = [(
+    "quint/README.md",
+    &[
+        "a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss of \
+         crates/kestrike/src/host/duties_capture_tests.rs",
+    ],
+)];
+
+/// Each guide and the Quint models' page cite a name in a Rust file that holds it, but for [`UNHELD`]. A
+/// case or a function that a change renames leaves its old name in a sentence that sends a reader to the
+/// file for it.
+#[test]
+fn cited_names_stand_in_the_files_that_the_guides_name_for_them() {
+    let root = root();
+    let mut documents = guidance(&root);
+    documents.push(root.join("quint/README.md"));
+    let unheld: Vec<(PathBuf, Vec<Text>)> = documents
+        .into_iter()
+        .map(|doc| {
+            let shown = doc
+                .strip_prefix(&root)
+                .expect("a document stands under the root")
+                .to_path_buf();
+            (shown, unheld(&doc, &root))
+        })
+        .filter(|(_, names)| !names.is_empty())
+        .collect();
+    let stated: Vec<(PathBuf, Vec<Text>)> = UNHELD
+        .iter()
+        .map(|(doc, names)| {
+            (
+                PathBuf::from(doc),
+                names.iter().copied().map(Text::from).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(unheld, stated);
+}
+
+#[test]
+fn the_name_check_reports_each_cited_name_that_its_file_does_not_hold_as_a_word() {
+    let scratch = Tree::new();
+    let root = scratch.path();
+    directory(&root.join("crates/a/src"));
+    write(
+        &root.join("crates/a/src/lib.rs"),
+        "fn held() {}\n\n// `noted` stands in a comment.\nfn held_longer() {}\nmacro_rules! made { () => {}; }\n",
+    );
+    let doc = root.join("guide.md");
+    write(
+        &doc,
+        "# Guide\n\n\
+         `held` of `crates/a/src/lib.rs`, `held()` in `crates/a/src/lib.rs:1`, `made!` of\n\
+         `crates/a/src/lib.rs` and `noted` in `crates/a/src/lib.rs` stand there.\n\
+         `gone` of `crates/a/src/lib.rs`, `longer` in `crates/a/src/lib.rs:4:4` and `parted`\n\
+         of `crates/a/src/lib.rs` do not.\n\n\
+         `a::gone` of `crates/a/src/lib.rs`, `gone` of `crates/a/src/absent.rs`, `gone` of\n\
+         `a/src/lib.rs` and `gone`, of `crates/a/src/lib.rs`, are not read.\n\n\
+         ```text\n`gone` of `crates/a/src/lib.rs`\n```\n",
+    );
+    assert_eq!(
+        unheld(&doc, root),
+        [
+            "gone of crates/a/src/lib.rs",
+            "longer of crates/a/src/lib.rs",
+            "parted of crates/a/src/lib.rs",
+        ]
+    );
 }
 
 /// `claim_block` returns the text after the first `sh` fence under `## The readiness claim` of

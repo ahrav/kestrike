@@ -42,7 +42,11 @@ review-workflow contract cases, which also check that every link, every
 anchor, and every backticked path that opens with a repository directory
 in `REVIEW.md`, `AGENTS.md`, `docs/agents/` and the pages of
 `docs/runbooks/failover/` resolves in a clean clone, but for the four
-placeholders that the runbooks' `README.md` writes.
+placeholders that the runbooks' `README.md` writes. One of those cases also
+reads each place of `REVIEW.md`, `AGENTS.md`, `docs/agents/` and
+`quint/README.md` that cites a name of or in a Rust file, as two code spans
+with `of` or `in` between them and the file's path from the repository's top
+in the second, and fails where the file does not hold the name as a word.
 `.github/workflows/tracker-references.yml`, a workflow of one job on a
 GitHub-hosted runner that starts on pull requests and on pushes to `main`,
 rejects tracker references in the head's tree. Run the same checks locally:

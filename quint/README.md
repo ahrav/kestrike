@@ -14021,7 +14021,7 @@ answer stays out. The owner's cases hold that part:
 - `a_full_pool_returns_each_removal_behind_its_certified_end_and_its_rest_keeps_100_of_100_fills`
   and `a_certified_end_that_stands_still_holds_every_removal_and_the_fills_go_on_once_it_moves`
   of `crates/kestrike/src/storage/volume/removed_slot_tests.rs`;
-- `units_a_load_left_out_return_one_hold_a_turn_behind_the_first_publish_and_each_hold_wakes_a_waiting_put`
+- `units_a_load_left_out_return_hold_by_hold_behind_the_first_publish_and_each_hold_wakes_a_waiting_put`
   of `crates/kestrike/src/storage/volume/warm_tests.rs`; and
 - `a_start_behind_a_failed_unit_serves_its_restored_hits_while_its_fills_wait_for_the_first_publish`
   of `crates/kestrike/src/host/duties_capture_tests.rs`.

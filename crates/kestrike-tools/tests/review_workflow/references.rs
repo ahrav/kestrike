@@ -1,6 +1,7 @@
 //! The reference check of the agent guides. [`unresolved`] reads a Markdown document's lines outside fenced
 //! blocks and returns each link, reference definition and backticked repository path that a clean clone of
-//! the root cannot follow. [`heading_anchors`] returns the anchors GitHub gives a document's ATX headings.
+//! the root cannot follow. [`unheld`] returns each name that those lines cite in a Rust file which does not
+//! hold it. [`heading_anchors`] returns the anchors GitHub gives a document's ATX headings.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -48,9 +49,19 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A(?:[A-Za-z][A-Za-z0-9+.-]*:|//)"));
+/// The directories of the root that a backticked repository path opens with.
+const TOPS: &str = r"chaos|crates|docs|scripts|verification|tla|quint|\.github|\.githooks";
 static CODE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"`((?:chaos|crates|docs|scripts|verification|tla|quint|\.github|\.githooks)/[^`*<>{{}}{SPACE}]*|REVIEW\.md|AGENTS\.md|\.gitignore|Cargo\.toml)`"
+        r"`((?:{TOPS})/[^`*<>{{}}{SPACE}]*|REVIEW\.md|AGENTS\.md|\.gitignore|Cargo\.toml)`"
+    ))
+});
+/// A name cited in a Rust file: a code span of one identifier, with `()` or `!` behind it or neither, then
+/// `of` or `in` between white space, then a code span of a path that opens with a directory of [`TOPS`]
+/// and ends in `.rs`, with a position behind it or none.
+static CITED: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"`([A-Za-z_][A-Za-z0-9_]*)(?:\(\)|!)?`{SPACE}+(?:of|in){SPACE}+`((?:{TOPS})/[^`*<>{{}}{SPACE}]*\.rs)(?::{DIGIT}+(?::{DIGIT}+)?)?`"
     ))
 });
 static POSITION: LazyLock<Regex> =
@@ -196,6 +207,42 @@ pub fn unresolved(doc: &Path, root: &Path) -> Vec<Text> {
                 && !heading_anchors(&reference.path).contains(&reference.anchor)
         {
             missing.push(Text::from(reference.text));
+        }
+    }
+    missing
+}
+
+/// `unheld` returns each name that the prose of `doc` cites in a Rust file of `root`, duplicates included,
+/// where the file does not hold the name as a word: with no character of [`WORD`] directly ahead of it or
+/// behind it. A citation is a code span of one identifier, `of` or `in`, and a code span of a path from
+/// `root` that ends in `.rs`, as [`CITED`] reads it; `unheld` reads the prose lines joined by one space
+/// each, so a line break may part the three. It reads the cited file as it stands, its comments with its
+/// code. Each text it returns is the name, ` of ` and the path.
+///
+/// `unheld` leaves three citations unread. A name that holds `::` can name a module whose file does not
+/// hold the module's own name. A path that names no regular file is [`unresolved`]'s to report. A path
+/// written from below `root`, as the runbooks write the tail of one, opens with no directory of [`TOPS`].
+///
+/// # Panics
+///
+/// `unheld` panics if reading `doc` or a cited file as UTF-8 fails, if resolving a path fails, or where
+/// [`status`] panics.
+pub fn unheld(doc: &Path, root: &Path) -> Vec<Text> {
+    let root = resolved(root);
+    let prose = prose_lines(&read(doc)).join(" ");
+    let mut missing = Vec::new();
+    for cited in CITED.captures_iter(&prose) {
+        let (name, path) = (&cited[1], &cited[2]);
+        let file = resolved(&root.join(path));
+        if !status(&file).is_some_and(|found| found.is_file()) {
+            continue;
+        }
+        let word = compiled(&format!(
+            r"(?:\A|[^{WORD}]){}(?:\z|[^{WORD}])",
+            regex::escape(name)
+        ));
+        if !word.is_match(&read(&file)) {
+            missing.push(Text::from(format!("{name} of {path}")));
         }
     }
     missing
