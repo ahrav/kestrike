@@ -1531,10 +1531,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Ok(())
     }
 
-    /// `verified` returns `false` without changing the fill if the fill is refuted, all lent pieces are checked, or `place` differs from the oldest owed piece's starting payload offset. At that offset, a `checksum` matching the piece's stored CRC32C makes `verified` count the piece and return `true`. A mismatch marks the fill as refuted and returns `false`. A `false` for a `place` past the oldest owed piece records nothing, so callers must call `verified` for that place again.
+    /// `verified` preserves the fill and returns `false` if the fill is refuted or ended, all lent pieces are checked, or `place` differs from the oldest owed piece's starting payload offset. Otherwise, `verified` counts the piece and returns `true` if `checksum` matches its stored CRC32C; on a mismatch, `verified` marks the fill as refuted and returns `false`. Callers must retry `verified` for a later piece when it becomes the oldest owed piece.
     #[must_use]
     pub fn verified(&mut self, place: u64, checksum: u32) -> bool {
-        if self.refuted || self.stated == self.checked {
+        if self.refuted || self.spent || self.stated == self.checked {
             return false;
         }
         let Some(range) = self.extent.layout.chunk(self.check) else {
