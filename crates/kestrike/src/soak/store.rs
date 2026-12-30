@@ -2689,11 +2689,13 @@ fn unguarded(
     /// whose name reads as a staging name of the log's, another spelling of it among them. The look holds the
     /// entry's user to the user of the store's records and counts an entry it cannot read as kept. It syncs
     /// nothing: the look counts a marked entry that the adjacent log accounts for as removed, and the sweep keeps the
-    /// entry behind a failed sync of the log. A failed sync is reported once and is no state of an entry, so,
-    /// like an error of the log's load other than `InvalidData`, it keeps no plan. In every other difference
+    /// entry behind a failed sync of the log, or where its looks behind that sync find the log's name or length
+    /// changed. A failed sync is reported once and is no state of an entry, and neither is such a change, so,
+    /// like an error of the log's load other than `InvalidData`, neither keeps a plan. In every other difference
     /// from the sweep the look refuses a plan.
     /// [`FileLog::judged`] tells the sweep and the look whether the adjacent log accounts for the marks of an entry.
-    /// Before the sweep removes a marked entry, the sweep writes the log's bytes back and syncs the log.
+    /// Before the sweep removes a marked entry, the sweep writes the log's bytes back, syncs the log, and holds the
+    /// log's name to the file it wrote and that file's length to those bytes.
     /// The look counts a marked entry as removed only where `loads` is true.
     fn staging_kept(
         store: &LocalStore,

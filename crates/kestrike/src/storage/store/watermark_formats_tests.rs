@@ -14,8 +14,8 @@ use std::sync::LazyLock;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence, Seen,
-    Watermark, sealed, slot,
+    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence,
+    Resized, Seen, Watermark, sealed, slot,
 };
 use crate::bind::fixture::temp_base;
 use crate::failover::records::{CodecError, NamedCheckpoint};
@@ -3365,6 +3365,194 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_2_file() {
         "each case: the reload, with its error's kind, none for a link at the path, and whether it names a \
          second hard link; whether the file the case wrote keeps its bytes; whether a staged sibling stands; \
          and what the path names behind the reload"
+    );
+}
+
+/// The look that met the log's file at another length, where `error` carries it as its cause.
+fn resized(error: &std::io::Error) -> Option<Resized> {
+    error.get_ref()?.downcast_ref().copied()
+}
+
+/// A reload of either format holds the file it keeps to its table's length, behind its last look at the path. A
+/// file lengthened at the directory's open, behind the reload's exchange, is the kept one: the reload refuses it,
+/// as a later load does, and holds no open file, so the log's next raise replaces the file whole. Where that
+/// file lost its name as well, the reload answers `NotFound`. A file lengthened or cut behind the decode is the
+/// one the reload read: the exchange replaces it with the bytes read, so the marks return and a later load reads
+/// them.
+#[test]
+fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it_read_at_one() {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+
+    use super::DECODED;
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-reload-length", 0o700);
+    let [path, aside] = ["mark", "aside"].map(|name| directory.join(name));
+    let page = Key::Page(shard(1), 4);
+    let behind = Err((InvalidData, Some(Resized::Behind)));
+    let rows = [
+        ("behind the decode", 64, Ok(true), Ok(true), true),
+        ("behind the decode", -1, Ok(true), Ok(true), true),
+        ("at the open", 64, behind, Err(InvalidData), true),
+        (
+            "at the open, renamed",
+            64,
+            Err((NotFound, None)),
+            Err(NotFound),
+            true,
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (format, source, marks) in [
+        ("format 2", V2, unobserved(&committed())),
+        ("format 3", V3, watermark(&committed())),
+    ] {
+        let mut raised = marks.clone();
+        let at = (Version::new(10).unwrap(), (6, 0));
+        assert_eq!(raised.observe(page, at), Ok(true));
+        for (case, by, ..) in rows {
+            put(&path, source);
+            let (from, to) = (path.clone(), aside.clone());
+            let change = move || {
+                let file = std::fs::File::options().write(true).open(&from).unwrap();
+                let length = file.metadata().unwrap().len();
+                file.set_len(length.strict_add_signed(by)).unwrap();
+                if case.ends_with("renamed") {
+                    std::fs::rename(&from, &to).unwrap();
+                }
+            };
+            match case {
+                "behind the decode" => DECODED.set(Some(Box::new(change))),
+                _ => {
+                    // A converting reload opens the directory once ahead of its new file's create as well.
+                    let (mut created, mut change) = (false, Some(change));
+                    SCRIPT.set(Some(Script {
+                        outcomes: Vec::new(),
+                        reached: Vec::new(),
+                        observe: Box::new(move |step| {
+                            created |= step == RecordStep::Create;
+                            if created
+                                && step == RecordStep::DirectoryOpen
+                                && let Some(change) = change.take()
+                            {
+                                change();
+                            }
+                        }),
+                    }));
+                }
+            }
+            let mut log = FileLog::new(path.clone()).unwrap();
+            let reloaded = log.reload();
+            SCRIPT.set(None);
+            assert!(DECODED.take().is_none(), "{format}, {case}: the decode ran");
+            let loaded = log.load();
+            let next = log.raise(&raised, &[page]).and_then(|()| log.load());
+            let row = (
+                case,
+                by,
+                (reloaded.map(|mark| mark == marks))
+                    .map_err(|error| (error.kind(), resized(&error))),
+                (loaded.map(|mark| mark == marks)).map_err(|error| error.kind()),
+                next.is_ok_and(|mark| mark == raised),
+            );
+            seen.push((format, row));
+            std::fs::remove_file(&path).ok();
+            std::fs::remove_file(&aside).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let of = |format| rows.map(|row| (format, row));
+    assert_eq!(
+        seen,
+        [of("format 2"), of("format 3")].concat(),
+        "the source's format, the place and the bytes added there: whether the reload returns the marks, or its \
+         error's kind and cause; whether a later load does; whether a load behind the log's next raise reads the \
+         raise"
+    );
+}
+
+/// The sweep holds the log it wrote back to the count of bytes it wrote, behind the sync and behind its second
+/// look at the log's name. Forty marks in seventy slots are 4,544 bytes in the log's format 2 and 9,088 in the
+/// converted stage's format 3. A log lengthened behind the sweep's read or at the file's sync does not load, and
+/// the stage is kept under the line for such a log. A log cut behind the read has its bytes back with the
+/// write-back, so the stage goes. A log that lost its name as well is kept under the name's own line.
+#[test]
+fn the_sweep_keeps_a_marked_stage_beside_a_log_lengthened_behind_its_read() {
+    use std::os::fd::AsFd;
+
+    use super::DECODED;
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let marks: Vec<_> = (1..=40).map(numbered).collect();
+    let (beside, stage) = (encoded2(&marks, 70), unobserved(&marks).encoded(70));
+    assert_eq!((beside.len(), stage.len()), (4_544, 9_088), "premise");
+    let kept = |found: String| {
+        vec![format!(
+            "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the log \"mark\" beside it \
+             {found}"
+        )]
+    };
+    let unloaded = || kept(format!("does not load: {}", Resized::Behind));
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let renamed = kept(format!(
+        "names another file behind the write-back: {absent}"
+    ));
+    let rows = [
+        ("behind the read", 4_608, unloaded(), true, false),
+        ("behind the read", 4_543, Vec::new(), false, true),
+        ("at the sync", 4_608, unloaded(), true, false),
+        ("at the sync, renamed", 4_608, renamed, true, false),
+    ];
+    let mut seen = Vec::new();
+    for &(case, length, ..) in &rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-sweep-length", 0o700);
+        let [path, staged, aside] = ["mark", "mark.tmp", "aside"].map(|name| directory.join(name));
+        put(&path, &beside);
+        put(&staged, &stage);
+        let from = path.clone();
+        let change = move || {
+            let file = std::fs::File::options().write(true).open(&from).unwrap();
+            file.set_len(length).unwrap();
+            if case.ends_with("renamed") {
+                std::fs::rename(&from, &aside).unwrap();
+            }
+        };
+        match case {
+            "behind the read" => DECODED.set(Some(Box::new(change))),
+            _ => {
+                let mut change = Some(change);
+                SCRIPT.set(Some(Script {
+                    outcomes: Vec::new(),
+                    reached: Vec::new(),
+                    observe: Box::new(move |step| {
+                        if step == RecordStep::FileSync
+                            && let Some(change) = change.take()
+                        {
+                            change();
+                        }
+                    }),
+                }));
+            }
+        }
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(path).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .1
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        SCRIPT.set(None);
+        assert!(DECODED.take().is_none(), "{case}: the write-back ran");
+        let stands = std::fs::read(&staged).is_ok_and(|bytes| bytes == stage);
+        let loads = log.load().is_ok_and(|held| held == unobserved(&marks));
+        std::fs::remove_dir_all(&directory).unwrap();
+        seen.push((case, length, kept, stands, loads));
+    }
+    assert_eq!(
+        seen, rows,
+        "each place and the log's length there: the reports, whether the stage stands with its bytes, and whether \
+         the log loads its marks"
     );
 }
 

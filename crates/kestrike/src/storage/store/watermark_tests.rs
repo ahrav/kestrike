@@ -1359,6 +1359,45 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
     );
 }
 
+/// The look at the log's length answers for the file's names first: a file with no name
+/// left is lost whatever its length, and a second name refuses only the look ahead of a write. Another length
+/// refuses each look in that look's own words, which open with the kind's.
+#[test]
+fn the_look_at_the_log_s_length_answers_for_a_lost_and_a_second_name_ahead_of_the_length() {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+
+    use super::watermark::{Resized, exact};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-one-sample", 0o700);
+    let [path, second] = ["mark", "second"].map(|name| directory.join(name));
+    std::fs::write(&path, [0; 8]).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let looks = || {
+        [Resized::Ahead, Resized::Behind].map(|look| {
+            [8, 7].map(|length| {
+                exact(&file, length, look).map_err(|error| (error.kind(), error.to_string()))
+            })
+        })
+    };
+    let refused = |text: &str| Err((InvalidData, text.to_owned()));
+    let ahead = refused(
+        "invalid data: the watermark file has another length than its table ahead of the write",
+    );
+    let behind = refused(
+        "invalid data: the watermark file has another length than its table behind the sync",
+    );
+    let linked = refused(LINKED);
+    let lost = Err((NotFound, "entity not found".to_owned()));
+    let one = [[Ok(()), ahead], [Ok(()), behind.clone()]];
+    assert_eq!(looks(), one, "one name");
+    std::fs::hard_link(&path, &second).unwrap();
+    let two = [[linked.clone(), linked], [Ok(()), behind]];
+    assert_eq!(looks(), two, "two names");
+    std::fs::remove_dir_all(&directory).unwrap();
+    let none = [[lost.clone(), lost.clone()], [lost.clone(), lost]];
+    assert_eq!(looks(), none, "no name");
+}
+
 /// After an in-place raise's `sync_data` succeeds, the `WRITTEN` hook runs before `dir.links_placed` rechecks the path.
 /// The hook renames another writer's file over the path: the raise returns `NotFound`, and a later load of
 /// the path reads the other writer's marks. The control keeps the path bound to the raised file and reads the raised marks.

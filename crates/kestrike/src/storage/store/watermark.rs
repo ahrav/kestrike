@@ -303,7 +303,8 @@ pub trait WatermarkLog {
     /// # Errors
     ///
     /// The load's error, as for [`WatermarkLog::load`], then the error of the first failed step that makes the
-    /// loaded bytes durable, which leaves the loaded watermark in place with its durability unconfirmed.
+    /// loaded bytes durable, which leaves the loaded watermark in place with its durability unconfirmed. A log whose
+    /// file another writer changed inside the call can hold another watermark, or none that loads.
     fn reload(&mut self) -> io::Result<Watermark> {
         let mark = self.load()?;
         self.record(&mark)?;
@@ -1029,6 +1030,27 @@ struct Table {
     capacity: usize,
 }
 
+impl Table {
+    /// Holds the log's name in `dir` to this table's file and then the file to its table's length, a header and
+    /// `capacity` slots of the written format. The name comes first, so a file that lost its name is `NotFound`
+    /// whatever its length. Ahead of a write the look refuses a file with a second name as well.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` where `name` links another file or none, the look's own error, and the errors of [`exact`].
+    fn stands(
+        &self,
+        dir: &crate::bind::HeldDirectory,
+        name: &std::ffi::OsStr,
+        look: Resized,
+    ) -> io::Result<()> {
+        if !dir.links_placed(name, &self.file)? {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        exact(&self.file, WRITTEN_SLOT * (1 + self.capacity), look)
+    }
+}
+
 /// `Staged` classifies the bytes of a staged watermark for [`FileLog`]'s sweep before the sweep reads the log
 /// beside the stage. A writer stages a file in the format its build writes, and a state directory keeps its
 /// entries across a change of build, so the sweep classifies a stage of each format this build reads
@@ -1053,6 +1075,9 @@ enum Staged {
 }
 
 type Live = (File, Vec<u8>);
+
+/// What the sweep says of a log beside a stage with marks that does not load.
+const UNLOADED: &str = "does not load";
 
 /// `Published` selects how [`written`] publishes the new file: `Create` requires a vacant name, `Over` exchanges
 /// the new file with the file read, and `Replace` renames over any entry.
@@ -1117,8 +1142,9 @@ impl FileLog {
     /// requires `beside` to open and decode the log in `directory` before the unlink, and the sweep writes the
     /// log's bytes back and syncs them ahead of the unlink. Otherwise, the sweep retains
     /// the staged watermark. The sweep drops the staged-file buffer before reading the log.
-    /// After the write-back, the log's name must still link the written-back file on the directory's mount
-    /// before the sweep unlinks the stage.
+    /// After the write-back, the log's name must still link the written-back file on the directory's mount, and
+    /// the file must then hold as many bytes as the sweep wrote back, before the sweep unlinks the stage: a log
+    /// that another writer lengthened behind the sweep's read does not load, and the sweep retains the stage.
     /// For a stage with marks, `beside` refuses a log file that has more than one hard link, and the sweep retains the stage.
     /// `swept` returns `(removed, kept)`: `removed` lists the staging entries the sweep unlinked, and `kept`
     /// includes the staging entries the sweep retains.
@@ -1135,7 +1161,10 @@ impl FileLog {
                 Some(None) => Ok(true),
                 Some(Some((live, held))) => {
                     self.written_back(&live, &held)?;
-                    self.names(directory, &live).map(|()| true)
+                    self.names(directory, &live)?;
+                    exact(&live, held.len(), Resized::Behind)
+                        .map_err(|error| self.keeping(error, UNLOADED))?;
+                    Ok(true)
                 }
             }
         };
@@ -1182,21 +1211,27 @@ impl FileLog {
         }
     }
 
+    /// `error`, by which the sweep keeps a stage that holds marks, with what it `found` of the log beside the
+    /// stage. The error of a misplaced log returns as it is.
+    fn keeping(&self, error: io::Error, found: &str) -> io::Error {
+        match crate::bind::Misplaced::of(&error) {
+            Some(_) => error,
+            None => io::Error::new(
+                error.kind(),
+                format!(
+                    "it holds marks and the log {:?} beside it {found}: {error}",
+                    self.name
+                ),
+            ),
+        }
+    }
+
     fn beside(
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
         write: bool,
     ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
-        let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
-            Some(_) => error,
-            None => io::Error::new(
-                error.kind(),
-                format!(
-                    "it holds marks and the log {:?} beside it does not load: {error}",
-                    self.name
-                ),
-            ),
-        };
+        let refused = |error: io::Error| self.keeping(error, UNLOADED);
         let owner = owner().map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -1220,24 +1255,17 @@ impl FileLog {
     }
 
     fn names(&self, directory: std::os::fd::BorrowedFd<'_>, live: &File) -> io::Result<()> {
-        let refused = |error: io::Error, found: &str| match crate::bind::Misplaced::of(&error) {
-            Some(_) => error,
-            None => io::Error::new(
-                error.kind(),
-                format!(
-                    "it holds marks and the log {:?} beside it {found} behind the write-back: {error}",
-                    self.name
-                ),
-            ),
-        };
         let looked = crate::bind::HeldDirectory::duplicate(directory)
             .and_then(|held| held.links_placed(&self.name, live));
-        let other = "names another file";
+        let other = "names another file behind the write-back";
+        let unread = "could not be looked up behind the write-back";
         match looked {
             Ok(true) => Ok(()),
-            Ok(false) => Err(refused(io::ErrorKind::NotFound.into(), other)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(refused(error, other)),
-            Err(error) => Err(refused(error, "could not be looked up")),
+            Ok(false) => Err(self.keeping(io::ErrorKind::NotFound.into(), other)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Err(self.keeping(error, other))
+            }
+            Err(error) => Err(self.keeping(error, unread)),
         }
     }
 
@@ -1371,10 +1399,9 @@ impl FileLog {
     /// file, as after another writer removed it, renamed it aside or renamed a file over it, whether or not the
     /// written file keeps a link under another name: a later load of the path reads none of this write.
     /// `InvalidData`, with the slots written, when the path names the written file and the file's length behind the
-    /// sync is not its table's. A refusal of the length carries [`Resized`], which tells the two reads apart. Each
-    /// read of the length is one look at the length alone: a file cut and lengthened
-    /// back to it, by another writer or by the write of the table's last slot, passes, and a later load refuses a
-    /// slot left as zeros on its digest.
+    /// sync is not its table's. A refusal of the length carries [`Resized`], which tells the two looks apart. Each
+    /// is one look at the length alone: a file cut and lengthened back to it, by another writer or by the write of
+    /// the table's last slot, passes, and a later load refuses a slot left as zeros on its digest.
     fn write_slots(&mut self, mark: &Watermark, entries: &BTreeSet<Entry>) -> io::Result<bool> {
         let Some(table) = &mut self.table else {
             return Ok(false);
@@ -1395,11 +1422,7 @@ impl FileLog {
             let index = table.slots.get(&entry).copied().unwrap_or(next);
             slots.push((entry, index, held));
         }
-        unshared(&self.dir, &self.name, &table.file)?;
-        let length = (WRITTEN_SLOT * (1 + table.capacity)) as u64;
-        if table.file.metadata().map_err(unstated)?.len() != length {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, Resized::Ahead));
-        }
+        table.stands(&self.dir, &self.name, Resized::Ahead)?;
         for &(entry, index, held) in &slots {
             let offset = WRITTEN_SLOT * (1 + index);
             table
@@ -1412,12 +1435,7 @@ impl FileLog {
         if let Some(change) = WRITTEN.take() {
             change();
         }
-        if !self.dir.links_placed(&self.name, &table.file)? {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        if table.file.metadata().map_err(unstated)?.len() != length {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, Resized::Behind));
-        }
+        table.stands(&self.dir, &self.name, Resized::Behind)?;
         table
             .slots
             .extend(slots.into_iter().map(|(entry, index, _)| (entry, index)));
@@ -1501,7 +1519,13 @@ impl WatermarkLog for FileLog {
     /// - The format 2 file at the path, alone or beside a whole staged file: the sweep removes the staged
     ///   file, and the reload converts the format 2 file.
     ///
-    /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
+    /// Over a file of either format the reload holds the file it keeps, the one it wrote, to its table's length
+    /// behind its last look at the path. It returns `InvalidData` that carries [`Resized`] on another length, as
+    /// after another writer lengthened that file: a later load of the path refuses it. Behind each error the log
+    /// holds no open file. The file the reload read refuses nothing where its bytes or its length change behind the
+    /// read: the reload replaces that file with the bytes it read.
+    ///
+    /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`, and the kept file's length when it carries [`Resized`]; its other causes describe failures to load the log.
     ///
     /// LOG-MOUNT: `reload` returns `InvalidData` carrying `Misplaced` when the opened file's mount ID differs
     /// from its parent directory's. That check precedes the read and every write.
@@ -1605,9 +1629,7 @@ impl FileLog {
                 written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
             }
         };
-        if !self.dir.links_placed(&self.name, &table.file)? {
-            return Err(io::ErrorKind::NotFound.into());
-        }
+        table.stands(&self.dir, &self.name, Resized::Behind)?;
         self.table = Some(table);
         Ok(mark)
     }
@@ -1816,8 +1838,9 @@ fn owner() -> io::Result<u32> {
         .map_err(unstated)
 }
 
-/// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
-/// the link count through the open `file` before they write.
+/// An in-place write changes the bytes under every hard link of the file, so a slot write of the soak's store
+/// checks the link count through the open `file` before it writes. A reload checks the count before it replaces
+/// the file.
 pub(crate) fn unshared(
     dir: &crate::bind::HeldDirectory,
     name: &std::ffi::OsStr,
@@ -1830,6 +1853,27 @@ pub(crate) fn unshared(
         1 => Ok(()),
         0 => Err(io::ErrorKind::NotFound.into()),
         _ => Err(io::Error::new(io::ErrorKind::InvalidData, Linked)),
+    }
+}
+
+/// Holds the log's open `file` to `length` bytes, behind the caller's look at the log's name. Every check of the
+/// log's file against an exact length is this one. The link count and the length come from one sample of the
+/// file's metadata. It is one look at the length alone: bytes changed at that length pass it, and a change behind
+/// it is met by the next look or the next load.
+///
+/// # Errors
+///
+/// `NotFound` where the file has no name left. `InvalidData` that carries [`Linked`] where `look` stands ahead of a
+/// write and the file has a second name, whose bytes the write would change; behind a write a second name passes,
+/// and the next in-place raise or reload refuses it. `InvalidData` that carries `look` where the length differs. The
+/// metadata read's error.
+pub(super) fn exact(file: &File, length: usize, look: Resized) -> io::Result<()> {
+    let meta = file.metadata().map_err(unstated)?;
+    match (meta.nlink(), look) {
+        (0, _) => Err(io::ErrorKind::NotFound.into()),
+        (2.., Resized::Ahead) => Err(io::Error::new(io::ErrorKind::InvalidData, Linked)),
+        _ if meta.len() != length as u64 => Err(io::Error::new(io::ErrorKind::InvalidData, look)),
+        _ => Ok(()),
     }
 }
 
@@ -1868,13 +1912,14 @@ impl std::fmt::Display for Linked {
 
 impl std::error::Error for Linked {}
 
-/// The cause of the `InvalidData` that an in-place raise returns for a file at another length than its table's:
+/// The cause of the `InvalidData` that [`exact`] returns for the log's file at another length than its table's:
 /// which look met it. The text opens with the kind's own, `invalid data`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Resized {
-    /// The look ahead of the first slot. The raise wrote nothing.
+    /// The look ahead of an in-place raise's first slot, which refuses a second name as well. The raise wrote
+    /// nothing.
     Ahead,
-    /// The look behind the sync.
+    /// The look behind the sync of what the log wrote.
     Behind,
 }
 
