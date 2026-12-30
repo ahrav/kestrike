@@ -1,5 +1,7 @@
 use crate::sim::round::Actor;
-use crate::storage::owner_fixture::read_tokens;
+use crate::storage::device::sim::Fault;
+use crate::storage::device::{CommandToken, DeviceStatus};
+use crate::storage::owner_fixture::{last_read, read_tokens};
 
 use super::adapters::{FRAGMENT, upload};
 use super::client::ClientConfig;
@@ -348,6 +350,152 @@ fn a_get_whose_record_passes_the_whole_limit_reads_while_no_other_read_is_out() 
         3,
         "under a limit of one byte the four GETs read one behind another"
     );
+}
+
+const RECORD: u64 = 49 * 512;
+
+fn held_at_the_device(scene: &mut Scene<'_, '_>, remaining_ms: u32) -> (Header, CommandToken) {
+    let get = Header {
+        remaining_ms,
+        ..scene.get(0, request(0, GENERATION), LARGE)
+    };
+    scene.inject(0, &get);
+    scene.polls(2);
+    let token = last_read(&scene.control).expect("premise: the GET starts its read");
+    scene.control.hold(token);
+    assert_eq!(
+        scene.owner.gets_out(),
+        (1, RECORD, 2),
+        "premise: one read, its record of 24,476 bytes of body in 49 sectors, and its two buffers"
+    );
+    (get, token)
+}
+
+fn taken(scene: &mut Scene<'_, '_>, turns: u64) {
+    for _ in 0..turns {
+        scene.turns(1);
+        let _ = [scene.sent(0), scene.sent(1)];
+    }
+}
+
+fn ended_by(road: impl FnOnce(&mut Scene<'_, '_>)) {
+    scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        let object = bounded(&mut scene, LIMIT);
+        scene.refresh(0);
+        road(&mut scene);
+        assert_eq!(
+            (scene.owner.gets_out(), scene.owner.live_gets()),
+            ((0, 0, 0), 0),
+            "the read gave back its place, its bytes and its buffers once"
+        );
+        assert_eq!(
+            scene.read(1, LARGE, 0),
+            (Some(Outcome::Complete), object),
+            "the next GET of the object"
+        );
+    });
+}
+
+#[test]
+fn a_hit_withdrawn_behind_the_device_s_last_byte_has_given_its_bytes_back_and_gives_its_place() {
+    ended_by(|scene| {
+        let (get, token) = held_at_the_device(scene, 30_000);
+        scene.control.release(token);
+        scene.turns(8);
+        assert_eq!(
+            scene.owner.gets_out(),
+            (1, 0, 2),
+            "the client answers nothing, so the read keeps its place and its buffers and no byte"
+        );
+        cancel(scene, 0, &get);
+        taken(scene, 4);
+    });
+}
+
+#[test]
+fn a_hit_whose_read_the_device_fails_gives_its_bytes_back_once() {
+    ended_by(|scene| {
+        let (_, token) = held_at_the_device(scene, 30_000);
+        let fault = Fault::Status(DeviceStatus::Kernel(-5));
+        scene.control.fault(token, fault);
+        scene.control.release(token);
+        scene.turns(8);
+    });
+}
+
+#[test]
+fn a_hit_cut_off_or_past_its_deadline_keeps_its_bytes_until_the_device_ends_its_command() {
+    for remaining_ms in [30_000, 3] {
+        ended_by(|scene| {
+            let (get, token) = held_at_the_device(scene, remaining_ms);
+            if remaining_ms > 3 {
+                cancel(scene, 0, &get);
+            }
+            scene.turns(60);
+            assert_eq!(
+                (
+                    scene.owner.gets_out(),
+                    scene.owner.volume_report().quarantines
+                ),
+                ((1, RECORD, 2), 1),
+                "{remaining_ms} ms: the read has ended and the device holds its command, so bytes given back                  here would let the device read more than the limit"
+            );
+            scene.control.release(token);
+            scene.turns(4);
+        });
+    }
+}
+
+#[test]
+fn an_owner_whose_clients_never_answer_holds_its_places_full_with_no_byte_at_the_device_and_refuses()
+ {
+    let fourth = OwnerConfig {
+        caps: Caps {
+            slots: 4,
+            ..WIDER.caps
+        },
+        ..WIDER
+    };
+    scene_four_slots(fourth, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        bounded(&mut scene, LIMIT);
+        scene.refresh(0);
+        scene.refresh(1);
+        let gets: Vec<_> = [0, 1]
+            .into_iter()
+            .flat_map(|peer| [0, 1, 2].map(|slot| (peer, slot)))
+            .map(|(peer, slot)| (peer, offer(&mut scene, peer, slot, LARGE)))
+            .collect();
+        assert_eq!(
+            (scene.owner.gets_out().1, scene.owner.get_waits()),
+            (2 * RECORD, [4, 0]),
+            "premise: two records stand under the limit and four GETs wait"
+        );
+        scene.turns(20);
+        assert_eq!(
+            (scene.owner.gets_out(), scene.owner.get_waits()),
+            ((6, 0, 12), [0, 0]),
+            "each of the six reads ended at the device and keeps its place and its buffers"
+        );
+        let seventh = offer(&mut scene, 0, 3, LARGE);
+        let sent = [scene.sent(0), scene.sent(1)];
+        assert!(
+            (gets.iter()).all(|(peer, get)| answers(&sent[*peer], get, Kind::Data) >= 3),
+            "each of the six was sent its three fragments"
+        );
+        assert_eq!(
+            (
+                answers(&sent[0], &seventh, Kind::Error),
+                (scene.owner.serve_report()).refused_of(Status::RequestPressure)
+            ),
+            (1, 1),
+            "the seventh GET finds no place"
+        );
+        for (peer, get) in &gets {
+            cancel(&mut scene, *peer, get);
+        }
+        taken(&mut scene, 4);
+        assert_eq!(scene.owner.gets_out(), (0, 0, 0));
+    });
 }
 
 #[test]

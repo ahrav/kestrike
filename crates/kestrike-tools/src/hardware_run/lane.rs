@@ -523,9 +523,10 @@ impl<'a, C: Clocks> Lane<'a, C> {
 }
 
 /// `failure` returns `true` for observer errors the lane records as the case's stop: `Directory`,
-/// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`.
+/// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`, and `Written` over one of them.
 pub(super) fn failure(error: &ObserverError) -> bool {
     match error {
+        ObserverError::Written(error) => failure(error),
         ObserverError::Directory(_)
         | ObserverError::Open(_)
         | ObserverError::Lock(_)

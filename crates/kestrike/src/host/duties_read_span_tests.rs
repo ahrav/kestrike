@@ -1,5 +1,6 @@
 use super::*;
 use crate::failover::records::{NamedCheckpoint, UNIT_ENTRIES};
+use crate::failover::sim::on_threads;
 use crate::storage::volume_fixture::{MAINTENANCE_COUNT, MAINTENANCE_LEN, RECOVERY_ROOM};
 
 const WIDE: u8 = 48;
@@ -1686,21 +1687,27 @@ fn a_start_that_ends_held_ahead_of_the_seal_leaves_the_refused_tenure_s_last_sta
 #[test]
 fn a_loop_of_refused_starts_in_step_with_the_reports_pages_once_a_tenure_at_each_phase_of_the_seal()
 {
+    let _memory = crate::host::plan::tests::holding_mib(910);
     const S: u64 = 1_000_000;
-    let _capturing = Capturing::set();
-    let end = RefusedEnd::of_the_ground_s_tenure();
+    let end = {
+        let _capturing = Capturing::set();
+        RefusedEnd::of_the_ground_s_tenure()
+    };
     for (cycle, starts) in [(180, 200_u32), (65, 20), (70, 20), (185, 20)] {
-        for phase in 0..10 {
-            let (carrying, pages, longest) =
-                end.looped(((cycle - 2) * S, 2 * S), phase * S, starts);
-            let each = starts as usize;
-            assert_eq!(
-                (carrying, pages, longest <= 10 * S),
-                (each, each, true),
-                "a cycle of {cycle} s, the first start {phase} s behind the agent's first seal: {starts} starts \
+        on_threads(5, |at| {
+            let _capturing = Capturing::set();
+            for phase in [at as u64, at as u64 + 5] {
+                let (carrying, pages, longest) =
+                    end.looped(((cycle - 2) * S, 2 * S), phase * S, starts);
+                let each = starts as usize;
+                assert_eq!(
+                    (carrying, pages, longest <= 10 * S),
+                    (each, each, true),
+                    "a cycle of {cycle} s, the first start {phase} s behind the agent's first seal: {starts} starts \
                  in a row end on a refused capture start"
-            );
-        }
+                );
+            }
+        });
     }
 }
 

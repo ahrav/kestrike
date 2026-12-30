@@ -1,6 +1,7 @@
 //! For each foreign image, the single-reach test compares media bytes before and after startup, even when startup panics.
 
 use super::*;
+use crate::failover::sim::on_threads;
 use crate::host::recover_reach_tests::local_for;
 use crate::storage::device::sim::Fill;
 use crate::storage::foreign_images::{Held, images};
@@ -112,15 +113,16 @@ fn a_single_reach_start_over_each_image_the_guard_holds_back_is_held_at_a_fresh_
     };
     let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
     let bytes = config.volume_bytes;
-    let (mut kept, mut formatted) = (0, 0);
-    for image in images(IO_UNIT) {
+    let _memory = holding_mib(1_130);
+    let images = images(IO_UNIT);
+    let kept = on_threads(images.len(), |at| {
+        let image = &images[at];
         let volume = single_volume(&plan, bytes);
         image.written(&mut volume.media.borrow_mut());
         if image.held == Held::Formats {
             let (end, _) = single_start(&plan, bytes, Role::Fresh, &volume);
             assert_eq!(end, Ok((Exit::Stopped, 0)), "{}", image.name);
-            formatted += 1;
-            continue;
+            return false;
         }
         for (start, role) in [Role::Fresh, Role::Restart, Role::Restart]
             .into_iter()
@@ -147,7 +149,8 @@ fn a_single_reach_start_over_each_image_the_guard_holds_back_is_held_at_a_fresh_
                 image.name
             );
         }
-        kept += 1;
-    }
-    assert_eq!((kept, formatted), (35, 12));
+        true
+    });
+    let kept = kept.iter().filter(|&&kept| kept).count();
+    assert_eq!((kept, images.len() - kept), (35, 12));
 }

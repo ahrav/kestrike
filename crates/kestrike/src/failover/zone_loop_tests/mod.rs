@@ -58,6 +58,7 @@ mod unfenced_exit;
 mod unhealthy;
 mod units;
 mod units_held;
+mod unjudged;
 mod unlisted_standby;
 mod unnamed_spare;
 mod unserved;
