@@ -5247,7 +5247,7 @@ family=SuffixBound reads=1-2 writes=2-2
   compare prints one line for each entry of the printed file, its digest line and a verdict: equal where each listed entry of that digest holds the entry's rows, absent where the listed file holds no entry of that digest, or differs with the first family that differs and the side that holds it, whose rows stand under the line
   exit 0: listed printed its file; compare printed equal for each entry of a printed file that holds one or more
   exit 1: compare printed absent or differs, or the printed file holds no entry
-  exit 2: a command line, a file that cannot be read, a file that holds a line its reader refuses, or a report that cannot be written";
+  exit 2: a command line, one file as both files of compare, a file that cannot be read, a file that holds a line its reader refuses, or a report that cannot be written";
 
     /// A run whose command line the word refused for `fault`: status 2, no report, and the fault ahead of
     /// the usage on standard error.
@@ -5790,7 +5790,8 @@ family=SuffixBound reads=1-2 writes=2-2
     /// absent file, a directory, which is no regular file, bytes that are no UTF-8 and a file one byte above
     /// the bound. A file that its user may read and not write, in a directory that user may not write, is no
     /// such file: each word reads it and gives its report, where a word that opened its file for writing as
-    /// well would end 2. Where the case's user opens such a file for writing all the same, as the superuser
+    /// well would end 2. One file in both places of `compare` ends 2 with no verdict as well, by whichever
+    /// names the two places reach it. Where the case's user opens such a file for writing all the same, as the superuser
     /// does, that last part judges nothing of the access, and the case fails where `KESTRIKE_REQUIRE_BODY` is
     /// set, as a case whose body cannot run does.
     #[test]
@@ -5866,17 +5867,39 @@ family=SuffixBound reads=1-2 writes=2-2
             ),
             "a file at the bound is read, and refused by its first line"
         );
+        // One file in both places of `compare`, by one name, by a second name, by a hard link and by a
+        // symbolic link, ends 2 with no verdict: the two are told by the opened files. A `compare` that told
+        // them by the text of their names would print `equal` for the last three and end 0, as one that
+        // told nothing would for all four. A second file of the same bytes is another file, and the pair
+        // below, under the read-only modes, reads `equal`.
+        files.write("copy", &print(BUILD_A, ROWS));
+        fs::hard_link(files.0.join("whole"), files.0.join("hard")).unwrap();
+        std::os::unix::fs::symlink("whole", files.0.join("soft")).unwrap();
+        for (listed, printed) in [
+            ("whole", "whole"),
+            ("whole", "./whole"),
+            ("whole", "hard"),
+            ("soft", "whole"),
+        ] {
+            assert_eq!(
+                files.said(&["compare".as_ref(), listed.as_ref(), printed.as_ref()]),
+                refused(&format!(
+                    "the listed file \"{listed}\" and the printed file \"{printed}\" are one file, which a \
+                     comparison would hold to itself: no verdict"
+                )),
+                "{listed} {printed}"
+            );
+        }
         let mode = |name: &str, mode: u32| {
             fs::set_permissions(files.0.join(name), fs::Permissions::from_mode(mode)).unwrap();
         };
         mode("whole", 0o400);
+        mode("copy", 0o400);
         mode(".", 0o500);
         let whole = files.0.join("whole");
         let writable = fs::OpenOptions::new().write(true).open(whole).is_ok();
-        let said = ["listed", "compare"].map(|word| {
-            let files_given = if word == "listed" { 1 } else { 2 };
-            let mut words = vec![OsStr::new(word)];
-            words.resize(1 + files_given, OsStr::new("whole"));
+        let said = [&["listed", "whole"][..], &["compare", "whole", "copy"]].map(|line| {
+            let words: Vec<&OsStr> = line.iter().map(OsStr::new).collect();
             files.said(&words)
         });
         mode(".", 0o700);
@@ -5942,6 +5965,7 @@ family=SuffixBound reads=1-2 writes=2-2
         const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
         let files = Files::new("unwritten");
         let whole = files.write("whole", &print(BUILD_A, ROWS));
+        let copy = files.write("copy", &print(BUILD_A, ROWS));
         let lacking = files.write("lacking", &print(BUILD_A, &rows_with(CENSUS, "")));
         assert_eq!(
             files.said(&["compare".as_ref(), whole, lacking]),
@@ -5963,7 +5987,7 @@ family=SuffixBound reads=1-2 writes=2-2
             ("/bin/sh", &shell[..], limited),
         ] {
             for words in [
-                &["compare".as_ref(), whole, whole][..],
+                &["compare".as_ref(), whole, copy][..],
                 &["compare".as_ref(), whole, lacking],
                 &["listed".as_ref(), whole],
             ] {

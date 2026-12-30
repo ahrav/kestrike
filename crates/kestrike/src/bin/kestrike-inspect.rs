@@ -801,12 +801,17 @@ mod formats {
     //!   `absent: the printed file states no build`.
     //!
     //! `equal` holds the rows of two entries of one digest to each other and says nothing more: it shows
-    //! neither that the listed file is a release's whole list nor where either file came from. Whether two
+    //! neither that the listed file is a release's whole list nor where either file came from. `compare`
+    //! refuses one pair by where its files came from: a listed file and a printed file that are one file, by
+    //! one name, by two names or through a link. Such a comparison holds each entry to itself, and a whole
+    //! set reads `equal` beside itself whatever its rows. It tells the pair by the device and the inode of
+    //! the two opened files, ahead of the read of either. Whether two
     //! builds' sets are compatible is the word `format-compare` of this program, over two files of one set
     //! each; these two words say nothing of it.
     //!
     //! Exit status: 0 where `listed` printed its file and where `compare` printed `equal` for each entry of a
-    //! printed file that holds one or more; 1 for another verdict; 2 for a refused command line, a file that is
+    //! printed file that holds one or more; 1 for another verdict; 2 for a refused command line, one file as
+    //! both files of `compare`, a file that is
     //! no regular file, a file that cannot be read as text of at most [`LIMIT`] bytes, a file its reader
     //! refuses and a report that cannot be written, at the process's file size limit too, where no signal ends
     //! the run. Each word opens the files it is given for reading and writes to its two standard streams
@@ -818,7 +823,7 @@ mod formats {
     use std::fs::{File, OpenOptions};
     use std::io::{self, BufWriter, Read, Write};
     use std::os::fd::AsFd;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::path::Path;
     use std::process::ExitCode;
 
@@ -833,7 +838,7 @@ mod formats {
   compare prints one line for each entry of the printed file, its digest line and a verdict: equal where each listed entry of that digest holds the entry's rows, absent where the listed file holds no entry of that digest, or differs with the first family that differs and the side that holds it, whose rows stand under the line
   exit 0: listed printed its file; compare printed equal for each entry of a printed file that holds one or more
   exit 1: compare printed absent or differs, or the printed file holds no entry
-  exit 2: a command line, a file that cannot be read, a file that holds a line its reader refuses, or a report that cannot be written";
+  exit 2: a command line, one file as both files of compare, a file that cannot be read, a file that holds a line its reader refuses, or a report that cannot be written";
 
     /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
     /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
@@ -848,24 +853,31 @@ mod formats {
     /// A word's report, or the sentence that refuses the run with status 2.
     type Verdict = Result<Report, String>;
 
-    /// The text of the file at `path`, a regular file. The open waits for no other process (`O_NONBLOCK`), so
+    /// The file at `path`, a regular file, opened for reading, with the device and the inode that name it,
+    /// by which two paths to one file are told. The open waits for no other process (`O_NONBLOCK`), so
     /// the open of a pipe with no writer returns at once, and a file that is no regular file is refused by
     /// the kind of the opened descriptor, ahead of the read: a read of a pipe would wait for a writer. The
     /// flag stays set, since a read of a regular file waits for no process with it or without it. `Debug`
     /// escapes the bytes a path holds that are not UTF-8, so a refusal names the path exactly.
-    fn file(path: &Path) -> Result<String, String> {
-        let mut text = String::new();
+    fn opened(path: &Path) -> Result<(File, (u64, u64)), String> {
         let opened = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path);
-        let read = opened.and_then(|file| {
-            if !file.metadata()?.is_file() {
+        let file = opened.and_then(|file| {
+            let kind = file.metadata()?;
+            if !kind.is_file() {
                 return Err(io::Error::other("not a regular file"));
             }
-            file.take(LIMIT + 1).read_to_string(&mut text)
+            Ok((file, (kind.dev(), kind.ino())))
         });
-        match read {
+        file.map_err(|error| format!("reading {path:?}: {error}"))
+    }
+
+    /// The text of `file`, the file [`opened`] at `path`.
+    fn text(path: &Path, file: File) -> Result<String, String> {
+        let mut text = String::new();
+        match file.take(LIMIT + 1).read_to_string(&mut text) {
             Ok(_) if text.len() as u64 > LIMIT => Err(format!(
                 "reading {path:?}: the file holds more than {LIMIT} bytes"
             )),
@@ -874,9 +886,9 @@ mod formats {
         }
     }
 
-    /// The entries of the file of sets at `path`.
-    fn entries(path: &Path) -> Result<Vec<Entry>, String> {
-        let text = file(path)?;
+    /// The entries of the file of sets [`opened`] at `path`.
+    fn entries(path: &Path, file: File) -> Result<Vec<Entry>, String> {
+        let text = text(path, file)?;
         print::entries(&text)
             .map_err(|refusal| format!("{path:?}: {}", refused_line(&text, refusal)))
     }
@@ -918,7 +930,8 @@ mod formats {
     }
 
     fn listed(path: &Path) -> Verdict {
-        let entries = entries(path)?;
+        let (file, _) = opened(path)?;
+        let entries = entries(path, file)?;
         Ok(Box::new(move |out| {
             for entry in &entries {
                 write!(out, "{entry}")?;
@@ -963,7 +976,20 @@ mod formats {
     }
 
     fn compare(listed: &Path, printed: &Path) -> Verdict {
-        let (listed, printed) = (entries(listed)?, entries(printed)?);
+        let ((listed_file, one), (printed_file, other)) = (opened(listed)?, opened(printed)?);
+        // One file in both places holds each of its entries to itself, and a whole set reads `equal` beside
+        // itself whatever its rows, so the pair is refused ahead of the read of either, by the opened files
+        // and not by their names: a second name, a hard link and a symbolic link reach the one file as well.
+        if one == other {
+            return Err(format!(
+                "the listed file {listed:?} and the printed file {printed:?} are one file, which a comparison \
+                 would hold to itself: no verdict"
+            ));
+        }
+        let (listed, printed) = (
+            entries(listed, listed_file)?,
+            entries(printed, printed_file)?,
+        );
         Ok(Box::new(move |out| {
             if printed.is_empty() {
                 out.write_all(b"absent: the printed file states no build\n")?;
