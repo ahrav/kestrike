@@ -2001,7 +2001,8 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
 /// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
 /// whose other arm calls the lab module's `invoked`, and behind it the
-/// `invoked` of the module `run` and then of the module `supervise`, and behind the match the lab build's own
+/// `invoked` of the module `run`, then of the module `supervise` and then of the module `exercise`, and
+/// behind the match the lab build's own
 /// refusal line with the lab module's status for a refused command line, where no arm answers.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
@@ -2067,7 +2068,8 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "        }),\n",
         "        _ => lab::invoked(words)\n",
         "            .or_else(|| run::invoked(words))\n",
-        "            .or_else(|| supervise::invoked(words)),\n",
+        "            .or_else(|| supervise::invoked(words))\n",
+        "            .or_else(|| exercise::invoked(words)),\n",
         "    };\n",
         "    Some(answer.unwrap_or_else(|| {\n",
         "        let _ = writeln!(std::io::stderr().lock(), \"{UNANSWERED}\");\n",

@@ -1161,7 +1161,7 @@ memory run one owner behind another, and the drive's controller stops behind the
 | Stage | Bound | Where it stands |
 | --- | --- | --- |
 | Each owner's drain, side by side | 30 s | `PATIENCE_US` of `host/range_serves.rs` |
-| The proof that each range's commands ended, side by side | 120 s | `STOP_BOUND_US` of `host/several.rs` |
+| The proof that each range's commands ended, side by side | 120 s | `STOP_BOUND_US` of `host/several_ranged.rs` |
 | The undo of each owner's memory, one behind another | 60 s for each owner | the teardown of `Plan::dataplane` in `host/plan.rs` |
 | The disable of the drive's controller | 30 s | `DRAIN_BOUND_US` of `storage/device/spdk/drive.rs` |
 | The release of the process's own dataplane | 60 s | the same teardown |

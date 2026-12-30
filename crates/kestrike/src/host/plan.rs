@@ -1805,7 +1805,8 @@ impl Plan {
             receive_reserve: RECEIVE.1,
             batch: self.owner.batch,
         };
-        let judged = shape.validate::<()>(arena);
+        // The ring is the started port's, which the plan does not hold: `Owner::start` holds the reserve to the ring plus the batch. A stated ring of zero leaves this call the batch against the reserve and the reserve against the receive count.
+        let judged = shape.validate::<()>(arena, 0);
         (judged.map(drop)).map_err(|error| format!("endpoint config: {error:?}"))
     }
 

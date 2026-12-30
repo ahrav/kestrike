@@ -1845,6 +1845,102 @@ fn the_holder_at_the_first_bring_up_report_decides_retire_or_hold() {
     }
 }
 
+/// REQUEST-PARK names one volume: a bring-up that ends short of `Live` with a request to retire builds the request's
+/// parked status only where the owner in custody names the hand-over's shard and volume. Each row restarts over the
+/// same records and meets an unrecorded holder at its first Report, so each ends `Exit::Retire` at the tenure with
+/// the owner in custody. In the second row two shards stand at one generation and epoch, the owner's and the
+/// hand-over's: a status built over the hand-over's shard would carry the owner's `(g, a)`, which the other shard's
+/// record can hold as well, so the zone loop's join by tenure would read it as that shard's request for a volume
+/// this owner never examined. The exit and the custody are the same in every row.
+#[test]
+fn a_bring_up_builds_its_request_to_retire_only_for_the_shard_and_volume_its_owner_names() {
+    use crate::failover::records::VolumeId;
+    use crate::failover::takeover::tests::holder_on;
+    use crate::net::ownership::Shard;
+    type Named = for<'w> fn(Handover<'w>) -> Handover<'w>;
+    let rows: [(&str, Named, bool); 3] = [
+        ("the owner's shard and volume", |held| held, true),
+        (
+            "another shard",
+            |held| Handover {
+                shard: Shard::new(held.shard.get() + 1).unwrap(),
+                ..held
+            },
+            false,
+        ),
+        (
+            "another volume",
+            |held| Handover {
+                holder: holder_on(
+                    VolumeId::new("vol-0fedcba9876543210").unwrap(),
+                    held.holder.host,
+                    held.holder.instance,
+                ),
+                ..held
+            },
+            false,
+        ),
+    ];
+    for (row, named, built) in rows {
+        let (store, media) = warm_volume();
+        let registry = own_holds();
+        let (arena, clock) = (arena_with(16, 9), Ticking::default());
+        let (acquired, control) = restarted((&store, &registry, &media), &arena, &clock);
+        let session = acquired.authority.session();
+        let (target, shard, volume) = (session.target(), session.shard(), session.active());
+        let tenure = (session.generation(), session.epoch());
+        registry.borrow_mut().entries =
+            vec![registrant(own(), 1, false), registrant(foreign(), 2, true)];
+        let volume_storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let link = crate::host::link::Link::default();
+        let held = unread(&link);
+        assert_eq!(
+            (held.shard, held.holder.volume),
+            (shard, volume),
+            "{row}: the cases' hand-over names the owner's shard and volume"
+        );
+        let brought = inline(|| {
+            bring_up(
+                (&HostGate::qualified(), &Source::INITIAL),
+                acquired,
+                attachment(&volume_storage),
+                endpoint(&wire, &receive),
+                &mut budget,
+                None,
+                turns(&control),
+                named(held),
+            )
+        });
+        let Err(unbrought) = brought else {
+            panic!("{row}: the bring-up reached Live");
+        };
+        let Unbrought {
+            exit,
+            custody,
+            requested,
+            ..
+        } = *unbrought;
+        assert_eq!(exit, Exit::Retire(target), "{row}");
+        assert_eq!(custody_reading(&custody).0, "owner", "{row}");
+        let names = requested.map(|status| {
+            let entry = status.entry.expect("a request's status carries its entry");
+            (
+                status.shard,
+                status.volume,
+                entry.shard,
+                entry.volume,
+                entry.tenure,
+            )
+        });
+        let expected = built.then_some((shard, volume, shard, volume, Some(tenure)));
+        assert_eq!(names, expected, "{row}");
+        drop(release(custody, &control));
+    }
+}
+
 /// LAPSE-UNVERIFIED before `Live`: the warm load's reads stay withheld while a non-holding unrecorded pair, deferred
 /// beside the own holder, stays listed past its deferral window. The lapsing Report withdraws the authority with
 /// `Cause::Unverified` and no flip request, and the bring-up ends `Held` at the tenure's `(g, owner, E)` with no
@@ -3405,6 +3501,100 @@ fn held_back(media: &Media, case: &str) -> crate::failover::report::VolumeEntry 
     let fired = crate::failover::report::alarm_tests::fired_on_entries;
     assert_eq!(fired("first-format-held", &[entry]), 1, "{case}");
     entry
+}
+
+/// A bring-up over a volume whose first format the guard holds back ends on the guard's hold while its authority
+/// stands ([`held_back`], the control here) and on a request to retire where the authority withdrew with a flip
+/// request ahead of the turn that judges the root. The cold restart is stepped one turn a call, as a caller that
+/// steps its owner drives it. Once a turn has read the roots as unformatted, a recorded force detach withdraws
+/// the authority, and the next turn ends `Exit::Retire` at the flip's target, which outranks the root's outcome.
+/// `ended_short` then builds no EARLY-END status: the cell holds nothing, and neither an unpublished nor a
+/// withheld final status comes back. It returns the request's parked status alone, for the park to publish:
+/// its target is the flip's, and its entry reads metadata `unformatted`, the state `withdrawn`, the flip flag
+/// and the withdrawal. No byte of the media changed.
+#[test]
+fn a_guarded_first_format_under_an_authority_that_withdrew_with_a_flip_ends_on_the_request_alone() {
+    use crate::failover::report::{Ended, Metadata, Phase, Withdrawal};
+    use crate::failover::serving::{Cause as Withdrew, Event, State};
+    use crate::storage::device::sim::{Fill, media};
+    use crate::storage::foreign_images::{Held, images};
+    let guarded = {
+        let _fill = Fill::RANDOM.hold();
+        media(crate::storage::volume_fixture::MEDIA)
+    };
+    let image = (images(4096).into_iter())
+        .find(|image| matches!(image.held, Held::Signature))
+        .expect("an image the guard holds by its signature");
+    image.written(&mut guarded.borrow_mut());
+    held_back(&copy_of(&guarded), &image.name);
+    let before = guarded.borrow().clone();
+    let store = cold_store_at(4);
+    let registry = own_holds();
+    let unit = crate::storage::volume_fixture::unit();
+    let heap = TestPlatform::heap(4096);
+    let arena =
+        crate::storage::volume_fixture::pools_with(heap, (16, BUFFER), (9, BUFFER), unit, 2);
+    let clock = Ticking::default();
+    let (acquired, control) = restarted((&store, &registry, &guarded), &arena, &clock);
+    let target = acquired.authority.session().target();
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let link = crate::host::link::Link::default();
+    let gate = HostGate::qualified();
+    let mut now = turns(&control);
+    let unbrought = inline(|| {
+        let started = start_up(
+            &gate,
+            acquired,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+        let mut turned = 0;
+        while owner.volume_metadata_outcome() != MetadataOutcome::Unformatted {
+            turned += 1;
+            assert!(turned < 4_000, "the bootstrap never read its roots");
+            let rising = turn_up(&gate, &mut owner, None, &mut now);
+            assert_eq!(rising, Rising::Initializing, "premise: turn {turned}");
+        }
+        let at = now();
+        owner.authority_event(Event::Withdraw(Withdrew::ForceDetach), at);
+        let end = turn_up(&gate, &mut owner, None, &mut now);
+        let Rising::Short(exit) = end else {
+            panic!("the turn behind the withdrawal ended {end:?}");
+        };
+        super::ended_short(owner, exit, unread(&link), at)
+    });
+    assert_eq!(unbrought.exit, Exit::Retire(target));
+    assert!(
+        unbrought.unpublished.is_none() && unbrought.withheld.is_none(),
+        "no final status of a hold is built"
+    );
+    assert_eq!(link.status.take(), None, "no final status is offered");
+    let requested = unbrought.requested.expect("the request's parked status");
+    assert_eq!(
+        (requested.phase, requested.ended, requested.target),
+        (Phase::Parked, Some(Ended::Retire), Some(target))
+    );
+    let entry = requested.entry.expect("the request's entry");
+    assert_eq!(
+        (entry.metadata, entry.serving, entry.flip, entry.withdrawal),
+        (
+            Some(Metadata::Unformatted),
+            Some(State::Withdrawn),
+            true,
+            Some(Withdrawal::ForceDetach)
+        )
+    );
+    let fired = crate::failover::report::alarm_tests::fired_on_entries;
+    assert_eq!(fired("first-format-held", &[entry]), 0, "the hold's row");
+    assert_eq!(control.accepted(Operation::Write), 0);
+    drop(release(unbrought.custody, &control));
+    assert!(*guarded.borrow() == before, "a byte changed");
 }
 
 #[test]

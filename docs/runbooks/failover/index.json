@@ -567,6 +567,11 @@
      "path": "crates/kestrike/src/bind/owners_root.rs",
      "symbol": "pub enum RootRule",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/identity.rs",
+     "symbol": "pub fn span",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -1422,6 +1427,31 @@
     {
      "path": "crates/kestrike/src/host/owners.rs",
      "symbol": "pub struct Ending",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/range_serves.rs",
+     "symbol": "const PATIENCE_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/several_ranged.rs",
+     "symbol": "pub const STOP_BOUND_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "pub fn dataplane",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/drive.rs",
+     "symbol": "pub const DRAIN_BOUND_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/bin/kestrike-owner/run/lines.rs",
+     "symbol": "pub(crate) const DRAIN",
      "sha256": null
     }
    ],
@@ -3084,7 +3114,8 @@
     "store-instance-change-reconciler",
     "store-regression",
     "store-regression-reconciler",
-    "store-unread"
+    "store-unread",
+    "withdrawn-regression"
    ],
    "status": "DRAFT",
    "verified_sha256": null,

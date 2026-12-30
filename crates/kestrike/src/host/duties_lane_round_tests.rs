@@ -331,6 +331,7 @@ fn cell(listing_us: u64, store_us: u64, span_us: u64, waiting: bool) -> Lengths 
 /// listing period.
 #[test]
 fn each_duty_of_the_lane_has_its_turn_beside_a_listing_that_lasts_its_period_or_longer() {
+    let _memory = crate::host::plan::tests::holding_mib(460);
     for listing_us in [SECOND_US, 5 * SECOND_US, 10 * SECOND_US] {
         for store_us in [BRISK_US, 50_000, 900_000] {
             each_duty_ran(cell(listing_us, store_us, TEN_MINUTES_US, false));
@@ -340,6 +341,7 @@ fn each_duty_of_the_lane_has_its_turn_beside_a_listing_that_lasts_its_period_or_
 
 #[test]
 fn a_step_due_by_need_waits_for_the_store_calls_ahead_of_it_and_for_no_listing() {
+    let _memory = crate::host::plan::tests::holding_mib(480);
     for store_us in [BRISK_US, 900_000] {
         let waiting = cell(SECOND_US, store_us, TEN_MINUTES_US, true);
         let rests = Lengths {

@@ -538,7 +538,7 @@ mod tests {
 
     fn peer_record_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         assert!(
-            change_published(peer(world), 1),
+            change_published(&peer(world).media(), &peer(world).control, 1),
             "the peer's record changed"
         );
         stopped_kept(world, now)
@@ -546,7 +546,7 @@ mod tests {
 
     fn arm_peer_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         assert!(
-            change_published(peer(world), 1),
+            change_published(&peer(world).media(), &peer(world).control, 1),
             "the peer's record changed"
         );
         arm(world, now)

@@ -247,7 +247,7 @@ where
         gates,
         composition,
         now_us,
-        (vet, lane, opened),
+        (vet, lane, opened, |_| false),
         hook,
         stopping,
         park,
@@ -262,6 +262,7 @@ where
         unpublished,
         stopped,
         client,
+        unreceived,
     } = ending;
     let (stopped, port, proof, stuck) = match (stopped, left.take()) {
         (Stopped::Custody(stopped), Some(Left { port, proof, stuck })) => {
@@ -282,6 +283,7 @@ where
     };
     Ended {
         ending: Ending {
+            unreceived,
             exit,
             role,
             left: parked,
