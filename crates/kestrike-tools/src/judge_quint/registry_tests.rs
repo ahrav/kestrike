@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 389] = [
+static CITED: [(&str, &str, &str); 392] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2525,6 +2525,21 @@ static CITED: [(&str, &str, &str); 389] = [
         "recovery-history-accounting-inductive-model",
         "saturation-mutant-write-moves-the-reserved-slot",
         "violation SlotInductive",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-terminal-ends-the-first-member-alone",
+        "violation RunEndsWhole",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-short-terminal-counts-the-members-ahead-of-the-cut",
+        "violation FailedRunFailsEveryMember",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-publish-asks-the-other-member",
+        "violation PublishedBehindItsRun",
     ),
 ];
 

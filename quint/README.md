@@ -5000,8 +5000,8 @@ terminal ended are lost the same way, durable as they were:
 | `TransferNamesOwnCheckpoint` | At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut. `transfer-before-publish`, a second tenure that hands over its predecessor's checkpoint with none of its own, and `standing-leaves-pass`, whose pass is still under way over an earlier checkpoint, break it at the transfer. |
 | `TransferKeepsRecord` | In the phases `sealed` and `transferred` the record's cut, checkpoint and chain, and whether it names a checkpoint, are as the stop of all mutations left them, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end can rise in that interval, is no part of it. The property holds of the schedules of `drainStep`: `landAsked`, which that scheduler leaves out, writes the record in `sealed` where a Publish stands asked and not landed at the stop. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer`, `transfer-lowers-standing-cut` and `transfer-drops-chain` break it at the transfer. `certify-moves-sealed-cut` breaks it at the certify behind the stop. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 252 cases, twelve of them
-over the second module, `suffixClosed`, and seventeen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 270 cases, twelve of them
+over the second module, `suffixClosed`, and twenty-six over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `first-entry-on-unit-one-safety` and `first-entry-on-unit-two-safety`
@@ -5559,8 +5559,11 @@ the recovery, and holds by itself what that module's `fill` does in one step.
 | Step | In the model | In the code |
 |---|---|---|
 | Submit | `begin` submits the command of the fill's bytes, `sendHeader` that of its header. The first command of a fill counts a write right of its allocation. | `receive_piece` in `storage/writable.rs`; `word::install` in `storage/volume/write.rs` |
-| Terminal | `terminal(c)`; the last one of the fill's own commands takes its right away. | `end_member` in `storage/volume/write.rs` |
-| Publication | `publish`, behind both terminals and with the fill's own right gone: the suffix's INSERT append | `WritableFill::publish` in `storage/publication.rs` |
+| Terminal | `terminal(c)`, of a command that went alone; the last one of the fill's own commands takes its right away. | `apply_write` and `end_member` in `storage/volume/write.rs` |
+| Small fill | `beginJoined`: one command carries the fill's header and its bytes and joins the open run, which takes two members; the right is counted at the join. A second fill is open beside the first and takes the id behind it. | `join_at` in `storage/volume/write.rs` |
+| Submission of a run | `send`: the open run goes to the device once, as one command. | `flush_open_runs` in `storage/volume/write.rs` |
+| Terminal of a run | `endRun(c, how)` ends every member of the run of `c`. A good terminal comes behind the landing of each member, a short one behind that of the members ahead of its cut, a bad one behind any, and a short or a bad one fails each member's fill. | `apply_run` and `end_run` in `storage/volume/write.rs`, which give one `Ending` to every member through `end_member`; `Ending::of` reads `Failure::Short` as `Ending::Device`, under which `end_member` counts no member as written |
+| Publication | `publish`, behind the terminal of each of the fill's commands, of a fill that no terminal failed and with the fill's own right gone: the suffix's INSERT append | `WritableFill::publish` in `storage/publication.rs` |
 | End without an entry | `abort`, at every point behind the first submission | the fill's drop or `abort` in `storage/writable.rs` |
 | Visit | the first check of `giveBack(u)`: the allocation that held the unit counts no right, and no removal of its entry waits for a durable block. An ended fill wrote no record, so its unit waits for the right alone. | `Walk::visit` in `storage/release.rs` |
 | Return | the second check of `giveBack(u)`: a right still counted there fails closed, and the unit stays out. | the assertions of `return_extent` and `return_last` in `storage/reserve.rs`, which stand in every build and poison the pool's gate |
@@ -5582,7 +5585,10 @@ decide its end.
 | `FreeHoldsNoCommand` | No unit is free while a command on it is outstanding. |
 | `StaleAttemptServesNoHit` | A read hands off the bytes that the entry's own fill wrote, or nothing, in the filling tenure and in the one that recovered the entry. |
 | `KeptContractKeepsEntry` | While no ended command lands again, the unit of a live entry holds the entry's own header and bytes. |
-| `OneHolder` | While the filling tenure serves, each unit is free, the open fill's, a live entry's or waiting for slot service, and a unit held for a REMOVE that is not durable waits. |
+| `OneHolder` | While the filling tenure serves, each unit is free, an open fill's, a live entry's or waiting for slot service, and a unit held for a REMOVE that is not durable waits. |
+| `RunEndsWhole` | One terminal ends every member of a run: no member is outstanding beside an ended one. |
+| `FailedRunFailsEveryMember` | A short or a bad terminal fails the open fill of every member of its run, and no member has an entry. |
+| `PublishedBehindItsRun` | While the filling tenure serves, no command of an entry's allocation is with the device or in the open run. |
 
 A recovery can install an entry whose unit holds another fill's bytes, since the
 stale landing changes the medium and no record. The read of that entry refuses.
@@ -5594,6 +5600,20 @@ state up to 18 steps from the initial one. `attempt-removed-safety` checks them
 for 14 steps behind a root of 11: an entry is published, removed by a durable
 REMOVE, and its unit is free again. Every read ends its run, since it changes
 nothing that a later step depends on.
+
+A joined write is searched apart from those two. `step` opens one fill at a
+time and sends each command alone. `attempt-joined-safety` checks
+`joinedSafety`, the five properties with the suffix's `safety` and the three of
+a joined write, over every schedule of `joinedStep`: `beginJoined`, `send`,
+`endRun` with each of its three ends, a landing ahead of the terminal, `abort`,
+`publish`, the suffix's `seal` and a read. The action, the conjunction
+`joinedSafety` and the five witnesses stand in the module of each joined case
+(`JOINED_STEP`, `JOINED_SAFETY` and `JOINED_WITNESSES` of the family's file),
+since each case of the model carries every definition of `attempt.qnt`. The
+premise PLACE says that the unit of a run's member stays taken through the
+run's terminal: `joinedStep` offers no `giveBack`, no removal and no loss of
+the host, so these searches return no unit. The longest schedule has 14 steps,
+and the search holds the whole graph.
 
 | Case | Outcome |
 |---|---|
@@ -5614,31 +5634,49 @@ nothing that a later step depends on.
 | `attempt-mutant-read-asks-the-key-alone` | The old header with the old bytes, under the same key, is taken for the entry's, which breaks `StaleAttemptServesNoHit`. A read that asks no identity at all hands off the same bytes. |
 | `attempt-mutant-hand-off-reads-the-unit-again` | A read that checks its buffer and hands off what the unit holds then breaks `StaleAttemptServesNoHit`. |
 | `attempt-early-return-serves-no-hit` | With both checks left out `StaleAttemptServesNoHit` still holds in all 1,421,898 states up to 12 steps: an early return can cost the later entry its hit and serves no old byte. Where the earlier attempt ends before the later fill writes, that entry still hits. |
+| `attempt-joined-safety` | `joinedSafety` holds: 1,577 distinct states, depth 15, 8 seconds. |
+| `attempt-joined-reach-neverBothMembersPublished` | Both members of one run have entries, in 9 steps. |
+| `attempt-joined-reach-neverEndedUnderItsRun` | A fill ended while its command was out in a run, in 3 steps. |
+| `attempt-joined-reach-neverEndedMemberBesideAnEntry` | A member's fill ended with no entry, and the run's other member has one, in 8 steps. |
+| `attempt-joined-reach-neverFailedOverItsBytes` | A short or a bad terminal failed a member whose own bytes lie on the medium, in 4 steps. |
+| `attempt-joined-reach-neverJoinedHit` | A read hands off the bytes of an entry whose fill was a run's member, in 7 steps. |
+| `attempt-mutant-terminal-ends-the-first-member-alone` | A terminal that ends its first member alone leaves the run's other member outstanding, which breaks `RunEndsWhole` in 6 steps. |
+| `attempt-mutant-short-terminal-counts-the-members-ahead-of-the-cut` | A short terminal that fails only the members behind its cut leaves the member ahead of it unfailed, which breaks `FailedRunFailsEveryMember` in 5 steps. The code fails every member: `Ending::of` reads `Failure::Short` as `Ending::Device`. |
+| `attempt-mutant-publish-asks-the-other-member` | A publication that asks the other fill's commands and right publishes a fill whose command is with the device, at the end of the other fill's command, which breaks `PublishedBehindItsRun` in 7 steps. |
 
 The seconds are from runs at eight workers beside other runs, on the host and
 under the builds that [Close of admission](#close-of-admission) names. The model
 is a file of its own because the former projection over `preserve.qnt` stood at
 19.9 of the 20,000,000 characters that Apalache takes for one case, and that
 model writes a fill's bytes and publishes its entry in one step. A case over
-`attempt.qnt` with the first module of `suffix.qnt` makes about 15.7 million.
+`attempt.qnt` with the first module of `suffix.qnt` makes 18.7 to 19.8 million,
+by the length of the text that Quint hands to Apalache:
+`attempt-removed-safety` is the largest at 19,778,015, `attempt-joined-safety`
+makes 19,124,916 and `attempt-safety` 18,891,091. Each definition of the file
+counts in every case, whether the case's step reaches it or not. So the
+module's frame keeps the suffix model's variables through that model's own
+frame actions, and `joinedStep`, `joinedSafety` and the witnesses of a joined
+write stand in their cases.
 
-What the module leaves out: one fill is open at a time, and a fill of a key with a
-live entry waits for its removal. The read holds no short or failed command, no
+What the module leaves out: under `step` one fill is open at a time, and a fill of a
+key with a live entry waits for its removal. The read holds no short or failed command, no
 damaged header, no typed refusal and no custody of its buffer, and a unit holds
 one checksummed chunk, so a read that hands off good chunks ahead of a refused one
 is absent (`storage/volume/tick.rs`). The write right is the one right counted:
 the code returns a slot at no right of any kind. A header's session and cache
-version, a failed terminal, a refused or unwound submission, commands joined into
-one, reader leases and objects of several extents are absent. One tenure fills and
+version, a refused or unwound submission, reader leases and objects of several
+extents are absent. One tenure fills and
 one recovery runs, and only reads run behind it. Replacements, split records,
 capture passes, certification and block damage stay with the suffix model's own
-cases. No trace ties the module to the code. The code sends segments of
-several live fills in one write command and ends every member by one terminal
-(`end_run` of `storage/volume/write.rs`). With one open fill and one fill a
-command, the module says of each fill by itself that its right stands until a
-terminal and that it publishes behind its own success. It does not say that
-one bad or short terminal ends every member, or that a member that was revoked
-and freed keeps its place until the shared terminal.
+cases. No trace ties the module to the code. Of a joined write: a fill is one
+command, so a fill with commands in two runs is absent. The second fill takes
+the id behind the first and ends behind it, since the suffix gives an entry its
+next id, and either fill can sit on either unit. A run holds two members. A
+command that goes alone has a good terminal only. A member that a flush cuts
+from an open run for a saved refusal, and a member whose write set another
+fill took, are absent. The unit of a run's member stays taken through the
+run's terminal by the premise PLACE, and no search of a joined write returns a
+unit.
 
 ### Replay of the suffix manifest
 

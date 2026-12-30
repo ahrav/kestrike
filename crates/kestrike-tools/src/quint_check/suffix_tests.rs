@@ -298,11 +298,59 @@ const ATTEMPT_CASES: &[Further] = &[
         &["val handed = bytes.get(read.unit)"],
     ),
     (
+        "mutant-terminal-ends-the-first-member-alone",
+        "RunEndsWhole",
+        7,
+        &["def members(c: Command): Set[Command] = Set(c)"],
+    ),
+    (
+        "mutant-short-terminal-counts-the-members-ahead-of-the-cut",
+        "FailedRunFailsEveryMember",
+        6,
+        &[
+            "if (how != \"good\" and members(c).exists(o => o.id == f.id and members(c).forall(m => m.unit <= o.unit))) { ...f, failed: true } else f",
+        ],
+    ),
+    (
+        "mutant-publish-asks-the-other-member",
+        "PublishedBehindItsRun",
+        8,
+        &[
+            "filling, fill.sent == 2, commands.forall(c => c.id != second.id), not(right.contains(second.id)), not(fill.failed),",
+        ],
+    ),
+    (
         "early-return-serves-no-hit",
         "StaleAttemptServesNoHit",
         13,
         &["val counted = false", "val countedAtReturn = false"],
     ),
+    ("joined-safety", "joinedSafety", 15, &[]),
+    (
+        "joined-reach-neverBothMembersPublished",
+        "neverBothMembersPublished",
+        0,
+        &[],
+    ),
+    (
+        "joined-reach-neverEndedUnderItsRun",
+        "neverEndedUnderItsRun",
+        0,
+        &[],
+    ),
+    (
+        "joined-reach-neverEndedMemberBesideAnEntry",
+        "neverEndedMemberBesideAnEntry",
+        0,
+        &[],
+    ),
+    (
+        "joined-reach-neverFailedOverItsBytes",
+        "neverFailedOverItsBytes",
+        0,
+        &[],
+    ),
+    ("joined-reach-neverJoinedHit", "neverJoinedHit", 0, &[]),
 ];
 
 /// The handoff mutants that write the record out where an action keeps it. The last member of a row is the one
@@ -458,6 +506,7 @@ fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case
             (true, _) => count - 1,
             (_, true) => 25,
             _ if name.starts_with("early-") => 12,
+            _ if name.starts_with("joined-") => 14,
             _ => 18,
         };
         let opening = format!(
@@ -467,6 +516,10 @@ fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case
         assert_eq!(
             frame.contains("all { turn >= 11, step }"),
             name.starts_with("removed-")
+        );
+        assert_eq!(
+            frame.contains("  action joinedStep = any {"),
+            name.starts_with("joined-")
         );
         assert_eq!(frame.contains("  action recipe = any {"), f.trace.is_some());
         if name == "typecheck" {
