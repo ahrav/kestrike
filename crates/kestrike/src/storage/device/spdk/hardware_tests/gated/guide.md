@@ -709,13 +709,18 @@ reading holds a record's writer and the
 starts between the writer and itself by the same records. Three more readers read these names. The
 owner's entry reads the refusal of a record above its own start, under the owner lock and ahead of its
 tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
-ahead of its launch and an owner ahead of its tenure, refuses a `cell-endings` entry of an earlier start
-that holds no `cell-open`, unless the accepted open of a later start answers it: only the owner of an
-accepted open writes that entry, and the record the lookup would answer with is gone. The lookup lists
-the endings entries and the open records. Where a start's open record is missing and no endings entry
-stands for it, the lookup passes the start over, also where a gated ready entry shows that its open was
-accepted. A start that left a tenure, took or end entry and no open is passed over as one whose owner
-ended ahead of an accepted open. A ready entry is evidence that the open was accepted, since a gated
+ahead of its launch and an owner ahead of its tenure, refuses an entry of an earlier start that holds no
+`cell-open`, unless the accepted open of a later start answers it. It counts six kinds so: `cell-endings`,
+the fixture owner's `cell-hold`, and the recording disk's `cell-pending`, `cell-fence`, `cell-overwrite`
+and `cell-readback`. The writer of each leaves an entry only behind its start's accepted open and behind
+that open's record, and the record the lookup would answer with is gone. The refusal names the entry of
+the latest such start. The lookup lists these entries and then the open records. Where a start's open
+record is missing and no entry of the six stands for it, the lookup passes the start over, also where a
+gated ready entry shows that its open was accepted; on such a directory an older start or none answers,
+and no verdict on a predecessor, a stream or a hold rests on that answer. A start that left a tenure,
+took, successor, gated, status, end, returned or instant entry and no open is passed over: an owner can
+leave each with no accepted open, or ahead of its open record. A ready entry is evidence that the open
+was accepted, since a gated
 owner writes it behind its accepted open alone, and not that a request was served. It is the lookup's
 open point: the crash cases' fixture lays a ready record ahead of an open, and three of those cases hold
 the lookup to pass it. And a successor's
