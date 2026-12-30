@@ -167,13 +167,25 @@
 //! may select the device by a name it has lost, and any IPv6 address beyond one link-local
 //! address, in the kernel's address table or, as a second view of the
 //! device's addresses, among the `inet6` objects of its address listing,
-//! where an address the table did not give refuses whatever its state. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
+//! where an address the table did not give refuses whatever its state. An
+//! IPv4 rule is judged by its words against the device's present names
+//! and addresses alone, since its listing is printed text and a host
+//! without IPv6 gives the capture no link listing: one whose `iif` or
+//! `oif` names no listed link is admitted where no word of it is one of
+//! those, and where that name was an altname that has been taken off
+//! the device, the bind detaches the rule and no release attaches it
+//! again. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
 //! in the local table, so the capture returns `"routes"`. A
 //! route through a nexthop object, `nhid N`, refuses in either family
-//! where a listing shows it on the device, in a next hop on it or with no
-//! device, since
+//! where a listing shows it on the device, in a next hop on it, or with
+//! neither a device nor a next hop, since
 //! `route replace` needs the object and the kernel removes it with the
-//! device. The capture supports Linux 5.14 and later: an earlier kernel
+//! device; one that names no device of its own and whose next hops all
+//! stand on other devices stays, as one that names another device does.
+//! An IPv4 route of a type that belongs to no device is judged by its
+//! own line instead: through an object it refuses where the line names
+//! no device or names this one, whatever its next hops, and stays where
+//! it names another. The capture supports Linux 5.14 and later: an earlier kernel
 //! also derives a `broadcast` entry for a prefix's network address, so the
 //! capture returns `"routes"`. The capture finishes its three `ip` programs
 //! ahead of its first judgment of any listing, so each of its answers
