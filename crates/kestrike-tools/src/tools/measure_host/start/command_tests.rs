@@ -350,7 +350,7 @@ fn a_serial_is_1_to_20_printable_characters_that_each_reader_of_the_call_splits_
 fn a_process_table_is_the_host_s_in_the_first_pid_namespace_alone() {
     let own = PathBuf::from("/proc/self/ns");
     let link = fs::read_link(own.join("pid")).expect("the kernel's name of the namespace");
-    let first = link == PathBuf::from("pid:[4026531836]");
+    let first = link.as_os_str() == "pid:[4026531836]";
     let read = host_pids(&own).expect("the namespaces");
     assert_eq!(read, first, "{link:?}");
     let scratch = Scratch::new("measure-host-start-pids");
