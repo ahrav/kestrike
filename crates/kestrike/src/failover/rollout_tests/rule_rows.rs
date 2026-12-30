@@ -616,6 +616,65 @@ fn control_a_shared_page_s_row_taken_out_admits_the_writer_of_its_form() {
     }
 }
 
+fn move_builds() -> [FormatSet; 3] {
+    let page = page_build(&PAGE_FAMILIES, &PAGE_FAMILIES);
+    let run = |reads, writes| {
+        let versions = Versions {
+            reads: (0, reads),
+            writes: (2, writes),
+        };
+        with_row(page, RUN, versions)
+    };
+    [run(5, 5), run(6, 5), run(6, 6)]
+}
+
+const UNREAD_MOVE: &str = "a wave was admitted beside a build that would read a MOVE as damage";
+
+fn move_pairs() -> Vec<Pair> {
+    let [page, _, mover] = move_builds();
+    let named = |role: &str| format!("the writer of a MOVE as {role}");
+    vec![
+        (
+            named("present"),
+            mover,
+            page,
+            FormatRefusal::TargetReads(RUN),
+        ),
+        (
+            named("target"),
+            page,
+            mover,
+            FormatRefusal::PresentReads(RUN),
+        ),
+    ]
+}
+
+#[test]
+fn a_writer_of_a_move_is_refused_beside_a_build_that_reads_the_records_with_a_place_alone() {
+    let [page, reader, mover] = move_builds();
+    let sharing = FormatSet::current().sharing(true, true);
+    assert_eq!(sharing.moving(false, false), page);
+    assert_eq!(sharing.moving(true, false), reader);
+    assert_eq!(sharing.moving(true, true), mover);
+    assert_eq!(unrefused(&move_pairs(), UNREAD_MOVE), Vec::<String>::new());
+    for (present, target, pair) in [
+        (page, reader, "the reader of a MOVE over the page's writer"),
+        (reader, page, "the page's writer over the reader of a MOVE"),
+        (reader, mover, "the writer of a MOVE over its reader"),
+        (mover, reader, "the reader of a MOVE over its writer"),
+    ] {
+        for (command, kind) in commands() {
+            let (outcome, installed) = decided(command, present, target);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {pair}");
+            assert!(installed, "{kind}: {pair}");
+        }
+    }
+    let failures = with_plant(Plant::HostRowOut(RUN), || {
+        unrefused(&move_pairs(), UNREAD_MOVE)
+    });
+    assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
+}
+
 type Arrange = fn(&mut World, &Action);
 
 fn graded_behind(saved: bool, arrange: Arrange) -> Grade {

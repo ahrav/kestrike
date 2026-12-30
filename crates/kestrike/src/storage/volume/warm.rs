@@ -718,7 +718,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 continue;
             };
             let places = job.places.as_ref().filter(|_| member);
-            let place = places.and_then(|places| places.of(named.allocation, named.session));
+            let place = places.and_then(|places| places.of(&named));
             let place = place.filter(|place| place.unit() < job.tail_bound);
             if member && place.is_none() {
                 out.omitted += 1;

@@ -11,8 +11,10 @@ use super::super::super::publish_tests::{TRIES, budget};
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::CaptureEntry;
 use super::super::super::recovery::checkpoint::{Checkpoint, ROW_LEN};
-use super::super::super::recovery::delta::{Block, Cause, UNIT_LEN, room};
-use super::super::super::recovery::delta_tests::{remove as removal, sealed_bodies};
+use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN, room};
+use super::super::super::recovery::delta_tests::{
+    move_body, placed_body, remove as removal, sealed_bodies,
+};
 use super::super::super::store_tests::shard;
 use super::super::super::tables::release_extent;
 use super::super::super::tail_page::{TailPlace, settle_tail_unit};
@@ -26,7 +28,7 @@ use super::super::bootstrap_tests::arena_maintaining;
 use super::super::checkpoint::UnitDone;
 use super::WarmSource;
 use super::read_tests::{
-    WIDE_LAYOUT, load, manifest, plant_suffix, relaunch_sourced_on, wide_key, wide_with,
+    WIDE_LAYOUT, inserting, load, manifest, plant_suffix, relaunch_sourced_on, wide_key, wide_with,
 };
 use super::tests::{live, read_or_miss};
 use crate::failover::records::{NamedCheckpoint, Suffix};
@@ -205,15 +207,19 @@ fn data_rows(stage: &StagedCheckpoint) -> Vec<Row> {
     found
 }
 
+type Bodies = Vec<(u8, Vec<u8>)>;
+
+fn gone(entry: &CaptureEntry) -> (u8, Vec<u8>) {
+    (2, removal(entry, Cause::Invalidate).body().unwrap().1)
+}
+
 fn loaded(
     (store, named, session): (&Media, NamedCheckpoint, u64),
-    removed: &[CaptureEntry],
+    (bodies, covered): (Bodies, &[[u8; 32]]),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl),
 ) {
     let mut ancestry = Vec::new();
-    if !removed.is_empty() {
-        let gone = |entry| (2, removal(entry, Cause::Invalidate).body().unwrap().1);
-        let bodies: Vec<_> = removed.iter().map(gone).collect();
+    if !bodies.is_empty() {
         let (shard, lsn) = (shard(), 0);
         let block = Block {
             shard,
@@ -221,7 +227,7 @@ fn loaded(
             lsn,
         };
         plant_suffix(store, &WIDE_LAYOUT, 0, &[sealed_bodies(block, &bodies)]);
-        let (start, certified, end) = (0, 1, 1);
+        let (start, certified, end) = (0, 1, 2);
         ancestry.push(Suffix {
             session,
             start,
@@ -231,12 +237,11 @@ fn loaded(
     }
     let source = |session: &crate::storage::Session| {
         let record = manifest(named, 0, &ancestry, session.generation().get());
-        WarmSource::new(&record, WIDE_LAYOUT, session, &fenced(&[]))
+        WarmSource::new(&record, WIDE_LAYOUT, session, &fenced(covered))
     };
     relaunch_sourced_on(sharing(), store, 1, source, |storage, volume, control| {
         load(volume, control);
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
-        live(storage, volume);
         body(storage, volume, control);
     });
 }
@@ -278,17 +283,22 @@ fn a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_
     }
     let named = written(&mut dev, &cut);
     let session = dev.volume.authority.session().get();
-    loaded((&store, named, session), &[], |storage, volume, control| {
-        let warm = volume.recovery_report().warm;
-        assert_eq!((warm.installed, warm.omitted_places), (3, 0));
-        assert_eq!(counted(storage, page), (2, false));
-        for n in [1, 2] {
-            assert_eq!(hit(storage, n), Some((TAIL, Some(page))), "key {n}");
-        }
-        let mut reader = storage.register().unwrap();
-        let read = read_or_miss(&mut reader, volume, control, &wide_key(3));
-        assert_eq!(read.as_deref(), Some(&payload(&wide_key(3), PLAIN)[..]));
-    });
+    loaded(
+        (&store, named, session),
+        (Vec::new(), &[]),
+        |storage, volume, control| {
+            live(storage, volume);
+            let warm = volume.recovery_report().warm;
+            assert_eq!((warm.installed, warm.omitted_places), (3, 0));
+            assert_eq!(counted(storage, page), (2, false));
+            for n in [1, 2] {
+                assert_eq!(hit(storage, n), Some((TAIL, Some(page))), "key {n}");
+            }
+            let mut reader = storage.register().unwrap();
+            let read = read_or_miss(&mut reader, volume, control, &wide_key(3));
+            assert_eq!(read.as_deref(), Some(&payload(&wide_key(3), PLAIN)[..]));
+        },
+    );
 }
 
 #[test]
@@ -339,11 +349,17 @@ fn a_walked_member_s_row_names_its_unit_though_another_page_opened_it_ahead_of_t
     }
     let named = written(&mut dev, &cut);
     let session = dev.volume.authority.session().get();
-    loaded((&store, named, session), &removed, |storage, volume, _| {
-        assert_eq!(volume.recovery_report().warm.installed, 1);
-        assert_eq!(counted(storage, page), (0, false));
-        assert_eq!([1, 2].map(|n| hit(storage, n)), [None, None]);
-    });
+    let removed = removed.iter().map(gone).collect();
+    loaded(
+        (&store, named, session),
+        (removed, &[]),
+        |storage, volume, _| {
+            live(storage, volume);
+            assert_eq!(volume.recovery_report().warm.installed, 1);
+            assert_eq!(counted(storage, page), (0, false));
+            assert_eq!([1, 2].map(|n| hit(storage, n)), [None, None]);
+        },
+    );
 }
 
 #[test]
@@ -400,4 +416,168 @@ fn a_unit_with_a_row_the_decode_refuses_reads_back_equal_and_stays_unverified() 
         let verified = [0, 1].map(|unit| stage.unit_verified(unit));
         assert_eq!(verified, [true, placed]);
     }
+}
+
+#[test]
+fn a_load_counts_a_moved_member_at_the_unit_it_ends_with_and_skips_a_move_that_fits_no_member() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    let mut dev = attached(&storage, &buffers, &store);
+    let page = open_page(&storage, 4);
+    for n in 1..=4 {
+        publish(&storage, &mut dev, (n, MEMBER), Some(page));
+    }
+    for n in [5, 6] {
+        publish(&storage, &mut dev, (n, PLAIN), None);
+    }
+    end_page(&storage, page, 0);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, walked) = walk(&storage, counter);
+    let of = |n: u16| {
+        let found = walked.iter().find(|entry| entry.key == wide_key(n));
+        found.expect("the walk copied the key").clone()
+    };
+    let named = written(&mut dev, &cut);
+    let session = dev.volume.authority.session().get();
+    let first = page.unit();
+    let shift = |entry: &CaptureEntry, from, to| (6, move_body(entry, from, to));
+    let mut insert = inserting(&walked);
+    let mut member = |n: u16| {
+        let Record::Insert(entry) = insert(0) else {
+            panic!("the maker returns inserts");
+        };
+        let (key, tail) = (wide_key(n), TAIL);
+        CaptureEntry { key, tail, ..entry }
+    };
+    let (seventh, eighth) = (member(7), member(8));
+    let mut other_version = of(4);
+    other_version.version += 1;
+    let bodies = vec![
+        shift(&of(1), first, 700),
+        shift(&of(2), first, 700),
+        shift(&of(2), 700, 701),
+        shift(&of(3), 700, 701),
+        shift(&other_version, first, 700),
+        shift(&of(1), first, 700),
+        shift(&of(5), first, 700),
+        shift(&eighth, 703, 704),
+        gone(&of(6)),
+        (4, placed_body(&seventh, 702)),
+        shift(&seventh, 702, 703),
+        (4, placed_body(&eighth, 703)),
+    ];
+    loaded(
+        (&store, named, session),
+        (bodies, &[]),
+        |storage, volume, control| {
+            live(storage, volume);
+            let warm = volume.recovery_report().warm;
+            assert_eq!((warm.installed, warm.omitted_places), (7, 0));
+            let ends = [(1, 700), (2, 701), (3, 701), (4, first), (7, 703), (8, 703)];
+            for (n, unit) in ends {
+                let place = TailPlace::new(unit);
+                assert_eq!(hit(storage, n), Some((TAIL, place)), "key {n}");
+            }
+            let counts = [first, 700, 701, 702, 703, 704];
+            let counts = counts.map(|unit| counted(storage, TailPlace::new(unit).unwrap()).0);
+            assert_eq!(counts, [1, 1, 2, 0, 2, 0]);
+            assert_eq!(hit(storage, 6), None, "the removal behind skipped moves");
+            let mut reader = storage.register().unwrap();
+            let read = read_or_miss(&mut reader, volume, control, &wide_key(5));
+            assert_eq!(read.as_deref(), Some(&payload(&wide_key(5), PLAIN)[..]));
+        },
+    );
+}
+
+#[test]
+fn a_load_that_leaves_a_moved_member_out_keeps_the_unit_it_moved_to_until_the_first_publish() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    let mut dev = attached(&storage, &buffers, &store);
+    let page = open_page(&storage, 1);
+    publish(&storage, &mut dev, (1, MEMBER), Some(page));
+    publish(&storage, &mut dev, (2, PLAIN), None);
+    end_page(&storage, page, 0);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, walked) = walk(&storage, counter);
+    let named = written(&mut dev, &cut);
+    let session = dev.volume.authority.session().get();
+    let member = walked.iter().find(|entry| entry.key == wide_key(1));
+    let body = move_body(member.unwrap(), page.unit(), 700);
+    let to = TailPlace::new(700).unwrap();
+    let covered = [wide_key(1)];
+    let moves = (vec![(6, body)], &covered[..]);
+    loaded((&store, named, session), moves, |storage, volume, _| {
+        assert_eq!(volume.recovery_report().warm.installed, 1);
+        serve(storage);
+        assert_eq!(counted(storage, to), (0, true), "ahead of the Publish");
+        live(storage, volume);
+        serve(storage);
+        assert_eq!(counted(storage, to), (0, false), "behind it");
+        assert_eq!(hit(storage, 1), None);
+    });
+}
+
+#[test]
+fn a_removal_behind_a_move_takes_the_move_out_and_leaves_both_of_its_units_free() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    let mut dev = attached(&storage, &buffers, &store);
+    let page = open_page(&storage, 1);
+    publish(&storage, &mut dev, (1, MEMBER), Some(page));
+    publish(&storage, &mut dev, (2, PLAIN), None);
+    end_page(&storage, page, 0);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, walked) = walk(&storage, counter);
+    let named = written(&mut dev, &cut);
+    let session = dev.volume.authority.session().get();
+    let member = walked.iter().find(|entry| entry.key == wide_key(1));
+    let member = member.unwrap();
+    let units = [page, TailPlace::new(700).unwrap()];
+    for moves in [0, 1] {
+        let shift = (6, move_body(member, page.unit(), 700));
+        let mut bodies = vec![shift; moves];
+        bodies.push(gone(member));
+        loaded(
+            (&store, named, session),
+            (bodies, &[]),
+            |storage, volume, _| {
+                assert_eq!(volume.recovery_report().warm.installed, 1);
+                let read = units.map(|unit| counted(storage, unit));
+                assert_eq!(read, [(0, false); 2], "{moves} moves ahead of the removal");
+                live(storage, volume);
+                assert_eq!(hit(storage, 1), None);
+            },
+        );
+    }
+}
+
+#[test]
+fn a_member_whose_later_move_was_lost_is_at_the_unit_of_the_move_that_landed_and_its_row_s_unit_stays_taken()
+ {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    let mut dev = attached(&storage, &buffers, &store);
+    let second = open_page(&storage, 1);
+    publish(&storage, &mut dev, (1, MEMBER), Some(second));
+    publish(&storage, &mut dev, (2, PLAIN), None);
+    end_page(&storage, second, 0);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, walked) = walk(&storage, counter);
+    let named = written(&mut dev, &cut);
+    let session = dev.volume.authority.session().get();
+    let member = walked.iter().find(|entry| entry.key == wide_key(1));
+    let first = TailPlace::new(701).unwrap();
+    let landed = (6, move_body(member.unwrap(), 700, first.unit()));
+    let journal = (vec![landed], &[][..]);
+    loaded((&store, named, session), journal, |storage, volume, _| {
+        assert_eq!(volume.recovery_report().warm.installed, 2);
+        assert_eq!(volume.recovery_report().warm.suffix_tails, 1, "premise");
+        let read = || [first, second].map(|unit| counted(storage, unit));
+        assert_eq!(read(), [(1, false), (0, true)], "ahead of the Publish");
+        live(storage, volume);
+        serve(storage);
+        assert_eq!(read(), [(1, false), (0, false)], "behind it");
+        assert_eq!(hit(storage, 1), Some((TAIL, Some(first))));
+    });
 }
