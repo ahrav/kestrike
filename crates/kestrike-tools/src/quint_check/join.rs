@@ -68,6 +68,8 @@ const SLOT_1_FIRST: &[&str] = &[
     "blockDone",
 ];
 const CAP_ONE: &[(&str, &str, &str)] = &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")];
+/// The root of the projections over `coverage.qnt`: two live entries that a settled Publish names.
+const SETTLED: &[&str] = &["fill(0)", "fill(1)", "capture", "publish", "settle"];
 
 const PROJECTIONS: &[Row] = &[
     Row {
@@ -115,7 +117,7 @@ const PROJECTIONS: &[Row] = &[
         module: "coveragePreserve",
         sources: &["coverage.qnt", "preserve.qnt"],
         reductions: &[],
-        prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
+        prefix: SETTLED,
         step: "step",
         bound: "19",
         witnesses: &[
@@ -235,7 +237,7 @@ const PROJECTIONS: &[Row] = &[
             "pure val REQUESTS = 6",
             "pure val REQUESTS = 13",
         )],
-        prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
+        prefix: SETTLED,
         step: "step",
         bound: "51",
         witnesses: &[
@@ -449,7 +451,102 @@ pub(crate) const CAPTURE_SUFFIX: Replay = Replay {
     ],
 };
 
-const REPLAYS: &[&Replay] = &[&CAPTURE_SUFFIX];
+/// The successor's page fences stand in the order of the code, which reads both pages ahead of its two writes.
+pub(crate) const COVERAGE_PRESERVE: Replay = Replay {
+    projection: "coverage-preserve",
+    fixtures: "crates/kestrike/src/net/takeover_history_tests/join_replay_fixtures",
+    test: "net::takeover_history_tests::join_replay::generated_join_traces_replay",
+    sources: &[
+        Source {
+            file: "coverage.qnt",
+            member: "coverage_sha256",
+        },
+        Source {
+            file: "preserve.qnt",
+            member: "preserve_sha256",
+        },
+    ],
+    witnesses: &[
+        (
+            "witnessAckedExcludedRetained",
+            SETTLED,
+            &[
+                "invalidate(0)",
+                "apply(3)",
+                "reply(3)",
+                "lose",
+                "takeover",
+                "fence",
+                "pageFence(0)",
+                "pageFence(1)",
+                "apply(4)",
+                "apply(5)",
+                "reply(4)",
+                "reply(5)",
+                "recover",
+            ],
+        ),
+        (
+            "witnessSuccessorRefusesAcked",
+            SETTLED,
+            &[
+                "invalidate(0)",
+                "apply(3)",
+                "reply(3)",
+                "lose",
+                "takeover",
+                "fence",
+                "pageFence(0)",
+                "pageFence(1)",
+                "apply(4)",
+                "apply(5)",
+                "reply(4)",
+                "reply(5)",
+                "recover",
+                "fill(0)",
+            ],
+        ),
+        (
+            "witnessFailedCasRetained",
+            SETTLED,
+            &[
+                "invalidate(0)",
+                "lose",
+                "takeover",
+                "fence",
+                "pageFence(0)",
+                "pageFence(1)",
+                "apply(4)",
+                "apply(3)",
+                "apply(5)",
+                "reply(4)",
+                "reply(5)",
+                "recover",
+            ],
+        ),
+        (
+            "witnessLostReplyExcluded",
+            SETTLED,
+            &[
+                "invalidate(0)",
+                "apply(3)",
+                "timeout(3)",
+                "lose",
+                "takeover",
+                "fence",
+                "pageFence(0)",
+                "pageFence(1)",
+                "apply(4)",
+                "apply(5)",
+                "reply(4)",
+                "reply(5)",
+                "recover",
+            ],
+        ),
+    ],
+};
+
+const REPLAYS: &[&Replay] = &[&CAPTURE_SUFFIX, &COVERAGE_PRESERVE];
 
 impl Replay {
     /// The name of the lane case. It opens with no case family of the acceptance record, which binds the searches of a

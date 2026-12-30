@@ -438,6 +438,7 @@
 {"family": "join", "name": "join-pass-publication-mutant-publish-before-read-back", "after": "join-pass-publication-reach-witnessAppliedBehindLoss"},
 {"family": "join", "name": "join-pass-publication-mutant-replay-from-earlier-cut", "after": "join-pass-publication-mutant-publish-before-read-back"},
 {"family": "join", "name": "join-replay-capture-suffix", "after": "join-pass-publication-mutant-replay-from-earlier-cut"},
+{"family": "join", "name": "join-replay-coverage-preserve", "after": "join-replay-capture-suffix"},
 {"family": "suffix", "name": "suffix-mutant-stray-keeps-the-ring", "after": "suffix-run-tornRunLandsLate-reached"},
 {"family": "suffix", "name": "suffix-mutant-reuse-ahead-of-the-publication", "after": "suffix-mutant-stray-keeps-the-ring"},
 {"family": "suffix", "name": "suffix-mutant-completed-lands-later", "after": "suffix-mutant-reuse-ahead-of-the-publication"},

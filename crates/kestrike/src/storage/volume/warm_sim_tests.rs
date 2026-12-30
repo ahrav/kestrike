@@ -10,6 +10,9 @@ use std::rc::Rc;
 use super::super::super::checkpoint::{
     PLANT, Plant, PossiblyNamed, StagedCheckpoint, SuffixLimits,
 };
+pub(crate) use super::super::super::coverage_replay_tests::{
+    Names as CoverageNames, Replay as CoverageReplay, Step as CoverageStep,
+};
 use super::super::super::device::Operation;
 use super::super::super::device::sim::{Media, SimControl, SimDisk, media, sim_attached};
 use super::super::super::ledger::EngineBudget;
@@ -60,7 +63,7 @@ use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
 
 /// The predecessor's tenure: generation 3 at `E = 4`, so its session is `(3, 8)` and a takeover's `(3, 10)`.
-pub(in crate::storage::volume) fn predecessor_session() -> crate::storage::Session {
+pub(crate) fn predecessor_session() -> crate::storage::Session {
     session_at(3, 3)
 }
 

@@ -17,23 +17,27 @@ pub const NAME: &str = "joins_fixtures";
 
 const MODEL: Model = Model {
     tool: NAME,
-    about: "Joint capture and suffix traces for the replay against a `Storage`, its capture pass, its suffix log and its store record.",
+    about: "Joint traces of a projection of the joins: capture with suffix, or coverage with preservation behind `--coverage-preserve`.",
     name: join::MODEL,
     style: Style::Format,
     limit: Some(Duration::from_secs(60)),
 };
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    let (replay, args) = match args.split_first() {
+        Some((mode, rest)) if mode == "--coverage-preserve" => (&join::COVERAGE_PRESERVE, rest),
+        _ => (&join::CAPTURE_SUFFIX, args),
+    };
     write_pooled(
         &Pooled {
             model: &MODEL,
             output: OutputPolicy::Empty,
             style: PoolStyle::Standard,
-            sources: join::CAPTURE_SUFFIX.sources,
+            sources: replay.sources,
         },
         top,
         args,
-        |joins| join::CAPTURE_SUFFIX.writer_traces(joins),
+        |joins| replay.writer_traces(joins),
         accept,
     )
 }

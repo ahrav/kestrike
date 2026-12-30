@@ -46,7 +46,7 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
-    assert_eq!(cases.len(), 51);
+    assert_eq!(cases.len(), 52);
     cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
@@ -877,93 +877,125 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
     }
 }
 
-const REPLAYED: &str = "join-replay-capture-suffix";
-/// The replayed witnesses of `capture-suffix` in the traces' order, each with the steps of its recipe.
-const WITNESSED: [(&str, u64); 5] = [
-    ("witnessSavedExcluded", 18),
-    ("witnessSavedKept", 16),
-    ("witnessReuseAfterDurable", 25),
-    ("witnessLostMidPass", 11),
-    ("witnessRefusedInPass", 12),
+/// One lane replay of the family.
+struct Replayed {
+    case: &'static str,
+    projection: &'static str,
+    test: &'static str,
+    fixtures: &'static str,
+    /// The files that a trace pins, `joins.qnt` first.
+    files: [&'static str; 3],
+    /// The replayed witnesses in the traces' order, each with the steps of its recipe.
+    witnessed: &'static [(&'static str, u64)],
+}
+
+const REPLAYED: [Replayed; 2] = [
+    Replayed {
+        case: "join-replay-capture-suffix",
+        projection: "capture-suffix",
+        test: "storage::join_replay_tests::generated_join_traces_replay",
+        fixtures: "crates/kestrike/src/storage/join_replay_fixtures",
+        files: ["joins.qnt", "capture.qnt", "suffix.qnt"],
+        witnessed: &[
+            ("witnessSavedExcluded", 18),
+            ("witnessSavedKept", 16),
+            ("witnessReuseAfterDurable", 25),
+            ("witnessLostMidPass", 11),
+            ("witnessRefusedInPass", 12),
+        ],
+    },
+    Replayed {
+        case: "join-replay-coverage-preserve",
+        projection: "coverage-preserve",
+        test: "net::takeover_history_tests::join_replay::generated_join_traces_replay",
+        fixtures: "crates/kestrike/src/net/takeover_history_tests/join_replay_fixtures",
+        files: ["joins.qnt", "coverage.qnt", "preserve.qnt"],
+        witnessed: &[
+            ("witnessAckedExcludedRetained", 18),
+            ("witnessSuccessorRefusesAcked", 19),
+            ("witnessFailedCasRetained", 17),
+            ("witnessLostReplyExcluded", 18),
+        ],
+    },
 ];
 
-/// The family's last case, its one replay.
-fn replay() -> Case {
+/// The family's replays, its last cases, each beside its row of [`REPLAYED`].
+fn replays() -> Vec<(Case, &'static Replayed)> {
     let listed = (FAMILY.module.cases)(None).unwrap();
-    let replays = |case: &&Case| case.fields().command == Command::Replay;
-    assert_eq!(listed.iter().filter(replays).count(), 1);
-    let replay = listed.last().unwrap().clone();
-    let fields = CaseFields {
+    let first = listed.len() - REPLAYED.len();
+    let (searches, replays) = listed.split_at(first);
+    let replay = |case: &Case| case.fields().command == Command::Replay;
+    assert!(!searches.iter().any(replay));
+    let fields = |row: &Replayed| CaseFields {
         command: Command::Replay,
-        ..declaration("join", REPLAYED.into())
+        ..declaration("join", row.case.into())
     };
-    assert_eq!(replay.fields(), &fields);
-    replay
+    let declared = replays.iter().map(|case| case.fields().clone());
+    assert!(declared.eq(REPLAYED.iter().map(fields)));
+    replays.iter().cloned().zip(&REPLAYED).collect()
 }
 
 #[test]
-fn the_replay_names_its_test_and_hands_over_the_three_files_as_they_stand() {
-    let replay = replay();
-    let argv = DISPATCH.command(&replay, OsStr::new("quint"), Path::new("/e"), None, None);
-    let test = "storage::join_replay_tests::generated_join_traces_replay";
-    assert_eq!(argv, Ok(forms::replay_argv(test)));
-    let files = ["joins.qnt", "capture.qnt", "suffix.qnt"];
-    let whole = |file: &str| std::fs::read_to_string(source().join(file)).unwrap();
-    let wanted: Vec<(String, String)> = files.map(|file| (file.into(), whole(file))).into();
-    assert_eq!(DISPATCH.inputs(&replay, &source()).unwrap(), wanted);
+fn each_replay_names_its_test_and_hands_over_the_three_files_as_they_stand() {
+    for (replay, row) in replays() {
+        let argv = DISPATCH.command(&replay, OsStr::new("quint"), Path::new("/e"), None, None);
+        assert_eq!(argv, Ok(forms::replay_argv(row.test)));
+        let whole = |file: &str| std::fs::read_to_string(source().join(file)).unwrap();
+        let wanted = row.files.map(|file| (file.into(), whole(file)));
+        let given = DISPATCH.inputs(&replay, &source()).unwrap();
+        assert_eq!(given, wanted.into_iter().collect::<Vec<(String, String)>>());
+    }
 }
 
 /// The judge counts the steps of the traces of `joins.qnt`, since no model file carries the family's name.
 #[test]
-fn the_replay_declares_a_trace_for_each_witness_with_its_steps() {
-    let replay = replay();
-    let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
-    assert_eq!(
-        steps,
-        WITNESSED.map(|(_, steps)| crate::json::Integer::from(steps))
-    );
-    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
-    let fixtures = "crates/kestrike/src/storage/join_replay_fixtures";
-    assert_eq!((declared.directory(), declared.key()), (fixtures, "joins"));
-    let names: Vec<&str> = declared.traces().iter().map(|trace| trace.name()).collect();
-    assert_eq!(names, WITNESSED.map(|(witness, _)| witness));
-    let row = PROJECTIONS.iter().find(|row| row.name == "capture-suffix");
-    let row = row.unwrap();
-    assert!(names.iter().all(|name| row.witnesses.contains(name)));
+fn each_replay_declares_a_trace_for_each_witness_with_its_steps() {
+    for (replay, row) in replays() {
+        let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+        let wanted = row.witnessed.iter();
+        let wanted = wanted.map(|(_, steps)| crate::json::Integer::from(*steps));
+        assert_eq!(steps, wanted.collect::<Vec<_>>());
+        let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+        let held = (declared.directory(), declared.key());
+        assert_eq!(held, (row.fixtures, "joins"));
+        let names = declared.traces().iter().map(|trace| trace.name());
+        let names: Vec<&str> = names.collect();
+        assert!(
+            names
+                .iter()
+                .eq(row.witnessed.iter().map(|(witness, _)| witness))
+        );
+        let of = PROJECTIONS.iter().find(|of| of.name == row.projection);
+        assert!(
+            names
+                .iter()
+                .all(|name| of.unwrap().witnesses.contains(name))
+        );
+    }
 }
 
 #[test]
-fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
-    let replay = replay();
-    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
-    let committed = source().parent().unwrap().join(declared.directory());
-    let first = WITNESSED[0].0;
-    for (defect, refusal) in [
-        ("clean", None),
-        (
-            "missing",
-            Some("join_replay_fixtures: fixture names differ from the declaration"),
-        ),
-        (
-            "extra",
-            Some("join_replay_fixtures: fixture names differ from the declaration"),
-        ),
-        (
-            "short",
-            Some("witnessSavedExcluded: fixture stopped before its final action"),
-        ),
-        (
-            "recipe",
-            Some("witnessSavedExcluded: fixture model, recipe or bounds drifted"),
-        ),
-        (
-            "digest",
-            Some("witnessSavedExcluded: fixture model, recipe or bounds drifted"),
-        ),
-    ] {
-        let inputs = planted(&replay, &committed, (first, "joins", "joins.qnt"), defect);
-        let refused = inputs.err().map(|refusal| refusal.to_string());
-        assert_eq!(refused.as_deref(), refusal, "{defect}");
+fn each_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    let names = "join_replay_fixtures: fixture names differ from the declaration";
+    let drifted = "fixture model, recipe or bounds drifted";
+    for (replay, row) in replays() {
+        let committed = source().parent().unwrap().join(row.fixtures);
+        let first = row.witnessed[0].0;
+        for (defect, refusal) in [
+            ("clean", None),
+            ("missing", Some(names.to_owned())),
+            ("extra", Some(names.to_owned())),
+            (
+                "short",
+                Some(format!("{first}: fixture stopped before its final action")),
+            ),
+            ("recipe", Some(format!("{first}: {drifted}"))),
+            ("digest", Some(format!("{first}: {drifted}"))),
+        ] {
+            let inputs = planted(&replay, &committed, (first, "joins", "joins.qnt"), defect);
+            let refused = inputs.err().map(|refusal| refusal.to_string());
+            assert_eq!(refused, refusal, "{} {defect}", row.case);
+        }
     }
 }
 
@@ -971,30 +1003,29 @@ fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_dec
 /// case text of the projection holds, refuses the replay.
 #[test]
 fn a_change_of_any_of_the_three_pinned_files_refuses_the_replay() {
-    let replay = replay();
-    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
-    let files = ["joins.qnt", "capture.qnt", "suffix.qnt"];
-    let root = Scratch::new("join-pins");
-    let (quint, fixtures) = (root.0.join("quint"), root.0.join(declared.directory()));
-    std::fs::create_dir(&quint).unwrap();
-    std::fs::create_dir_all(&fixtures).unwrap();
-    let committed = source().parent().unwrap().join(declared.directory());
-    for (witness, _) in WITNESSED {
-        let leaf = format!("{witness}.itf.json");
-        crate::quint_check::sweep_tests::staged(&committed, leaf, &fixtures).unwrap();
-    }
-    for file in files {
-        crate::quint_check::sweep_tests::staged(&source(), file, &quint).unwrap();
-    }
-    assert_eq!(DISPATCH.inputs(&replay, &quint).unwrap().len(), files.len());
-    for file in files {
-        let kept = std::fs::read_to_string(quint.join(file)).unwrap();
-        std::fs::write(quint.join(file), format!("{kept}// one line more\n")).unwrap();
-        let refused = DISPATCH.inputs(&replay, &quint).unwrap_err().to_string();
-        assert_eq!(
-            refused, "witnessSavedExcluded: fixture model, recipe or bounds drifted",
-            "{file}"
-        );
-        std::fs::write(quint.join(file), kept).unwrap();
+    use crate::quint_check::sweep_tests::staged;
+
+    for (replay, row) in replays() {
+        let root = Scratch::new("join-pins");
+        let (quint, fixtures) = (root.0.join("quint"), root.0.join(row.fixtures));
+        std::fs::create_dir(&quint).unwrap();
+        std::fs::create_dir_all(&fixtures).unwrap();
+        let committed = source().parent().unwrap().join(row.fixtures);
+        for (witness, _) in row.witnessed {
+            staged(&committed, format!("{witness}.itf.json"), &fixtures).unwrap();
+        }
+        for file in row.files {
+            staged(&source(), file, &quint).unwrap();
+        }
+        assert_eq!(DISPATCH.inputs(&replay, &quint).unwrap().len(), 3);
+        let first = row.witnessed[0].0;
+        for file in row.files {
+            let kept = std::fs::read_to_string(quint.join(file)).unwrap();
+            std::fs::write(quint.join(file), format!("{kept}// one line more\n")).unwrap();
+            let refused = DISPATCH.inputs(&replay, &quint).unwrap_err().to_string();
+            let drifted = format!("{first}: fixture model, recipe or bounds drifted");
+            assert_eq!(refused, drifted, "{file}");
+            std::fs::write(quint.join(file), kept).unwrap();
+        }
     }
 }

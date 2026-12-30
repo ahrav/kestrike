@@ -95,6 +95,12 @@
 //! blocks' place among the free and the quarantined units are compared nowhere, `ev` is read at a `capture` alone,
 //! which it names as taken or refused, and `nextW` names the write a step issues. No step refuses a fill or an
 //! eviction, removes an entry by an invalidation or an expiry, or drops a slot from the possible set.
+//!
+//! # In a joint trace
+//!
+//! [`Joined`] gives the driver and its scene to the replay of a join with the coverage model, whose driver fences,
+//! writes and compares the coverage pages. That model's INVALIDATE removes an entry here through `Storage::invalidate`,
+//! and its fenced pages leave an entry out of the load.
 
 // These tests build in the library's target, where the Quint lane runs the generated replay by name.
 macro_rules! unit_test {
@@ -107,7 +113,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::{BODY, METADATA, content, first, suffix_bounds};
+use super::{BODY, METADATA, Serving, World, content, first, suffix_bounds};
 use crate::failover::records::{FIRST_SLOT_UNIT, Record, ShardRecord};
 use crate::failover::retire::Target;
 use crate::index::ShardIndex;
@@ -117,17 +123,19 @@ use crate::storage::checkpoint::{
     Checkpoint, CutIntact, PLANT, Plant, PossiblyNamed, StagedCheckpoint, SuffixBounds,
     SuffixLimits, WriteRefused, publish,
 };
+use crate::storage::device::BufferArena;
 use crate::storage::device::sim::Media;
 use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::{Commit, TestPlatform, reserve_at, units_free};
+use crate::storage::page_coverage::Fencing;
 use crate::storage::record::Crc32c;
 use crate::storage::store::sim::{Arm, Shared};
-use crate::storage::store::{Key, Outcome, StoreError, Version, Write};
+use crate::storage::store::{Key, Outcome, Store, StoreError, Version, Write};
 use crate::storage::store_tests::{page, shard, stored};
 use crate::storage::volume_fixture::arena_with;
 use crate::storage::warm_sim::{
-    HOLD_SKIPS_RESTORE, block_unit, checkpoint_entries, layout, object_key, payload_unit, prefix,
-    removal_of, storage as tenure_storage, whole_block_records,
+    HOLD_SKIPS_RESTORE, block_unit, checkpoint_entries, invalidation_of, layout, object_key,
+    payload_unit, prefix, removal_of, storage as tenure_storage, whole_block_records,
 };
 use crate::storage::{
     AllocationId, CacheVersion, CaptureEntry, CaptureError, DELTA_REPLAY_PLANT, DeltaReplayPlant,
@@ -189,6 +197,15 @@ const MODEL: &[u8] = include_bytes!("../../../../../quint/preserve.qnt");
 /// The variables a trace records the model's `st` and `ev` under.
 const ST: &str = "preserveCase::preserve::st";
 const EV: &str = "preserveCase::preserve::ev";
+/// What stands for the model's variables and keys in the traces of this replay. The eviction hand takes key 0's object
+/// ahead of key 1's.
+const NAMES: Names = Names {
+    st: ST,
+    ev: EV,
+    object: |k| k as u8 + 1,
+    version: CacheVersion(0),
+    paged: false,
+};
 /// The model's `KEYS`, `PU`, `SLOTS` and `J`.
 const KEYS: std::ops::Range<i64> = 0..2;
 const PAYLOADS: i64 = 3;
@@ -199,7 +216,7 @@ const ATTEMPTS: i64 = 3;
 
 /// `Faithful` drives each step as the module doc's table states. Each other variant changes one step, for a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Driver {
+pub(super) enum Driver {
     Faithful,
     /// An `ackId` step does not retry its Publish.
     AckDropped,
@@ -216,6 +233,9 @@ enum Driver {
     ReadBackDropped(u32),
     /// A `tombDone` step raises the volume's certified end to the durable prefix, with no write of the store.
     DurableCertified,
+    /// The unit of an acknowledged INVALIDATE comes back at once: its REMOVE's block is durable and below the volume's
+    /// certified end.
+    InvalidatedReturned,
     /// The storage's part of each step of this action does not run: the ticks of a `tombDone`, the flip of a `corrupt`
     /// or the preempt of a `fence`. An `unseen` drop compares no state from its step up to the `recover`, and of a
     /// `fence` from the `takeover` ahead of it, whose call would issue the preempt.
@@ -254,7 +274,7 @@ struct Pub {
 /// The members of the model's `st` that the replay reads.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct State {
+pub(super) struct State {
     img: BTreeMap<i64, i64>,
     free: BTreeSet<i64>,
     quar: BTreeSet<i64>,
@@ -269,14 +289,14 @@ struct State {
     named: i64,
     ver: i64,
     known: i64,
-    ten: i64,
+    pub(super) ten: i64,
     lsn: i64,
     tombs: BTreeSet<i64>,
     pend_tomb: BTreeSet<i64>,
-    acked: BTreeSet<i64>,
+    pub(super) acked: BTreeSet<i64>,
     covered: BTreeSet<i64>,
-    phase: String,
-    recovered: BTreeSet<i64>,
+    pub(super) phase: String,
+    pub(super) recovered: BTreeSet<i64>,
     lost: BTreeSet<i64>,
     corrupted: BTreeSet<i64>,
     /// The model's `ev`, which says of a capture whether the model took or refused it.
@@ -288,8 +308,8 @@ impl State {
     /// State `state` of a trace, or the member that is missing or outside its type or is a map that holds a key twice.
     /// It refuses a state whose `live` or `img` leaves out a key or unit of the model or names another, or whose free or
     /// quarantined units do.
-    fn read(state: &Value) -> Result<Self, String> {
-        let st = itf::from_value(state[ST].clone());
+    pub(super) fn read(state: &Value, names: &Names) -> Result<Self, String> {
+        let st = itf::from_value(state[names.st].clone());
         let st: Self = st.map_err(|error| format!("model state: {error}"))?;
         for (map, keys) in [
             ("img", st.img.len()),
@@ -297,7 +317,7 @@ impl State {
             ("live", st.live.len()),
             ("cuts", st.cuts.len()),
         ] {
-            if state[ST][map]["#map"].as_array().map(Vec::len) != Some(keys) {
+            if state[names.st][map]["#map"].as_array().map(Vec::len) != Some(keys) {
                 return Err(format!("model state: {map} holds a key twice"));
             }
         }
@@ -305,8 +325,19 @@ impl State {
         let total = st.live.keys().copied().eq(KEYS) && st.img.keys().copied().eq(units.clone());
         let named = st.free.union(&st.quar).all(|unit| units.contains(unit));
         holds("keys and units of the model", total && named)?;
-        let event = state[EV].as_str().unwrap_or_default().into();
+        let event = state[names.ev].as_str().unwrap_or_default().into();
         Ok(Self { event, ..st })
+    }
+
+    /// The model's key of the entry that write `w` made.
+    pub(super) fn key(&self, w: i64) -> i64 {
+        self.meta[&w].key
+    }
+
+    /// The entries that the named checkpoint's rows hold.
+    pub(super) fn entries(&self) -> BTreeSet<i64> {
+        let rows = self.cuts[&self.named].ws.iter();
+        rows.map(|row| self.meta[row].of).collect()
     }
 
     /// The record of write `w`, where the model made it as a write of `kind` to `unit`.
@@ -316,9 +347,28 @@ impl State {
     }
 }
 
+/// What stands for the model's variables and keys in the traces and the world of a replay.
+#[derive(Clone, Copy)]
+pub(super) struct Names {
+    /// The variables a trace records the model's `st` and `ev` under.
+    pub(super) st: &'static str,
+    pub(super) ev: &'static str,
+    /// The object of each of the model's keys, and the cache version of its fill.
+    pub(super) object: fn(i64) -> u8,
+    pub(super) version: CacheVersion,
+    /// Another driver fences the coverage pages, writes them and compares them with its own model.
+    pub(super) paged: bool,
+}
+
 /// One step of a trace.
-#[derive(Debug, Clone, Copy)]
-enum Step {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    /// A step of a joint trace that this model does not take.
+    Keep,
+    /// The store committed the coverage write of this key's live entry.
+    Cover(i64),
+    /// The storage invalidates the object of this key, whose INVALIDATE the tenure then acknowledges.
+    Invalidate(i64),
     Fill(i64),
     Capture,
     Apply(i64),
@@ -358,11 +408,6 @@ impl Step {
             _ => return None,
         })
     }
-}
-
-/// The object that stands for model key `k`. The eviction hand takes key 0's object ahead of key 1's.
-fn object(k: i64) -> u8 {
-    k as u8 + 1
 }
 
 /// The model's two row units of slot `slot`.
@@ -415,6 +460,18 @@ struct Replay<'s> {
     captures: BTreeMap<i64, Captured>,
     /// The entry each removal took and the LSN of its record's block.
     removals: BTreeMap<i64, (AllocationId, u64)>,
+    /// The entry that an acknowledged INVALIDATE removed ahead of the tenure's loss, with its model unit: the log holds
+    /// its REMOVE, where the model writes no tombstone and quarantines the unit at once.
+    invalidated: Option<(AllocationId, i64)>,
+    /// The step reached is one at which `invalidated` stands. At every other one it must not.
+    ruled: bool,
+    /// The fills whose INVALIDATE the driver acknowledged, and those whose coverage write it saw committed.
+    acked: BTreeSet<i64>,
+    covered: BTreeSet<i64>,
+    /// The device units of the entries that a recovery left out, which no slot holds and which the storage keeps from
+    /// its free ones. The model frees them.
+    left: BTreeSet<u64>,
+    names: Names,
     /// The model's and the stored record's version at the last compared state.
     versions: (i64, u64),
     /// The step made an own write of the shard record that is no step of the model.
@@ -426,7 +483,7 @@ struct Replay<'s> {
 }
 
 impl<'s> Replay<'s> {
-    fn new(driver: Driver, tenure: &Tenure<'s, '_>) -> Self {
+    fn new(driver: Driver, names: Names, tenure: &Tenure<'s, '_>) -> Self {
         Self {
             driver,
             storage: tenure.storage,
@@ -437,6 +494,12 @@ impl<'s> Replay<'s> {
             fills: BTreeMap::new(),
             captures: BTreeMap::new(),
             removals: BTreeMap::new(),
+            invalidated: None,
+            ruled: false,
+            acked: BTreeSet::new(),
+            covered: BTreeSet::new(),
+            left: BTreeSet::new(),
+            names,
             versions: (0, stored(&tenure.records).0.get()),
             wrote: false,
             unseen: false,
@@ -466,6 +529,14 @@ impl<'s> Replay<'s> {
     ) -> Result<(), String> {
         let id = before.next_w;
         match step {
+            // The comparison behind the step holds that nothing else moved.
+            Step::Keep => Ok(()),
+            Step::Cover(k) => {
+                let live = before.live.get(&k).filter(|w| self.fills.contains_key(w));
+                self.covered.insert(*live.ok_or("cover of no live entry")?);
+                Ok(())
+            }
+            Step::Invalidate(k) => self.invalidate(scene.first()?, k),
             Step::Fill(k) => {
                 let write = after.meta.get(&id);
                 let write = write.filter(|write| (0..PAYLOADS).contains(&write.unit));
@@ -511,11 +582,14 @@ impl<'s> Replay<'s> {
             }
             Step::Corrupt(unit) => self.corrupt(scene, unit),
             Step::Land(w) => self.land(scene, w),
-            Step::Lose => scene.lose(),
-            Step::Takeover => self.take_over(scene, after, fenced),
+            Step::Lose => {
+                self.invalidated = None;
+                scene.lose()
+            }
+            Step::Takeover => self.take_over(scene, after, fenced, Shared::clone),
             // The takeover's call issued its preempt once the state ahead of it was compared.
             Step::Fence => Ok(()),
-            Step::Recover => self.recover(scene, after),
+            Step::Recover => self.recover(scene, after, |_| ()),
         }
     }
 
@@ -526,8 +600,8 @@ impl<'s> Replay<'s> {
         k: i64,
         (id, unit): (i64, i64),
     ) -> Result<(), String> {
-        let (storage, n) = (tenure.storage, object(k));
-        let (key, version) = (object_key(n), CacheVersion(0));
+        let (storage, n) = (tenure.storage, (self.names.object)(k));
+        let (key, version) = (object_key(n), self.names.version);
         let reserved = reserve_at(storage, &key, version, METADATA as usize, BODY as usize);
         let mut fill = reserved.map_err(|error| format!("fill {error:?}"))?;
         tenure.dev.fill(&mut fill, &content(n, first(n)));
@@ -698,6 +772,42 @@ impl<'s> Replay<'s> {
         Ok(())
     }
 
+    /// Invalidates the object of model key `k`, which must remove its live entry and record a REMOVE of it in a block of
+    /// its own. Slot service then runs, and the slot waits for that block. The block is sealed for the read of its record,
+    /// which moves no compared value.
+    fn invalidate(&mut self, tenure: &mut Tenure<'_, '_>, k: i64) -> Result<(), String> {
+        let key = object_key((self.names.object)(k));
+        let ended = tenure.storage.invalidate(&key, 2, &mut budget());
+        let ended = ended.map_err(|error| format!("invalidate {error:?}"))?;
+        let mut fills = self.fills.iter().rev();
+        let (&w, filled) = (fills.find(|(_, filled)| filled.key == k)).ok_or("no fill")?;
+        let removed = ended.removed.map(|(removed, _)| removed);
+        holds("invalidate: the removed entry", removed == Some(filled.id))?;
+        let waits = tenure.serve() == 1;
+        holds("invalidate: the slot does not wait for its block", waits)?;
+        let mut unit = [0; IO_UNIT];
+        let read = tenure.storage.with_suffix(|log| {
+            log.seal();
+            let lsn = log.take(&mut unit)?;
+            log.failed(lsn);
+            Some(lsn)
+        });
+        let lsn = read.map_err(|error| format!("suffix {error:?}"))?;
+        let lsn = lsn.ok_or("invalidate: no block waits")?;
+        let records = whole_block_records(&unit, self.session, lsn);
+        let removal = invalidation_of(&self.named(filled));
+        holds("invalidate: the REMOVE", records == Some(vec![removal]))?;
+        self.invalidated = Some((filled.id, filled.unit));
+        self.acked.insert(w);
+        self.covered.insert(w);
+        if self.driver == Driver::InvalidatedReturned {
+            tenure.dev.persist_journal();
+            tenure.dev.volume.certify_to(lsn + 1);
+            tenure.serve();
+        }
+        Ok(())
+    }
+
     /// Evicts one entry, which must be `live`, and binds model tombstone `id` to its removal record's block. Slot
     /// service then runs, and the slot waits for that block.
     fn evict(
@@ -754,6 +864,8 @@ impl<'s> Replay<'s> {
         }
         // The model counts an entry lost at a `recover` alone, whose state this function does not compare.
         holds("lost entries", st.lost.is_empty())?;
+        let ruled = self.invalidated.is_some() == self.ruled;
+        holds("the REMOVE of an acknowledged INVALIDATE", ruled)?;
         let tenure = scene.tenure.as_ref();
         if let Some(tenure) = tenure {
             let certified = tenure.dev.volume.certified_to();
@@ -804,7 +916,7 @@ impl<'s> Replay<'s> {
         });
         holds(
             "coverage pages",
-            empty && st.acked.is_empty() && st.covered.is_empty(),
+            (self.names.paged || empty) && st.acked == self.acked && st.covered == self.covered,
         )?;
         self.tombs_agree(st)
     }
@@ -898,18 +1010,33 @@ impl<'s> Replay<'s> {
         };
         let listed = unlisted == Ok(0) && extents.len() == owned.len();
         holds("held extents", listed && extents.iter().all(fills))?;
-        holds("free bytes", free == (units - held.len()) * IO_UNIT)?;
+        let left = &self.left;
+        holds(
+            "free bytes",
+            free == (units - held.len() - left.len()) * IO_UNIT,
+        )?;
         let freed = |unit: u64| units_free(storage, (unit - prefix(), 1));
-        let apart = payload.all(|unit| freed(unit) != held.contains(&unit));
-        holds("allocator's free units", apart)?;
+        let apart =
+            payload.all(|unit| freed(unit) != (held.contains(&unit) || left.contains(&unit)));
+        holds("allocator's free units", apart && held.is_disjoint(left))?;
         let apart = st.free.is_disjoint(&st.quar);
         holds(
             "free payload units",
             apart && payloads(&st.free) == &unowned | &lost,
         )?;
+        // The model quarantines the unit of an acknowledged INVALIDATE, whose slot here waits for its REMOVE's block.
+        let unit = self.invalidated.map(|(removed, unit)| {
+            let state = storage.slot_state(SlotIndex(removed.slot_index()));
+            let retired = state.is_some_and(|(state, _)| state == SlotState::Retired);
+            retired.then_some(unit)
+        });
+        let quarantined = match unit {
+            Some(unit) => unit.is_some_and(|unit| payloads(&st.quar) == &waiting | &[unit].into()),
+            None => payloads(&st.quar) == waiting,
+        };
         holds(
             "quarantined payload units",
-            waiting.is_subset(&owned) && payloads(&st.quar) == waiting,
+            waiting.is_subset(&owned) && quarantined,
         )
     }
 
@@ -953,7 +1080,7 @@ impl<'s> Replay<'s> {
     /// it holds no record of its last fill where the model holds the unit damaged, a `w` of -1.
     fn payload_reads(&self, st: &State, (unit, w): (i64, i64)) -> bool {
         let whole = |filled: &Filled| {
-            let (n, tag) = (object(filled.key), filled.id.record_tag());
+            let (n, tag) = ((self.names.object)(filled.key), filled.id.record_tag());
             let bytes = self.unit(filled.fact.device_unit as u32);
             let record = (self.storage).record_payload(&bytes, tag, &filled.fact, self.session)?;
             Some(record == (object_key(n), METADATA, &content(n, first(n))[..]))
@@ -1005,7 +1132,7 @@ impl<'s> Replay<'s> {
             };
             match self.fills.get(&row.of) {
                 Some(filled) if filled.key == k => {
-                    let (key, fact) = (object_key(object(k)), &filled.fact);
+                    let (key, fact) = (object_key((self.names.object)(k)), &filled.fact);
                     let stamp = (fact.session, fact.version);
                     named.insert((key, fact.device_unit, filled.id.record_tag(), stamp));
                 }
@@ -1024,17 +1151,22 @@ impl<'s> Replay<'s> {
         };
         let filled = st.meta.get(&w).and_then(|tomb| self.fills.get(&tomb.of));
         filled.is_some_and(|filled| {
-            let removed = CaptureEntry {
-                key: object_key(object(filled.key)),
-                allocation: filled.id.record_tag(),
-                session: filled.fact.session,
-                version: filled.fact.version,
-                ..CaptureEntry::default()
-            };
             let bytes = self.unit(block_unit(lsn));
             let records = whole_block_records(&bytes, self.session, lsn);
-            lsn % BLOCKS == block && records == Some(vec![removal_of(&removed)])
+            let removal = removal_of(&self.named(filled));
+            lsn % BLOCKS == block && records == Some(vec![removal])
         })
+    }
+
+    /// The entry of `filled` as a removal record names it.
+    fn named(&self, filled: &Filled) -> CaptureEntry {
+        CaptureEntry {
+            key: object_key((self.names.object)(filled.key)),
+            allocation: filled.id.record_tag(),
+            session: filled.fact.session,
+            version: filled.fact.version,
+            ..CaptureEntry::default()
+        }
     }
 
     /// The model's record of each removal: the tombstone of the entry its eviction took, at its block's LSN.
@@ -1063,7 +1195,10 @@ impl<'s> Replay<'s> {
             )
         });
         let (next, durable, queued) = read.map_err(|error| format!("suffix {error:?}"))?;
-        holds("journal position", i64::try_from(next) == Ok(st.lsn))?;
+        // The REMOVE of an acknowledged INVALIDATE takes the position that the model leaves where it was.
+        let beside = usize::from(self.invalidated.is_some());
+        let position = i64::try_from(next) == Ok(st.lsn + beside as i64);
+        holds("journal position", position)?;
         let recorded = self.removals.keys().eq(st.tombs.union(&st.pend_tomb));
         holds("removal records", recorded)?;
         for (t, (_, lsn)) in &self.removals {
@@ -1072,7 +1207,7 @@ impl<'s> Replay<'s> {
             holds(&format!("removal record {t}"), agrees)?;
         }
         // Each driven block holds one removal record.
-        holds("pending blocks", queued == st.pend_tomb.len())
+        holds("pending blocks", queued == st.pend_tomb.len() + beside)
     }
 }
 
@@ -1102,6 +1237,83 @@ fn row_slots_agree(possible: &PossiblyNamed, st: &State) -> Result<(), String> {
     holds("free row slots", next && free == of(&st.free))
 }
 
+/// This model's half of a joint trace: the driver with its scene, whose coverage pages another driver fences, writes
+/// and compares.
+pub(super) struct Joined<'s, 'a> {
+    replay: Replay<'s>,
+    scene: Scene<'s, 'a>,
+}
+
+impl<'s, 'a> Joined<'s, 'a> {
+    /// The first tenure over `storage`, whose shard record stands in [`records`](Self::records) with no page fenced.
+    pub(super) fn new(
+        storage: &'s Storage<TestPlatform>,
+        buffers: &'a BufferArena<TestPlatform>,
+        (driver, names): (Driver, Names),
+    ) -> Self {
+        let tenure = Tenure::new(storage, buffers);
+        let replay = Replay::new(driver, names, &tenure);
+        let scene = Scene::new(tenure, names.paged);
+        Self { replay, scene }
+    }
+
+    pub(super) fn records(&self) -> &Shared {
+        &self.replay.records
+    }
+
+    /// Compares the initial state, or a state that no step of this model reached.
+    pub(super) fn agree(&mut self, st: &State) -> Result<(), String> {
+        self.replay.agree(&self.scene, st)
+    }
+
+    /// Takes `step`, which is neither a takeover nor a recovery, and compares. `ruled` says whether the REMOVE of an
+    /// acknowledged INVALIDATE stands beside the model at the state it leads to. An `applyId` and an `ackId` take the one
+    /// Publish that waits for it, whatever id they name.
+    pub(super) fn take(
+        &mut self,
+        step: Step,
+        (before, after): (&State, &State),
+        ruled: bool,
+    ) -> Result<(), String> {
+        let sole = |waiting: &BTreeSet<Pub>| waiting.first().map_or(0, |waits| waits.id);
+        let step = match step {
+            Step::Apply(_) => Step::Apply(sole(&before.inflight)),
+            Step::Ack(_) => Step::Ack(sole(&before.pend)),
+            step => step,
+        };
+        let states = (before, after, true);
+        self.replay.act(&mut self.scene, step, states)?;
+        self.replay.ruled = ruled;
+        self.agree(after)
+    }
+
+    /// The takeover through its page fences, over the store that `open` gives. It compares `after`, the state that the
+    /// `takeover` leads to, ahead of the preempt.
+    pub(super) fn take_over<S: Store>(
+        &mut self,
+        after: &State,
+        open: impl FnOnce(&Shared) -> S,
+    ) -> Result<(), String> {
+        self.replay.take_over(&mut self.scene, after, true, open)
+    }
+
+    /// The fencing that the takeover returned.
+    pub(super) fn fencing(&self) -> Result<&Fencing, String> {
+        self.scene
+            .fencing()
+            .ok_or_else(|| "no takeover stands".into())
+    }
+
+    /// The recovery, compared with `after`, and then what `behind` returns over the tenure as it serves.
+    pub(super) fn recover<T>(
+        &mut self,
+        after: &State,
+        behind: impl FnOnce(&mut Serving<'_>) -> T,
+    ) -> Result<T, String> {
+        self.replay.recover(&mut self.scene, after, behind)
+    }
+}
+
 /// The action a recipe entry names.
 fn action(entry: &str) -> &str {
     entry.split('(').next().unwrap_or(entry)
@@ -1124,13 +1336,13 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
         holds("recipe", states[i]["mbt::actionTaken"] == action(entry)).map_err(at(i))?;
     }
     let (storage, buffers) = (tenure_storage(1), arena_with(4, 9));
-    let mut scene = Scene::new(Tenure::new(&storage, &buffers));
-    let mut replay = Replay::new(driver, scene.first()?);
-    let mut before = State::read(&states[0]).map_err(at(0))?;
+    let mut scene = Scene::new(Tenure::new(&storage, &buffers), false);
+    let mut replay = Replay::new(driver, NAMES, scene.first()?);
+    let mut before = State::read(&states[0], &NAMES).map_err(at(0))?;
     replay.agree(&scene, &before).map_err(at(0))?;
     for (i, entry) in (1..).zip(&recipe) {
         let step = Step::parse(entry).ok_or_else(|| at(i)("recipe".into()))?;
-        let after = State::read(&states[i]).map_err(at(i))?;
+        let after = State::read(&states[i], &NAMES).map_err(at(i))?;
         let fenced = (recipe.get(i)).is_some_and(|next| action(next) == "fence");
         (replay.act(&mut scene, step, (&before, &after, fenced))).map_err(at(i))?;
         // A takeover compares its state ahead of its preempt, and a recovery while the successor serves.
@@ -1185,7 +1397,7 @@ fn at<'v>(trace: &'v mut Value, i: usize, (name, key): (&str, i64)) -> &'v mut V
     &mut row[1]
 }
 
-fn int(value: i64) -> Value {
+pub(super) fn int(value: i64) -> Value {
     serde_json::json!({ "#bigint": value.to_string() })
 }
 
