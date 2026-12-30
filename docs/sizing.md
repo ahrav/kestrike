@@ -1036,8 +1036,10 @@ operations wait at the client, and each ends by its deadline. The owner holds a 
 and its puts on places apart: 2 places for the gets of each of two
 clients beside 4 common ones, 8 for the gets of an owner's one client, and 2 for a client's
 puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
-that cap. A get past its client's own places that finds no common one ends in pressure and a put past
-its client's places ends `Failed`, each with status 7, whatever the other kind holds. A get
+that cap. A get past its client's own places that finds no common one ends in pressure with
+status 7, whatever its client's puts hold. A put past its client's places waits at the client,
+since the owner's READY states their count. Toward an owner on `hdd`, which states none, and at
+a client of an earlier build it ends `Failed` with status 7. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places.
@@ -1610,6 +1612,20 @@ in 32 ([Under a stated rate](#under-a-stated-rate)). The mark falls with `object
 since the plan builds it from the units of the largest object. So fewer
 objects rest on the volume than the table above gives, and the plan refuses a
 volume whose units do not hold the mark and one largest object beside it.
+
+**What a slow drive costs an owner's puts.** A put holds its place at the
+owner from its BEGIN until its object is published, and that waits for the
+write of its body. So a drive whose writes are slow and do not fail slows the
+puts and by itself refuses none: in one write time an owner publishes at most
+its 23 puts, and a client at most its 11. In one run on a simulated drive two
+clients kept 11 puts of 4,096 bytes each in flight for 2 s of slow writes.
+They published 1,078 a second at 20 ms a write, 440 at 50 ms and 110 at 200 ms,
+the median put took one write time, and none was refused. With the journal full
+beside them a put took up to two write times. A client's further put waits at
+the client, and ends `NotStarted` where its deadline comes first. The same rule
+holds on `ebs` and on `hdd` at their own counts of puts, and on `hdd` a put past
+the client's count ends `Failed` with status 7. Act on the drive: a restart of
+the owner meets the same one.
 
 **What a slow store costs an owner.** What a removal frees returns once the
 store has acknowledged a certified end above it, so the reserve has to last
