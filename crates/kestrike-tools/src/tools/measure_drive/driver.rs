@@ -25,8 +25,8 @@
 //! driver holds the content of every fill that waits for admission, at the most one object of the
 //! largest class for each miss of the steady phase, and one spare buffer beside them, which it
 //! releases behind the steady phase. A hit is
-//! compared with its key's content as the generator gives it, word by word, in no buffer, so
-//! a hit the driver takes leaves the content of every fill that waits as it is. The rows of a
+//! compared with the words of its key's stream as the generator computes them, so the content
+//! the run holds is that of its fills alone. The rows of a
 //! phase are written when it closes, in the tape's order. A phase's begin is read ahead of its
 //! first turn and its end where the decisions of its last turn have been taken, the comparison of
 //! that turn's hits among them; every line of the phase is written behind that, and so is every

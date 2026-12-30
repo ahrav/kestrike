@@ -62,8 +62,8 @@ const GROUP_WORDS: usize = 8;
 /// shorter of the two, and a body is compared only behind a metadata of the content's bytes and
 /// length.
 ///
-/// The returned bytes are compared with the stream's words as the generator gives them, so the
-/// content stands in no buffer and a returned object is read once. The driver compares a hit
+/// Each word of the stream is computed and compared with the returned bytes in one pass over
+/// them, so a returned object that is the content is read once. The driver compares a hit
 /// between two client turns, so this pass stands inside every request in flight across it.
 pub(super) fn difference(
     key: u64,
