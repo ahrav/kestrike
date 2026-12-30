@@ -99,6 +99,23 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `OwnerTurn`, `owner_turn`, `maintain_work`, `plan_marked`, `claim`, `proves_no_run` | the turn of the owner that the host plans over a kind with no stated rate: the multiple of its maintenance work, the owner's rest, its PUTs, its run waiters, its run wait and its request slots; the work of one maintenance call over a storage, by the plan's own function; a storage configuration with the plan's watermarks and those watermarks as a record states them; a fill's claim through `FillAttempt::reserve_or_keep`, which hands the attempt back where the storage keeps it; and whether the pool's run bound proves that no free run holds a claim | no turn, so the composed measure refuses `KESTRIKE_CELL_TURN=plan`; a work of 0 and a refusal of the watermarks, which no start-form run reaches; a claim through `reserve_storage`, which keeps no attempt; and no proof |
 | `retire_code`, `gated_returned` | the gated owner's reason code of an open that ended `Exit::Retire` behind a sequence's refused check, and whether a reason code is one that the gated owner records for a start behind a later owner, with `WAITS` and `ended_code`, the two other items those codes are built from | `false` for every code, and no other of the four items: the start form runs the fixture owner alone, whose code rule 5 compares in `cell/rules.rs` |
 | `journal` | the journal of a measured cold tenure, in `cell/binding/journal.rs` and the two files under `cell/binding/journal/`: a store in memory, the opening by one capture pass, its Publish and `checkpoint::open_suffix`, the store step `checkpoint::suffix_step`, the hand-over of an adopted record's certified end to the volume by `Volume::lend_ahead` and `Volume::certify_to` as the host's duties make it (`Journal::lends`), the cause of a refused record read from the suffix log, and the stop's last publication | a `Journal` with no value, whose `opened` returns the cut `journal: the start form opens none`: the start commit holds neither `LostTries` nor a unit command of a run, and the start form reads the `scripted` clock alone, beside which an open journal is refused |
+| `asked` | the config the bind step is asked at a table's depth: the one `asked_of` gives for the queue pairs of the recorded NVMe entry's kind, or for no pairs where the owner lock reads no entry | the config that `asked_of` gives for no pairs, with no read of the record: the start commit's mappings record states no kind |
+| `queue_granted`, which `cell/device.rs` imports under the name `granted` | the queue pairs that the row of the attach facts' kind asks, beside the queue grant that the driver recorded in those facts at its attach; none where an attach states no facts or its facts hold no grant | none for all facts, since the start commit's attach facts state no kind and hold no queue grant: the answer is an absent optional of a pair that ends in the start form's `Ungranted`, a struct of the one field `part` of which the start form makes no value. `cell/device.rs` reads a grant's `part` into the member `part_bytes` of a run's `io` object, so the start form writes that member as null |
+| `queue_noted`, which `cell/device.rs` imports under the name `queued` | the member `queue` of a run's `io` object, the pairs asked beside the grant's pairs, entries and commands, and whether the grant holds fewer pairs than asked; with no grant the member reads null and the attach counts as short, which `try_attach_under` refuses with `queue-pairs` | a null `queue` and the answer that the attach is not short: the start commit states no grant, so none can fall short, and an answer of short would refuse every attach of the start form |
+| `lock_program` | the lock of the program's pages through the platform of the rig's arena, which the owner's open calls behind each attempt that yields a tenure; a refused lock is said in one line and changes no open | no call, no lock and no line: the start commit's platform locks no pages of the program |
+| `acquired_once_free` | under `cfg(test)`, the helper of `hardware_tests/io2/` by which a case takes the owner lock of a state directory and asks again while another holds it | under `cfg(test)`, the start form's own retry over the binding file's `OwnerLock::acquire`, since the start tree holds no module `io2`: it reads the time ahead of its first try and returns that try's answer, unless the answer is `WouldBlock` and less than ten seconds have passed, and then it sleeps 1 ms and tries again |
+| `lifecycle_once_free` | under `cfg(test)`, the helper of `hardware_tests/io2/` by which a case takes the lifecycle lock of a directory and asks again while another holds it | under `cfg(test)`, the same retry over `lifecycle` of `cell/commands.rs` |
+| `posture_refused` | the words by which `pooled` of `cell/device.rs` refuses a start whose DMA posture the crate's own admission, `DmaObserved::admitted` over `DmaObserved::read` under a policy that allows no-IOMMU mode where the caller does, does not admit: `registration: Frames:` and each road the rule of held frames does not show closed, under the allowance, and `registration: Mode:` and the posture otherwise; none where the admission holds | under the caller's allowance alone, the start form's own read of the two roads, since the start commit's crate reads neither, in words that open `registration: Frames:` and name each road it does not show closed. It leaves the roads unread only where the posture rules out a physical address, under a guest IOMMU that reads present or with VFIO's no-IOMMU mode read as off, and reads them under every other reading, one that did not read among them, since the start commit's registration reads the posture again and holds no such check: `CmaTotal` of `meminfo` must read 0, or the text hold no line of the areas and one `Hugepagesize` line, each a count of kibibytes whose bytes fit a `u64`, and `vm.enable_soft_offline` must read 0, or be absent with `vm.memory_failure_recovery` absent too; a file or a value of the roads that does not read shows no closed road. It reads each file through the cell's own checked reader, `shown_or_absent` of `cell/measure.rs`, which pins the entry with no link followed, opens a regular file alone, with no wait, and reads it where it stands on the mount of its root. It holds `sys/vm` and each directory of VFIO's parameter as a directory of that mount ahead of the next lookup, with no link followed at a name, so only a name missing from a held directory reads as the kernel's own absence, which for VFIO's parameter is the mode off. Where the allowance is clear it reads nothing. The start form rebuilds no rule of the mode: under a posture that the crate's rule does not admit, the head form refuses ahead of its environment in words that open `registration: Mode:`, and the start form leaves the start to the start commit's registration, which refuses that posture at its own mode step; neither form makes a measured run there |
+| `asked_of`, which `cell/device.rs` exports again under its own name for the gated owner | the config a bind step is asked at a table's depth for a count of queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with the pairs, or the harness's own count where none is given, and with no report of a slow command registered, a `timeout_io_us` of none | a config of that queue depth alone, with no word of the pairs and with the harness's own `timeout_io_us`: the start commit's `SpdkConfig` holds `queue_depth`, `timeout_io_us` and `timeout_admin_us` alone, and its `timeout_io_us` is no option |
+| `waiting_runs` | the runs of the attached volume that wait for a flush, which `Local::spent` of `cell/ops.rs` reads where a fill waits for a command in a turn: the turn stages no further waiting fill once the volume has no write room and no waiting run | 0 for every volume: the start commit's volume joins no writes into runs, so none waits there, and the turn stages no further waiting fill once the volume has no write room |
+| `forward_write_list!` | the capped driver's forwards of the longest write and the longest read one command takes, of a write list that ends at or below the cap, of whether a service call waits, of the statistics handle, of the ring and of the write lane, which `cell/cap.rs` expands inside the capped driver's `Disk` impl beside `forward_single_reach!` | expands to nothing: the start commit's `Disk` holds no `long_write`, no `long_read`, no list write, no `service_waits`, no `statistics_handle`, no `ring` and no `write_lane` |
+| `dry_ring!` | the dry driver's `ring`, which `cell/shape.rs` expands inside the `Disk` impl of `Dry` and which answers 0: the dry driver accepts no command, so it holds none to ring, and the head's `Disk` requires the method of each driver | expands to nothing: the start commit's `Disk` holds no `ring` |
+| `suffix_limits` | under `cfg(test)`, the limits of a suffix log that a case opens: the `flush_ns`, `queue_blocks`, `oldest_ns` and `uncertified` it is given, with a `rest_ns` of 50,000,000, the cap of the pacing deadline from an open block's first record | the same four values in the start commit's type, which holds those four members alone and `flush_ns` as a `u64` |
+| `fitted` | the two switches of joined writes on the volume's config, `best_fit` and `hold_full`, set to the shape's at its plan. The head's volume reads each under a nonzero `write_join` alone: `best_fit` in `places` of `storage/tables.rs`, behind `volume.write_join > 0`, and `hold_full` in `held_run` of `storage/volume/write.rs`, for an open run, which `write_at` opens under `self.write_join > 0` alone | nothing: the start commit's `VolumeConfig` holds neither switch. `joined`, ahead of the call, refuses every nonzero `write_join` there, so at the one join the start form admits the head's volume reads neither switch; the start commit's volume places a record at the best fit of its free-run index and holds no run |
+| `parted` | the parts the volume lays its payload in, `payload_parts` of the volume's config, set at the shape's plan where the shape's record states them | nothing: the start commit's `VolumeConfig` holds no `payload_parts`. The start form's plan selects no shape and its `parts` answers 1 for every kind, so the one value that could reach the call there is the one part the start commit's volume lays its payload in |
+| `fit` | the two switches that the attach shape's row states for a kind, by `AttachShape::named`, which `Record::selected` of `cell/shape.rs` writes into the selected record's values: both for `ebs`, `best_fit` alone for `nvme`, neither for `hdd` or for a word that names no kind | neither, for every kind: the start commit holds no attach shape, so no row states a switch |
+| `kept_bytes` | the bytes of a kept tail that the attach shape's row states for a kind, by `AttachShape::named`, which `Record::selected` of `cell/shape.rs` writes into the selected record's values beside the two switches, and the caller's `none` for a word that names no kind | the caller's `none`, for every kind: the start commit holds no attach shape, so no row states the bytes, and no type of them, so the function takes and returns any type |
+| `kept` | the validated config with the tails the host's plan keeps, by `keeping` of `host/plan.rs`, which a shape's plan in `cell/owner.rs` takes where `keeps` answers that the plan keeps tails for the kind | the validated config as given: the start commit holds no host plan and its volume keeps no tails. `keeps` answers false there, so the plan does not ask |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -128,7 +145,12 @@ share and the case of a warm open over the cell's arena with its fixtures, the b
 nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, the head form's answer in three
 cases of rule 5 (two in `cell/rules_tests.rs` and one in `cell/returned_tests.rs`), and the head form's answer
 in the case of an input at a swept staging name (`cell/measure_steps_tests.rs`): the refusal of the input and
-the premise that the admission removes a file at such a name.
+the premise that the admission removes a file at such a name. It also holds the body of
+the case of the program lock (`cell/owner_tests/program_lock.rs`, the module that the plain line
+`mod program_lock;` of `cell/owner_tests.rs` names and that the start tree compiles empty), the comparison with
+the attach shape in the case of the maintenance count and, in the case of a record's two switches, the read of
+the plan's config and the rows of the kinds (both `cell/shape_tests.rs`), and in `cell/device_tests.rs`
+the queue pairs of the config a bind step is handed and the rows of the case of a queue grant.
 The first item of the binding cases is seven methods of the case kernel `Settled`: the start of a plain listing
 (`start_listing`), the start of a settled listing (`start_settled_listing`) and the five block-device methods
 (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`). The start commit's `Kernel`
@@ -163,19 +185,52 @@ which stand outside the macro. The three cases of rule 5 are
 `returned_tests::a_return_to_the_gated_owner_passes_its_stated_code_alone`. The first and the third state the
 start form's verdict on the gated owner's codes, a failure of rule 5, and the second states the start form's
 order for a gated record, none. Each sets the head form's answer inside the macro.
+The case of the program lock,
+`owner_tests::program_lock::each_open_that_yields_a_tenure_locks_the_program_once_and_a_refused_lock_changes_no_open`,
+counts the calls of the test platform's `LockProgram`, which the start commit's platform lacks. The case
+`shape_tests::the_cell_s_maintenance_rule_and_the_attach_shape_s_function_give_one_count_for_every_shape`
+compares the cell's maintenance count with the attach shape's inside the macro and holds the cell's count of 8
+outside it. The case
+`shape_tests::a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_states_both` reads the
+two switches of the plan's volume config and the records the plan selects for the three kinds inside the macro;
+outside it, it holds in both forms that a record's two switches parse and plan, each by itself: a switch that
+the record states false or leaves out reads false, and the json leaves a false switch out and writes a true one. The case
+`device_tests::the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_with_no_entry` reads
+the queue pairs of the handed config inside the macro and holds the depth and the refusal in both forms. The
+case `device_tests::a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_asks` runs its
+rows over a grant and reads the grant of the fixture's facts inside the macro; outside it, it holds in both
+forms that no facts give no grant and that an attach with no grant writes a null `queue`, which is short in the
+head form and not short in the start form.
+The two cases of a start with no IOMMU,
+`device_tests::a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page` and
+`device_tests::a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads`, each write the function at the
+recorded address into their host inside the macro, with the record's PCI pair, since the head form's `pooled`
+claims that function ahead of its checks and the start form's `claimed` holds nothing.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-`cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
-`cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
-`cell/measure_tests.rs`, two in `cell/measure_steps_tests.rs`, four in `cell/phases_tests.rs`, two in
+`cell/sim.rs`, one in `cell/owner_tests/reach.rs`, one in `cell/owner_tests/program_lock.rs`, two in
+`cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in
+`cell/counted.rs`, one in `cell/device.rs`, six in
+`cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`,
+four in `cell/measure.rs`, one in
+`cell/measure_tests.rs`, two in `cell/measure_steps_tests.rs`, one in `cell/phases.rs`, four in
+`cell/phases_tests.rs`, two in
 `cell/rules_tests.rs`, one in
-`cell/returned_tests.rs`, six in `cell/owner_tests.rs`, one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of
+`cell/returned_tests.rs`, six in `cell/owner_tests.rs`, one in `cell/owners.rs`, one in `cell/owners_tests.rs`,
+four in `cell/shape_tests.rs`, two in
+`cell/merge_tests.rs`, one in each of `cell/shipped.rs`, `cell/shipped_tests.rs`, `cell/shipped_ebs_tests.rs` and
+`cell/shipped_hdd_tests.rs`, two in `cell/plan_tests/composed/measure_tests.rs`, one in
+`cell/plan_tests/composed/rig_tests.rs`, two in `cell/plan_tests/composed/run_tests.rs`, three in
+`cell/plan_tests/composed/turn_tests.rs`, one in `cell/volumes_tests.rs`, one in each of
 `cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, and none in any
 other `.rs` file of this directory beside the two binding files, `cell/binding.rs` and
-`cell/binding_start.rs`, which the case leaves out of its count and which hold one use each, in `shard_held`.
+`cell/binding_start.rs`, which the case leaves out of its count and which hold one use each, in `shard_held`,
+and the files under `cell/binding/`, which the case's walk reads and leaves out of its count.
 The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
-and the loss word, whose bodies stand in the binding file and whose cases stand in
-`cell/binding/forward_tests.rs`, as the next paragraph states.
+and the loss word, and `forward_write_list!` alone for its forwards of the longest write, the longest read, a write list, the
+service's wait, the statistics handle, the ring
+and the write lane. Their bodies stand in the binding file, as the next paragraph states, and the cases of the
+first four and of the write list stand in `cell/binding/forward_tests.rs`.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
 driver's `Disk` impl. In `cell/binding.rs` it expands to four methods, each of which returns the inner driver's
@@ -184,7 +239,23 @@ latest pick; `lost`, the latched device loss; and `loss_word`, the handle on the
 stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;` of `cell/binding.rs` names. In
 `cell/binding_start.rs` the macro expands to an empty item list, since the `Disk` trait of the start commit holds
 none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
-text. The head's command table reads `drained` behind each pick of a poll. It reads `lost` in three places:
+text. The timing driver of `hardware_tests/warm_cycle/bootstrap_deadline.rs`, a file the start tree does not
+hold, expands the macro in its own `Disk` impl too. The macro `forward_write_list!` stands beside it, and the
+capped driver's impl expands it as well. In `cell/binding.rs` it gives seven methods: `long_write` and `long_read`, which
+return the inner driver's longest write and longest read of one command; `submit_write_list`, which
+forwards a write list that ends at or below the cap, refuses one past it and, in a test build, each list of a
+driver whose `unlisted` a case set, and counts and notes an accepted list as the driver's `submit_write` does a
+write; `service_waits` and `statistics_handle`, each of which returns the inner driver's answer unchanged;
+`ring`, which returns the inner
+driver's count unchanged, and so shows nothing of what that driver sent; and `write_lane`, which hands the lane of a write to the inner
+driver. The cases of the write list stand in `cell/binding/forward_tests.rs`. In `cell/binding_start.rs` it
+gives nothing, since the start commit's trait holds none of the seven. The timing driver of
+`bootstrap_deadline.rs` defines those seven itself, so they stand in no macro that it expands.
+The macro `dry_ring!` serves the dry
+driver of `cell/shape.rs`, whose `Disk` impl expands it: in `cell/binding.rs` it gives the one method `ring`,
+which answers 0, since the head's trait requires the method of each driver, and in `cell/binding_start.rs` it
+gives nothing.
+The head's command table reads `drained` behind each pick of a poll. It reads `lost` in three places:
 behind each pick and each accepted submit while it has recorded no loss; at each call of its own loss query,
 `CommandTable::lost`, while its admission is open; and ahead of a quiesce call's stop request,
 where the table still reaches its driver, a command is still outstanding behind that call's pick and the table
@@ -262,17 +333,37 @@ checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is t
 block-write verdict the storage holds, and the area is built under the verdict of the driver's attach facts,
 each with its case. In `cell/binding_start.rs` the seal is the CRC kernel and the area is built from the
 profile and the units, which are the arguments the checkpoint and the metadata area of the start commit take.
-In the binding file's own calls, apart from the capped driver's forwards that the paragraph on
-`forward_single_reach!` lists, a baseline on the start form and a run on the head form differ by the verdict's
-read at those two places and by the detach's form at the driver's teardown, and neither read stands inside a
+In the binding file's calls for the seal, the area and the driver's teardown, apart from the capped driver's
+forwards that the paragraph on `forward_single_reach!` lists, a baseline on the start form and a run on the head
+form differ by the verdict's read at those two places and by the detach's form at the driver's teardown, and
+neither read stands inside a
 timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's first clock reading. The
 teardown of a clean stop, of a stop behind a run's last span and of a zeroing ends ahead of the next span's
 first clock reading too; the teardown of a driver whose warm load was refused stands inside the `restart`
 span's interval, ahead of the cold open and of the span's first operation, and that open's record reads
-`fallback`. The two forms are two builds of the crate's test
-executable, and the recipe does not hold their compiled code equal outside the closure listing: the compiler may
-inline a function in one form and call it in the other, on a timed path too. A comparison of the two forms is a
-comparison of their rows.
+`fallback`. Three calls of the table's rows stand inside an open, and so inside the interval of a span that
+holds one, as `restart` holds its opens: at each driver start the head form's `asked` reads the mappings
+record where the start form's reads none; behind each attach the head form reads the queue grant and writes it
+into the record's `queue` member, and its part into `part_bytes`, where the start form writes null into both;
+and behind each attempt that yields a tenure
+the head form tries the lock of the program's pages where the start form locks nothing. `posture_refused` runs
+ahead of the environment's start in both forms, and so inside no open. One call of the
+table's rows stands on the fill path, and so inside each span whose turns stage fills: where a fill waits for
+a command in a turn, the head form's `waiting_runs` reads the volume's count of the runs that wait for a flush
+where the start form's answers 0, and both forms carry `#[inline]`. Three more stand in the plan of the storage
+that an open builds for each of its attaches, beside
+`joined`: the head form's `parted` sets the parts of the payload where the shape's record states them, its `fitted`
+sets the two switches of joined writes, and where the plan keeps tails for the kind its `kept` sizes them, where
+the start form's three do nothing. `fit` and `kept_bytes` run where the measure command
+selects its shape, ahead of every open. This list is of the rows named here, and
+the table holds further rows whose two forms differ inside an open. The start form is the start tree's library
+test executable, and the head form is the binary `kestrike-measure`, which the crate compiles outside tests with
+the feature `measure`. So the two differ outside the binding file as well: each value that the crate compiles
+under `cfg(test)` is the test build's in the start form and the shipped one in the head form. The warm load's
+publication run is one, `PUBLISH_RUN` of `storage/volume/warm.rs`: 4 pairs in a test build and 4096 in the
+binary, as the section "The install tick" states. The recipe does not hold their compiled code equal outside the
+closure listing: the compiler may inline a function in one form and call it in the other, on a timed path too. A
+comparison of the two forms is a comparison of their rows and of those values.
 
 The binding file also holds the functions `joined`, `checkpoint_run`, `stage_run` and `run_written`, which
 `cell/owner.rs` calls for a shape's write join at its plan and for each checkpoint-unit write of a clean stop. In
