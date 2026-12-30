@@ -4642,7 +4642,7 @@ the mutant has none:
 
 | Runs | Reason |
 |---|---|
-| `replaceOther`, `splitCut`, `replaceWhole` | Each needs a record split across two blocks, with one landed or both; every record the tests append or place seals one block, so the replacement test witnesses a one-block REPLACE only. |
+| `replaceOther`, `splitCut`, `replaceWhole` | Each needs a record split across two blocks, with one landed or both; every record the takeover histories append or place seals one block, so the replacement test witnesses a one-block REPLACE only. |
 | `frontierBehindHole` | Needs a hole inside a landed suffix, which no takeover history builds. |
 | `midRegion`, `logFull`, `chainABC`, `ringReuse`, `exhaustedSuccessor`, `staleUnit` | Each needs a checkpoint publish, an extension or a successor's own suffix appends, which belong to the owner's capture and suffix writer. |
 | `mutant-release-before-durable` | Varies a rule of that writer. The test `a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved` writes the state it reaches as an injected end state. |
@@ -4789,7 +4789,7 @@ sets and the LSN of a payload's write are compared nowhere.
 The code and the model differ at these points, each stated here and in the
 record `preserve-trace-correspondence` in the same words.
 
-- The model's quarantined payload units are compared with the units of the retired slots that have durable recorded removal blocks at or above the volume's certified end: at state 7 of `tombCompleted`, behind the `tombDone`, the model holds unit 0 quarantined and the evicted entry's slot holds that unit. The two sides end the wait on different events: the model at a barrier or a recovery, and `reusable` once the removal's block lies in the durable prefix and below a certified end that the service call reads under open admission after record adoption and the slot holds no right. No driven step reaches the second event, and the `recover` of `tombCompleted` reaches the first: at state 11 the model holds unit 0 free, and no slot of the load holds that unit. The model's `FreeUnexposed` does not cover the code's free set under a landing behind a completion: the record `durable-prefix-release-orders-persistence-before-reuse` holds the order of the release, the record `stale-attempt-on-a-reused-extent-serves-no-byte` holds that such a landing serves no byte, and every attempt of a deposed tenure rests on the assumption END.
+- The model's quarantined payload units are compared with the units of the retired slots that have durable recorded removal blocks at or above the volume's certified end: at state 7 of `tombCompleted`, behind the `tombDone`, the model holds unit 0 quarantined and the evicted entry's slot holds that unit. The two sides end the wait on different events: the model at a barrier or a recovery, and `reusable` once the removal's block lies in the durable prefix and below a certified end that the service call reads under open admission after record adoption and the slot holds no right. No driven step reaches the second event, and the `recover` of `tombCompleted` reaches the first: at state 11 the model holds unit 0 free, and no slot of the load holds that unit. The model's `FreeUnexposed` does not cover the code's free set under a landing behind a completion: the record `durable-prefix-release-orders-persistence-before-reuse` holds the order of the release, the record `stale-attempt-on-a-reused-extent-serves-no-byte` holds in two simulated cases that, once a stale header write has landed so, the read of the refill ends in an identity refusal and serves no byte, and every attempt of a deposed tenure rests on the assumption END.
 - The model's `ver` moves at a committing Publish, a takeover, a fallback and a reopen; the shard record's version also moves at the tenure's Confirm, Open, Step and Certify writes on the store lane and at a retried Publish, which are store steps of the suffix model and none of this one. `ver`, `known` and a Publish's `at` are compared as an order and not as numbers. Each of those writes is an own exact-version write, so a parked Publish that the model may still commit is refused behind it, and the model admits more there.
 - The model's `recover` checks each payload unit and counts an entry on a damaged one lost at the load; the warm load reads no payload unit, installs the entry and counts no failed unit for it, and a read of its key ends with its typed integrity failure and exposes no byte of the failed chunk. At state 10 of `faultLocal` the model's `recovered` is compared with the keys that a read serves and its `lost` with the keys whose read fails, beside the load's report. `LossIsFaultLocal` and `RecoveredInstalled` therefore hold for the served set and not for the installed set; `docs/durability-guarantees.md` states the difference under the eligible membership, and the records `takeover-history-holds-each-loads-report-to-its-rows` and `takeover-history-preserves-the-retained-set` hold the code's value.
 - `drop(k, "evict")` names its key and `Storage::evict_step` commits SIEVE's candidate, so the driver orders its fills until the candidate is the step's key. The model admits an eviction of any live key; the replay reaches the ones that order produces and shows nothing of the choice of the victim.
@@ -5259,10 +5259,16 @@ one-owner rule and the admission bounds are checked by the Rust tests of
 `storage::recovery::delta`, `delta_replay` and `suffix`. A released payload
 unit is held until its tombstone's block completes and is then reusable by
 the same tenure. That release is the product's own rule (`reusable` of
-`crates/kestrike/src/storage/recovery/durable.rs`, which also waits for the
-certified end that the store acknowledged), and
+`crates/kestrike/src/storage/recovery/durable.rs`): while admission is open,
+service may free the units of a retired slot once no right is left on it and,
+where it waits on a removal record, once the block of the newest removal
+recorded when it retired lies below both the durable prefix and the certified
+end that the store acknowledged; a slot that waits on no record returns by its
+last right alone. The product holds no such unit in quarantine, and
 the model has no quarantine for a stale payload attempt.
-The preservation model frees such a unit at a barrier; the product runs no
+The preservation model ends an earlier attempt, under its premise END, at a
+barrier inside a tenure or at a successor's fence, and frees such a unit at that
+barrier or at the recovery behind the fence; the product runs no
 barrier inside a tenure for a payload unit. That a write whose completion the
 device posted with a success status lands no later is
 COMPLETED-LANDS-NO-LATER of `docs/storage-assumptions.md`, an external
