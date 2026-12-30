@@ -319,7 +319,7 @@ fn each_case_reads_the_loss_model_the_pinned_model_and_the_pinned_frame() {
     let cases = cases().unwrap();
     let names: Vec<&str> = cases.iter().map(|c| c.fields().name.as_str()).collect();
     assert_eq!(names, PINNED.map(|row| row[0]));
-    let loss = std::fs::read_to_string(source().join("loss.qnt")).unwrap();
+    let loss = forms::undocumented(&std::fs::read_to_string(source().join("loss.qnt")).unwrap());
     for (case, [name, model, frame]) in cases.iter().zip(PINNED) {
         assert!(owns(case), "{name}");
         let inputs = DISPATCH.inputs(case, &source()).unwrap();
