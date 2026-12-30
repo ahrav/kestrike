@@ -2969,8 +2969,8 @@ so such a record stands for a tree entry whose own name holds a `/`. Behind a re
 that prefix such an entry lists as a path below it, so `record-places pinned` and
 `workload-inputs --commit` ask Git's own lookup of `<commit>:<path>` for each path they take from a
 commit's listing, and give no verdict where it fails or names another object. `no-python` asks no
-such lookup: where this section says that a tree holds a file or a line at a path, the path is one
-that the tree's listing gives. A listing of more
+such lookup: where a sentence on the no-Python rule or on its port list says that a tree holds a
+file or a line at a path, the path is one that the tree's listing gives. A listing of more
 than 67,108,864 bytes gives no verdict. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an

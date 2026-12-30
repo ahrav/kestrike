@@ -14,6 +14,9 @@
 //! commit on the head's first-parent chain that `BASE` cannot reach. [`judged`] serves the
 //! hooks, the build script and a bare `--commit`. [`ranged`] reads each commit's tree by the
 //! same rule and compares its port list and its shell files with its first parent's.
+//!
+//! Where a doc of this tool says that a tree holds a file or a line at a path, the listing of
+//! that tree gives an entry there, and no path is looked up in the tree.
 
 pub const NAME: &str = "no-python";
 
@@ -159,7 +162,8 @@ fn help() -> String {
          repository leaves out a parent of a commit of the range, and where it cuts BASE's\n\
          history at a commit from which the range's oldest commit does not descend. Fetch the\n\
          history below the commit or below BASE and run again.\n\n\
-         The tool reads the repository Git finds from the working directory. From a working\n\
+         The tool reads the repository Git finds from the working directory. It takes each path\n\
+         of a tree from Git's listing of the tree and looks none up in it. From a working\n\
          directory at or below the checkout's top, Git's search ends at that top, and the tool\n\
          exits 2 where Git then finds no repository, as in a copy of the tree that holds no\n\
          .git entry inside another checkout.\n\n\

@@ -14,9 +14,6 @@
 //! reads of that parent the file at the row's path as well, by the rule, a Rust source where
 //! the path names one, and no other file: a commit whose list gains no row asks nothing more
 //! of its parent.
-//!
-//! Where a doc of this module says that a tree holds a file or a line at a path, the listing of
-//! that tree gives an entry there, and no path is looked up in the tree.
 
 use std::collections::BTreeSet;
 
