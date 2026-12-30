@@ -1351,12 +1351,15 @@ A row's state is `reached` with the named run's
 count at the sites the tool can count (a lower bound; see the limits
 below), `unreached` with how far the run came (`measured`) and a reason row,
 `unplaced` when the mapping rules cannot place it, or `unmeasured` for a
-variant declared after the named run. The header names the run and keeps
+variant declared after the named run, and for one whose later site needs
+nothing that a profile lacks. The header names the run and keeps
 the live count of `unplaced` rows. The tool under `verification/reach/tool/`
-writes the register; `oracle::reach_guard_tests` in the workspace suite
-fails when register and source disagree or a row stands out of the order
-`sync` writes, and the case `reach_paths` of the tools' test target fails on
-each path the tool refuses.
+writes the register. `oracle::reach_guard_tests` in the workspace suite
+fails when the listed variants and the rows disagree or a row stands out of
+the order `sync` writes, and it reads the form alone of a row's `sites`. The
+cases `reach_paths` of the tools' test target compare them with the source
+through the tool's own parser, and fail on each row whose `sites` a `sync`
+would change and on each path the tool refuses.
 
 Each reason row that an `unreached` row names carries `kind` and
 `missing`. `kind` is `step` (a workload step no profile takes), `fault` (a
@@ -1403,8 +1406,8 @@ that module that holds no second enum of the name, as
 `crate::net::driver::Refusal::Busy`, or import the enum by such a path.
 
 When the guard reports a variant without a row, a row without a variant or
-a row out of order,
-run the command it prints for the family that failed and commit the
+a row out of order, or `reach_paths` reports a row that differs from the
+source, run this command for the family that failed and commit the
 register. The command parses the source alone and takes seconds:
 
 ```sh
@@ -1415,6 +1418,14 @@ cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml 
 each deleted one, and writes the source's `sites` into every other row. That
 row's state, count, `measured`, reason and cause stay those of the named run,
 so its `sites` can name a function that the run's commit did not hold. `sync`
+prints each row whose `sites` it changed as `moved`, with the sites that went
+and came and the row's reason. Read that reason against the new sites before
+you commit. Where its `missing` no longer says why each site is absent from
+the run, change `missing` on every reason row of the key, or point the row
+at a reason row of the same `measured` value that does; bring a function
+group's `functions` to its rows' sites. Where a new site needs nothing that
+a profile lacks, no `missing` holds: give the row the state `unmeasured`
+without its `count`, `measured` and `reason`. `sync`
 also keeps every reason row, so delete a reason row that no row names before
 you commit. `sync --status`
 prints the number of `unmeasured` rows and the rows. This line reads the
