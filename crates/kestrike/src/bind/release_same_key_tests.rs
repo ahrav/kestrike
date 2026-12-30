@@ -504,7 +504,8 @@ fn a_line_an_index_leads_fails_a_release_at_its_network_step_ahead_of_every_rout
 /// replaces its recorded route and removes the record. A runner that
 /// captured more than 1 MiB of a tool's output, a release that went on
 /// behind the failed read, or a route read that held its two listings to
-/// one bound fails here. The bound a listing is the settled read's alone:
+/// one bound fails here. Only the settled read gives each listing a bound
+/// of its own:
 /// a plain run of the program is one process, so the control's two
 /// listings, fed to a plain run as two lines, fail it as `FileTooLarge`.
 #[test]

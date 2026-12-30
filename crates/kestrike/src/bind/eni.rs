@@ -168,20 +168,23 @@
 //! address, in the kernel's address table or, as a second view of the
 //! device's addresses, among the `inet6` objects of its address listing,
 //! where an address the table did not give refuses whatever its state. An
-//! IPv4 rule is judged by its words against the device's present names
-//! and addresses alone, since its listing is printed text and a host
-//! without IPv6 gives the capture no link listing: one whose `iif` or
-//! `oif` names no listed link is admitted where no word of it is one of
-//! those, and where that name was an altname that has been taken off
-//! the device, the bind detaches the rule and no release attaches it
-//! again. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
+//! IPv4 rule is judged by its words alone, each word behind its priority
+//! against the device's name, each word of each altname and each of its
+//! IPv4 addresses, alone or ahead of a prefix length, since its listing
+//! is printed text and a host without IPv6 gives the capture no link
+//! listing: one whose `iif` or `oif` names no listed link is admitted
+//! where no word matches, and where that name was an altname that has
+//! been taken off the device, the bind detaches the rule and no release
+//! attaches it again. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
 //! in the local table, so the capture returns `"routes"`. A
 //! route through a nexthop object, `nhid N`, refuses in either family
 //! where a listing shows it on the device, in a next hop on it, or with
 //! neither a device nor a next hop, since
-//! `route replace` needs the object and the kernel removes it with the
-//! device; one that names no device of its own and whose next hops all
-//! stand on other devices stays, as one that names another device does.
+//! `route replace` needs the object, which the kernel removes with the
+//! device or, where it is a group that spans devices, leaves without
+//! its member on the device; one with no next hop on the device stays
+//! where it names another device, or where it names no device of its
+//! own and lists next hops on other devices.
 //! An IPv4 route of a type that belongs to no device is judged by its
 //! own line instead: through an object it refuses where the line names
 //! no device or names this one, whatever its next hops, and stays where
@@ -2900,7 +2903,8 @@ fn spaced(line: &str) -> bool {
 /// members; `"routes"` for any other route outside its row, a `table`
 /// that is no number in a string, a string `encap` and a device's name
 /// that no link or two links carry among them, for a multipath route with a
-/// next hop on the device, for a route that names no device and for a
+/// next hop on the device, for a route that names neither a device nor
+/// a next hop and for a
 /// route of the device that is none of the kernel's own entries; and
 /// `"rules"` for a rule outside its row, for one that names the device
 /// or its link-local address, and for one that is attached to a name no

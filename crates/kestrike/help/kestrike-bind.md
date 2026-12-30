@@ -489,11 +489,12 @@ device a rule is attached to, so keep a name that a rule selects by
 on its device, or remove the rule, ahead of a bind. An IPv4 rule is
 not held to the link array, since the IPv4 rule listing is printed
 text and a host without IPv6 gives a bind no link array: one whose
-`iif` or `oif` names no listed device is judged by its words against
-the ENI's present names and addresses alone and is admitted where no
-word of it is one of those, and where that name was an alternative
-name that has been taken off the ENI, the bind detaches the rule and
-no release attaches it again. An output outside the form, or a device of the link array
+`iif` or `oif` names no listed device is judged by its words alone,
+each word behind its priority against the ENI's name, each word of
+each of its alternative names and each of its IPv4 addresses, alone
+or ahead of a prefix length, and is admitted where no word matches,
+and where that name was an alternative name that has been taken off
+the ENI, the bind detaches the rule and no release attaches it again. An output outside the form, or a device of the link array
 outside its row, refuses the bind with `ip`; a route outside its row
 refuses it with `routes`, and with `tables` where it lacks `table`; a
 rule outside its row refuses it with `rules`. A device whose name or
