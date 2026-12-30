@@ -16,6 +16,7 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
 | link the hosted client into a service | [docs/agents/hosted-client.md](docs/agents/hosted-client.md), which states what a service may rely on |
 | write the contract of a deploy controller, or build one | [docs/agents/deploy-controller.md](docs/agents/deploy-controller.md), which states what a controller has to show and the rules that the rollout runbooks hold for it |
+| run the zone reconciler service | [docs/agents/reconciler.md](docs/agents/reconciler.md), which states the service's commands, its files and its deployment |
 | say how many owners, volumes and hosts a workload needs | [docs/sizing.md](docs/sizing.md), which states what one owner holds, what each owner and standby takes and what a zone cannot do |
 
 The comment at the head of each program's source file states what the program
@@ -24,12 +25,16 @@ takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-measure`, `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
 is the file of `kestrike-owner`, and
 `crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs` is the file of
-`kestrike-end-to-end`, the end-to-end benchmark's program. Of these
-programs, `kestrike-bind`,
+`kestrike-end-to-end`, the end-to-end benchmark's program.
+`crates/kestrike-reconciler/src/main.rs` is the file of
+`kestrike-reconciler`, the program of the zone reconciler service, whose
+commands its guide states. Of these programs, `kestrike-bind`,
 `kestrike-record` and `kestrike-soak` answer `--help` and exit 0, with the text
 of `crates/kestrike/help/kestrike-bind.md`, of
 `crates/kestrike/help/kestrike-record.txt` and of
-`crates/kestrike/help/kestrike-soak.txt`. `kestrike-soak` takes a run's inputs
+`crates/kestrike/help/kestrike-soak.txt`, and `kestrike-reconciler` answers it
+with its usage and its guide's path and exits 0. `kestrike-soak` takes a
+run's inputs
 from environment variables and reads its command line ahead of them, so with
 `--help` or `-h` as its only argument it starts no run, whichever variables
 are set; `format-set` as its one word prints the format set its build declares,
@@ -86,6 +91,7 @@ install already under `PREFIX`.
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-end-to-end, kestrike-inspect, kestrike-record, kestrike-soak
 cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
+cargo build --locked --release -p kestrike-reconciler  # target/release/kestrike-reconciler
 ```
 
 Make a release build in an environment that carries neither the lab cfg
