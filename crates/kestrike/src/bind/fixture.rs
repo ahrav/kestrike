@@ -2159,16 +2159,21 @@ impl FakeKernel {
     /// it fails as `FileTooLarge`, behind its
     /// commands, as the tool runner stops a tool that prints past the
     /// bound of its run. A program that takes one command a process has
-    /// the bound for each command by itself, as each is a process of the
-    /// system kernel's: the first command whose output passes `bound`
-    /// bytes ends the read as `FileTooLarge`, ahead of every later
-    /// command.
+    /// the bound for each command by itself where the read came in by the
+    /// settled entry (`settled`, from
+    /// [`start_settled_listing`](Kernel::start_settled_listing)), as each
+    /// command is then a process of the system kernel's: the first command
+    /// whose output passes `bound` bytes ends the read as `FileTooLarge`,
+    /// ahead of every later command. A plain run or listing of such a
+    /// program is one process of the system kernel's, and has the one
+    /// bound for all it prints.
     fn run_bounded(
         &self,
         program: &str,
         args: &[&str],
         input: &str,
         bound: usize,
+        settled: bool,
     ) -> io::Result<String> {
         if args.contains(&"-force") {
             return self.looked_up(input);
@@ -2180,9 +2185,10 @@ impl FakeKernel {
                 (true, true) => (args, vec![""]),
             };
         let mut stdout = String::new();
-        // Where the output of the process in hand starts: a batch is one process, and a program
-        // that takes one command a process starts one for each command.
-        let (each, mut from) = (one_command_a_process(args), 0);
+        // Where the output of the process in hand starts: a batch and a plain run are one process,
+        // and a settled read of a program that takes one command a process starts one for each
+        // command.
+        let (each, mut from) = (settled && one_command_a_process(args), 0);
         let past = || {
             io::Error::new(
                 io::ErrorKind::FileTooLarge,
@@ -2339,12 +2345,16 @@ impl FakeKernel {
 }
 
 /// A run `FakeKernel::start` defers to `feed`, so the scripted output and
-/// the recorded run belong to the moment the input arrives.
+/// the recorded run belong to the moment the input arrives. `settled`
+/// says that the run came in by the settled entry, which has the bound of
+/// a tool's output for each command
+/// ([`run_bounded`](FakeKernel::run_bounded)).
 #[cfg(test)]
 struct Deferred<'k> {
     kernel: &'k FakeKernel,
     program: String,
     args: Vec<String>,
+    settled: bool,
 }
 
 #[cfg(test)]
@@ -2354,7 +2364,9 @@ impl Started for Deferred<'_> {
         Self: 's,
     {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        Box::new(Ran(self.kernel.run(&self.program, &args, input)))
+        let bound = super::tool::LIMITS.stdout;
+        let ran = (self.kernel).run_bounded(&self.program, &args, input, bound, self.settled);
+        Box::new(Ran(ran))
     }
 }
 
@@ -2445,8 +2457,14 @@ impl Fed for CountedAnswer<'_> {
 }
 
 #[cfg(test)]
-impl Kernel for FakeKernel {
-    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+impl FakeKernel {
+    /// The start of `program` with `args`, noted in `starts`: a run
+    /// deferred to its feed, or to its finish where `at_finish` is set.
+    /// `settled` says that the start is a settled listing run's, whose
+    /// deferred run has the bound of a tool's output for each command
+    /// ([`run_bounded`](FakeKernel::run_bounded)); a run at its finish goes
+    /// through [`run`](Kernel::run) and has one bound from either entry.
+    fn started<'k>(&'k self, program: &str, args: &[&str], settled: bool) -> Box<dyn Started + 'k> {
         let started = std::iter::once(program).chain(args.iter().copied());
         let trace = match args.contains(&"-force") {
             true => &self.lookup_starts,
@@ -2454,19 +2472,29 @@ impl Kernel for FakeKernel {
         };
         (trace.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
         if self.at_finish.get() {
-            return Ok(run_once_finished(self, program, args, None));
+            return run_once_finished(self, program, args, None);
         }
-        Ok(Box::new(Deferred {
+        Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        }))
+            settled,
+        })
+    }
+}
+
+#[cfg(test)]
+impl Kernel for FakeKernel {
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(self.started(program, args, false))
     }
 
     /// The fake answers each listing from its one scripted table, which no
     /// other program writes between two answers, so one answer is whole: a
     /// settled listing run is its plain listing run, held to `census`
-    /// ([`one_answer`]). It stands in `starts`
+    /// ([`one_answer`]), with the bound of a tool's output for each
+    /// command of a program that takes one command a process, as each is
+    /// a process of the system kernel's settled read. It stands in `starts`
     /// and in `processes` as one entry, which is one read and not one
     /// process: the system kernel starts the program of a settled listing
     /// run at least twice.
@@ -2476,7 +2504,7 @@ impl Kernel for FakeKernel {
         args: &[&str],
         census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        Ok(one_answer(self.start_listing(program, args, None)?, census))
+        Ok(one_answer(self.started(program, args, true), census))
     }
 
     /// A directory at `path` stands for a group file another process holds.
@@ -2573,7 +2601,7 @@ impl Kernel for FakeKernel {
     ) -> io::Result<String> {
         let process = self.processes.borrow().len();
         self.wide.borrow_mut().push((process, stdout));
-        self.run_bounded(program, args, input, stdout)
+        self.run_bounded(program, args, input, stdout, false)
     }
 
     /// The fake starts no process: it notes the run's input with the inode
@@ -2593,10 +2621,9 @@ impl Kernel for FakeKernel {
 
     /// The fake's read ([`run_bounded`](FakeKernel::run_bounded))
     /// under the bound the tool runner captures of a tool's standard
-    /// output (`LIMITS` in `tool.rs`), which each process of the read has
-    /// to itself.
+    /// output (`LIMITS` in `tool.rs`), one bound for all the run prints.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        self.run_bounded(program, args, input, super::tool::LIMITS.stdout)
+        self.run_bounded(program, args, input, super::tool::LIMITS.stdout, false)
     }
 
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {

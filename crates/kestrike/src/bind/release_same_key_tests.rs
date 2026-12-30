@@ -27,6 +27,7 @@ use super::binder_tests::{bind_eni, new_binder, observed, untouched, with_second
 use super::eni::HostRoutes;
 use super::fake_links::{self, Link};
 use super::fixture::{ENI_BDF, ENI_MAC, ENS6_LOCAL, FakeKernel, ROUTE_READ};
+use super::host::Kernel;
 use super::listing;
 use super::replay_control::lists;
 
@@ -503,7 +504,9 @@ fn a_line_an_index_leads_fails_a_release_at_its_network_step_ahead_of_every_rout
 /// replaces its recorded route and removes the record. A runner that
 /// captured more than 1 MiB of a tool's output, a release that went on
 /// behind the failed read, or a route read that held its two listings to
-/// one bound fails here.
+/// one bound fails here. The bound a listing is the settled read's alone:
+/// a plain run of the program is one process, so the control's two
+/// listings, fed to a plain run as two lines, fail it as `FileTooLarge`.
 #[test]
 fn a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_record_kept() {
     /// What the tool runner captures of a tool's standard output.
@@ -561,6 +564,23 @@ fn a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_
         "{:?} behind {} command lines",
         seen.answer,
         seen.runs.len()
+    );
+    let (fixture, _metadata) = with_secondary();
+    let binder = new_binder(&fixture);
+    let kernel = &binder.kernel;
+    for (listing, printed) in [
+        (OWN_ROUTES, own.clone()),
+        (HOST_ROUTES, format!("{head}{}", filler(inside))),
+    ] {
+        let mut outputs = kernel.outputs.borrow_mut();
+        outputs.insert(listing.into(), Some(printed));
+    }
+    let commands = [OWN_ROUTES, HOST_ROUTES].map(|line| line.trim_start_matches("ip -4 -o "));
+    let plain = kernel.run("ip", &["-4", "-o"], &format!("{}\n", commands.join("\n")));
+    assert!(
+        (plain.as_ref()).is_err_and(|error| error.kind() == std::io::ErrorKind::FileTooLarge),
+        "a plain run that prints the control's two listings is one process past the bound: {:?}",
+        plain.map(|printed| printed.len())
     );
 }
 
