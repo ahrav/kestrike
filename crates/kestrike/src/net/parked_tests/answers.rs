@@ -13,23 +13,26 @@
 //! pacer of one token; the frames a parked GET costs each end, read from
 //! both ends' counters; an answer the link carries twice; the owner's
 //! allocations while it answers; a reader that takes no PARKED frame; an
-//! owner that drains under a follower; and a reader whose parked GETs fill
+//! owner that drains under a follower; a reader whose parked GETs fill
 //! two places of the peer's share of four requests while two draining
-//! records hold the other two.
+//! records hold the other two; a peer's miss and hit beside its parked GETs
+//! under a pacer that frees no more tokens than their answers take; a
+//! wake whose acquisition unwinds; and an unwind outside an acquisition.
 
 use crate::net::datagram::PeerId;
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
 use crate::net::owner::{DrainStage, OwnerConfig, OwnerReport};
 use crate::net::owner_tenure_tests::token;
-use crate::net::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key};
+use crate::net::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key, payload};
 use crate::net::owner_view::tenure_of;
 use crate::net::ownership::{ActivatedEpoch, Tenure};
 use crate::net::parked::{PLANT, Plant};
-use crate::net::put_tests::{Scene, request};
+use crate::net::put_tests::{Scene, request, scene_built};
 use crate::net::serve::ServeConfig;
 use crate::net::upload::UploadOutcome;
 use crate::sim::round::Actor;
+use crate::storage::owner_fixture::INTERPOSE_BEFORE_RETAIN;
 use crate::storage::{Crc32c, RefusalReason, SubmitRefusal};
 
 use super::reads::pending_reads;
@@ -48,6 +51,12 @@ fn ladder_us(fetch: &FetchConfig) -> u64 {
     (0..=fetch.attempts)
         .map(|resend| fetch.retry_us << resend.min(3))
         .sum()
+}
+
+/// The capped retry wait of a fetch ladder under `fetch`, in microseconds:
+/// the wait from its fourth resend on, `retry_us × 2^3`.
+fn capped_us(fetch: &FetchConfig) -> u64 {
+    fetch.retry_us << 3
 }
 
 /// A healthy owner whose fill publishes behind the end of the reader's
@@ -1117,7 +1126,8 @@ fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
 /// duplicates and a GET of another key arrive in one receive step: the
 /// duplicates share one answer, which takes the pacer's token. The other
 /// GET's DATA takes the next pacing token, 25 turns after the PARKED answer
-/// takes its token. Then the fill
+/// takes its token. No further answer leaves in the window's tokens behind
+/// those: they carry the other GET's frames alone. Then the fill
 /// publishes while a duplicate arrives in every turn, so an answer stands
 /// queued in the turn of the wake. The wake drains the queued PARKED answer,
 /// and DATA leaves for the reader next.
@@ -1140,12 +1150,20 @@ fn a_paced_wake() {
         }
         let other = scene.get(1, hit, 1);
         scene.inject(1, &other);
-        let sent = sent_in(&mut scene, 30);
+        let sent = sent_in(&mut scene, 80);
         assert!(
-            sent.len() == 2
+            sent.len() >= 2
                 && answers(&sent[0], at)
                 && (sent[1].kind, sent[1].request) == (Kind::Data, hit),
             "a round's duplicates of a parked GET take one pacing token, and the DATA of the peer's other GET the next: {sent:?}"
+        );
+        assert!(
+            sent.len() >= 3,
+            "premise: the window spends a pacing token behind the other GET's first DATA: {sent:?}"
+        );
+        assert!(
+            (sent[2..].iter()).all(|sent| sent.request == hit && sent.kind != Kind::Parked),
+            "the tokens behind the first DATA carry the other GET's frames and no further answer: {sent:?}"
         );
         assert_eq!(
             counts(&scene, &before),
@@ -1192,13 +1210,352 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
     a_paced_wake();
 }
 
-/// The planted owner queues an answer for each of the three duplicates, so
-/// the answers take the pacer's next token ahead of the other GET's DATA.
+/// A request of client 1 parked behind the open upload under the one-token
+/// pacer, with its answer drawn and the upload's last fragment supplied.
+/// Within the next turns the fill ends, and the owner's turn that publishes
+/// it wakes the request: a turn publishes an ended fill ahead of its wake
+/// pass. Returns the request's wire ID and the count of fills published
+/// ahead of that turn.
+fn finished_behind_a_parked_request(scene: &mut Scene<'_, '_>) -> (u64, u64) {
+    let (put, object) = open_upload(scene);
+    let at = own_request(scene);
+    let first = Header {
+        remaining_ms: 100,
+        ..scene.get(1, at, NAME)
+    };
+    scene.inject(1, &first);
+    let sent = sent_in(scene, 30);
+    assert!(
+        sent.len() == 1 && answers(&sent[0], at) && parked(scene) == 1,
+        "premise: the GET parked and drew its answer: {sent:?}"
+    );
+    let published = scene.owner.put_report().published;
+    finish_upload(scene, put, &object);
+    (at, published)
+}
+
+/// One turn in which the next retain of a storage right unwinds, through
+/// the storage's hook on a retain's compare-exchange. Returns whether the
+/// turn unwound and whether the hook ran.
+fn turn_unwinding_at_a_retain(scene: &mut Scene<'_, '_>) -> (bool, bool) {
+    INTERPOSE_BEFORE_RETAIN.with(|hook| {
+        hook.set(Some(|_| {
+            std::panic::resume_unwind(Box::new("the retain unwound"))
+        }));
+    });
+    let turn = std::panic::AssertUnwindSafe(|| sent_in(scene, 1));
+    let unwound = std::panic::catch_unwind(turn).is_err();
+    let fired = INTERPOSE_BEFORE_RETAIN.with(|hook| hook.take().is_none());
+    (unwound, fired)
+}
+
+/// A wake's acquisition that unwinds leaves no answer of its request
+/// behind. A request of client 1 parks behind the open upload under the
+/// one-token pacer, and a frame of it arrives in every turn, so an answer
+/// stands queued behind the pacer in the turn that publishes the fill. That
+/// turn publishes the ended fill ahead of its wake pass, and in it the
+/// retain of the wake's acquisition unwinds: the wake had taken
+/// the request's follower out of the parked table, and the follower drops
+/// with the unwind, so the owner holds the request parked no longer and no
+/// read is bound to it. The owner's next turn ends the request with the
+/// status of its read admission behind an unwound turn, `OwnerUnavailable`,
+/// which no deadline gives, and the end empties the queued answer: a
+/// frame of the request that arrives in that turn draws no answer, and the
+/// one frame the owner sends for the request is that ERROR. The wake
+/// counts the request once among those it ended, in the first turn behind
+/// the unwind and in no later one. Three rows give that turn its input: a
+/// frame of the request; nothing of the request, so that the wake alone
+/// can have ended it; and the request's CANCEL, which ends it with no
+/// frame, where the wake still counts it once and sends nothing for it.
 #[test]
-#[should_panic(expected = "the DATA of the peer's other GET the next")]
+fn an_acquisition_that_unwinds_leaves_no_answer_of_its_request_queued() {
+    for row in [Behind::Duplicate, Behind::Nothing, Behind::Cancel] {
+        scene_with(PACED, &PRINCIPALS, |mut scene| {
+            let (at, published) = finished_behind_a_parked_request(&mut scene);
+            // The first retain of a storage right behind the upload's last fragment is the wake's acquisition's, in the turn that publishes the fill.
+            let mut turn = None;
+            for _ in 0..400 {
+                let before = scene.owner.report();
+                let duplicate = Header {
+                    remaining_ms: 100,
+                    ..scene.get(1, at, NAME)
+                };
+                scene.inject(1, &duplicate);
+                let (unwound, fired) = turn_unwinding_at_a_retain(&mut scene);
+                if fired {
+                    turn = Some((unwound, before));
+                    break;
+                }
+            }
+            let (unwound, before) = turn.expect("premise: a turn reached a retain");
+            let (queued, shared, ..) = counts(&scene, &before);
+            let table = scene.owner.parked_view();
+            assert!(
+                unwound
+                    && scene.owner.poisoned()
+                    && scene.owner.put_report().published == published + 1
+                    && (table.count, scene.owner.report().parked.woke) == (0, 0)
+                    && queued + shared == 1,
+                "premise: the turn that published the fill unwound inside the wake's acquisition, behind the take of the request's follower and ahead of its read, with the request's answer queued: unwound {unwound}, {} parked, {queued} queued and {shared} shared in the turn",
+                table.count
+            );
+            let before = scene.owner.report();
+            let frame = scene.get(1, at, NAME);
+            match row {
+                Behind::Duplicate => scene.inject(1, &frame),
+                Behind::Nothing => {}
+                Behind::Cancel => {
+                    let cancel = Header {
+                        kind: Kind::Cancel,
+                        status: Status::Cancelled as u16,
+                        metadata_len: 0,
+                        body_len: 0,
+                        grant: 0,
+                        remaining_ms: 0,
+                        ..frame
+                    };
+                    scene.inject(1, &cancel);
+                }
+            }
+            let mut behind = sent_in(&mut scene, 1);
+            let first = scene.owner.report().parked.ended - before.parked.ended;
+            behind.extend(sent_in(&mut scene, 59));
+            let ended = scene.owner.report().parked.ended - before.parked.ended;
+            assert_eq!(
+                (first, ended),
+                (1, 1),
+                "the owner's first wake behind the unwind counts the request once among those a wake ended, and no later wake counts it again: {row:?}"
+            );
+            assert_eq!(
+                counts(&scene, &before),
+                (0, 0, 0, u64::from(row == Behind::Duplicate)),
+                "a frame of the request behind the unwind draws no answer: {row:?}"
+            );
+            let named: Vec<_> = (behind.iter())
+                .map(|sent| (sent.kind, sent.request, sent.status))
+                .collect();
+            let expected = match row {
+                Behind::Cancel => vec![],
+                _ => vec![(Kind::Error, at, Status::OwnerUnavailable as u16)],
+            };
+            assert_eq!(
+                named, expected,
+                "behind the unwind the owner sends the request's ERROR and no PARKED frame, and behind the request's CANCEL no frame of it: {row:?}"
+            );
+        });
+    }
+}
+
+/// What reaches the owner of the request in the turn behind the unwind of
+/// its acquisition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Behind {
+    /// A GET frame of the request.
+    Duplicate,
+    /// No frame of the request.
+    Nothing,
+    /// The request's CANCEL.
+    Cancel,
+}
+
+/// An unwind outside an acquisition leaves a woken request reading. The
+/// request's wake acquires the published version and starts its read.
+/// While its transfer leaves under the one-token pacer, a GET of another
+/// key arrives and the retain of its lookup unwinds the owner's turn. The
+/// woken request keeps its read: behind the unwind the owner goes on
+/// sending its fragments and no ERROR. An owner that kept its
+/// note of a woken request behind the acquisition's return would end that
+/// request at the unwind, as one whose acquisition unwound. The other
+/// GET's frame arrives in the turn behind the wake's, where the retain of
+/// its lookup runs ahead of that turn's wake: a wake under an open
+/// admission takes the note whether or not the acquisition reset it.
+#[test]
+fn an_unwind_outside_an_acquisition_leaves_a_woken_request_reading() {
+    scene_with(PACED, &PRINCIPALS, |mut scene| {
+        let (at, _) = finished_behind_a_parked_request(&mut scene);
+        let mut sent = Vec::new();
+        for _ in 0..400 {
+            if scene.owner.report().parked.woke == 1 {
+                break;
+            }
+            sent.extend(sent_in(&mut scene, 1));
+        }
+        let other = scene.get(1, request(3, 1), 1);
+        scene.inject(1, &other);
+        let (unwound, fired) = turn_unwinding_at_a_retain(&mut scene);
+        assert!(
+            unwound
+                && fired
+                && scene.owner.poisoned()
+                && (parked(&scene), scene.owner.report().parked.woke) == (0, 1)
+                && sent.iter().all(|sent| sent.kind != Kind::Error),
+            "premise: the request woke and reads, and a later turn unwound in the lookup of another GET: unwound {unwound}, hook fired {fired}, sent {sent:?}"
+        );
+        let behind = sent_in(&mut scene, 100);
+        let of_request: Vec<_> = (behind.iter())
+            .filter(|sent| sent.request == at)
+            .map(|sent| sent.kind)
+            .collect();
+        assert!(
+            !of_request.is_empty() && (of_request.iter()).all(|kind| matches!(kind, Kind::Data)),
+            "behind the unwind the woken request's transfer goes on, with no ERROR: {of_request:?} of {behind:?}"
+        );
+    });
+}
+
+/// The planted owner queues an answer for each of the three duplicates.
+/// The DATA of the peer's other GET still takes the token behind the
+/// first answer, the turn it is owed, and a further answer then takes
+/// the token behind it.
+#[test]
+#[should_panic(expected = "carry the other GET's frames and no further answer")]
 fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_paced_wake() {
     PLANT.with(|plant| plant.set(Plant::AnswerEach));
     a_paced_wake();
+}
+
+/// The owner of the share's case: a table of eight request slots, four of
+/// them a peer's, over the committed follower caps, under a pacer at the
+/// limit of a peer's parked GETs. Its bucket holds one token, and its rate
+/// frees a peer no more tokens in one capped retry wait than the GETs the
+/// peer may hold parked draw answers there, one each.
+fn limit_owner() -> OwnerConfig {
+    let capped = capped_us(&client_config(1).fetch);
+    OwnerConfig {
+        serve: ServeConfig {
+            rate_per_sec: u64::from(OWNER.follow.peer_followers) * 1_000_000 / capped,
+            burst: 1,
+            ..OWNER.serve
+        },
+        ..FOUR_SLOTS
+    }
+}
+
+/// A peer's request frames keep a share of its pacer's tokens beside the
+/// answers of its parked GETs. Client 1 holds parked GETs at its follower
+/// cap behind the open upload, under [`limit_owner`]'s pacer. Each of them
+/// resends once in a capped wait and each resend draws an answer, so while
+/// the pacer frees no more than two tokens in that wait an answer stands
+/// queued whenever a token falls due. A miss and a hit of the same peer
+/// are then admitted. Each is answered inside its own ladder: the miss
+/// ends `Missing` and the hit `Complete` with its object's bytes, both by
+/// the owner, while the parked GETs wait on and go on drawing answers. The
+/// link loses no frame toward the reader, and the reader's reply ring,
+/// which queues its answers alone, drops none. The uploader's own PUT
+/// replies leave under the uploader's pacer and are no part of the case.
+fn a_share_at_the_limit() {
+    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
+    let owner = (limit_owner(), true);
+    let sources = 4;
+    scene_built(
+        storage,
+        owner,
+        client_config(0),
+        sources,
+        &PRINCIPALS,
+        None,
+        |mut scene| {
+            let _open = open_upload(&mut scene);
+            let template = scene.template_id(1);
+            let mut wire = Wire::default();
+            for _ in 0..2_000 {
+                if scene.clients[1].outcome(template).is_some() {
+                    break;
+                }
+                turn_watched(&mut scene, &mut wire, |_| false);
+            }
+            assert!(
+                scene.clients[1].retire(template),
+                "premise: the scene's own GET ended"
+            );
+            let parked_gets = [get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US)];
+            let fetch = client_config(1).fetch;
+            let (ladder, capped) = (ladder_us(&fetch), capped_us(&fetch));
+            // Four capped waits take both GETs past the doubling rungs of their ladder, where each resends once in a capped wait.
+            for _ in 0..4 * capped / TURN_US {
+                turn_watched(&mut scene, &mut wire, |_| false);
+            }
+            assert_eq!(
+                parked(&scene),
+                OWNER.follow.peer_followers,
+                "premise: the peer holds parked GETs at its follower cap"
+            );
+            // What each direction of the reader's link has dropped, by the link's own counts.
+            let link = |scene: &Scene<'_, '_>| {
+                [0, 1].map(|side| {
+                    let at = scene.nets[1].borrow().report(side);
+                    at.lost + at.full + at.missed + at.truncated + at.blocked + at.errors
+                })
+            };
+            let carried = link(&scene);
+            let before = scene.owner.report();
+            let serve = scene.owner.serve_report();
+            let answered = wire.answers.len();
+            let asked = scene.turn * TURN_US;
+            let miss = super::get_of(&mut scene, 1, 9, WAIT_US);
+            let hit = super::get_of(&mut scene, 1, 1, WAIT_US);
+            let mut bytes = Vec::new();
+            for _ in 0..(ladder + ladder / 10) / TURN_US {
+                turn_watched(&mut scene, &mut wire, |_| false);
+                while let Some(fragment) = scene.clients[1].take(hit) {
+                    bytes.extend_from_slice(fragment.bytes());
+                }
+            }
+            let ended = |id| {
+                (scene.clients[1].terminal(id)).map(|ended| {
+                    let inside = ended.decided_us - asked < ladder;
+                    (ended.outcome, ended.decided_by, inside)
+                })
+            };
+            assert_eq!(
+                (ended(miss), ended(hit), bytes.len()),
+                (
+                    Some((Outcome::Missing, Decider::Owner, true)),
+                    Some((Outcome::Complete, Decider::Owner, true)),
+                    1000
+                ),
+                "a peer's miss and its hit are answered inside their ladders beside its parked GETs' answers, and the hit hands out its object"
+            );
+            assert!(
+                bytes == payload(1000, 1),
+                "the hit hands out the bytes of the object published under its key, in order"
+            );
+            let waiting = parked_gets.map(|id| scene.clients[1].outcome(id));
+            let (_, _, dropped, _) = counts(&scene, &before);
+            let now = scene.owner.serve_report();
+            // The reader's ring queues an answer, a refusal or a replay; the window drew no refusal and no replay.
+            let others = (
+                now.refused_by_status != serve.refused_by_status,
+                now.replays - serve.replays,
+            );
+            let lost = [0, 1].map(|side| link(&scene)[side] - carried[side]);
+            assert!(
+                waiting == [None, None]
+                    && parked(&scene) == 2
+                    && wire.answers.len() > answered
+                    && (dropped, others, lost) == (0, (false, 0), [0, 0]),
+                "the parked GETs wait on and draw answers beside them, on a link that lost no frame of the reader's and a ring that queued its answers alone and dropped none: {waiting:?}, {} answers, {dropped} dropped, other replies {others:?}, {lost:?} lost",
+                wire.answers.len() - answered
+            );
+        },
+    );
+}
+
+#[test]
+fn a_peers_miss_and_hit_are_answered_inside_their_ladders_beside_its_parked_gets_answers() {
+    a_share_at_the_limit();
+}
+
+/// The planted owner gives a parked request's answer no part in its peer's
+/// pacing turn, so the answers take every token the pacer frees, and the
+/// miss and the hit each end by their reader's own wait on a healthy owner.
+#[test]
+#[should_panic(
+    expected = "left: (Some((Failed(OwnerUnavailable), Wait, false)), Some((Failed(OwnerUnavailable), Wait, false)), 0)"
+)]
+fn negative_control_answers_that_yield_no_pacing_token_fail_the_miss_and_the_hit() {
+    PLANT.with(|plant| plant.set(Plant::AnswerUnturned));
+    a_share_at_the_limit();
 }
 
 /// A parked GET keeps its place in its peer's request share until it has
