@@ -59,14 +59,22 @@ use super::instant::{self, Instant};
 use super::reading::{self, Start, UNREAD};
 use super::status;
 
-/// The gated check's command: [`check_under`] over the cell's own check with its own seams, for the owner of
-/// the state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
+/// The gated check's command: [`check_for`] for the owner of the state directory that the cell's check
+/// demands, root, and for the user and the host of the command's process, printing to standard output.
+pub(crate) fn check_command(var: Var<'_>) -> i32 {
+    check_for(var, (0, (own_euid(), &Host::system())), &mut Printed)
+}
+
+/// `check_for` is the wiring of the gated check's command, which the command and its cases run: [`check_under`]
+/// over the cell's own check with its own seams, printing to `out`. `caller` is the user that must own the
+/// state directory, then the effective user and the host of the caller, as the cell's check takes the three.
+/// Each seam is the cell's own behind one note: from inside
 /// the cell's invocation it notes the state directory that invocation holds ([`Witness::note`]), so the gated
 /// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
 /// that another writer left. The cell's check also takes the instant that [`check_by`] admitted, as the
-/// witness carries it, for the proof of a cycle that was cut inside its first start ([`held_ahead`]).
-pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    let caller = (0, (own_euid(), &Host::system()));
+/// witness carries it, for the proof of a cycle that was cut inside its first start ([`held_ahead`]): the
+/// wiring reads the instant's word no second time.
+pub(crate) fn check_for(var: Var<'_>, caller: (u32, (u32, &Host)), out: &mut impl Write) -> i32 {
     let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
         let answers = |dir: &Path| {
             seen.note(dir);
@@ -80,7 +88,7 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
         let instant = seen.instant;
         super::covered::checked(var, caller, seams, remote, instant, &mut clock_us, printed)
     };
-    check_under(var, caller.0, cell, &mut Printed)
+    check_under(var, caller.0, cell, out)
 }
 
 /// `check_under` is the one composition the command and its cases run: [`check_by`] over the cell's check
@@ -223,8 +231,10 @@ pub(crate) fn check_by(
 ///   and a status record of start 1, where one stands, reads, states no entry of the volume in either of
 ///   its two places and counts no answered request ([`status::unserved`]).
 ///
-/// An endings record is written by a tenure that its start's words arm for it, at the first fill or
-/// invalidation it ends, so its absence at start 2 shows no act there only for such a tenure.
+/// An endings record states ends. A tenure that its start's words arm for it writes a line for each fill and
+/// invalidation it ends; an act in flight has none, and a latched writer can leave earlier lines or a part of
+/// one. So the record's absence at start 2 shows that such a tenure ended no fill and no invalidation, and
+/// shows no more: nothing of a tenure that was not armed, and nothing of an act in flight.
 ///
 /// The hold then stood ahead of the open, and the wrapper's record is latched from the hold's line on, so no
 /// later command reached the device and no completion reached the cache. The took record, which the owner

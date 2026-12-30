@@ -12,21 +12,25 @@ use super::super::super::cell::channel::{Call, Replied, Reply};
 use super::super::super::cell::commands::{self, Seam, Seen, Var, readied};
 use super::super::super::cell::exercise::{Ended, Exercise, GATED_READ, end_record};
 use super::super::super::cell::inputs::Reader;
-use super::super::super::cell::ledger::{Book, LEDGER};
+use super::super::super::cell::ledger::{Book, LEDGER, SCANNED};
 use super::super::super::cell::measure::clock_us;
 use super::super::super::cell::ops::{Op, Request};
 use super::super::super::cell::pattern::{Act, Pattern as Acts};
 use super::super::super::cell::rules::{OPENED_FRESH, OPENED_WARM, Opening};
-use super::super::check::{check_under, held_ahead};
+use super::super::check::{check_for, held_ahead};
 use super::super::commands_tests::{KEYS, SPAN};
 use super::super::hold::{PENDING, PUBLICATION};
 use super::super::owner::RESTART_PLAYED;
 use super::super::owner_tests::SEED;
 use super::super::replace_tests::{Cell, opening_of};
-use super::super::status::{STATUS, kept, last};
+use super::super::status::{STATUS, kept};
 use super::*;
+use crate::failover::report::Phase;
+use crate::failover::restart::tests::volume_id;
 use crate::failover::zone_loop::tests::observe;
 use crate::host::link::Status;
+use crate::host::link::tests::run;
+use crate::storage::store_tests::shard;
 
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 const PATTERN_RECORD: &str = "cell-pattern";
@@ -109,35 +113,16 @@ impl Cut {
         Exercise::read(&|name| words.get(name).map(OsString::from)).unwrap()
     }
 
-    /// The gated check's command under `words`, as `check_command` composes it: the cell's two seams, each
-    /// behind one note of the directory the cell's check holds, the step's own connection, and the instant
-    /// the witness carries.
+    /// The gated check's command under `words`.
     fn check(&self, words: &HashMap<String, String>) -> Printed {
-        let var = |name: &str| words.get(name).map(OsString::from);
-        let caller = (own_euid(), (0, &self.host));
-        let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
-            let answers = |dir: &Path| {
-                seen.note(dir);
-                commands::answering(dir)
-            };
-            let calls = |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
-                seen.note(&exercise.base.state);
-                commands::remote(exercise, pattern, opening)
-            };
-            let (seams, step) = ((answers, calls), commands::remote);
-            let instant = seen.instant;
-            super::super::covered::checked(
-                var,
-                caller,
-                seams,
-                step,
-                instant,
-                &mut clock_us,
-                printed,
-            )
-        };
+        self.check_with(&|name: &str| words.get(name).map(OsString::from))
+    }
+
+    /// The gated check's command under the lookup `var`, through the command's own wiring ([`check_for`]):
+    /// the case's user owns the state directory, and the caller is root on the case's host.
+    fn check_with(&self, var: Var<'_>) -> Printed {
         let mut out = Vec::new();
-        let exit = check_under(&var, own_euid(), cell, &mut out);
+        let exit = check_for(var, (own_euid(), (0, &self.host)), &mut out);
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<(&str, &str)> = (text.lines())
             .filter_map(|line| line.split_once(' '))
@@ -918,38 +903,47 @@ fn the_proof_of_a_cut_cycle_is_taken_under_the_cycle_s_own_words_alone() {
     }
 }
 
-/// A `fill` that ran between the check's read of the pattern record's absence and its lock of the ledger, and
-/// that ended behind its first act and ahead of that act's row, leaves the pattern record beside a ledger of
-/// its header alone. The proof is asked between those two reads, so the case leaves the two entries from the
-/// proof's place and hands the cell's check that proof. The check then reads the record's absence again
-/// behind the ledger's lock and keeps a refusal, exit 2 with no line and no report: judged on the first
-/// read, the cycle would count as one that sent no act. The case calls the cell's check below its command, so
-/// it runs in every PID namespace, and it holds its proof to one call behind the fixture's return: a fixture
-/// that returned with the cycle not run would fail it.
+/// A `fill` that ran beside the check, behind the check's read of the pattern record's absence, and that ended
+/// behind its first act and ahead of that act's row, leaves the pattern record beside a ledger of its header
+/// alone. `fill` publishes the record under the ledger's lock, so the check settles the record's absence only
+/// behind its own read of the ledger, under that lock. The case hands the cell's check a proof whose callback
+/// leaves a closed ledger of its header alone and a hook that runs inside the check's read of that ledger,
+/// under the lock: there a second open of the ledger is refused as another writer's, and there the case
+/// publishes the pattern record. The check keeps a refusal, exit 2 with no line and no report: a second read
+/// of the record that stood ahead of the ledger's read would find none and judge the cycle as one that sent no
+/// act. The case calls the cell's check below its command, so
+/// it runs in every PID namespace, and it holds its proof and its hook to one run each behind the fixture's
+/// return: a fixture that returned with the cycle not run would fail it.
 #[test]
 fn a_pattern_record_written_behind_the_check_s_first_read_keeps_a_refusal() {
     for instant in STATES {
         let name = instant.name();
-        let asked = AtomicU32::new(0);
+        let (asked, scanned) = (AtomicU32::new(0), Arc::new(AtomicU32::new(0)));
         cut_direct(instant, (2, Unit::Left), |cut| {
             let (dir, exercise) = (cut.dir(), cut.exercise());
-            let seen = Seen {
-                boot: None,
-                host_time: false,
-            };
+            let seen = hostless();
             let filled = |exercise: &Exercise, last: u64, open: &Opening| {
                 asked.fetch_add(1, Ordering::Relaxed);
-                drop(Book::create(dir, &exercise.header()).unwrap());
+                let header = exercise.header();
+                drop(Book::create(dir, &header).unwrap());
                 let workload = std::fs::read(fixture()).unwrap();
                 let (record, stands) = commands::patterned(exercise, &workload).unwrap();
                 assert!(!stands, "{name}: no pattern record ahead of the proof");
-                state::publish(dir, PATTERN_RECORD, record.as_bytes()).unwrap();
+                let (place, ran) = (dir.to_path_buf(), Arc::clone(&scanned));
+                SCANNED.set(Some(Box::new(move || {
+                    ran.fetch_add(1, Ordering::Relaxed);
+                    // The check holds the ledger's lock from here to its return.
+                    let second = Book::open(&place, &header).map(drop);
+                    assert_eq!(second, Err("the ledger has another writer".to_owned()));
+                    state::publish(&place, PATTERN_RECORD, record.as_bytes()).unwrap();
+                })));
                 held_ahead(instant, exercise, last, open)
             };
             let mut out = Vec::new();
             let seams = (commands::answering, commands::remote);
             let proving = Seam::proving(&filled);
             let exit = commands::checked(&exercise, &seen, seams, &mut clock_us, &mut out, proving);
+            assert!(SCANNED.take().is_none(), "{name}: the hook was taken");
             assert_eq!((exit, out.as_slice()), (2, &[][..]), "{name}");
             let report = dir.join(record_name("check", 2));
             assert!(!report.exists(), "{name}: no report");
@@ -958,8 +952,15 @@ fn a_pattern_record_written_behind_the_check_s_first_read_keeps_a_refusal() {
                 .expect("the ledger the fill left");
             assert!(ledger.lines.is_empty(), "{name}: {:?}", ledger.lines);
         });
-        let asked = asked.load(Ordering::Relaxed);
-        assert_eq!(asked, 1, "{name}: the proof was asked once");
+        let ran = (
+            asked.load(Ordering::Relaxed),
+            scanned.load(Ordering::Relaxed),
+        );
+        assert_eq!(
+            ran,
+            (1, 1),
+            "{name}: the proof was asked and the hook ran, once each"
+        );
     }
 }
 
@@ -1048,15 +1049,13 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             let mut named = ahead.clone();
             named["checkpoint_named"] = json!(true);
             named["seeded"] = json!([]);
-            // The second start's status as its owner wrote it, with no entry of the volume and no answered
-            // request, with an entry, and with an answered request.
-            let (read, _) = last(dir, &cut.base, 2).expect("a status of the second start");
-            let entry = observe::entry(read.volume.as_str(), read.shard.get(), 1, 1);
-            let idle = Status {
-                entry: None,
-                completions: 0,
-                ..read
-            };
+            // Statuses of the case's own, as an owner ahead of its open states them: with no entry of the
+            // volume and no answered request, with an entry, and with an answered request. The proof's reader
+            // holds a status record to the cycle's run, cycle and start, which `stated` gives each, and reads
+            // neither the volume nor the shard, so the case waits for no record of an owner's.
+            let (volume, shard) = (volume_id(), shard());
+            let entry = observe::entry(volume.as_str(), shard.get(), 1, 1);
+            let idle = Status::idle(shard, volume, run(1), Phase::Recovering);
             let (unserved, served, answered) = (
                 idle,
                 Status {
@@ -1445,5 +1444,38 @@ fn a_second_open_under_the_first_attempt_s_epoch_reads_check_3() {
             })
             .collect();
         assert_eq!(read, expected, "{name}");
+    }
+}
+
+/// The lookups of the instant's word that the gated check's one read of it makes.
+const ONCE: u32 = 1;
+
+/// The command hands the cell's check the instant that the gated check read, and reads the instant's word no
+/// second time for it. The words give the cycle's state at the lookups of that one read and the other state of
+/// the first start at every lookup behind them. The cycle is judged, `ok` true, and the word was looked up
+/// no more often: a wiring that read the word again for the cell's check would ask the proof under the other
+/// state, which the cycle's records do not prove, and exit 2.
+#[test]
+fn the_command_hands_the_cell_s_check_the_instant_it_read_once() {
+    for instant in STATES {
+        let name = instant.name();
+        let other = STATES.into_iter().find(|state| *state != instant).unwrap();
+        let Some((printed, lookups)) = cut(instant, (2, Unit::Left), |cut| {
+            let (words, word) = (cut.words(), Reader::name("INSTANT"));
+            let asked = std::cell::Cell::new(0);
+            let var = |name: &str| {
+                if name != word {
+                    return words.get(name).map(OsString::from);
+                }
+                asked.set(asked.get() + 1);
+                let state = if asked.get() <= ONCE { instant } else { other };
+                Some(OsString::from(state.name()))
+            };
+            (cut.check_with(&var), asked.get())
+        }) else {
+            return;
+        };
+        assert_eq!(printed.read(), passed(), "{name}: {printed:?}");
+        assert_eq!(lookups, ONCE, "{name}: the lookups of the instant's word");
     }
 }
