@@ -1168,29 +1168,32 @@ pub fn judge_run(
 
 /// `share_of` places the test `id` in one of `count` shares, numbered from 0: the last byte of the SHA-256
 /// of the ID's UTF-8 bytes, modulo `count`. It panics for a `count` of 0.
-pub fn share_of(id: &str, count: usize) -> usize {
+pub(super) fn share_of(id: &str, count: usize) -> usize {
     let digest = Sha256::digest(id.as_bytes());
     usize::from(digest[digest.len() - 1]) % count
 }
 
-/// `join_shares` joins the calls that ran `target` in `count` shares into the summary that one call of the
-/// whole target prints, so [`judge_run`] judges the run as one whole run. The target's summary line at
+/// `join_shares` joins the calls that ran `target` in `count` shares, 2 or more, into the summary that one
+/// call of the whole target prints, so [`judge_run`] judges the run as one whole run. `summaries` are
+/// [`parse_summaries`]' for the one text of all calls. The target's summary line at
 /// place `share`, counted from 0 in the text's order, is of the call that ran the listed tests, runnable
-/// and ignored, that [`share_of`] places in `share`. A target with no summary and a failed test pass the
-/// join and are `judge_run`'s to refuse. The other targets' summaries stay as they are.
+/// and ignored, that [`share_of`] places in `share`. A target absent from `summaries`, a failed test and
+/// an outcome behind the last summary line pass the join and are `judge_run`'s to refuse. The other
+/// targets' summaries stay as they are.
 ///
-/// The programs are compared by the paths of their `Running` lines: two builds that stood at one path one
-/// after the other read as one program.
+/// The programs are compared by the paths of their `Running` lines. Two builds that stood at one path one
+/// after the other, or that two checkouts print as one relative path, read as one program.
 ///
 /// # Errors
 ///
 /// [`Error::Refused`] with `report`: with [`TOOL_FAILURE`] where `identities` lack the target; then with
 /// [`EXECUTION_MISMATCH`], in this order, for another count of summary lines than `count`; for two
-/// programs of the target; for a runnable test with an outcome in no share; for a test with two outcomes;
-/// for an outcome outside its share's tests; for an ignored test with no outcome; for a summary line whose
-/// passed, failed or ignored count differs from its share's outcomes, or whose filtered count differs from
-/// the listed tests outside the share; and for a share with no test.
-pub fn join_shares(
+/// programs of the target; for a share whose text is not one call's, opened by a `Running` line of its
+/// own, and for a further such line; for a runnable test with an outcome in no share; for a test with two
+/// outcomes; for an outcome outside its share's tests; for an ignored test with no outcome; for a summary
+/// line whose passed, failed or ignored count differs from its share's outcomes, or whose filtered count
+/// differs from the listed tests outside the share; and for a share with no test.
+pub(super) fn join_shares(
     report: &Object,
     identities: &Identities,
     mut summaries: Vec<(String, Summary)>,
@@ -1213,17 +1216,34 @@ pub fn join_shares(
         let words = text!(" produced ", lines, " summaries for ", count, " shares");
         return Err(mismatch(words));
     }
-    let sections = summaries[at].1.sections();
-    let mut programs = sections.iter().map(|section| section.program);
-    let first = programs.next().unwrap_or_default();
-    if let Some(other) = programs.find(|program| *program != first) {
-        let both = text!(": the programs ", first, " and ", other);
+    let programs = summaries[at].1.programs();
+    if let Some(other) = programs.iter().find(|program| **program != programs[0]) {
+        let both = text!(": the programs ", programs[0], " and ", *other);
         return Err(mismatch(text!(both, " are both started for one target")));
     }
+    let sections = summaries[at].1.sections();
+    if let Some(place) = sections.iter().position(|section| !section.opened) {
+        let words = text!(
+            ": ",
+            share(place),
+            " does not open at a `Running` line of its own"
+        );
+        return Err(mismatch(words));
+    }
+    if programs.len() > count {
+        let words = text!(
+            " has ",
+            programs.len(),
+            " `Running` lines for ",
+            count,
+            " shares"
+        );
+        return Err(mismatch(words));
+    }
     let mut held: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (at, section) in sections.iter().enumerate() {
+    for (place, section) in sections.iter().enumerate() {
         for name in section.names.into_iter().flatten() {
-            held.entry(name).or_default().push(at);
+            held.entry(name).or_default().push(place);
         }
     }
     let lacks = |name: &&String| !held.contains_key(name.as_str());
@@ -1233,16 +1253,26 @@ pub fn join_shares(
         return Err(mismatch(words));
     }
     if let Some((name, shares)) = held.iter().find(|(_, shares)| shares.len() > 1) {
-        let both = text!(share(shares[0]), " and ", share(shares[1]));
-        let words = text!(": ", both, " each hold an outcome of ", *name);
-        return Err(mismatch(words));
+        let words = if shares[0] == shares[1] {
+            text!(": ", share(shares[0]), " holds two outcomes of ")
+        } else {
+            let both = text!(share(shares[0]), " and ", share(shares[1]));
+            text!(": ", both, " each hold an outcome of ")
+        };
+        return Err(mismatch(text!(words, *name)));
     }
     let listed = |name: &str| identity.runnable.contains(name) || identity.ignored.contains(name);
-    let strays =
-        |(name, shares): &(&&str, &Vec<usize>)| !listed(name) || share_of(name, count) != shares[0];
-    if let Some((name, shares)) = held.iter().find(strays) {
+    for (name, shares) in &held {
+        let owner = share_of(name, count);
+        if listed(name) && owner == shares[0] {
+            continue;
+        }
         let words = text!(": ", share(shares[0]), " holds an outcome of ", *name);
-        return Err(mismatch(text!(words, ", which is not one of its tests")));
+        return Err(mismatch(if listed(name) {
+            text!(words, ", a test of ", share(owner))
+        } else {
+            text!(words, ", which --list lacks")
+        }));
     }
     if let Some(name) = identity.ignored.iter().find(lacks) {
         let words = text!(
@@ -1252,21 +1282,22 @@ pub fn join_shares(
         );
         return Err(mismatch(text!(words, name)));
     }
-    for (at, section) in sections.iter().enumerate() {
+    // By the checks above `held` holds the listed tests and no other name, each in one section.
+    for (place, section) in sections.iter().enumerate() {
         let [ok, failed, ignored] = section.names.map(<[String]>::len);
         let filtered = held.len() - (ok + failed + ignored);
         let words = ["passed", "failed", "ignored", "filtered out"];
         let expected = [ok, failed, ignored, filtered];
         for ((word, counted), expected) in words.iter().zip(section.counts).zip(expected) {
             if *counted != Integer::from(expected) {
-                let found = text!(": ", share(at), " counts ", counted, " tests ", *word);
+                let found = text!(": ", share(place), " counts ", counted, " tests ", *word);
                 return Err(mismatch(text!(found, ", expected ", expected)));
             }
         }
     }
     let empty = |section: &Section<'_>| section.names.iter().all(|names| names.is_empty());
-    if let Some(at) = sections.iter().position(empty) {
-        return Err(mismatch(text!(": ", share(at), " holds no test")));
+    if let Some(place) = sections.iter().position(empty) {
+        return Err(mismatch(text!(": ", share(place), " holds no test")));
     }
     let summary = std::mem::replace(&mut summaries[at].1, new_summary());
     summaries[at].1 = summary.joined();

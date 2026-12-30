@@ -769,14 +769,20 @@ fn a_test_s_share_is_the_last_byte_of_its_digest_modulo_the_count() {
 
 const TOOLS: &str = "target/debug/deps/tools-0123456789abcdef";
 
-/// The share 0 of the listing `a` to `e` at a count of 2 or 3, and the share 1.
+/// The listing of `tools` in most cases: its runnable tests and its ignored ones. At a count of 2, and of
+/// 3, [`FIRST`] is what the share 0 prints and [`SECOND`] what the share 1 prints.
+const LISTED: [&[&str]; 2] = [&["a", "b", "c", "e"], &["d"]];
 const FIRST: [&str; 3] = ["c ok", "d ignored", "e ok"];
 const SECOND: [&str; 2] = ["a ok", "b ok"];
 
-/// `call` writes what one call of the test program `program` prints: a line for each of `outcomes`, a name
-/// and its word, and a summary line of the counts passed, failed, ignored and filtered out.
-fn call(program: &str, outcomes: &[&str], [passed, failed, ignored, filtered]: [u8; 4]) -> String {
-    let mut text = format!("     Running tests/tools.rs ({program})\n\n");
+fn running(program: &str) -> String {
+    format!("     Running tests/tools.rs ({program})\n\n")
+}
+
+/// `ended` writes a line for each of `outcomes`, a name and its word, and a summary line of the counts
+/// passed, failed, ignored and filtered out.
+fn ended(outcomes: &[&str], [passed, failed, ignored, filtered]: [u8; 4]) -> String {
+    let mut text = String::new();
     for outcome in outcomes {
         let (name, word) = outcome.split_once(' ').expect("a name and its word");
         text.push_str(&format!("test {name} ... {word}\n"));
@@ -789,22 +795,44 @@ fn call(program: &str, outcomes: &[&str], [passed, failed, ignored, filtered]: [
     text
 }
 
-/// `judged_in_shares` judges `run` against a listing of `tools`, with `a`, `b`, `c` and `e` runnable and
-/// `d` ignored, and of `other`, with the one test `a`. With no `count` it leaves the join out.
-fn judged_in_shares(run: &str, count: Option<usize>, exit: u8) -> Result<Value, (i32, String)> {
-    let report = concat!(
-        r#"{"tools": {"listed": 5, "runnable": 4, "declared_ignored": 1}, "#,
-        r#""other": {"listed": 1, "runnable": 1, "declared_ignored": 0}}"#
+/// `call` is what one call of the test program `program` prints.
+fn call(program: &str, outcomes: &[&str], counts: [u8; 4]) -> String {
+    running(program) + &ended(outcomes, counts)
+}
+
+/// `other` is one whole call of the target `other`, whose one test has the name of a test of `tools`.
+fn other() -> String {
+    call("target/debug/deps/other-00ff", &["a ok"], [1, 0, 0, 0])
+}
+
+/// `report_of` is the report of the listing that holds `tools` with the tests `listed` and `other`.
+fn report_of(listed: [&[&str]; 2]) -> Value {
+    let [runnable, ignored] = listed.map(<[&str]>::len);
+    let report = format!(
+        r#"{{"tools": {{"listed": {}, "runnable": {runnable}, "declared_ignored": {ignored}}},
+            "other": {{"listed": 1, "runnable": 1, "declared_ignored": 0}}}}"#,
+        runnable + ignored
     );
-    let report = json::parse(report).expect("the report is JSON");
+    json::parse(&report).expect("the report is JSON")
+}
+
+/// `judged_in_shares` judges `run` against that listing and returns the report, or a refusal's code,
+/// reason and report. With no `count` it leaves the join out.
+fn judged_in_shares(
+    listed: [&[&str]; 2],
+    run: &str,
+    count: Option<usize>,
+    exit: u8,
+) -> Result<Value, (i32, String, Value)> {
+    let report = report_of(listed);
     let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
-    let identity = |runnable: &[&str], ignored: &[&str]| Identity {
+    let identity = |[runnable, ignored]: [&[&str]; 2]| Identity {
         runnable: names(runnable),
         ignored: names(ignored),
     };
     let identities = vec![
-        ("tools".to_owned(), identity(&["a", "b", "c", "e"], &["d"])),
-        ("other".to_owned(), identity(&["a"], &[])),
+        ("tools".to_owned(), identity(listed)),
+        ("other".to_owned(), identity([&["a"], &[]])),
     ];
     let parsed = parse_summaries(&Text::from(run)).expect("the run's text parses");
     let joined = match count {
@@ -815,54 +843,73 @@ fn judged_in_shares(run: &str, count: Option<usize>, exit: u8) -> Result<Value, 
     joined
         .and_then(|joined| judge_run(object(&report).clone(), &identities, &joined, &exit, true))
         .map(Value::Object)
-        .map_err(|Reported { error, .. }| match error {
-            Error::Refused(refusal) => (refusal.code(), refusal.reason().to_string()),
+        .map_err(|Reported { error, report }| match error {
+            Error::Refused(refusal) => {
+                let reason = refusal.reason().to_string();
+                (refusal.code(), reason, Value::Object(report))
+            }
             Error::Fault(words) => panic!("a fault: {words}"),
         })
 }
 
-/// The target `other` runs a test of the same name between the two shares and stays outside the join.
-#[test]
-fn a_run_in_two_shares_has_the_report_of_one_whole_run() {
-    let other = call("target/debug/deps/other-00ff", &["a ok"], [1, 0, 0, 0]);
-    let whole = ["a ok", "b ok", "c ok", "d ignored", "e ok"];
-    let whole = format!("{}{other}", call(TOOLS, &whole, [4, 0, 1, 0]));
-    let first = call(TOOLS, &FIRST, [2, 0, 1, 2]);
-    let second = call(TOOLS, &SECOND, [2, 0, 0, 3]);
-    let report = judged_in_shares(&whole, None, 0).expect("the whole run is credited");
-    let halves = format!("{first}{other}{second}");
-    assert_eq!(judged_in_shares(&halves, Some(2), 0), Ok(report));
-    let reason = "tools produced 2 summaries".to_owned();
-    assert_eq!(judged_in_shares(&halves, None, 0), Err((4, reason)));
-}
-
-/// Each row is a run that is no one whole run of the target, with the count of its shares and the reason.
-/// `z` is no listed test, and the last byte of its digest, 0x06, places it in the share 0.
+/// Each row is a run that is no one whole run of the target, with the count of its shares and the reason
+/// of the join, whose refusal carries the listing's report as it stands. Where a row changes one thing
+/// alone, the rest of it is the credited pair. `z` is no listed test, and the last byte of its digest,
+/// 0x06, places it in the share 0.
 #[test]
 fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
+    const REBUILT: &str = "target/debug/deps/tools-fedcba9876543210";
     let first = call(TOOLS, &FIRST, [2, 0, 1, 2]);
     let second = call(TOOLS, &SECOND, [2, 0, 0, 3]);
-    let alone = call(TOOLS, &["a ok"], [1, 0, 0, 3]);
-    let rebuilt = call(
-        "target/debug/deps/tools-fedcba9876543210",
-        &SECOND,
-        [2, 0, 0, 3],
-    );
+    let [head, rebuilt] = [TOOLS, REBUILT].map(running);
+    let [half, rest] = [ended(&FIRST, [2, 0, 1, 2]), ended(&SECOND, [2, 0, 0, 3])];
     let share = |outcomes: &[&str], counts| call(TOOLS, outcomes, counts);
+    let alone = share(&["a ok"], [1, 0, 0, 3]);
+    let programs = ": the programs target/debug/deps/tools-0123456789abcdef and \
+                    target/debug/deps/tools-fedcba9876543210 are both started for one target";
+    let [spaced, other_spaced] = ["one", "two"].map(|top| format!("/{top} (x)/deps/tools-00aa"));
+    let paths =
+        format!(": the programs {spaced} and {other_spaced} are both started for one target");
     let rows = [
+        // The count of the calls, their programs and their `Running` lines.
         (first.clone(), 2, " produced 1 summaries for 2 shares"),
-        (String::new(), 2, " produced no summary"),
         (
             format!("{first}{second}{second}"),
             2,
             " produced 3 summaries for 2 shares",
         ),
+        (format!("{first}{rebuilt}{rest}"), 2, programs),
+        (format!("{head}{rebuilt}{half}{rest}"), 2, programs),
+        (format!("{first}{second}{rebuilt}"), 2, programs),
         (
-            format!("{first}{rebuilt}"),
+            call(&spaced, &FIRST, [2, 0, 1, 2]) + &call(&other_spaced, &SECOND, [2, 0, 0, 3]),
             2,
-            ": the programs target/debug/deps/tools-0123456789abcdef and \
-             target/debug/deps/tools-fedcba9876543210 are both started for one target",
+            paths.as_str(),
         ),
+        (
+            format!("{first}{rest}"),
+            2,
+            ": share 1 of 2 does not open at a `Running` line of its own",
+        ),
+        (
+            format!("{head}{head}{half}{rest}"),
+            2,
+            ": share 1 of 2 does not open at a `Running` line of its own",
+        ),
+        (
+            format!(
+                "{first}test a ... ok\n{head}{}",
+                ended(&["b ok"], [2, 0, 0, 3])
+            ),
+            2,
+            ": share 1 of 2 does not open at a `Running` line of its own",
+        ),
+        (
+            format!("{first}{second}{head}"),
+            2,
+            " has 3 `Running` lines for 2 shares",
+        ),
+        // Which tests have an outcome, and in which share.
         (
             format!("{first}{first}"),
             2,
@@ -879,55 +926,62 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
             ": no share holds an outcome of b, a test of share 1 of 2",
         ),
         (
-            format!("{first}{}", share(&["a ok", "b ok", "c ok"], [3, 0, 0, 2])),
+            first.clone() + &share(&["a ok", "b ok", "c ok"], [3, 0, 0, 2]),
             2,
             ": share 0 of 2 and share 1 of 2 each hold an outcome of c",
         ),
         (
-            format!("{first}{}", share(&["a ok", "b ok", "b ok"], [3, 0, 0, 2])),
+            first.clone() + &share(&["a ok", "b ok", "b ok"], [3, 0, 0, 2]),
             2,
-            ": share 1 of 2 and share 1 of 2 each hold an outcome of b",
+            ": share 1 of 2 holds two outcomes of b",
         ),
         (
-            format!(
-                "{}{}",
-                share(&["b ok", "c ok", "d ignored", "e ok"], [3, 0, 1, 1]),
-                share(&["a ok"], [1, 0, 0, 4])
-            ),
+            share(&["b ok", "c ok", "d ignored", "e ok"], [3, 0, 1, 1])
+                + &share(&["a ok"], [1, 0, 0, 4]),
             2,
-            ": share 0 of 2 holds an outcome of b, which is not one of its tests",
+            ": share 0 of 2 holds an outcome of b, a test of share 1 of 2",
+        ),
+        (
+            share(&["a ok", "d ignored", "e ok"], [2, 0, 1, 2])
+                + &share(&["b ok", "c ok"], [2, 0, 0, 3]),
+            2,
+            ": share 0 of 2 holds an outcome of a, a test of share 1 of 2",
         ),
         (
             format!("{second}{first}"),
             2,
-            ": share 0 of 2 holds an outcome of a, which is not one of its tests",
+            ": share 0 of 2 holds an outcome of a, a test of share 1 of 2",
         ),
         (
-            format!(
-                "{}{second}",
-                share(&["c ok", "d ignored", "e ok", "z ok"], [3, 0, 1, 1])
-            ),
+            share(&["c ok", "d ignored", "e ok", "z ok"], [3, 0, 1, 1]) + &second,
             2,
-            ": share 0 of 2 holds an outcome of z, which is not one of its tests",
+            ": share 0 of 2 holds an outcome of z, which --list lacks",
         ),
         (
-            format!("{}{second}", share(&["c ok", "e ok"], [2, 0, 0, 3])),
+            share(&["c ok", "e ok"], [2, 0, 0, 3]) + &second,
             2,
             ": share 0 of 2 lacks its ignored test d",
         ),
+        // Each summary line's own counts, the last three wrong in opposite directions.
         (
-            format!("{first}{}", share(&SECOND, [2, 0, 0, 2])),
+            first.clone() + &share(&SECOND, [2, 0, 0, 2]),
             2,
             ": share 1 of 2 counts 2 tests filtered out, expected 3",
         ),
         (
-            format!(
-                "{}{}",
-                share(&FIRST, [3, 0, 1, 2]),
-                share(&SECOND, [1, 0, 0, 3])
-            ),
+            share(&FIRST, [3, 0, 1, 2]) + &share(&SECOND, [1, 0, 0, 3]),
             2,
             ": share 0 of 2 counts 3 tests passed, expected 2",
+        ),
+        (
+            share(&FIRST, [2, 0, 0, 2]) + &share(&SECOND, [2, 0, 1, 3]),
+            2,
+            ": share 0 of 2 counts 0 tests ignored, expected 1",
+        ),
+        (
+            share(&FIRST, [2, 1, 1, 2]) + &share(&["a ok", "b FAILED"], [1, 0, 0, 3]),
+            2,
+            ": share 0 of 2 counts 1 tests failed, expected 0",
         ),
         (
             format!("{first}{second}{}", share(&[], [0, 0, 0, 5])),
@@ -936,33 +990,126 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
         ),
     ];
     for (run, count, reason) in rows {
-        let other = call("target/debug/deps/other-00ff", &["a ok"], [1, 0, 0, 0]);
-        let found = judged_in_shares(&format!("{other}{run}"), Some(count), 0);
-        assert_eq!(found, Err((4, format!("tools{reason}"))), "{run}");
+        let found = judged_in_shares(LISTED, &format!("{}{run}", other()), Some(count), 0);
+        let refused = (4, format!("tools{reason}"), report_of(LISTED));
+        assert_eq!(found, Err(refused), "{run}");
     }
 }
 
-/// The join passes a failed test, and an ignored test that ran in the place of a runnable one, so the
-/// reason is the one a whole run draws.
+/// The join leaves each of these to the run judge: the refusal is the one that the same outcomes draw as
+/// one whole run, its report with the run's counts among it. The runs hold a failed test, a runnable and
+/// an ignored test that changed places, an exit status above 0, an outcome of each verdict behind the
+/// last summary line, a second summary line of the target outside the shares, and no summary of `tools`.
 #[test]
 fn a_partition_of_the_listing_is_refused_by_the_reason_of_one_whole_run() {
     let first = call(TOOLS, &FIRST, [2, 0, 1, 2]);
-    let failed = call(TOOLS, &["a ok", "b FAILED"], [1, 1, 0, 3]);
-    let swapped = call(TOOLS, &["c ok", "d ok", "e ignored"], [2, 0, 1, 2]);
     let second = call(TOOLS, &SECOND, [2, 0, 0, 3]);
-    let other = call("target/debug/deps/other-00ff", &["a ok"], [1, 0, 0, 0]);
-    for (run, exit, reason) in [
-        (format!("{first}{failed}"), 101, "tools failed 1 tests"),
+    let halves = format!("{first}{second}");
+    let all = |outcomes: [&str; 5], counts| call(TOOLS, &outcomes, counts);
+    let whole = all(["a ok", "b ok", "c ok", "d ignored", "e ok"], [4, 0, 1, 0]);
+    let failed = all(
+        ["a ok", "b FAILED", "c ok", "d ignored", "e ok"],
+        [3, 1, 1, 0],
+    );
+    let swapped = all(["a ok", "b ok", "c ok", "d ok", "e ignored"], [4, 0, 1, 0]);
+    let twice = other() + &call("target/debug/deps/other-00ff", &[], [0; 4]);
+    let behind = |run: &str, word: &str| format!("{run}test b ... {word}\n{}", other());
+    for (run, whole, exit, reason) in [
         (
-            format!("{swapped}{second}"),
+            first.clone() + &call(TOOLS, &["a ok", "b FAILED"], [1, 1, 0, 3]) + &other(),
+            failed + &other(),
+            101,
+            "tools failed 1 tests",
+        ),
+        (
+            call(TOOLS, &["c ok", "d ok", "e ignored"], [2, 0, 1, 2]) + &second + &other(),
+            swapped + &other(),
             0,
             "tools executed tests outside the listing ['d']",
         ),
-        (format!("{first}{second}"), 101, "the run exited 101"),
+        (
+            halves.clone() + &other(),
+            whole.clone() + &other(),
+            101,
+            "the run exited 101",
+        ),
+        (
+            behind(&halves, "ok"),
+            behind(&whole, "ok"),
+            0,
+            "tools reports 5 executed outcomes for a summary of 4",
+        ),
+        (
+            behind(&halves, "FAILED"),
+            behind(&whole, "FAILED"),
+            0,
+            "tools reports failed outcomes ['b']",
+        ),
+        (
+            behind(&halves, "ignored"),
+            behind(&whole, "ignored"),
+            0,
+            "tools reports 2 ignored outcomes for a summary of 1",
+        ),
+        (
+            halves.clone() + &twice,
+            whole + &twice,
+            0,
+            "other produced 2 summaries",
+        ),
+        (other(), other(), 0, "tools produced no summary"),
     ] {
-        let found = judged_in_shares(&format!("{run}{other}"), Some(2), exit);
-        assert_eq!(found, Err((4, reason.to_owned())), "{run}");
+        let refused = judged_in_shares(LISTED, &whole, None, exit);
+        let (code, found, _) = refused.as_ref().expect_err("the whole run is refused");
+        assert_eq!((*code, found.as_str()), (4, reason));
+        let found = judged_in_shares(LISTED, &run, Some(2), exit);
+        assert_eq!(found, refused, "{run}");
     }
+}
+
+/// The target `other` runs between the two shares and stays outside the join.
+#[test]
+fn a_run_in_two_shares_has_the_report_of_one_whole_run() {
+    let other = other();
+    let whole = ["a ok", "b ok", "c ok", "d ignored", "e ok"];
+    let whole = format!("{}{other}", call(TOOLS, &whole, [4, 0, 1, 0]));
+    let first = call(TOOLS, &FIRST, [2, 0, 1, 2]);
+    let second = call(TOOLS, &SECOND, [2, 0, 0, 3]);
+    let report = judged_in_shares(LISTED, &whole, None, 0);
+    assert!(report.is_ok(), "{report:?}");
+    let halves = format!("{first}{other}{second}");
+    assert_eq!(judged_in_shares(LISTED, &halves, Some(2), 0), report);
+    let (code, reason, _) =
+        judged_in_shares(LISTED, &halves, None, 0).expect_err("a run with no word is refused");
+    assert_eq!((code, reason.as_str()), (4, "tools produced 2 summaries"));
+}
+
+/// At a count of 3 the last byte of the digest of `abc`, 0xad, places it in the share 2, and at a count
+/// of 2 in the share 1. The two refused runs differ from the credited one in their third call.
+#[test]
+fn a_run_in_three_shares_is_judged_by_the_count_of_three() {
+    let listed: [&[&str]; 2] = [&["a", "abc", "c"], &[]];
+    let share = |program: &str, outcome: &str| call(program, &[outcome], [1, 0, 0, 2]);
+    let run =
+        |second: &str, third: &str| format!("{}{second}{third}{}", share(TOOLS, "c ok"), other());
+    let [a, abc] = ["a ok", "abc ok"].map(|outcome| share(TOOLS, outcome));
+    let whole = call(TOOLS, &["a ok", "abc ok", "c ok"], [3, 0, 0, 0]) + &other();
+    let report = judged_in_shares(listed, &whole, None, 0);
+    assert!(report.is_ok(), "{report:?}");
+    let judged = |second: &str, third: &str| {
+        judged_in_shares(listed, &run(second, third), Some(3), 0)
+            .map_err(|(code, reason, _)| (code, reason))
+    };
+    assert_eq!(judged(&a, &abc), report.map_err(|_| unreachable!()));
+    let reason = "tools: share 2 of 3 holds an outcome of a, a test of share 1 of 3";
+    assert_eq!(judged(&abc, &a), Err((4, reason.to_owned())));
+    let rebuilt = share("target/debug/deps/tools-fedcba9876543210", "abc ok");
+    let (code, reason) = judged(&a, &rebuilt).expect_err("a third program is refused");
+    assert_eq!(code, 4);
+    assert!(
+        reason.ends_with(" are both started for one target"),
+        "{reason}"
+    );
 }
 
 #[test]

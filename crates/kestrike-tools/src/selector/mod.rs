@@ -58,9 +58,8 @@ pub use inventory::{
     cited_tests, declare, load_inventory, qualified_lanes, read_committed,
 };
 pub use judges::{
-    MIRI_SELECTIONS, SCOPED, check_scoped_filter, join_shares, judge_asan, judge_loom, judge_miri,
+    MIRI_SELECTIONS, SCOPED, check_scoped_filter, judge_asan, judge_loom, judge_miri,
     judge_ordinary, judge_qualified, judge_run, judge_scoped, judge_sweep, loom_summaries,
-    share_of,
 };
 pub use lane::{members_of, selection_of, unbuilt};
 pub use listing::parse_listing;

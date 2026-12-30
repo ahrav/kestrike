@@ -334,18 +334,35 @@ fn an_argument_fault_writes_the_usage_and_exits_2() {
     }
 }
 
-/// The reader refuses each value ahead of any read of the four files, none of which exists.
+/// The reader refuses each value ahead of any read of the files `a`, `b` and `c`. It takes a count of 256,
+/// and the judge then stops at the first of the three, which does not stand.
 #[test]
-fn shares_take_a_target_and_a_count_of_two_or_more() {
-    for value in [
-        "tools", "tools=", "tools=0", "tools=1", "tools=+2", "tools=2x",
-    ] {
+fn shares_take_a_test_target_and_a_count_of_2_to_256() {
+    let judged = |value: &str| {
         let mut args = vec!["run", "--cfg", "ordinary", "--list", "a", "--ignored", "b"];
         args.extend(["--output", "c", "--exit", "0", "--shares", value]);
-        let words = format!("invalid TARGET=N value, N of 2 or more: '{value}'");
-        let refusal = format!("{USAGE}\nselect-tests: error: argument --shares: {words}\n");
-        assert_eq!(served(&args), (2, String::new(), refusal), "{value}");
+        served(&args)
+    };
+    for value in [
+        "tools",
+        "tools=",
+        "tools=0",
+        "tools=1",
+        "tools=+2",
+        "tools=2x",
+        "tools=257",
+        "=2",
+        "doc:kestrike_tools=2",
+    ] {
+        let form = "TARGET=N, TARGET no doc: target and N from 2 to 256";
+        let words = format!("argument --shares: invalid value: '{value}' ({form})");
+        let refusal = format!("{USAGE}\nselect-tests: error: {words}\n");
+        assert_eq!(judged(value), (2, String::new(), refusal), "{value}");
     }
+    let (code, _, err) = judged("tools=256");
+    assert_eq!(code, 2);
+    let unread = "select-tests: unreadable input a: ";
+    assert!(err.starts_with(unread), "{err}");
 }
 
 #[test]
@@ -611,7 +628,9 @@ fn the_judged_document_of_a_credited_run_holds_the_summaries_of_its_output() {
 const TOOLS: &str = "     Running tests/tools.rs (target/debug/deps/tools-0123456789abcdef)";
 
 /// The listing holds the tests that the inventory requires of the target `tools` and the ones it
-/// declares ignored. The case places each ID with a SHA-256 of its own.
+/// declares ignored. The case places each ID with a SHA-256 of its own. The document of `judged` keeps
+/// the summaries as the text gives them: each test is filtered out by one of the two calls. A run in one
+/// call under the word, and a target that the listing lacks, are refused with the listing's report.
 #[test]
 fn a_run_of_tools_in_two_shares_writes_the_report_of_one_whole_run() {
     use sha2::{Digest, Sha256};
@@ -637,9 +656,12 @@ fn a_run_of_tools_in_two_shares_writes_the_report_of_one_whole_run() {
         ));
         text
     };
-    let share = |of: u8| {
-        let held = |name: &&String| Sha256::digest(name.as_bytes())[31] % 2 == of;
-        section(listed.iter().filter(held).collect())
+    let shares = |count: u8| -> String {
+        let share = |of: u8| {
+            let held = |name: &&String| Sha256::digest(name.as_bytes())[31] % count == of;
+            section(listed.iter().filter(held).collect())
+        };
+        (0..count).map(share).collect()
     };
     let scratch = Scratch::new("selector-shares");
     let path = |name: &str, text: &str| {
@@ -650,7 +672,8 @@ fn a_run_of_tools_in_two_shares_writes_the_report_of_one_whole_run() {
     let list = path("list.txt", &listing(&listed, TOOLS));
     let skipped = path("ignored.txt", &listing(&ignored, TOOLS));
     let whole = path("whole.txt", &section(listed.iter().collect()));
-    let halves = path("halves.txt", &format!("{}{}", share(0), share(1)));
+    let halves = path("halves.txt", &shares(2));
+    let thirds = path("thirds.txt", &shares(3));
     let judged = |word: &str, output: &str, shares: &[&str]| {
         let mut args = vec![word, "--cfg", "ordinary", "--crate", "kestrike-tools"];
         args.extend(["--target", "tools", "--list", &list, "--ignored", &skipped]);
@@ -660,16 +683,44 @@ fn a_run_of_tools_in_two_shares_writes_the_report_of_one_whole_run() {
     };
     let (code, report, err) = judged("run", &whole, &[]);
     assert_eq!(code, 0, "{err}");
-    let shares = ["--shares", "tools=2"];
-    assert_eq!(judged("run", &halves, &shares), (0, report.clone(), err));
-    let (code, document, err) = judged("judged", &halves, &shares);
+    let two = ["--shares", "tools=2"];
+    for (output, shares) in [(&halves, two), (&thirds, ["--shares", "tools=3"])] {
+        let credited = (0, report.clone(), err.clone());
+        assert_eq!(judged("run", output, &shares), credited, "{shares:?}");
+    }
+    let (code, document, err) = judged("judged", &halves, &two);
     assert_eq!((code, err.as_str()), (0, ""));
     let document = json::parse(document.trim_end()).expect("the document is JSON");
     let judged_report = json::line_sorted(at(&document, &["report"]));
     assert_eq!(judged_report, report.trim_end());
-    let (code, _, err) = judged("run", &halves, &["--shares", "kestrike_tools=2"]);
-    let absent = "select-tests: --shares names kestrike_tools, a target absent from --list\n";
-    assert_eq!((code, err.as_str()), (2, absent));
+    let count = |member: &str| at(&document, &["summaries", "tools", member]);
+    assert_eq!(count("lines"), &crate::selector::count(2));
+    assert_eq!(count("filtered"), &crate::selector::count(listed.len()));
+    let (_, untouched, _) = judged("listing", &whole, &[]);
+    let untouched = json::parse(untouched.trim_end()).expect("the report is JSON");
+    for (output, word, code, reason) in [
+        (
+            &whole,
+            "tools=2",
+            4,
+            "tools produced 1 summaries for 2 shares",
+        ),
+        (
+            &halves,
+            "kestrike_tools=2",
+            2,
+            "--shares names kestrike_tools, a target absent from --list",
+        ),
+    ] {
+        let (ended, report, err) = judged("run", output, &["--shares", word]);
+        assert_eq!(ended, code, "{err}");
+        assert!(
+            err.starts_with(&format!("select-tests: {reason}\n")),
+            "{err}"
+        );
+        let report = json::parse(report.trim_end()).expect("the report is JSON");
+        assert_eq!(at(&report, &["targets"]), at(&untouched, &["targets"]));
+    }
 }
 
 const NO_PYTHON: &str =

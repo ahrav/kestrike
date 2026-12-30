@@ -19,12 +19,14 @@ use std::path::{Path, PathBuf};
 
 use super::input::read_walked;
 use super::inventory::{Documents, declared_with_registry};
+use super::judges::join_shares;
+use super::summaries::DOC_PREFIX;
 use super::{
     CREDITED, Day, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Identities, Inputs, Listing,
     Registry, Reported, Summary, TOOL_FAILURE, ZERO_SELECTION, check_scoped_filter, count,
-    custom_harnesses, join_shares, judge_asan, judge_loom, judge_miri, judge_ordinary,
-    judge_qualified, judge_registry, judge_rows, judge_run, judge_scoped, judge_sweep,
-    loom_summaries, parse_listing, parse_summaries, read, recorded, runs_custom_harness,
+    custom_harnesses, judge_asan, judge_loom, judge_miri, judge_ordinary, judge_qualified,
+    judge_registry, judge_rows, judge_run, judge_scoped, judge_sweep, loom_summaries,
+    parse_listing, parse_summaries, read, recorded, runs_custom_harness,
 };
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, integer_check};
 use crate::json::{self, Integer, Object, Value};
@@ -90,9 +92,13 @@ const HELP: &str = concat!(
     "                        lines of OUTPUT\n",
     "  --exit EXIT\n",
     "  --shares TARGET=N     with run and --cfg ordinary, without --outcomes: OUTPUT\n",
-    "                        holds N runs of TARGET, 2 or more, each of the tests of\n",
-    "                        one share, in the shares' order; a test's share is the\n",
-    "                        last byte of the SHA-256 of its name, modulo N\n",
+    "                        holds N calls of the test target TARGET, each of the\n",
+    "                        tests of one share, in the shares' order from 0; a\n",
+    "                        test's share is the last byte of the SHA-256 of its\n",
+    "                        name, modulo N, which is 2 to 256; TARGET is no doc:\n",
+    "                        target; the calls run one build, of which the judge\n",
+    "                        compares the path alone; and EXIT is 0 only where\n",
+    "                        each call of the run ended 0\n",
     "  --today TODAY\n\n",
     "The commands check, samples, sections, inventory, registry, summaries, harness\n",
     "and judged each take their own options; -h after the word names them.\n",
@@ -154,16 +160,19 @@ fn arch_choice(text: &Text) -> Result<(), String> {
     choice(text, &ARCHES)
 }
 
-/// `shares` reads `TARGET=N`: a target's name and a count of 2 or more in ASCII digits.
+/// `shares` reads `TARGET=N`: the name of a target that Cargo starts under a `Running` line, which a `doc:`
+/// target lacks, and a count in ASCII digits of 2 to 256, the most shares that one byte can fill.
 fn shares(text: &Text) -> Option<(String, usize)> {
     let (target, count) = text.to_str()?.rsplit_once('=')?;
     let digits = count.bytes().all(|byte| byte.is_ascii_digit());
-    let count = count.parse().ok().filter(|count| digits && *count >= 2)?;
-    Some((target.to_owned(), count))
+    let count = count.parse().ok()?;
+    let taken = !target.is_empty() && !target.starts_with(DOC_PREFIX);
+    (taken && digits && (2..=256).contains(&count)).then(|| (target.to_owned(), count))
 }
 
 fn shares_check(text: &Text) -> Result<(), String> {
-    let fault = || format!("invalid TARGET=N value, N of 2 or more: {}", text.repr());
+    let form = "TARGET=N, TARGET no doc: target and N from 2 to 256";
+    let fault = || format!("invalid value: {} ({form})", text.repr());
     shares(text).map(drop).ok_or_else(fault)
 }
 
@@ -228,7 +237,8 @@ pub(super) fn parse_args(args: &[OsString]) -> Parsed<Args> {
         return reader.refuse("run needs --output and --exit".to_owned());
     }
     let outcomes = path_of("--outcomes");
-    let shares = text_of("--shares").and_then(|value| shares(&value));
+    let shares =
+        text_of("--shares").map(|value| shares(&value).expect("the reader checked the value"));
     let ordinary = command == "run" && text_of("--cfg").unwrap_or_default() == "ordinary";
     for (option, given) in [
         ("--outcomes", outcomes.is_some()),

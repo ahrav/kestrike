@@ -138,6 +138,7 @@ impl std::error::Error for Error {}
 /// [`Summary::sections`] cuts the counts and the names of the case lines at each summary line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
+    starts: Vec<Start>,
     cuts: Vec<Cut>,
     passed: Integer,
     failed: Integer,
@@ -149,10 +150,19 @@ pub struct Summary {
     recorded: bool,
 }
 
+/// `Start` is what [`Summary`] keeps of one `Running` line of the target: the executable's path, and how
+/// many of the target's summary lines, and of the names in each of the three lists, stand ahead of the
+/// line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Start {
+    program: String,
+    lines: usize,
+    names: [usize; 3],
+}
+
 /// `Cut` is what [`Summary`] keeps of one summary line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Cut {
-    program: String,
     counts: [Integer; 4],
     /// The length of `ok`, `failed_names` and `ignored_names` at the line.
     ends: [usize; 3],
@@ -161,9 +171,9 @@ struct Cut {
 /// `Section` is one summary line of a target with the cases recorded for the target since its previous
 /// summary line.
 pub(super) struct Section<'a> {
-    /// The executable's path in the `Running` line above the summary line, and empty under a header that
-    /// names none.
-    pub program: &'a str,
+    /// Whether the section is the text of one call: of the target's `Running` lines, the one at the
+    /// section's place stands behind the previous summary line and ahead of each case of the section.
+    pub opened: bool,
     /// The line's passed, failed, ignored and filtered counts.
     pub counts: &'a [Integer; 4],
     /// The names of the cases recorded as `ok`, as `FAILED` and as `ignored`.
@@ -176,14 +186,23 @@ impl Summary {
         self.cuts.len()
     }
 
+    /// `programs` returns the executable's path in each `Running` line of the target, one with no summary
+    /// line behind it among them, in the text's order.
+    pub(super) fn programs(&self) -> Vec<&str> {
+        let programs = self.starts.iter().map(|start| start.program.as_str());
+        programs.collect()
+    }
+
     /// `sections` returns the target's summary lines in the text's order. A case recorded behind the last
     /// one stands in no section, and after [`Summary::take_record`] no section holds a name.
     pub(super) fn sections(&self) -> Vec<Section<'_>> {
         let mut from = [0; 3];
-        let sections = self.cuts.iter().map(|cut| {
+        let sections = self.cuts.iter().enumerate().map(|(place, cut)| {
+            let start = self.starts.get(place);
+            let opened = start.is_some_and(|start| start.lines == place && start.names == from);
             let [ok, failed, ignored] = std::mem::replace(&mut from, cut.ends);
             Section {
-                program: &cut.program,
+                opened,
                 counts: &cut.counts,
                 names: [
                     &self.ok[ok..cut.ends[0]],
@@ -196,14 +215,15 @@ impl Summary {
     }
 
     /// `joined` is the summary that one run of the sections' cases prints: every name under one summary
-    /// line that holds the sums of the counts and filters out nothing.
+    /// line that holds the sums of the counts and filters out nothing. A name recorded behind the last
+    /// summary line stays in its list, where no count holds it.
     pub(super) fn joined(self) -> Self {
         let mut whole = new_summary();
         whole.ok = self.ok;
         whole.failed_names = self.failed_names;
         whole.ignored_names = self.ignored_names;
         let counts = [self.passed, self.failed, self.ignored, Integer::from(0u64)];
-        whole.book(String::new(), counts);
+        whole.book(counts);
         whole
     }
 
@@ -276,14 +296,18 @@ impl Summary {
         }
     }
 
-    /// `book` cuts the target's names at one summary line, printed by `program`, and adds the line's four
-    /// counts to the sums. It returns the name of the first count whose sum would exceed
+    /// The length of `ok`, `failed_names` and `ignored_names`.
+    fn ends(&self) -> [usize; 3] {
+        [&self.ok, &self.failed_names, &self.ignored_names].map(Vec::len)
+    }
+
+    /// `book` cuts the target's names at one summary line and adds the line's four counts to the sums. It
+    /// returns the name of the first count whose sum would exceed
     /// [`MAX_INTEGER_DIGITS`] digits; each such count retains its previous value.
-    fn book(&mut self, program: String, counts: [Integer; 4]) -> Option<&'static str> {
+    fn book(&mut self, counts: [Integer; 4]) -> Option<&'static str> {
         self.cuts.push(Cut {
-            program,
             counts: counts.clone(),
-            ends: [&self.ok, &self.failed_names, &self.ignored_names].map(Vec::len),
+            ends: self.ends(),
         });
         let [passed, failed, ignored, filtered] = counts;
         let mut overflow = None;
@@ -308,6 +332,7 @@ impl Summary {
 pub fn new_summary() -> Summary {
     let zero = || Integer::from(0u64);
     Summary {
+        starts: Vec::new(),
         cuts: Vec::new(),
         passed: zero(),
         failed: zero(),
@@ -357,9 +382,12 @@ pub fn target_of(stripped: &str) -> Option<String> {
     None
 }
 
+/// `executable_of` returns the path between the parentheses of a header that [`target_of`] reads as a
+/// `Running` line. The path starts behind the line's first ` (`, since the source ahead of it holds no
+/// space, and can hold that text itself.
 pub fn executable_of(stripped: &str) -> Option<&str> {
     stripped
-        .rsplit_once(" (")
+        .split_once(" (")
         .and_then(|(_, path)| path.strip_suffix(')'))
 }
 
@@ -377,7 +405,7 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
         summaries: Vec::new(),
         index: HashMap::new(),
         current: DEFAULT_TARGET.to_owned(),
-        program: String::new(),
+        starts: HashMap::new(),
         started: None,
         verdict: None,
         overflow: None,
@@ -388,6 +416,9 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
         parser.read(&line.strip())?;
     }
     parser.commit();
+    for (target, summary) in &mut parser.summaries {
+        summary.starts = parser.starts.remove(target).unwrap_or_default();
+    }
     match parser.overflow {
         Some(sentence) => Err(Error::Fault(sentence)),
         None => Ok(parser.summaries),
@@ -474,8 +505,8 @@ struct Parser {
     /// The place in `summaries` of each target's entry.
     index: HashMap<String, usize>,
     current: String,
-    /// The executable's path in the last header, and empty where that header names none.
-    program: String,
+    /// The `Running` lines of each target. A target that holds nothing else gets no entry in `summaries`.
+    starts: HashMap<String, Vec<Start>>,
     started: Option<String>,
     verdict: Option<Verdict>,
     /// The sentence of the first sum that exceeds [`MAX_INTEGER_DIGITS`] digits.
@@ -492,7 +523,9 @@ impl Parser {
             Line::Header(header) => {
                 self.commit();
                 self.current = header;
-                self.program = executable_of(line).unwrap_or_default().to_owned();
+                if let Some(program) = executable_of(line) {
+                    self.start(program);
+                }
             }
             Line::Marker => {
                 return Err(refused(text!(
@@ -533,8 +566,7 @@ impl Parser {
             self.count(&summary, 4, "ignored")?,
             self.count(&summary, 6, "filtered")?,
         ];
-        let program = self.program.clone();
-        if let Some(name) = self.summary().book(program, counts)
+        if let Some(name) = self.summary().book(counts)
             && self.overflow.is_none()
         {
             self.overflow = Some(text!(
@@ -587,6 +619,19 @@ impl Parser {
             }
         };
         &mut self.summaries[at].1
+    }
+
+    /// `start` keeps a `Running` line of the current target, which starts `program`.
+    fn start(&mut self, program: &str) {
+        let held = self.index.get(&self.current);
+        let held = held.map(|&at| &self.summaries[at].1);
+        let start = Start {
+            program: program.to_owned(),
+            lines: held.map_or(0, Summary::lines),
+            names: held.map_or([0; 3], Summary::ends),
+        };
+        let starts = self.starts.entry(self.current.clone());
+        starts.or_default().push(start);
     }
 
     fn record(&mut self, name: String, verdict: Verdict) {
