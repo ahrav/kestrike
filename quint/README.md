@@ -5899,7 +5899,7 @@ case takes the first module alone of each source file.
 | 4. Behind an acknowledgment that a client observed, neither the acknowledging tenure nor a later one fills or hands out the covered version, over a restart, the generation write and the return of the old disk, with a page reply that a displaced tenure adopts late | `join-coverage-replacement-safety` (`NoCoveredBytes`, `NoCoveredBytesOnceAdopted`, `ObservedIsAdopted`); reach `witnessOldDiskReopened`, `witnessNewDiskReopened`, `witnessReturnThenServes`, `witnessLateReply`, `witnessLateReplyBehindReturn`, `witnessUnknownCommit`; mutants `generation-write-clears-the-pages`, `warm-load-keeps-covered-entries`, `refused-write-acknowledged`, `displaced-fill-ignores-coverage` | new: coverage at three tenures with preservation's image of each of two disks |
 | 4. No tenure of the new generation serves from the old disk | `join-coverage-replacement-safety` (`OldDiskStaysClosed`); reach `witnessReturnThenServes`, `witnessReturnBehindLabel`; mutants `generation-write-keeps-the-label`, `label-compare-admits-any-disk` | new: the same projection, which checks the label compare as the model states it; the label's two roots and its pending state stay with `tla/Device.tla`, and the code's compare with the tests of `single-reach-label-decides-every-open` |
 | 4. The rest of I2: a tenure displaced ahead of the acknowledgment answers no GET with the covered version behind it | open in this record | the wait of a new generation carries it for a disk that one host reaches; `overlap-W-H3` and `overlap-W-H4` check the order of that tenure's last hit and its successor's first acknowledgment, under the premises of `W` on the two hosts' clocks, and neither they nor the wait's record claim I2 |
-| 5. In every state of one pass, the walk in steps, the saved removals, the placement, each unit's write and read-back, the submission and the Publish's settlement among them, the record names one capture's cut and entries, from the Publish's commit on the named slot is the placed one with every unit read back, the store does not name the slot that the pass still writes, and a recovery behind the host's loss is warm and holds the named capture's members but those that a whole REMOVE on the medium excludes or a later entry supersedes | `join-pass-publication-safety` (`NamedCutGivesOneMembership`); reach `witnessLostBeforeCommit`, `witnessUnknownPublishRecovered`, `witnessLostAfterCommit`, `witnessAppliedBehindLoss`; mutants `publish-before-read-back`, `replay-from-earlier-cut` | new: capture with suffix and prefix, one pass a trace. Several captures of a tenure stay with `prefix-safety` and `join-prefix-saturation-safety`; a slot's late landing and its second use, for a pass whose snapshot is one step, with [the displaced writer model](#displaced-writer-model) |
+| 5. In every state of one pass, the walk in steps, the saved removals, the placement, each unit's write and read-back, the submission and the Publish's settlement among them, the record names one capture's cut and entries, from the Publish's commit on the named slot is the placed one with every unit read back, the store does not name the slot that the pass still writes, and a recovery behind the host's loss is warm and loads exactly the named capture's members and the INSERTs whole on the medium from its cut on, less those that a whole REMOVE excludes, one with a hole from the cut on ahead of it aside | `join-pass-publication-safety` (`NamedCutGivesOneMembership`); reach `witnessLostBeforeCommit`, `witnessUnknownPublishRecovered`, `witnessLostAfterCommit`, `witnessAppliedBehindLoss`; mutants `publish-before-read-back`, `replay-from-earlier-cut` | new: capture with suffix and prefix, one pass a trace. Several captures of a tenure stay with `prefix-safety` and `join-prefix-saturation-safety`; a slot's late landing and its second use, for a pass whose snapshot is one step, with [the displaced writer model](#displaced-writer-model) |
 
 Records: `join-capture-cut-durable-suffix-model`,
 `join-coverage-ack-recovered-membership-model`,
@@ -6060,7 +6060,7 @@ the source models' cases.
 | `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 6,363,673 | 20 | 158.2 |
 | `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,031,786 | 12 | 79.4 |
 | `join-coverage-replacement-safety` | both keys filled on disk 1 under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 51 | 46 | 11,265,567 | 52 | 449.1 |
-| `join-pass-publication-safety` | the root of `join-capture-suffix-safety` (8 steps) | 27 | 19 | 2,070,391 | 28 | 616.7 |
+| `join-pass-publication-safety` | the root of `join-capture-suffix-safety` (8 steps) | 27 | 19 | 2,070,391 | 28 | 825.3 |
 
 The seconds of the row of `join-coverage-replacement-safety` are one run at
 eight TLC workers on a 32-vCPU Graviton4
@@ -6099,7 +6099,7 @@ runs that their bounds rows name:
 | coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (17), `witnessLostReplyExcluded` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 11), `exclusion-at-submission` (`ExclusionCovered`, 17), `fallback-before-page-fence` (`DropCovered`, 12), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8), `recover-reads-acks-alone` (`CoveredExcluded`, 17) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
 | coverage-replacement | `witnessOldDiskReopened` (19), `witnessNewDiskReopened` (32), `witnessReturnThenServes` (27), `witnessReturnBehindLabel` (27), `witnessLateReply` (17), `witnessLateReplyBehindReturn` (16), `witnessUnknownCommit` (17) | `generation-write-clears-the-pages` (`NoCoveredBytes`, 19), `warm-load-keeps-covered-entries` (`NoCoveredBytes`, 19), `refused-write-acknowledged` (`NoCoveredBytes`, 18), `generation-write-keeps-the-label` (`OldDiskStaysClosed`, 14), `label-compare-admits-any-disk` (`OldDiskStaysClosed`, 14), `displaced-fill-ignores-coverage` (`NoCoveredBytes`, 11) |
-| pass-publication | `witnessLostBeforeCommit` (20), `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25), `witnessAppliedBehindLoss` (25) | `publish-before-read-back` (`NamedCutGivesOneMembership`, 15), `replay-from-earlier-cut` (`NamedCutGivesOneMembership`, 19) |
+| pass-publication | `witnessLostBeforeCommit` (19), `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25), `witnessAppliedBehindLoss` (22) | `publish-before-read-back` (`NamedCutGivesOneMembership`, 17), `replay-from-earlier-cut` (`NamedCutGivesOneMembership`, 21) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
@@ -6154,22 +6154,32 @@ the journal's from the cut 0. The statement is for one pass and rests on `END`,
 DURABLE and NEW-EXCLUSION as the suffix model does, and the bound of 27 steps
 ends histories that could go on.
 
-Its two mutants break the property at the commit. `publish-before-read-back`
-changes no loaded membership, since no source model of the join holds what an
-unread unit's write left. `replay-from-earlier-cut` can: where a REMOVE sealed
-ahead of the pass is not on the medium at the loss, the replay from the cut 0
-loads the entry that the named capture leaves out. The clause on the recovery
-asks only that no member is lost. A search of each mutant for that clause
-alone, to 23 steps for the first and to 27 for the second, ends with no
-violation and says nothing of an added entry.
+Its two mutants break the property at the commit, ahead of a recovery. Where a
+REMOVE sealed ahead of the pass is not on the medium at the loss,
+`replay-from-earlier-cut` then loads the entries 1 and 2 where 2 alone is due:
+its replay from the cut 0 takes the entry that the named capture leaves out.
 `suffix-mutant-cut-at-publish`, whose later cut skips a recorded REMOVE, and
 `pass-published-at-completion`, whose checkpoint loses the saved member, stand
 for loads that a wrong cut or a wrong checkpoint changes. The half of the
 property that keeps the placed slot apart from the named one ahead of the
-commit has no mutant among the cases. The edit
-that places the pass on the named slot fails it at `place`; without that half
-the edit fails at the commit alone, so a pass lost ahead of its commit would
-pass. No case holds those runs.
+commit has no mutant among the cases. The edit that places the pass on the
+named slot fails it at `place`; without that half the edit fails at the commit
+alone, so a pass lost ahead of its commit would pass. No case holds those runs.
+
+The clause on the recovery compares what the successor loads, as one equality
+over id, key and unit, with the named capture's members and the INSERTs whole
+on the medium from its cut on, less those that a whole REMOVE excludes. A
+REMOVE with a hole from the cut on ahead of it excludes none, since the load
+takes that hole for the tail. No term reads what the replay itself reports of
+an entry that it leaves out. Over the pass's own capture no recovery within 27
+steps meets a whole INSERT at or above the cut: the least such history has 30.
+So behind the commit the journal is checked for REMOVEs alone, and its INSERTs
+are checked over the empty checkpoint at the cut 0. The clause has no mutant
+among the cases, which edit `joins.qnt` alone. Four wrong replays in a copy of
+`suffix.qnt` fail it by hand: one that drops a removed member as
+superseded with no successor, one that counts the open block's INSERT, one
+that leaves out a landed INSERT with no completion, and one that lets a REMOVE
+behind the tail exclude. The record names each with its history.
 
 The replay of this projection can keep a member whose REMOVE is not durable.
 Where an acknowledged INVALIDATE removed the member, the warm successor leaves
