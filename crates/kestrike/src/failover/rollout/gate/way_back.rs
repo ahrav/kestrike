@@ -18,7 +18,7 @@ use crate::failover::zone_loop::status::ShardState;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct WayBack<'a> {
-    release: u64,
+    pub(super) release: u64,
     target: [u8; 32],
     left: &'a BTreeSet<Host>,
     spells: &'a Spells,
