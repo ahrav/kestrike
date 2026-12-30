@@ -239,3 +239,22 @@ fn an_armed_plan_counts_from_the_first_report_submitted_after_its_flag_is_set() 
     let release: Vec<_> = (case.lines().iter()).map(|line| line.release_us).collect();
     assert_eq!(release, [None, None, None, Some(1_600)]);
 }
+
+#[test]
+fn the_wrapper_lists_each_stretch_of_5_ms_or_more_between_two_picks() {
+    let mut case = case(Plan::new(2, 300, Run::One).unwrap());
+    for at in [
+        Some(100),
+        Some(5_099),
+        Some(10_099),
+        None,
+        Some(10_200),
+        Some(80_000),
+    ] {
+        case.picked(at);
+    }
+    assert_eq!(
+        case.reports.borrow().away(),
+        [(5_099, 10_099), (10_200, 80_000)]
+    );
+}

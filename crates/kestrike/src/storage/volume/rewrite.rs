@@ -351,7 +351,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let serving = crate::failover::serving::Operation::Read;
         if !self.lost && !self.closed && self.admit_authority(serving, authority).is_ok() {
             let failed = &self.storage.pool().failed_writes;
-            failed.record_read(entry.span, entry.object, ReadFault::Check);
+            failed.record_read(entry.span, entry.object, ReadFault::Check, 0);
         }
         let Some(touches) = self.touches.as_mut() else {
             return;

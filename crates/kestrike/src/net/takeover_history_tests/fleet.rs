@@ -2428,7 +2428,8 @@ pub(crate) struct Recording {
     pub(crate) tape: Vec<u8>,
 }
 
-/// A wait or a pre-loss sweep that spent its budget with its condition still false.
+/// A wait or a pre-loss sweep that spent its budget with its condition still false, or a volume loss that
+/// [`Fleet::record_loss`] refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stall {
     pub(crate) identity: String,

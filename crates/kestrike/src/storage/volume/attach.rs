@@ -109,6 +109,7 @@ pub(super) struct Mapped {
 pub(super) struct Plan {
     read_windows: u32,
     write_max: u32,
+    write_part: u32,
     max_chunks: u32,
     max_units: u32,
     write_sets: u32,
@@ -127,6 +128,7 @@ pub(super) struct Plan {
     whole_unit: bool,
     one_copy: bool,
     small_join: Option<u32>,
+    pages_out: Option<u32>,
     lends_large: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
@@ -387,6 +389,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_windows: u32,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
+    /// The bytes one write command of a record that [`lists`](Self::lists) carries at most: `write_cut`, or `write_max` where the cut is 0.
+    pub(super) write_part: u32,
     /// `pass_run` caps each checkpoint-unit command at
     /// `max(1, min(maintenance buffer length, geometry.max_transfer(), io.bulk_room()) / UNIT_LEN)` units.
     pub(super) pass_run: u32,
@@ -423,6 +427,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) rewrites: super::rewrite::Rewrites,
     pub(super) fill_waits: bool,
     pub(super) small_join: Option<u32>,
+    pub(super) pages_out: Option<u32>,
     pub(super) lends_large: bool,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
@@ -452,6 +457,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) lending: super::write::Lending<'a>,
     pub(super) write_join: u32,
     pub(super) segment_end: u64,
+    pub(super) sent_end: u64,
     pub(super) adjoining: bool,
     pub(super) runs: Box<[super::write::Run<'a>]>,
     pub(super) open_runs: std::collections::VecDeque<u32>,
@@ -482,6 +488,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) unwound_writes: u32,
     /// Payload commands the owner's turn may still submit, set by `begin_write_turn`; a flush submits a run only while one is left. `None` on a volume that no owner turn drives, whose flushes submit every run.
     pub(super) turn_writes: Option<u32>,
+    pub(super) turn_us: Option<u64>,
+    pub(super) run_opened_us: Option<u64>,
+    pub(super) joins: u64,
     /// Set when the device queue refused a Report, another reservation command or a metadata command as full; the tick's work step clears it ahead of its Report and reads it to end the call's submits.
     pub(super) queue_full: bool,
     /// Every accepted command's token and the owner it was bound to, in acceptance order, within the room reserved at attach; `bound_overflow` marks an acceptance past it.
@@ -527,7 +536,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// The first failing check wins, and each refusal returns `disk` with `budget` unchanged and drops `clock`: `TornDown`, `Closed` once the storage's admission closed, `MissingKind` for the first storage kind the arena lacks, `ZeroTickField`, `Table` for the geometry, a zero depth, a depth above the device's, or an invalid reservation reserve, `VolumeExceedsDevice`, `BurstAboveDepth`, `ReadCommandsOutOfRange`, `ReadAheadOutOfRange`, `NoAttachFacts`, `Profile`, `Metadata`, `ZeroMetadataField`, `RecoveryLimits`, `MaintenanceShort`, `MetadataCommandsOutOfRange`, with a warm source `NamedSlot` and then `RecoveryLimits` for limits short of its read, `ClockScale`, `ChunkLenNotDividingBuffer`, `ReadCommandFit`, `WriteJoin`, `ReceiveBuffersBelowFills`, `Envelope`, `AuthoritySession` when the machine was built from another session, `AuthorityBounds` when the machine or driver limits disagree with the serving bounds, `RecoveryLimits` when the recovery I/O share's owner part is short of the largest recovery read plus one suffix block or the share is invalid, then `AlreadyAttached`.
+    /// The first failing check wins, and each refusal returns `disk` with `budget` unchanged and drops `clock`: `TornDown`, `Closed` once the storage's admission closed, `MissingKind` for the first storage kind the arena lacks, `ZeroTickField`, `Table` for the geometry, a zero depth, a depth above the device's, or an invalid reservation reserve, `VolumeExceedsDevice`, `BurstAboveDepth`, `ReadCommandsOutOfRange`, `ReadAheadOutOfRange`, `NoAttachFacts`, `Profile`, `Metadata`, `ZeroMetadataField`, `RecoveryLimits`, `MaintenanceShort`, `MetadataCommandsOutOfRange`, with a warm source `NamedSlot` and then `RecoveryLimits` for limits short of its read, `ClockScale`, `ChunkLenNotDividingBuffer`, `ReadCommandFit`, `WriteJoin`, `WriteCut`, `ReceiveBuffersBelowFills`, `Envelope`, `AuthoritySession` when the machine was built from another session, `AuthorityBounds` when the machine or driver limits disagree with the serving bounds, `RecoveryLimits` when the recovery I/O share's owner part is short of the largest recovery read plus one suffix block or the share is invalid, then `AlreadyAttached`.
     /// `attach` takes the authority by value, and an authority that no volume took drops inside an unwind boundary. Ahead of the claim of the storage the checks borrow it: behind a refusal, and behind an unwind of the driver's or the clock's code inside a check, this function drops it ahead of the refusal's return and ahead of the resume of the unwind's own payload. Behind the claim the attach drops it the same way where the command table's build refuses or unwinds. A drop that unwinds is contained and changes neither end: a refusal returns its error and `disk` with `budget` unchanged, and an unwind goes on with its own payload. A caller that keeps the authority through a refusal or an unwind ahead of the claim lends it to the crate-visible `attach_lent`.
     #[expect(
         clippy::too_many_arguments,
@@ -624,6 +633,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Plan {
                 read_windows,
                 write_max,
+                write_part,
                 max_chunks,
                 max_units,
                 write_sets,
@@ -639,6 +649,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 whole_unit,
                 one_copy,
                 small_join,
+                pages_out,
                 lends_large,
                 order,
                 following,
@@ -748,6 +759,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             tick,
             read_windows,
             write_max,
+            write_part,
             pass_run,
             journal_run,
             max_chunks,
@@ -772,6 +784,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             fill_waits: false,
             touches: None,
             small_join,
+            pages_out,
             lends_large,
             order,
             write_held: 0,
@@ -794,6 +807,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             lending: super::write::Lending::new(write_sets, lending.0, lending.1),
             write_join: storage.write_join,
             segment_end: 0,
+            sent_end: 0,
             adjoining: false,
             runs: (0..run_records(storage.write_join, depth))
                 .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
@@ -820,6 +834,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             stop_asked: false,
             unwound_writes: 0,
             turn_writes: None,
+            turn_us: None,
+            run_opened_us: None,
+            joins: 0,
             queue_full: false,
             #[cfg(test)]
             bound: written_room((
@@ -853,6 +870,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// reads zero while they number `most` or more.
     pub(crate) fn bound_open_writes(&mut self, most: u32) {
         self.open_writes = most;
+    }
+
+    /// Holds each journal command to the run of an owner whose volume's rates are `stated`
+    /// (`AttachShape::suffix_run_of`). The serving start calls it behind the attach.
+    pub(crate) fn bound_journal_run(&mut self, stated: bool) {
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        let most = kind.map_or(1, |kind| AttachShape::suffix_run_of(kind, stated));
+        self.journal_run = self.journal_run.min(most as u32);
     }
 
     pub(crate) fn bound_gets(&mut self, bytes: Option<u64>) {
@@ -1020,6 +1045,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 write_max,
             });
         }
+        let write_cut = composed.write_cut;
+        if !write_cut.is_multiple_of(UNIT as u32) || write_cut > write_max {
+            return Err(AttachError::WriteCut {
+                write_cut,
+                write_max,
+            });
+        }
+        let write_part = if write_cut == 0 { write_max } else { write_cut };
         // A retired buffer never returns to the free stack, so no fill takes it.
         let receive = pooled.pool(PoolKind::ReceiveWrite);
         let small = pooled.pool(PoolKind::ReceiveSmall);
@@ -1047,10 +1080,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let maintenance = pooled.pool(PoolKind::Maintenance).buffer_len;
         let run_units = (maintenance.min(geometry.max_transfer()) as usize / UNIT_LEN).max(1);
         let unit_copy = run_units * UNIT_LEN;
-        let lends_large = AttachShape::facts(facts.kind).lends_large;
+        let row = AttachShape::facts(facts.kind);
+        let (lends_large, pages_out) = (row.lends_large, row.pages_out);
+        let listed = write_join == 0 || lends_large || pages_out.is_some();
         let lending = (
             composed.fill_records,
-            super::write::Lending::pieces(write_max, chunk_len, write_join == 0 || lends_large),
+            super::write::Lending::pieces(write_max, chunk_len, listed),
         );
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
@@ -1153,6 +1188,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(Plan {
             read_windows,
             write_max,
+            write_part,
             max_chunks,
             max_units,
             write_sets,
@@ -1168,6 +1204,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             whole_unit: AttachShape::facts(facts.kind).whole_unit,
             one_copy: AttachShape::facts(facts.kind).one_copy,
             small_join: AttachShape::facts(facts.kind).small_join,
+            pages_out,
             lends_large,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
@@ -1534,8 +1571,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn request(pool: &Pool, id: AllocationId, key: &Key) -> RawRead {
         // The columns' stores precede the publication's `Release` install, or the restored install's `Release` exchange, in one gate hold. A lookup's right comes from an `Acquire` load of the slot word that reads that write or its release sequence; a follower's comes after `fill::observe`'s `Acquire` load of the departed fill record, which pairs with the `Release` store `depart_held` makes after `bind`; the publisher's own lease follows `bind` on its thread. The held right keeps the return from clearing the columns, so relaxed loads see the slot's record generation and cache version.
         let slot = id.slot().0;
+        let locator = pool.records()[slot].locator();
+        // Admission hints the kept tag and tail bytes for a possible read on first submit.
+        if may_keep_tail(locator) {
+            pool.kept().hint(slot);
+        }
         RawRead {
-            locator: pool.records()[slot].locator(),
+            locator,
             key: *key,
             allocation: id.record_tag(),
             session: pool.generations()[slot].load(Ordering::Relaxed),
@@ -2362,6 +2404,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// See [`CommandTable::disk_mut`] for driver access conditions.
     pub fn disk_mut(&mut self) -> Option<&mut D> {
         self.table.disk_mut()
+    }
+
+    /// The volume's driver while the table still reaches it.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn disk_reached(&self) -> Option<&D> {
+        self.table.reached()
     }
 
     /// The device and Identify data the volume's driver established at attach; see [`Disk::attach_facts`].

@@ -929,7 +929,9 @@ Pull requests and pushes to `main` run, in dependency order:
    since a refused build leaves the kernel library to build again. The
    lab step's directory is the run's own: the lane makes it under the
    checkout's `target` and removes it at its end, so no lane of another
-   checkout builds a binary there or holds its build lock.
+   checkout builds a binary there or holds its build lock. A lane that
+   is killed with no handler run leaves its directory under `target`,
+   which a clean of the checkout takes.
 
    The step's limits. Under the cfg clippy lints the targets of that
    one package and the library of each workspace crate it depends on,
@@ -1513,8 +1515,9 @@ when the step's test selection or the nightly pin changes.
   their `pr` profiles on manual runs. GenMC's and Kani's `scheduled` profiles
   are wider: a `scheduled` receipt credits both record sets and a `pr` receipt
   credits only the `pr` records. TLC's two profiles hold the same cases.
-  `scripts/rust-lane.sh` holds the Kani run deadlines, 30 minutes for `pr`
-  and a measured total for `scheduled`, and the measurement behind them.
+  `scripts/rust-lane.sh` holds the Kani run deadlines, 72 minutes for `pr`,
+  twice its longest run of 2026-12-29, and a measured total for `scheduled`,
+  and the measurement behind them.
   The two `scheduled` limits that span a whole run, the Kani total and the
   TLC lane's allowance from its start, each hold twice a measure the script
   declares beside its rule, `KANI_MEASURED_SECONDS` and
@@ -1565,12 +1568,9 @@ when the step's test selection or the nightly pin changes.
   no memory-high event. No run on the x86-64 runner has measured the
   profile at four workers; the first scheduled run there is that measure.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
-  another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
-  45-harness `pr` runs, on 2026-12-03 for the 47-harness ones on the
-  16-vCPU host, on 2026-12-04 for the 48-harness ones, on 2026-12-05 for
-  the 51-harness ones and the one 47-harness run on their host and on
-  2026-12-06 for the 52-harness one and for the record window's two
-  harnesses; none is
+  another is named, on 2026-11-23 and 2026-11-24, on 2026-12-06 for the
+  record window's two harnesses and on 2026-12-29 for the 64-harness `pr`
+  runs; none is
   from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
@@ -1635,14 +1635,13 @@ when the step's test selection or the nightly pin changes.
   The two harnesses of the record window,
   the proof and its control in `failover::serving::record_window_kani`,
   are declared for `scheduled` alone, the profile their record names for
-  its credit: under the `pr` budget of 39 the second batch would take both
-  with no other harness moved. At weight 1 they share one `scheduled` batch
+  its credit. At weight 1 they share one `scheduled` batch
   with other harnesses. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
   share, three runs each, their CBMC processes took a median of 286 and 7
   seconds at peaks of 1.40 and 0.38 GiB, with results of 530 and 27 MB.
   A revision is fit for
-  the runner when each profile at its default worker count peaks at or below
-  10.5 GiB under the runner's limits with no memory-high event. The
+  the runner when the anonymous memory of each profile at its default worker
+  count peaks at or below 10.5 GiB under the runner's limits. The
   35-batch cut is 6 MiB over that line in the run alone, so it is not fit
   by this rule there, and under the line in the four other runs. It stays
   as declared at that figure because its peak is one proof,
@@ -1651,144 +1650,30 @@ when the step's test selection or the nightly pin changes.
   `scheduled` run above the line whose peak is a batch of several harnesses
   needs a heavier weight or a smaller budget first. Where the peak is a
   harness that already runs alone, that proof's CBMC result must shrink
-  first. `pr` is cut the same way by its own budget of 39, which puts the
-  ownership round-trip proof in its last batch, away from the other
-  `pr` harnesses that weigh 14. As one batch, its 42 harnesses of
-  2026-11-24 peaked at 10.37, 9.16 and
-  9.18 GiB in three more runs of 509 to 526 seconds: `kani-driver` held
-  2.3 to 3.5 GiB of finished results while the ownership proof's CBMC ran
-  beside another, 5.6 to 5.7 GiB together. In the two batches of that day's cut, three runs
-  beside one single-threaded test script peaked at 9.37, 8.23 and 7.84 GiB
-  in 539 to 553 seconds with no memory-high event. With the pending-count
-  control the profile held 43 harnesses in two batches of summed weight 41
-  each. Under the runner's limits, alone on a 16-vCPU Graviton4 share, three
-  runs peaked at 9.91, 7.20 and 7.21 GiB in 610, 530 and 530 seconds with no
-  memory-high event; the first built the crate inside its memory scope and
-  the other two ran with the build cached. With the four harnesses over the
-  standby credit of the pending count, each at weight 14, the profile held
-  45 harnesses in four batches of 15, 4, 14 and 12 at a budget of 41. Under
-  the runner's
-  limits, alone on a 32-vCPU Graviton4 share, three runs peaked at 8.63,
-  7.15 and 7.14 GiB in 931, 833 and 829 seconds with no memory-high event;
-  the first built the crate inside its memory scope and the other two ran
-  with the build cached. With the two harnesses of the shard a volume
-  record names, each at weight 1, the profile held 47 harnesses. Both sorted
-  into the first batch. At the budget of 41 that batch had no room for
-  `a_release_from_one_entry`, and the cut was five batches of 16, 4, 2, 15
-  and 10, whose fourth held the ownership round-trip proof beside the
-  inverted-role control of the pending count, each at weight 14. The budget
-  of 43 kept four batches, 17, 4, 14 and 12: the 45-harness cut with both
-  new harnesses in its first batch and its three other batches unchanged.
-  Under the runner's limits, on a 16-vCPU Graviton4 host with nothing else
-  at work, three runs of the 47-harness cut peaked at 8.95, 7.13 and 7.13
-  GiB in 990, 878 and 869 seconds with no memory-high event; the first
-  built the crate inside its memory scope and the other two ran with the
-  build cached. That host's C library is older than the one Kani's
-  release is built for, so `cargo-kani` and `kani-driver` of Kani 0.68.0
-  were built there from source; the compiler and CBMC were the release's.
-  With the four harnesses of the sealed sector's stamp predicate, each at
-  weight 1, the profile held 51 harnesses. All four sorted into the
-  last batch, and the cut was four batches of 17, 4, 14 and 16 with the three
-  other batches unchanged. Measured alone under the lane's CBMC argument,
-  their CBMC processes peaked at 0.24, 0.40, 0.89 and 1.06 GiB resident and
-  wrote 276, 268, 796 and 816 MB of JSON. Under the runner's limits, on a
-  32-vCPU Graviton4 share with nothing else at work, three runs of the
-  51-harness cut peaked at 9.50, 8.35 and 8.33 GiB in 991, 869 and 863
-  seconds with no memory-high event; the first built the crate inside its
-  memory scope and the other two ran with the build cached. One run of the
-  47-harness cut on that host, which built the crate inside its memory
-  scope, peaked at 8.86 GiB in 967 seconds. The Kani release's binaries ran
-  there inside an Ubuntu 24.04 root, since the host's C library is older
-  than the one they are built for.
-  The single-reach generation proof alone, at weight 1 and a budget of 42,
-  made a 46-harness cut of 16, 4, 14 and 12. Under the runner's limits,
-  alone on a 32-vCPU Graviton4 share, four runs of that cut peaked at 8.85,
-  7.14, 7.14 and 7.83 GiB in 1,028, 882, 895 and 898 seconds with no
-  memory-high event; the first built the crate inside its memory scope.
-  With the single-reach generation proof beside the two harnesses of the
-  shard a volume record names, at weight 1, the profile held 48 harnesses,
-  and the three new ones sorted into the first batch. No budget kept four
-  batches there: from 42 to 50 one batch held three proofs of weight 14,
+  first. `pr` is cut the same way by its own budget of 20, below twice
+  that weight, so a `pr` batch holds one harness of weight 14 at the most,
   which `each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses`
-  of `crates/kestrike-tools/src/kani/declaration_tests.rs` refuses, and at 40 and 41 the fourth
-  of five batches held the ownership round-trip proof beside the
-  inverted-role control. The budget of 39 cut five batches
-  of 17, 4, 2, 13 and 12, with two proofs of weight 14 in a batch at most
-  and the ownership proof alone of that weight in the last, for one more
-  `cargo kani` process. A cut that puts three in one batch needs three
-  measured `pr` runs and a change of that test first. The test's rule of two
-  such proofs in a batch at most came with the single-reach generation
-  proof, and its rule for the ownership proof's batch with the 48-harness
-  cut. Under the runner's limits (one scope with a four-CPU quota, the 11
-  GiB memory-high threshold, the 12 GiB maximum and no swap, at two workers
-  under the workflow's `CARGO_BUILD_JOBS` of 4), alone on a 32-processor
-  aarch64 host, three runs of the 48-harness cut verified the five batches
-  and peaked at 9.87, 8.90 and 8.82 GiB in 975.1, 966.1 and 959.1 seconds
-  with no memory-high event, each inside the 30-minute deadline at 896.9,
-  888.7 and 884.3 seconds on the lane's clock. Each of the three built the
-  crate inside its memory scope, where the series of the 43-, 45-, 46- and
-  47-harness cuts each built it in their first run alone. The runner is
-  x86-64 with eight processors. This repository states no swap setting of
-  the runner; these runs had no swap.
-  With the stamp predicate's four harnesses and the single-reach
-  generation proof together, the profile held 52 harnesses. The budget of
-  39 cut five batches of 13, 8, 2, 13 and 16. The first batch held two
-  proofs of weight 14, the tenure writers' proof
-  (`every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e`)
-  beside the ancestry codec proof
-  (`ancestry_codec_admits_exactly_ordered_bounded_chains`), and the last
-  held the four stamp harnesses, where the ownership round-trip
-  proof stood alone of its weight. At each budget from 42 to 56 a batch
-  held three proofs of weight 14, and at 40 and 41 the fourth of five
-  batches held the ownership proof beside the inverted-role control.
-  With the tenure writers' proof at weight 1, the 52 harnesses cut five
-  batches of 17, 4, 2, 13 and 16 at that budget: the 48-harness cut with
-  the four stamp harnesses in its last batch.
-  Under the same limits, on a 32-processor aarch64 host whose other
-  processors ran Cargo builds and tests of the workspace, one run of
-  that cut of 17, 4, 2, 13 and 16 verified the five batches and peaked
-  at 9.24 GiB in
-  1,108.4 seconds with no memory-high event, inside the 30-minute deadline
-  at 1,028.8 seconds on the lane's clock; it built the crate inside its
-  memory scope. It ran on a tree with uncommitted changes, so the judge
-  credited no record of it. No `pr` run has measured the cut of 13, 8, 2,
-  13 and 16 under the runner's limits.
-  With the supervisor core's two harnesses of `host::supervise_kani`,
-  each at weight 1, the profile held 54 harnesses. Both sorted into the
-  fourth batch, and the budget of 39 cut five batches of 13, 8, 2, 15
-  and 16 with every other harness in its batch. No figure of a `pr` run
-  of that cut is recorded here.
-  With the session policy's proof and its control
-  (`one_decision_keeps_the_session_policys_bounds_over_every_record_signal_and_time`
-  and
-  `the_planted_decision_that_opens_on_an_unrouted_refusal_differs_from_the_rule`,
-  weight 1 each) beside the two harnesses of the host supervisor, the
-  profile held 56 harnesses, and the budget of 39 cut five batches of 13,
-  8, 2, 17 and 16: the four sorted into the fourth batch. Held to four
-  processors by affinity, at two workers under `CARGO_BUILD_JOBS` of 4, on
-  a 16-processor aarch64 host with no scope and no memory maximum, whose
-  other processors ran Cargo builds and tests of the workspace, one run of
-  that cut verified the five batches in 1,202 seconds on the lane's clock,
-  inside the 30-minute deadline; the largest sum of the resident sets of
-  the lane's process tree, sampled twice a second, was 8.27 GiB. Measured
-  the same way on that host, three runs of the 54-harness cut of 13, 8, 2,
-  15 and 16, which held the policy's two harnesses without the host
-  supervisor's, took 1,124, 869 and 838 seconds and peaked at 8.27, 8.57
-  and 8.02 GiB, against 8.27 GiB and 933 seconds for one run of the
-  52-harness cut. No run measured these cuts inside a scope of the
-  runner's limits.
-  Later changes brought the profile to the harnesses of the declaration's
-  list `pr`. `bash scripts/tool.sh judge-kani batches --profile pr` prints
-  the budget's cut of them, a batch a line; no figure of a `pr` run of that
-  cut is recorded here.
+  of `crates/kestrike-tools/src/kani/declaration_tests.rs` checks. What sets
+  the budget is the first batch, which holds the tenure writers' proof: that
+  proof's result alone leaves `kani-driver` with 7.7 GiB. On 2026-12-29 that
+  batch also held the ancestry codec's proof under a budget of 39, and a
+  run was killed at the 12 GiB maximum; under 27 it held eleven harnesses
+  of weight 1 beside the proof and took 9.0 to 10.3 GiB in three runs; under
+  20 it holds six and took 6.5 and 7.1 GiB. The 64 harnesses of `pr` are ten
+  batches there. Two runs, side by side under the runner's limits on an
+  aarch64 host of 32 CPUs with other work, took 2,144 and 2,134 seconds, and
+  their largest batch, the eighth with 17 harnesses of weight 1, took 8.6
+  and 6.8 GiB. No run was killed. These
+  figures are the anonymous memory of the run's cgroup (`anon` of
+  `memory.stat`): the page cache of the crate's build fills such a cgroup to
+  the memory-high threshold, so its `memory.peak` reads 11 GiB in every run.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
   control and the last-free-slot proof took 133, 123 and 100 seconds (the
   record `census-pending-count-exempts-the-standby-role-verified` of
   `verification/obligations.json`), each more than the 96 seconds the
-  ownership proof took inside the 42-harness run. A `pr` run above the
-  line needs a smaller `pr` budget first, measured in three runs. The lane runs each
+  ownership proof took inside the 42-harness run. The lane runs each
   profile in the batches that
   `verification/kani/expected.json` declares through its `batch_budget`
   and `weights`: the profile's sorted harnesses cut in order, each batch
@@ -1797,8 +1682,8 @@ when the step's test selection or the nightly pin changes.
   directory, under one shared deadline. A harness weighs 1 unless it
   declares a weight. A harness whose CBMC process reaches 2 GiB resident, or
   whose CBMC result reaches 1 GB of JSON, weighs the `scheduled` budget, so
-  it runs alone in a `scheduled` batch; the `pr` budget is larger, and a `pr`
-  batch can hold several such harnesses beside weight-1 ones. Measure both
+  it runs alone in a `scheduled` batch; a `pr` batch holds one such harness
+  at the most, beside weight-1 ones. Measure both
   from the CBMC command Kani prints for the harness under the lane's own
   CBMC arguments, which `bash scripts/tool.sh judge-kani arguments` prints:
   `cargo kani -p kestrike --lib --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
@@ -2298,7 +2183,10 @@ when the step's test selection or the nightly pin changes.
   `member_drain_seconds`, the longest the member's two output pipes hold the
   guest case after the member ends. The guest needs a Linux 5.14 or later
   kernel, an `ip` of iproute2 6.2.0 or newer as the first `ip` of
-  `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, searched in that order, with
+  `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, searched in that order, which
+  prints the kernel's own message for a request the kernel refuses, as
+  `Error: Proxy neighbour entry not found.` for an absent proxy entry, which
+  its version line does not show, with
   the `ip` on `PATH` printing the same version line, `unshare`, `mount`,
   `umount`, the dummy and veth link
   types, IPv6 with policy routing, and user, network and mount
@@ -2314,7 +2202,13 @@ when the step's test selection or the nightly pin changes.
   prints `guest-binder: ip version <line>`, and fails where the `ip` on its
   `PATH` prints another line, so the lane's console shows the version of the
   tool a capture starts. The cases of the workspace lane are scripted and
-  run no `ip`; the read of the tool below 6.10.0 rests on the upstream
+  run no `ip`, but for
+  `bind::proxy_lookup_tests::the_host_s_own_ip_tells_a_not_found_from_a_device_the_host_lacks`,
+  which runs the first `ip` of those four directories where a bind admits its
+  version, it prints the kernel's message for an absent entry, no proxy entry
+  of 198.51.100.1 or 198.51.100.2 stands on `lo` or on no device and no device
+  is named `ks-no-device`, and runs no body on any other host; the read of
+  the tool below 6.10.0 rests on the upstream
   source at the tags `v6.1.0`, `v6.2.0` and `v6.10.0` and on the reader's
   refusals, and no distribution's package was read. A measured run over 360
   seconds needs a separately reviewed
@@ -2373,14 +2267,14 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,647 cases comes to 38,214 case-seconds in shard 0, with
-  1,816 cases, and to 34,138 in shard 1, with 1,831, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,660 of the cases ran there. The
+  The registry of 3,672 cases comes to 38,452 case-seconds in shard 0, with
+  1,828 cases, and to 34,860 in shard 1, with 1,844, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,685 of the cases ran there. The
   other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
   seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 531 and 475 minutes on it. The longer one ends at 89
+  shards come to about 535 and 485 minutes on it. The longer one ends at 89
   percent of the deadline. No shard of this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
@@ -2564,11 +2458,11 @@ when the step's test selection or the nightly pin changes.
   share of a Graviton4 host under the same versions,
   `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
   and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
-  the 50 tail cases, which took 938 case-seconds at eight workers on eight CPUs,
+  the 75 tail cases, which took 1,898 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
-  `tail-broad-any-role-two-fills-safety` 213 seconds for 6,566,507 distinct states
-  and `tail-broad-any-role-third-tenure-safety` 143 for 4,555,416,
+  `tail-broad-any-role-two-fills-safety` 285 seconds for 6,566,507 distinct states
+  and `tail-broad-later-version-third-tenure-safety` 270 for 6,780,217,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -3066,6 +2960,15 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
 
+One case reads nothing in the step for a reason that is none of the four:
+the runtime's allocator stands in the C library's place, so `mallinfo2`
+counts none of a thread's blocks. Under `cfg(kestrike_tsan)` the case
+`a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle`
+of `storage::device::spdk::connect_tests`, which compares two readings of
+`mallinfo2`, prints `not run` and returns ahead of its child. The test
+harness keeps the output of a passing case, so the step's `run.txt` shows
+the case as `ok` with no line of its skip.
+
 A clean run judges only the schedules that ran. The sanitizer derives no edge
 from a fence and sees no access made by inline assembly, by the uninstrumented
 native library, by a device, or by the kernel outside an intercepted call. It
@@ -3264,6 +3167,14 @@ campaign file's fields and the schedule, statistics, pacing, recovery and
 campaign safety rules. `bash scripts/tool.sh hit-gate check` lists what keeps
 the committed protocol from passing. A campaign on an unsupported row is
 research evidence and credits no obligation.
+
+A row of the product's own owner on one device is measured by hand, with the
+binary `kestrike-measure` under `KESTRIKE_CELL_OWNER=product`.
+[The cell's guide](../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shipped-guide.md)
+states the build, the two steps, the words, what a failed phase says and what
+the record leaves out. The build carries the feature `measure` and the lab cfg
+together, and no lane or script makes it. The run's record credits no
+obligation.
 
 The manifest's `packages` object defines the controller-reset package (CR-1)
 and the process-kill control of the reboot package (PK-1) over the
@@ -5987,7 +5898,9 @@ group can write, as one made under a umask of 002, a case of such a row that
 takes the scratch root panics until that write bit is cleared. A target
 directory with further new directories above it needs those cleared once by
 hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
-in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build,
+in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build
+(the lab step's is a directory that each run makes under the checkout's
+`target` and removes),
 and on a host where `$HOME/.cache` did not exist before that build Cargo
 makes that directory too, with the same mode. So on a host whose lanes run
 under a umask of 002, run

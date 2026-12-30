@@ -93,8 +93,9 @@ impl Wired {
     /// Reads the frames that stand toward the client, ahead of the turn that can take them. The owner can send the end of
     /// an earlier request again, of a load's among them, so a frame counts for a request that was seen asked alone. A get
     /// of these cases that ends on an error frame missed. The owner can refuse a fill where its publication cannot record
-    /// it, as while the log is not open, with `ObjectPressure`, and where the publication meets a hold of another thread,
-    /// with `Contended`. Each status has other causes too. A refusal of any other status fails the case.
+    /// it with `ObjectPressure`, and with `Contended` where the publication meets a hold of another thread. While the log is
+    /// not open yet, the start commit's owner answers the first of the two and this tree's the second. Each status has other
+    /// causes too. A refusal of any other status fails the case.
     fn ahead(&mut self, net: &RefCell<Net<'_>>) {
         self.due.clear();
         for frame in frames(net, 0) {
@@ -204,7 +205,10 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
         seed: SEED,
         classes: &classes,
     };
-    let load: Vec<Row> = (0..population).map(fill).collect();
+    // The rows of the one class that has one fragment stand last, as the case of eight flights asks. The order takes no
+    // part in what any other case reads.
+    let mut load: Vec<Row> = (0..population).map(fill).collect();
+    load.sort_by_key(|row| row.request.class == 3);
     let mut front = Front::load(&load, objects, FLIGHTS);
     let (clock, mut rest) = (Ticking::default(), tape.iter());
     let mut newest = None;
@@ -718,8 +722,9 @@ fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_ag
 /// together, and never a ninth, and that the owner has sent a part of each of the eight objects ahead of the first end
 /// that it sends. The ninth starts behind the first end of the eight, and its sample holds its wait: it keeps the intended
 /// time that it shares with them. The load's first eight fills stand at the owner together in the same way, by the owner's
-/// authority for each. A pressure error, where the owner sends one, fails the case, and all nine gets hit in the end. That
-/// says nothing of a wait inside the owner.
+/// authority for each. The load starts its fills of one fragment last for that, since an owner that takes such a fill ahead
+/// of its READY sends no authority for it. A pressure error, where the owner sends one, fails the case, and all nine gets
+/// hit in the end. That says nothing of a wait inside the owner.
 #[test]
 fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sample() {
     let keys = (0..36).filter(|key| request(Op::Get, *key).class == 2);

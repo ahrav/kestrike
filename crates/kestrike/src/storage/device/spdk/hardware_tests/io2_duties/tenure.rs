@@ -177,6 +177,7 @@ pub(super) struct Turn<'t, 'l> {
     pub(super) client: &'t RefCell<TapeClient<'l>>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
     room: &'t dyn Fn() -> Option<usize>,
+    checks: &'t dyn Fn() -> Option<usize>,
     stray: &'t dyn Fn(),
 }
 
@@ -190,6 +191,11 @@ impl Turn<'_, '_> {
     /// the tenure set, and none on a tree whose owner gives no such reading.
     pub(super) fn write_room(&self) -> Option<usize> {
         (self.room)()
+    }
+
+    /// The threads beside the owner's own that the owner checks bodies on, and none on a tree whose owner has no such thread.
+    pub(super) fn check_threads(&self) -> Option<usize> {
+        (self.checks)()
     }
 
     /// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area
@@ -588,10 +594,10 @@ where
             let released = match ended.device {
                 Release::Driver(disk) => stopped(disk),
                 Release::Outstanding(table) => Err(kept(&rig, table, "the fencer's table")),
-                Release::Unconnected if unsettled => {
-                    Err(kept(&rig, (), "the rig did not settle its driver's start"))
-                }
-                Release::Unconnected => Ok(()),
+                // The module is laid over two trees whose `Release` differ: this one's has two variants for a release
+                // with no driver and the start commit's has one, so these arms name neither.
+                _ if unsettled => Err(kept(&rig, (), "the rig did not settle its driver's start")),
+                _ => Ok(()),
             };
             let cut = Cut::new(what).behind(released);
             // A connect that this tenure or its rig refused says so, and whether the rig proved the stop behind it.
@@ -630,6 +636,7 @@ where
                         put: principals,
                     },
                 ),
+                &plan.host.checks,
                 transport,
                 &receive,
             ),
@@ -724,6 +731,7 @@ where
                             client: &wire,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                             room: &|| host_form::write_room(owner),
+                            checks: &|| host_form::check_threads(owner),
                             stray: &|| host_form::stray(&storage),
                         });
                         if behind && owed.get() {

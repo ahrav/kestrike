@@ -8,7 +8,7 @@ use super::super::run::RELEASE;
 use super::asked::SIZE_LEAST;
 use crate::measure::reader::{self, Value};
 
-const ROUNDING_MS: u64 = 1;
+pub(super) const ROUNDING_MS: u64 = 1;
 const PERCENT_MAX: f64 = 105.0;
 const SIDES: [&str; 3] = ["read", "write", "trim"];
 const LAST_BIN_NS: u64 = 17_112_760_320;
@@ -45,6 +45,12 @@ impl Block {
             Block::One(size) => Some(*size),
             Block::Drawn { .. } => None,
         }
+    }
+
+    /// For a fixed block size, `length` rounds `region` down to a whole number of blocks. For drawn
+    /// sizes, `length` returns `region`.
+    pub(super) fn length(&self, region: u64) -> u64 {
+        self.one().map_or(region, |block| region / block * block)
     }
 }
 
@@ -104,9 +110,17 @@ pub(super) struct Job {
     pub(super) depth: u64,
     pub(super) queues: u64,
     pub(super) region: u64,
+    pub(super) behind: Option<Behind>,
     pub(super) timed: Option<(u64, u64)>,
     pub(super) rates: Option<[u64; 3]>,
     pub(super) cpus: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Behind {
+    pub(super) offset: u64,
+    pub(super) stride: u64,
+    pub(super) waits: bool,
 }
 
 impl Job {
@@ -127,9 +141,20 @@ impl Job {
             ("iodepth", self.depth.to_string()),
             ("numjobs", self.queues.to_string()),
             ("cpus_allowed", cpus.join(",")),
-            ("offset_increment", self.region.to_string()),
-            ("size", self.whole().unwrap_or(self.region).to_string()),
+            (
+                "offset_increment",
+                self.behind
+                    .map_or(self.region, |behind| behind.stride)
+                    .to_string(),
+            ),
+            ("size", self.length().to_string()),
         ]);
+        if let Some(behind) = self.behind {
+            options.push(("offset", behind.offset.to_string()));
+            if behind.waits {
+                options.push(("stonewall", "1".to_owned()));
+            }
+        }
         if let Some((warm, seconds)) = self.timed {
             options.push(("time_based", "1".to_owned()));
             options.push(("ramp_time", warm.to_string()));
@@ -175,7 +200,18 @@ impl Job {
     }
 
     pub(super) fn whole(&self) -> Option<u64> {
-        self.block.one().map(|block| self.region / block * block)
+        self.block.one().map(|_| self.length())
+    }
+
+    pub(super) fn length(&self) -> u64 {
+        self.block.length(self.region)
+    }
+
+    fn passed(&self, bytes: u64) -> bool {
+        match &self.block {
+            Block::One(_) => Some(bytes) == self.whole(),
+            Block::Drawn { sizes, .. } => bytes <= self.region && self.region - bytes < sizes.1,
+        }
     }
 }
 
@@ -540,7 +576,7 @@ fn side(job: &Job, read: &Value, (issued, bytes): (u64, u64)) -> Result<(Side, u
         Some((_, seconds)) if ran_ms < seconds * 1000 - ROUNDING_MS => {
             return Err(format!("ran {ran_ms} ms of the {seconds} s asked"));
         }
-        None if job.whole() != Some(bytes) => {
+        None if !job.passed(bytes) => {
             return Err(format!("moved {bytes} bytes and not its whole region"));
         }
         _ => {}

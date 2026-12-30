@@ -1,4 +1,4 @@
-//! The fifteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The sixteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -9,7 +9,7 @@ use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::shape::Values;
 use super::client::PACKET_LEN;
-use super::sizing::{Asked, Host, Places};
+use super::sizing::{Asked, Host, Places, beside};
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
@@ -49,7 +49,8 @@ where
 /// The host's side of a plan for `shape`: the shape under its own record, the pools of that record beside a packet pool of a
 /// window for each PUT and a batch, which this owner copies out of the packets, and an endpoint. This tree has no owner that
 /// starts, so nothing here plans from a rate, and `asked` gives its reservation commands alone, for the table's share that
-/// is left to writes. The poll is the cell's rig's, and no bound holds the writes that stand open.
+/// is left to writes. The poll is the cell's rig's, and no bound holds the writes that stand open. The owner checks each
+/// body on its own thread, so every CPU beside its own is left to the recovery helpers.
 ///
 /// The arena stands on memory node 0 whatever the CPU of the shape's owner, as the arenas of this tree's cell do, beside the
 /// storage's volume and its placement. The measured tree's owner has its arena on the node of its CPU, and that tree's form
@@ -66,7 +67,8 @@ where
 ///
 /// `read_ops` with the counts, where the lesser of the reads that the shape and its pool back and of the request table's
 /// bound leaves no slot beside the PUTs, or `buffer_bytes`, where one write of the record's buffers passes the bytes that
-/// the endpoint submits in a turn, which the owner's start refuses.
+/// the endpoint submits in a turn, which the owner's start refuses, or the refusal of the thread's affinity for a shape with
+/// no CPU pair.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let (recorded, values, puts) = (shape.pools()?, shape.values(), shape.concurrency);
     let buffers = recorded.pool(PoolKind::ReadResponse).count;
@@ -117,6 +119,8 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         },
         reserve: owner.batch,
         requests: puts,
+        helpers: beside(shape)?,
+        checks: Vec::new(),
         rates: None,
         write_join: None,
         poll: TICK,
@@ -244,13 +248,23 @@ pub(super) fn write_room<'a, D: Disk, T: Datagrams<'a>>(
     None
 }
 
+/// Reads nothing: this owner has no other thread than its own for the checks of bodies.
+pub(super) fn check_threads<'a, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
+) -> Option<usize> {
+    let _ = owner;
+    None
+}
+
 /// The network side of the owner. This [`Endpoint`] names no CPU for the checks of a body: the owner makes them on its own
-/// thread.
+/// thread, and the plan's `checks` are none.
 pub(super) fn endpoint<'k, 'm, 'a, T>(
     (config, keys): (OwnerConfig, Keys<'k>),
+    checks: &[usize],
     transport: T,
     receive: &'m PacketPool<'a>,
 ) -> Endpoint<'k, 'm, 'a, T> {
+    let _ = checks;
     Endpoint {
         config,
         keys,
@@ -297,6 +311,7 @@ mod endpoint_tests {
     use super::super::sizing::{Places, Plan, RECORD, Stated};
     use super::super::sizing_tests::{asked, small};
     use crate::net::{MAX_REQUEST_SLOTS, OwnerConfig};
+    use crate::storage::CpuSet;
     use crate::storage::owner_fixture::TestPlatform;
     use crate::storage::volume_fixture::TICK;
 
@@ -374,6 +389,8 @@ mod endpoint_tests {
             write_join: None,
             batch: 8,
             copy_bytes: 65_536,
+            check_threads: 0,
+            check_cpus: CpuSet::empty(),
             poll: TICK,
             write_share: 9,
             open_writes: None,

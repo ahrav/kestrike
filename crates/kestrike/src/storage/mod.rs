@@ -1188,8 +1188,6 @@ pub use device::CanaryError;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::Native;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use device::WALK_SLOTS_MOST;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1225,7 +1223,9 @@ pub use device::{
     REPORT_SERVICE_US, ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use device::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, SeatPhase, Turn};
+pub use device::{
+    DRAIN_BOUND_US, Drive, HeadRead, LendRefusal, Lent, PROOF_BOUND_US, Seat, SeatPhase, Turn,
+};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
@@ -1235,9 +1235,13 @@ pub use device::{
     StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use device::{KindFacts, WALK_SLOTS_MOST};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{Named, OpenReport, Unreported};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{source_frees, source_writable};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use evict::READ_ROW;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use extent::{
     ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError, RawPartition,
@@ -1267,6 +1271,8 @@ pub(crate) use lease::{HandoffError, Resident};
 pub use lookup::LookupError;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use lookup::{INTERPOSE, Pause};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use maintain::OWED_PART;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use maintain::{
     CertifyStall, DomainReport, MaintainDue, MaintainError, MaintainReport, MaintainStage,
@@ -1429,17 +1435,17 @@ pub(crate) use volume::checkpoint::{Encode, Encoded, Panicked, UnitDone, UnitRef
 pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
-    AttachError, Basis, ChainMember, ChainShort, ChecksApartRefusal, ControlRefusal, CpuSet,
-    Fenced, FillHold, GateRefusal, GateStep, GeometryRefusal, Grant, HeldCause, HitChunk, HitFold,
-    HitNote, HitResult, HitTaker, KeyReadError, LoadedEnds, MAX_CPUS, MAX_READ_AHEAD, MemberCount,
-    NOTE_WORDS, NextStart, OpenReason, PhaseReport, PlanMember, PlanShort, RECOVERY_PHASES,
-    RECOVERY_TRANSITIONS, RESULT_WORDS, ReadCount, ReadEvent, ReadOp, ReadRefusal, ReadRefused,
-    ReadStatus, RecordShort, RecoveryLimits, RecoveryPhase, RecoveryReport, StartRefusal,
-    TickConfig, TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig,
-    VolumeGeometry, VolumeReport, VolumeWatermarks, WriteProgress,
+    AttachError, Basis, CUT_EDGE, ChainMember, ChainShort, ChecksApartRefusal, ControlRefusal,
+    CpuSet, Fenced, FillHold, GateRefusal, GateStep, GeometryRefusal, Grant, HeldCause, HitChunk,
+    HitFold, HitNote, HitResult, HitTaker, KeyReadError, LoadedEnds, MAX_CPUS, MAX_READ_AHEAD,
+    MemberCount, NOTE_WORDS, NextStart, OpenReason, PhaseReport, PlanMember, PlanShort,
+    RECOVERY_PHASES, RECOVERY_TRANSITIONS, RESULT_WORDS, ReadCount, ReadEvent, ReadOp, ReadRefusal,
+    ReadRefused, ReadStatus, RecordShort, RecoveryLimits, RecoveryPhase, RecoveryReport,
+    StartRefusal, TickConfig, TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume,
+    VolumeConfig, VolumeGeometry, VolumeReport, VolumeWatermarks, WriteProgress, result_words,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
+pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY, take_ring_words};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ByteBound, Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

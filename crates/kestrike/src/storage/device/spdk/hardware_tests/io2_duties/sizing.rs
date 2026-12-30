@@ -65,6 +65,19 @@ pub(super) fn caps(classes: &[Class]) -> (usize, usize) {
     (largest(|class| class.metadata), largest(|class| class.body))
 }
 
+/// The CPUs that the owner of `shape` has for other threads than its own: those of the shape's pair, or those of the calling
+/// thread where the shape states none.
+///
+/// # Errors
+///
+/// The text names the read of the thread's affinity.
+pub(super) fn beside(shape: &Shape) -> Result<CpuSet, String> {
+    match shape.cpus {
+        Some(cpus) => Ok(cpus.recovery()),
+        None => CpuSet::current().map_err(|error| format!("cpus: the affinity: {error}")),
+    }
+}
+
 /// What the shape's objects charge, in units.
 struct Charges {
     /// One object of each class, in the shape's order.
@@ -136,6 +149,10 @@ pub(super) struct Stated {
     pub(super) batch: u32,
     /// The bytes that one turn copies out of packets at most.
     pub(super) copy_bytes: usize,
+    /// The threads beside the owner's own that check the bodies of fills and the bytes of hits, and the CPUs that the host set
+    /// apart for them, one each. A tree whose owner has no such thread states none of either.
+    pub(super) check_threads: usize,
+    pub(super) check_cpus: CpuSet,
     /// The commands that one poll of the storage submits, the ends that it applies and the bytes that it checks, at most.
     pub(super) poll: TickConfig,
     /// The commands of the command table that its read, metadata and reservation commands leave to writes.
@@ -163,6 +180,11 @@ pub(super) struct Host {
     pub(super) reserve: u32,
     /// The live requests that the storage holds leases and object rights for.
     pub(super) requests: u32,
+    /// The CPUs of the storage's recovery helpers and of the store lane.
+    pub(super) helpers: CpuSet,
+    /// The CPUs on which this owner checks the bodies of fills and the bytes of hits apart from its own thread, one thread
+    /// each. None of them is among `helpers`.
+    pub(super) checks: Vec<usize>,
     /// The rates that this side of the plan was made from, and the join of its attach.
     pub(super) rates: Option<(u64, u64)>,
     pub(super) write_join: Option<u32>,
@@ -297,6 +319,8 @@ impl Plan {
             write_join: host.write_join,
             batch: owner.batch,
             copy_bytes: owner.put.copy_bytes,
+            check_threads: host.checks.len(),
+            check_cpus: CpuSet::from_cpus(&host.checks).expect("the CPUs of a plan fit a set"),
             poll: host.poll,
             write_share: host.write_share,
             open_writes: host.open_writes,
@@ -438,20 +462,15 @@ impl Plan {
     }
 
     /// The storage of one tenure. Its watermarks keep the free units that the owner's start asks for the PUTs in flight
-    /// beside the retired allowance. Its recovery helpers take the CPUs of the shape's pair, or those of the calling
-    /// thread where the shape states none.
+    /// beside the retired allowance. Its recovery helpers take the CPUs that the host's side of the plan leaves them.
     ///
     /// # Errors
     ///
-    /// The text names the read of the thread's affinity, or the refusal of the shape's payload under the layout, of a
-    /// configuration, or of the storage's initialization.
+    /// The text names the refusal of the shape's payload under the layout, of a configuration, or of the storage's
+    /// initialization.
     pub(super) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
         let (shape, slots) = (&self.host.shape, self.layout.entries as usize);
-        let payload = shape.payload(&self.layout)?;
-        let cpus = match shape.cpus {
-            Some(cpus) => cpus.recovery(),
-            None => CpuSet::current().map_err(|error| format!("cpus: the affinity: {error}"))?,
-        };
+        let (payload, cpus) = (shape.payload(&self.layout)?, self.host.helpers);
         let values = shape.values();
         let mut volume = host_form::volume_on(cpus, payload, self.layout.units, slots, &values);
         volume.record.chunk_len = CHUNK_LEN;

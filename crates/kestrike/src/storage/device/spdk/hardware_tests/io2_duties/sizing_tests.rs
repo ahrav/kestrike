@@ -183,8 +183,9 @@ fn the_form_s_test_volume_is_the_fixture_s_volume_on_either_tree() {
 }
 
 /// A shape that states its CPU pair has its storage built on a thread whose affinity does not read. The pair is made of
-/// CPUs 3, 7 and 11 with the owner on 7, so the storage's recovery takes 3 and 11. The thread's filter answers each
-/// read of an affinity with `EINVAL`. A shape with no pair needs that read, and its plan names it in place of a panic.
+/// CPUs 3, 7 and 11 with the owner on 7, so 3 and 11 are left to the storage's recovery and to a thread that the plan sets
+/// one apart for. The thread's filter answers each read of an affinity with `EINVAL`. A shape with no pair needs that read,
+/// and its plan names it in place of a panic.
 #[test]
 fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_read() {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
@@ -206,7 +207,12 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
     let recovery = |cpus| {
         let shape = small(24, &[(48, 241_011)], RECORD)?;
         let plan = Plan::new(&Shape { cpus, ..shape }, &[24], 24, 8)?;
-        plan.storage().map(|storage| storage.recovery.cpus)
+        let mut beside = plan.storage()?.recovery.cpus;
+        for &cpu in &plan.host.checks {
+            assert!(!beside.contains(cpu), "a helper on the CPU of the checks");
+            beside.insert(cpu);
+        }
+        Ok::<_, String>(beside)
     };
     let filtered = std::thread::spawn(move || {
         filtered(&filter);

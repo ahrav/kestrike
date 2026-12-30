@@ -116,8 +116,15 @@ bound the read-back's checks and open no measured phase, and the command reads t
 span, count, width or rate. A driver's file whose phase lines state no counters and that holds
 no lines of read_back is the earlier form: every phase line of a file is of the form of its
 first one, so a file that states counters on some lines alone is refused, and so is a row
-between the two lines of read_back. The owner's port is not read in a driven run: an owner
-reports no counters to a client, and the record says so.
+between the two lines of read_back. A file that states counters may hold one group of page
+lines directly ahead of the opening line of saturation and one directly behind its closing
+line, each a reading of the volume's statistics page at that bound of the span in the raw
+volume case's forms: the three lines of a page, or the one line of a reading that gave none
+with its state. No line reads a group, and none of the command's notes on its lines does:
+the record's volume_page alone states the two groups, with a note of its own. A second group
+at a place, a group at another place and one in a file of the earlier form are refused. The
+owner's port is not read in a driven run: an owner reports no counters to a client, and the
+record says so.
 --sustained-bits-per-second gives the client class's sustained rate in bits a second on the
 wire, a whole number above 0, as the run's order states it. It is required beside a driver's
 file, which is refused without it, and taken beside the hit gate's file, where it changes no
@@ -276,6 +283,9 @@ a phase that spans no time, written also
 where the phase's throughput row gives no line, the header's debug_assertions, each phase's two
 readings of the port's six counts with
 each count's difference, which is null where a reading is missing or the later is the lower,
+under volume_page the two groups of page lines around the saturation as the file states them,
+a side the file does not hold as missing, and a note that the saturation span has no
+attribution where the two are no pair,
 the sustained rate as given, for each of the three phases the cap that applies to it with the
 phase's figure ahead of the cap,
 the sentence that the owner's port is not read and, where the

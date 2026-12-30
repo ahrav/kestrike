@@ -5099,11 +5099,15 @@ fn the_runner_s_entry_takes_no_file_under_a_spelling_that_names_a_directory() {
 /// where that number names another process. And it starts no other program: it reads its status
 /// through a redirect of its own shell and writes with that shell's builtins. A shell can change
 /// its signals where it starts a program: dash empties its mask of blocked signals there, and a
-/// signal that stood blocked and pending then ends that shell at its default action.
+/// signal that stood blocked and pending then ends that shell at its default action. It takes the
+/// status by one read, bash's `mapfile`: the kernel renders the status again at each seek and a
+/// shell's line reads seek, so a line read after an earlier line changed its length can start
+/// inside a line.
 fn status_recorder(kept: &str) -> String {
     format!(
-        "#!/bin/sh\nwhile read -r line; do\n  case $line in {kept}) printf '%s\\n' \"$line\";; esac\n\
-         done < /proc/self/status > \"$2\"\nprintf '%s' \"$1\" >&2\n"
+        "#!/bin/bash\nmapfile -t status < /proc/self/status\nfor line in \"${{status[@]}}\"; do\n  \
+         case $line in {kept}) printf '%s\\n' \"$line\";; esac\ndone > \"$2\"\n\
+         printf '%s' \"$1\" >&2\n"
     )
 }
 

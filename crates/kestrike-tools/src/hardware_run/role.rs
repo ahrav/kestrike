@@ -1,7 +1,8 @@
 //! [`Execution`] carries a prepared role from its registry check through its build and its cases to
 //! its end: the `end` event, `receipt.json` in the run directory, the verdict line and one line for
-//! each group the lane holds. The verdict line and each custody line go out through [`answer`],
-//! so each is one line whatever its names, its failure's text and its custody text hold.
+//! each row the lane holds, a group's or, under group 0, a host's. The verdict line and each
+//! custody line go out through [`answer`], so each is one line whatever its names, its failure's
+//! text and its custody text hold.
 //!
 //! The role's first failure stands in the execution until the lane of its cases exists, and in the
 //! lane from then on. A case starts only while no failure stands.

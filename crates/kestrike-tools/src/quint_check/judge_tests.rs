@@ -687,11 +687,13 @@ fn judge_takes_the_dispatch_values_of_its_case() {
     }
 }
 
+/// A case of `command` that names an invariant, as every command but a replay may.
 fn command_case(command: Command) -> Case {
+    let invariant = (command != Command::Replay).then(|| "safety".into());
     Case::try_from(CaseFields {
         family: "made".into(),
         command,
-        invariant: Some("safety".into()),
+        invariant,
         ..CaseFields::new("stray")
     })
     .unwrap()

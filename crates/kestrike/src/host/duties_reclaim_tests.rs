@@ -1461,13 +1461,13 @@ fn a_drop_completion_that_withdrew_the_client_ends_the_incarnation() {
                 for kept in [None, Some(Err(StoreError::Unknown))] {
                     duties.dropping = true;
                     let done = Done::Drop { dropped: kept };
-                    assert_eq!(duties.adopt(owner, done, now), None);
+                    assert_eq!(duties.adopt(owner, done, now, &mut || now), None);
                     assert!(!duties.dropping);
                 }
                 let done = Done::Drop {
                     dropped: Some(Err(StoreError::Withdrawn)),
                 };
-                duties.adopt(owner, done, now)
+                duties.adopt(owner, done, now, &mut || now)
             },
         );
         assert_eq!(served.exit, Exit::Rerun(crate::host::Rerun::Withdrawn));
