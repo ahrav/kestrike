@@ -9,6 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract_command};
 use super::push::{
@@ -452,7 +453,9 @@ pub(super) fn host_tmp_takes_a_worktree() -> Result<(), String> {
 /// path. A link is taken only where its own text, read from the resolved directory that holds the
 /// link, is that resolved path, so no second link stands on the way; every other linked `tmp` is an
 /// `Err`, which the case prints as a skip. A directory on the way passes with a group or other write
-/// bit where it has the sticky bit, as the tool passes it.
+/// bit where it has the sticky bit, as the tool passes it. The directory the helper makes and
+/// removes in `tmp` is named by the process's id and the number of the call, so two cases of one
+/// test process that probe one directory do not meet in a name.
 fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
 
@@ -492,7 +495,9 @@ fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
             ));
         }
     }
-    let probe = resolved.join(format!("kestrike-probe-{}", std::process::id()));
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let probe = resolved.join(format!("kestrike-probe-{}-{call}", std::process::id()));
     DirBuilder::new()
         .mode(0o700)
         .create(&probe)
@@ -546,6 +551,36 @@ fn a_linked_tmp_is_taken_only_where_the_link_names_the_resolved_path() {
             link.display()
         );
         assert!(further(takes_a_worktree(link)), "{}", link.display());
+    }
+}
+
+/// A directory that another call of the helper could have left in the probed directory does not
+/// fail the helper. The fixture's private scratch directory holds a directory named
+/// `kestrike-probe-` and the process's id, the name that a probe named by the process alone
+/// makes: where the helper takes the scratch directory without it, it takes it with it, twice,
+/// and the standing directory stays. That rejects a probe named by the process's id alone, under
+/// which the second of two cases that probe `/tmp` in one test process fails to make its
+/// directory and reads the host's `/tmp` as not taken.
+#[test]
+fn a_probe_directory_of_the_same_process_does_not_fail_the_helper_s_probe() {
+    let fx = Fixture::checking();
+    let real = fs::canonicalize(&fx.tmp).expect("the scratch directory resolves");
+    match takes_a_worktree(&real) {
+        Ok(()) => {
+            let standing = real.join(format!("kestrike-probe-{}", std::process::id()));
+            DirBuilder::new()
+                .mode(0o700)
+                .create(&standing)
+                .expect("the standing directory is made");
+            for _ in 0..2 {
+                assert_eq!(takes_a_worktree(&real), Ok(()));
+            }
+            assert!(standing.is_dir(), "{}", standing.display());
+        }
+        Err(reason) => eprintln!(
+            "skipped: the fixture's scratch directory is not taken, so no probe in it is made: \
+             {reason}"
+        ),
     }
 }
 

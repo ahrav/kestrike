@@ -274,7 +274,10 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
     // host establish: the helper's walk does not pass `/tmp`, `stat` reports an owner of `/tmp`
     // that is neither the test's user nor id 0, and the tool exits 2 with the whole line of a
     // `/tmp` that reads as that owner's, and with nothing on standard output. Every other
-    // refusal fails the case, whatever its words.
+    // refusal fails the case, whatever its words. An exit 0 goes on to the two rounds only where
+    // the case's own `stat` reads the owner of `/tmp` as the test's user or id 0: the tool
+    // refuses a scratch directory of any other reported owner, so an exit 0 over one fails the
+    // case with the code, the walk and the owner.
     let walked = host_tmp_takes_a_worktree();
     // SAFETY: `getuid` takes no argument and touches no memory.
     let me = unsafe { libc::getuid() };
@@ -287,7 +290,7 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
     fx.unset("TMPDIR");
     let asked = fx.push(&[]);
     match asked.code {
-        Some(0) => {}
+        Some(0) if [me, 0].contains(&owner) => {}
         Some(2)
             if walked.is_err()
                 && ![me, 0].contains(&owner)
