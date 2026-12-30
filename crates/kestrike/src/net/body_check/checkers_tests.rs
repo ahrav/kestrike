@@ -94,6 +94,34 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
     assert_eq!(set.take().map(|verdict| verdict.place), None);
 }
 
+/// The second checker owes the fewest bytes and has both slots taken, so place 3 goes past it to the first. A set that tried the checker with the fewest bytes alone would hand it back.
+#[test]
+fn a_push_passes_over_a_full_checker_that_owes_the_fewest_bytes() {
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(8, 1).unwrap();
+    let one = || Checker::start(2, None, &ring).expect("an inline checker starts");
+    let mut set: BodyCheckers<'static, u32> = Checkers::over(vec![one(), one()]);
+    for (place, len, expected) in [
+        (0, 8192, Some([8192, 0])),
+        (1, 100, Some([8192, 100])),
+        (2, 100, Some([8192, 200])),
+        (3, 100, Some([8292, 200])),
+        (4, 100, None),
+    ] {
+        let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
+        let pushed = job(place, 1, &lease, &hold);
+        let accepted = set.push(hold, pushed).is_ok();
+        assert_eq!(
+            accepted.then(|| owes(&set)),
+            expected.map(Vec::from),
+            "place {place}"
+        );
+    }
+    set.publish();
+    let places: Vec<u32> = set.end().iter().map(|verdict| verdict.place).collect();
+    assert_eq!(places, [0, 3, 1, 2]);
+}
+
 #[test]
 fn an_upload_s_fragment_goes_to_the_checker_that_owes_the_fewest_bytes_of_hits_and_uploads() {
     let ring = keyed(&KEY, 1);

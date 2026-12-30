@@ -4287,10 +4287,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 continue;
             };
             let placed = self.put.placed(&self.requests, place);
-            let header = placed.and_then(|(packet, _)| packet.bytes().first_chunk());
-            let job =
-                header.map(|header| Job::new(place, peer, key_epoch, endpoint, header, &hold));
-            if job.is_some_and(|job| self.checks.push(hold, job).is_ok()) {
+            // The hold is the packet's body, so what the packet holds beyond it leads up to it.
+            let job = placed.and_then(|(packet, _)| {
+                let lead = packet.len().checked_sub(hold.bytes().len())?;
+                let lead = u32::try_from(lead).ok()?;
+                Job::new(place, peer, key_epoch, endpoint, lead, &hold)
+            });
+            if let Some(job) = job
+                && self.checks.push(hold, job).is_ok()
+            {
                 continue;
             }
             let mut outcomes = [None; DATA_GROUP];
@@ -4352,9 +4357,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .put
             .placed(&self.requests, place)
             .map(|(packet, peer)| {
-                let frame = verdict
-                    .frame(self.crc, packet.bytes())
-                    .ok_or(Unsettled::upload(DropReason::Body))?;
+                let frame = parse(self.crc, packet.bytes(), false)
+                    .map_err(|_| Unsettled::upload(DropReason::Body))?;
                 let frame = (self.ring)
                     .authenticate_checked(&frame, peer, verdict)
                     .map_err(|_| Unsettled::upload(DropReason::Unauthenticated))?;
@@ -6773,6 +6777,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn certify_to(&mut self, end: u64) {
         self.volume.certify_to(end);
+    }
+
+    /// The packets whose bodies the checks hold.
+    #[cfg(test)]
+    pub(super) fn held_by_checks(&self) -> Vec<&NicHold<'a>> {
+        self.checks.held().collect()
     }
 
     pub(crate) fn lend_ahead(&mut self, ahead: bool) {

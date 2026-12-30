@@ -1116,7 +1116,7 @@ impl KeyRing {
         }
         let body = frame.raw_body();
         let named = checked.peer == peer
-            && std::ptr::eq(frame.encoded(), verdict.header())
+            && checked.header == frame.encoded().as_ptr().addr()
             && (checked.body, checked.len) == (body.as_ptr().addr(), body.len());
         if !(checked.passed && named) {
             return Err(AuthError::Tag);
@@ -1340,9 +1340,10 @@ pub(crate) struct BodyKeys {
     crc: Crc32c,
 }
 
-/// `BodyChecked` identifies the checked body by address and length and records the peer for which it was checked.
+/// `BodyChecked` identifies the checked header by address and the body by address and length, and records the peer for which they were checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BodyChecked {
+    header: usize,
     body: usize,
     len: usize,
     peer: PeerId,
@@ -1398,6 +1399,7 @@ impl BodyKeys {
         body: &[u8],
     ) -> BodyChecked {
         let found = |tagged: bool, passed: bool, checksum: u32| BodyChecked {
+            header: header.as_ptr().addr(),
             body: body.as_ptr().addr(),
             len: body.len(),
             peer,

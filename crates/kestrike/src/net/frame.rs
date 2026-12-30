@@ -613,16 +613,6 @@ pub fn parse(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Frame<'_>, Fr
     checked(crc, bytes, truncated)
 }
 
-pub(super) fn parse_apart<'b>(
-    crc: Crc32c,
-    head: &'b [u8; HEADER_LEN],
-    rest: &'b [u8],
-) -> Option<Frame<'b>> {
-    let fold = header_fold(crc, head);
-    let kind = canonical(head, rest)?;
-    (fold() == be32(head, HEADER_CRC_AT)).then_some(Frame { kind, head, rest })
-}
-
 #[inline(always)]
 pub(super) fn principal_and_key_epoch(header: &[u8; AUTHENTICATED_LEN]) -> (u32, u32) {
     (be32(header, PRINCIPAL_AT), be32(header, KEY_EPOCH_AT))
