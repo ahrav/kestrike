@@ -326,8 +326,9 @@ fn unasked(unit: &str, error: &io::Error) -> String {
 }
 
 /// The child of `runs` that serves, with the time of its first `Serving` status (SERVES-MEANS-RUNS): the
-/// newest one, where the record shows no end of it, the last `status` line written for it is of the phase
-/// `Serving`, and `running` reads the process that its `start` line names as one that runs at this look.
+/// newest one, where the record shows no end of it, the last `status` line that this build reads for it is
+/// of the phase `Serving`, and `running` reads the process that its `start` line names as one that runs at
+/// this look.
 fn serving<'r>(runs: &'r [Run], running: &dyn Fn(&Run) -> bool) -> Option<(&'r Run, u64)> {
     let newest = runs.last()?;
     let serves = newest.end.is_none() && newest.phase == Some(Phase::Serving) && running(newest);
