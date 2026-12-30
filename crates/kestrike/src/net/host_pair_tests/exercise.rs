@@ -84,9 +84,13 @@
 //! back, stops its port and fails with the closing line of a fill that opened no session, which names
 //! the cause of a refused initialization; `check` ends there with `check:session` and writes the same
 //! words, behind its port's stop as its other lines. The words of
-//! the load, the client's index, the key file, the mappings file and the owner's address, and for
-//! `check` the open file, are read ahead of the bring-up: one that is refused fails the case as the
-//! module's other client cases fail theirs, with no port to stop. The key file and the open file are
+//! the load, the client's index, the key file, the mappings file and the owner's address are read ahead
+//! of the bring-up: one that is refused fails the case as the
+//! module's other client cases fail theirs, with no port to stop. `check` reads the open file there as
+//! well, and fails there where `KESTRIKE_OPEN_LINE` is unset. A file that is refused, or that holds no
+//! open line, fails nothing at that place: the case brings its port up, opens no session, stops the
+//! port and writes its `RESULT` line with `ok` false and `check:open-line`, behind that stop as its
+//! other lines. The key file and the open file are
 //! read there as regular files of a bounded length, opened without a wait: a path that is a FIFO, a
 //! directory or a device is refused, so no case waits on such a path with its port up. Behind the
 //! bring-up a client case reads no file, and a body that unwinds ends the case behind the runner's own
@@ -126,8 +130,15 @@
 //! ended by no signal either: the plan of its run names a stop of the run there, the host is held, and
 //! its restoration is that reboot, by the request of the hold-device runbook's step M1 for a program
 //! that holds no named files, as a hosted client (`docs/runbooks/failover/RB-hold-device.md`). Neither
-//! sentence is of a host whose IOMMU contains the function: there the end of the process takes the
-//! function's reach away, and no reboot is asked.
+//! sentence asks that reboot of a host that reads an IOMMU that contains the function: there the end of
+//! the process takes the function's reach away. The mark of the boot stands on such a host all the
+//! same. The runner's start lays the mark in the state directory of the mappings file whatever IOMMU
+//! its host reads, where an owner lays it only on a host that reads none that contains its devices,
+//! and lifts it behind a release that shows the port's stop; a process that ended otherwise, by a kill
+//! or held, leaves it. Under a mark of the running boot the next start over that directory is refused,
+//! as are the directory's binds and releases, and no case's start proves a client's function quiet: the
+//! way past the mark is a boot of the host, behind which the next start removes the mark as a stale
+//! one.
 //!
 //! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], one hour, so an object ends its
 //! life an hour of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
@@ -222,13 +233,14 @@
 //! time, runs `stop`, and releases the binding with the bind program's `--release --state-dir` and
 //! `--volume`, which names the volume of the readiness line: the tool holds the directory's record to
 //! that volume ahead of every device lock and refuses a record of another. Once the
-//! tool has ended at status 0 with its verdict `released` and the mappings file is gone it prints
+//! tool has ended at status 0 with `released` as its one verdict and the mappings file is gone it prints
 //! `observe: release status 0 ...`. A refused bind, a release that left its record and a release whose
-//! verdict is another, as where the tool found nothing to release, print no such line. The second case runs no default build; half its time behind its
-//! readiness line it runs `kill`
-//! and `supervised-restart` and prints the kill's note and the restart's line as `observe:` lines, both
-//! behind its reading that each names the volume and the incarnation of the readiness line: witnesses
-//! of another child's kill are printed by no run.
+//! verdict is another or stands beside another, as where the tool found nothing to release, print no
+//! such line. The second case runs no default build; half its time behind its readiness line it runs
+//! `kill` and `supervised-restart` and prints the kill's note and the restart's line as `observe:`
+//! lines: of each command's output the one line that opens with the command's word, both behind its
+//! reading that each names the volume and the incarnation of the readiness line. Witnesses of another
+//! child's kill are printed by no run.
 //!
 //! Both cases run under a configuration that sets `no_iommu` as under any other. An owner lays the mark
 //! of the boot ahead of its bring-up where that key is set and its host reads no IOMMU that contains its
@@ -286,8 +298,13 @@
 //! the host. From the second case's readiness line on, the kill is taken as sent: the case prints its
 //! kill's line only behind a restart that ended at 0, so a transcript that ends at the readiness line
 //! does not show that no kill was sent. From that line on the host first awaits the deployment owner's
-//! containment and is restored as behind a kill: a
-//! failure behind the kill stops nothing and releases nothing. The lane's gate reads the deployment
+//! containment and is restored as behind a kill. What a failure behind the kill leaves follows from its
+//! place. One ahead of the `stop`, at the status of `kill` or of `supervised-restart` or at the child
+//! that their lines name, has stopped nothing and released nothing. One at the `stop` has run it: the
+//! unit stands as that `stop` left it, and nothing is released. One at the release has stopped the unit
+//! and run the release, and the case's message names what the release gave: another status, another
+//! verdict or a second one, or a mappings file that still stands; the record and the devices stand as
+//! that release left them. The lane's gate reads the deployment
 //! owner's abrupt-death evidence for a
 //! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
 //! evidence first.
