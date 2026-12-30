@@ -3,7 +3,7 @@ use crate::storage::owner_fixture::{
     storage_reading_ahead,
 };
 use crate::storage::volume_fixture::{arena_sized, attach_with};
-use crate::storage::{CpuSet, Crc32c, EngineBudget};
+use crate::storage::{CpuSet, Crc32c, EngineBudget, take_ring_words};
 
 use super::auth::KeyRing;
 use super::datagram::{HEADER_LEN, PeerId};
@@ -398,6 +398,67 @@ fn an_owner_with_three_named_cpus_hashes_each_byte_of_a_cut_hit_once() {
         matches!(each[..], [one, two, 0] if one >= 65_536 + 49_152 && two >= 65_536 - 8_192),
         "{each:?}: the two lowest threads took both commands in halves"
     );
+}
+
+fn ring_words_of_a_get(len: usize) -> ([usize; 3], (u64, u64)) {
+    let storage = large_storage();
+    let buffers = arena_sized(8, WIDE_READ, 8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 45, [Faults::default(); 2]);
+    let object = payload(len, 48);
+    let (volume, control) = attach_with(&storage, &buffers, WIDE_READ);
+    let mut device = Device { volume, control };
+    publish(&storage, &mut device, &key(1), 0, &object);
+    let mut budget = EngineBudget::new(1 << 20);
+    let takers = device.volume.check_hits_apart(1, &mut budget);
+    let mut taker = takers.expect("the volume's one taker").remove(0);
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, &mut budget)
+        .expect("the thread's copy of the owner's keys");
+    let mut walk = ThreadWalk::new(Crc32c::detect());
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let (now, wait) = (turn * 100, 30_000_000);
+    let id = client.get(key(1), 0, len as u32, now, wait).unwrap();
+    let mut bytes = Vec::new();
+    take_ring_words();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20_000,
+        |clients| {
+            let (walk, keys) = (&mut walk, &keys);
+            while taker.take_one_with(&mut Keyed { walk, keys }) {}
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete), "{len} bytes");
+    assert!(bytes == object, "{len} bytes: the object's own");
+    (take_ring_words(), owner.staged_digests())
+}
+
+#[test]
+fn a_hit_s_result_crosses_in_the_words_of_its_fragments_and_each_job_s_end_in_one() {
+    let joint = 1 << 15;
+    for (len, words, jobs, whole) in [
+        (1_000, 0, 0, 1),
+        (4_096, 5, 1, 1),
+        (8_192, 5, 1, 1),
+        (65_536, 2 + 4 + 8 * 2, 1, 0xff),
+        (253_888, 2 * (2 + 8 + 16 * 2), 2, 0x7fff_ffff & !joint),
+    ] {
+        let (counted, (cached, _)) = ring_words_of_a_get(len);
+        assert_eq!(counted, [words, words, jobs], "{len} bytes");
+        assert_eq!(cached, whole, "{len} bytes: each whole fragment's digest");
+    }
 }
 
 #[test]
