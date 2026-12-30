@@ -957,6 +957,83 @@ fn the_version_10_writer_s_status_frame_decodes_to_the_status_that_writer_encode
     );
 }
 
+#[test]
+fn a_suspended_end_of_each_version_that_has_the_label_declares_no_hold() {
+    use crate::failover::report::{
+        ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_15, ENTRY_LEN, VolumeEntry,
+        Withdrawal,
+    };
+    use crate::failover::serving::State;
+    use crate::host::agent::tests::healthy_behind;
+    let shard = Shard::new(7).unwrap();
+    let own = |tenure| Status {
+        tenure,
+        entry: Some(VolumeEntry {
+            tenure,
+            serving: Some(State::Withdrawn),
+            withdrawal: Some(Withdrawal::Suspend),
+            ..bare("vol-0b", RecordedRole::Owner)
+        }),
+        ended: Some(Ended::Held),
+        ..Status::idle(
+            shard,
+            VolumeId::new("vol-0b").unwrap(),
+            run(1),
+            Phase::Withdrawn,
+        )
+    };
+    let served = (
+        ShardGeneration::new(3).unwrap(),
+        ActivatedEpoch::new(4).unwrap(),
+    );
+    for status in [own(None), own(Some(served))] {
+        let sealed = encoded(&Message::Status(Box::new(status)));
+        let head = sealed.len() - ENTRY_LEN - 8;
+        let entry = status.entry.unwrap();
+        let frame = |version: u16, entry: &[u8], counts: &[u8]| {
+            let mut bytes = [&sealed[..head], entry, counts].concat();
+            bytes[..2].copy_from_slice(&version.to_be_bytes());
+            bytes
+        };
+        let counts = &sealed[sealed.len() - 8..];
+        let thirteen = entry.encode_as::<ENTRY_13>().unwrap();
+        for (version, bytes) in [
+            (12, &entry.encode_as::<ENTRY_11>().unwrap()[..]),
+            (13, &entry.encode_as::<ENTRY_12>().unwrap()[..]),
+            (14, &thirteen[..]),
+            (15, &thirteen[..]),
+            (16, &entry.encode_as::<ENTRY_15>().unwrap()[..]),
+        ] {
+            let read = decode(&frame(version, bytes, counts));
+            assert_eq!(read, Ok(Message::Status(Box::new(status))), "{version}");
+            let Ok(Message::Status(read)) = read else {
+                unreachable!()
+            };
+            assert!(healthy_behind(&read), "{version}: {:?}", status.tenure);
+        }
+        let last_label = VolumeEntry {
+            withdrawal: Some(Withdrawal::HolderVolume),
+            ..entry
+        };
+        for (version, bytes) in [
+            (10, &last_label.encode_as::<ENTRY_9>().unwrap()[..]),
+            (11, &last_label.encode_as::<ENTRY_10>().unwrap()[..]),
+        ] {
+            let mut bytes = frame(version, bytes, &[]);
+            assert!(decode(&bytes).is_ok(), "{version}: premise");
+            assert_eq!(bytes[head + 38] + 1, sealed[head + 38], "{version}");
+            bytes[head + 38] += 1;
+            let read = decode(&bytes);
+            assert!(matches!(read, Err(LinkError::Entry(_))), "{version}");
+        }
+        let bare = Status {
+            entry: None,
+            ..status
+        };
+        assert!(!healthy_behind(&bare), "the same end with no entry");
+    }
+}
+
 const ELEVENTH_STATUS: &str = include_str!("../failover/fixtures/link-version-11-status.hex");
 
 #[test]

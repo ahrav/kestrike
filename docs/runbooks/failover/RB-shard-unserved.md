@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). The third and the fourth do not stop it for a shard whose own record reads and names an owner whose host is gone. No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -77,8 +77,10 @@ A store that no host can read can move a shard on its host's own word. For a sha
 another host, the owner's host reports itself unhealthy in its heartbeat (HOST-HEALTH in `host/agent.rs`) while its
 owner process holds, and from the third or a later start that comes more than 60 s (`RESTART_GRACE_US`) behind the
 first where each start ends on a failed record read. Two holds leave the bit as it stands: one of a shard that this
-host took over and has not served since ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host)), and one under the
-withdrawal label `suspend`. A standby whose agent is built with no sync period nominates on that declaration
+host took over and has not served since ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host)), and one whose
+status carries the withdrawal label `suspend` in an entry of its own
+([the health bit of a host](RB-blocker.md#the-health-bit-of-a-host) states which entry that is).
+A standby whose agent is built with no sync period nominates on that declaration
 while its own record reads fail as well: its detector reads heartbeats and probe votes, and its last accepted sync
 names its targets. The standby's agent sends a fresh witness each detector window. Through the outage the
 standby's role read fails and no takeover starts.
