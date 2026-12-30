@@ -1,7 +1,12 @@
 //! Parked GETs: requests whose lookup proved the key missing and that joined
 //! a joinable fill of the key: a fill in progress, whose producer's terminal
 //! they wait for, or one that departed with its own publication, which the
-//! visit that the join owes them reads.
+//! visit that the join owes them tries to acquire for a read. A read that
+//! the acquisition binds reads that publication. A GET that finds no read
+//! seat there gives the publication's right back, waits for a seat and then
+//! looks its key up again, so it can read a later version, join another
+//! fill or end `Missing`; and the acquisition itself can end the GET, as
+//! `Missing` where it finds no publication to read.
 //!
 //! Invariants owned by this module:
 //!
