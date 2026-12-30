@@ -469,7 +469,9 @@ use crate::host::config::FileError;
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, GET_WINDOW, UploadConfig};
+use crate::net::{
+    CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, GET_WINDOW, KeyError, UploadConfig,
+};
 use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -904,7 +906,13 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
         (Err(_), _) => Err(KeysError::File(FileError::Open)),
         (Ok(_), Err(_)) => Err(KeysError::File(FileError::Kind)),
     };
-    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
+    let keys = keys.map_err(|error| match &error {
+        KeysError::Ring(KeyError::Unknown { principal }) => refused(&format_args!(
+            "{error:?}: the file holds a line of principal {principal}, and --principal names {}",
+            words.principal
+        )),
+        _ => refused(&format_args!("{error:?}")),
+    })?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -2442,11 +2450,16 @@ fn failed_at(refused: &StartError) -> String {
         StartError::Contained { .. } => "contained".to_owned(),
         StartError::Stage(refusal) => match (&refusal.stage, &refusal.cause) {
             (Stage::Dataplane(stage), _) => format!("{stage:?}"),
-            // A refusal of the bring-up that belongs to none of its stages, an unreadable core or a DMA policy that admits no address mode, reached no stage.
+            // A refusal of the bring-up that belongs to none of its stages, an unreadable core, a value its own check refuses or a DMA policy that admits no address mode, reached no stage.
             (Stage::Thread, Failure::Dataplane(_)) => "unstarted".to_owned(),
             (stage, _) => format!("{stage:?}"),
         },
     }
+}
+
+fn no_shard(words: &Start, refused: &StartError) -> Option<String> {
+    let slots = matches!(refused, StartError::Config(ConfigError::Slots));
+    (slots && words.shard == 0).then(|| "--shard 0 is no shard number: ".to_owned())
 }
 
 fn stale(words: &Start, refused: &StartError) -> Option<String> {
@@ -2677,8 +2690,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             )),
         },
         Some(error) => {
-            let stale = stale(words, error).unwrap_or_default();
-            unsaid.push(format!("the start failed: {stale}{error:?}"));
+            let named = stale(words, error).or_else(|| no_shard(words, error));
+            let named = named.unwrap_or_default();
+            unsaid.push(format!("the start failed: {named}{error:?}"));
         }
         None => {}
     }

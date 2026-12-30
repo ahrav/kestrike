@@ -1091,6 +1091,17 @@ fn each_refusal_carries_the_validator_s_own_error() {
         refusal(RESERVE.change),
         ConfigError::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve))
     );
+    let ring = EndpointConfigError::Ring {
+        reserve: 23,
+        ring: 16,
+        batch: 8,
+    };
+    assert_eq!(ConfigError::Endpoint(ring).field(), "dataplane.reserve");
+    // Three values that differ, so a line that exchanges two of them reads another sentence.
+    assert_eq!(
+        ConfigError::Endpoint(ring).to_string(),
+        "dataplane.reserve: the reserve of 23 buffers is below the stated receive ring of 16 plus one batch, `clients.batch`, of 8"
+    );
     assert_eq!(refusal(|config| config.entries = 1), ConfigError::Entries);
     assert_eq!(
         refusal(|config| {
@@ -1466,7 +1477,7 @@ fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() 
     assert_eq!(budget.used(), 0, "a refused debit leaves the use unchanged");
 }
 
-/// A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE: a payload pool of no descriptor has no size by the pool's own function, and the sum counts it at no byte. The value passes the checks under the fixture's limit, so its refusal stays the payload pool's stage's, and the public sum of that value is the fixture's less the fixture's payload pool, by the pool's own function at the fixture's descriptors. A sum that refused such a part at load, or one that took the missing size for the largest count, would refuse the value by `dataplane.engine_bytes`.
+/// A PART WITH NO SIZE IS THE BRING-UP'S TO REFUSE: a payload pool of no descriptor has no size by the pool's own function, and the sum counts it at no byte. The value passes the checks under the fixture's limit, so its refusal stays the bring-up's, by its own check of its values, and the public sum of that value is the fixture's less the fixture's payload pool, by the pool's own function at the fixture's descriptors. A sum that refused such a part at load, or one that took the missing size for the largest count, would refuse the value by `dataplane.engine_bytes`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1482,7 +1493,7 @@ fn a_payload_pool_of_no_descriptor_is_counted_at_no_byte_and_passes_the_checks()
     assert_eq!(whole(&config), whole(&fixture) - payload);
     assert!(
         config.validate().is_ok(),
-        "the stage refuses, not the checks"
+        "the bring-up refuses, not the checks"
     );
 }
 

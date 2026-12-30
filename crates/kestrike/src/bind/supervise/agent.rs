@@ -152,7 +152,8 @@ const PERIOD: NonZeroU64 = NonZeroU64::new(STATUS_US).unwrap();
 
 /// The detector bounds of the supervisor's agent (LOCAL-ALONE): a window of one status period, three
 /// windows to a suspicion, and the least counts the two cores admit. The agent's constructor replaces the
-/// self-suspicion threshold with its own, which the peer table's bound admits.
+/// self-suspicion threshold with its own, which the peer table's bound admits. No turn hands the agent a sync, so
+/// it states no sync period.
 const WATCH: WatchBounds = WatchBounds {
     detect: DetectBounds {
         h: STATUS_US,
@@ -176,6 +177,7 @@ const WATCH: WatchBounds = WatchBounds {
     shards: 1,
     per_tick: 1,
     self_suspect: SELF_SUSPECT,
+    sync: None,
 };
 
 /// What a turn of the agent left undone (LATEST-INSTALLED).

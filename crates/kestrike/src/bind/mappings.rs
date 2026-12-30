@@ -54,7 +54,7 @@ use super::eni::{
 };
 use super::held_directory::{HeldDirectory, reopened_regular};
 use super::host::{InstanceMark, STATUS_BYTES, serial_of, volume_id_of};
-use super::identity::{format_pci, parse_pci};
+use super::identity::{IDENTITIES, format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
 use super::wc::{WcManifest, WcModule, sha256};
@@ -606,6 +606,25 @@ pub struct NvmeBinding {
     pub serial: String,
     /// The PCI vendor and device.
     pub pci: (u16, u16),
+}
+
+impl NvmeBinding {
+    pub fn of_kind(word: &str) -> Option<Self> {
+        let kind = DeviceKind::parse(word)?;
+        let row = IDENTITIES.iter().find(|row| row.kind == kind)?;
+        Some(Self {
+            volume: String::new(),
+            bdf: String::new(),
+            nsid: 0,
+            sector_size: 0,
+            capacity: 0,
+            original_driver: String::new(),
+            original_override: None,
+            kind,
+            serial: String::new(),
+            pci: row.identity.pci,
+        })
+    }
 }
 
 /// The dataplane ENI bound to `vfio-pci`, as identified while it was on

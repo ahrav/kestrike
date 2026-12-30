@@ -66,6 +66,41 @@ thread_local! {
     static UNMARKED: Cell<bool> = const { Cell::new(false) };
     static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
     static REFUSED_ALONE: Cell<bool> = const { Cell::new(false) };
+    static SHORT_GAP: Cell<bool> = const { Cell::new(false) };
+    static BOUND_FROM_GAP: Cell<bool> = const { Cell::new(false) };
+    static UNSTARTED: Cell<bool> = const { Cell::new(false) };
+    static REARMED: Cell<bool> = const { Cell::new(false) };
+    static SPENT_KEPT: Cell<bool> = const { Cell::new(false) };
+    static UNHELD: Cell<bool> = const { Cell::new(false) };
+    static RUN_ENDS_WITH_ITS_HOLD: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn run_ends_with_its_hold() -> bool {
+    RUN_ENDS_WITH_ITS_HOLD.with(Cell::get)
+}
+
+pub(super) fn unheld() -> bool {
+    UNHELD.with(Cell::get)
+}
+
+pub(super) fn short_gap() -> bool {
+    SHORT_GAP.with(Cell::get)
+}
+
+pub(super) fn bound_from_gap() -> bool {
+    BOUND_FROM_GAP.with(Cell::get)
+}
+
+pub(super) fn unstarted() -> bool {
+    UNSTARTED.with(Cell::get)
+}
+
+pub(super) fn rearmed(ends: bool) -> bool {
+    ends && REARMED.with(Cell::get)
+}
+
+pub(super) fn spent_kept() -> bool {
+    SPENT_KEPT.with(Cell::get)
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -171,6 +206,13 @@ pub(crate) fn armed() -> bool {
         &UNMARKED,
         &FIRST_KEYS,
         &REFUSED_ALONE,
+        &SHORT_GAP,
+        &BOUND_FROM_GAP,
+        &UNSTARTED,
+        &REARMED,
+        &SPENT_KEPT,
+        &UNHELD,
+        &RUN_ENDS_WITH_ITS_HOLD,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -202,6 +244,13 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unmarked" => &UNMARKED,
         "first-keys" => &FIRST_KEYS,
         "refused-alone" => &REFUSED_ALONE,
+        "short-gap" => &SHORT_GAP,
+        "bound-from-gap" => &BOUND_FROM_GAP,
+        "unstarted" => &UNSTARTED,
+        "rearmed" => &REARMED,
+        "spent-kept" => &SPENT_KEPT,
+        "unheld" => &UNHELD,
+        "run-ends-with-its-hold" => &RUN_ENDS_WITH_ITS_HOLD,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -8018,6 +8067,42 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
         };
         assert_eq!(report.entries[1], carried, "{count}");
     }
+}
+
+#[test]
+fn a_status_of_link_version_16_seals_its_volume_at_schema_14_without_the_members_of_schema_15() {
+    use crate::failover::report::ENTRY_13;
+    use crate::host::link::{Message, STATUS_LEN, decode, encode_status};
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let stated = reporting_status(2);
+    let mut sent = [0; STATUS_LEN];
+    encode_status(&stated, &mut sent).unwrap();
+    let behind = 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + ENTRY_13;
+    let waited = [1, 0, 0, 0, 0, 0, 1, 0xCC, 0xF0];
+    let counts: Vec<u8> = (1..=9).flat_map(|at| [0, 0, 1, at]).collect();
+    let grown = [&[0; 32][..], &[0, 0, 0, 0x28, 0, 0, 0, 0, 2]].concat();
+    let members = [&waited[..], &counts, &grown].concat();
+    let mut later = [&sent[..behind], &members, &sent[behind..]].concat();
+    later[..2].copy_from_slice(&16_u16.to_be_bytes());
+    let Ok(Message::Status(read)) = decode(&later) else {
+        panic!("a status of link version 16 reads");
+    };
+    let entry = read.entry.unwrap();
+    assert_eq!(entry.connect_us, Some(118_000));
+    let ends = (entry.put_refusals.journal, entry.store_silent);
+    assert_eq!(ends, (Some(0x0101), Some(0x0109)));
+    assert_eq!((entry.exceeded, entry.grown_bytes), (None, Some(40 << 32)));
+    let mut agent = synced(&records, &[reporting_status(1), *read]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    assert_eq!((out.seal_refused, out.entries_refused), (None, 0));
+    let sealed = out.report.as_ref().expect("a report");
+    let report = Reader::default().accept(sealed, reader_key).unwrap();
+    let carried = VolumeEntry {
+        phase: Some(stated.phase),
+        ..stated.entry.unwrap()
+    };
+    assert_eq!((report.schema, report.entries.len()), (14, 2));
+    assert_eq!(report.entries[1], carried);
 }
 
 #[test]

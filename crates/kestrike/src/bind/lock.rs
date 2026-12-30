@@ -644,6 +644,19 @@ impl OwnerLock {
         Self::acquire_in(held.try_clone()?, state_dir, named, None, true)
     }
 
+    /// `acquire_below` locks the directory at the last name of `state_dir` below the held `root`, as
+    /// [`acquire`](Self::acquire) does where `make` holds and as `acquire_unswept` does where it does not. It
+    /// follows no link at that name, and `state_dir` has to lead to the directory it locked.
+    pub(crate) fn acquire_below(
+        root: &HeldDirectory,
+        state_dir: &Path,
+        make: bool,
+    ) -> io::Result<Self> {
+        let named = std::path::absolute(state_dir)?;
+        let directory = super::owners_root::own_directory(root, state_dir)?;
+        Self::acquire_in(directory, state_dir, named, None, make)
+    }
+
     /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
     /// exercise the refusal of another owner's lock file in a directory of its own.
     #[cfg(test)]
@@ -963,7 +976,7 @@ impl OwnerLock {
         Ok(self)
     }
 
-    pub(crate) fn directory(&self) -> &HeldDirectory {
+    pub fn directory(&self) -> &HeldDirectory {
         &self.directory
     }
 

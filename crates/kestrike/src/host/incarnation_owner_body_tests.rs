@@ -623,6 +623,7 @@ fn tenure<'s>(
             Label::Rerun
         }),
         planned,
+        done: false,
         unpublished: ending.unpublished,
         client: Some(Probe {
             sim,
@@ -688,6 +689,11 @@ impl Sim {
             (mapped - unmapped) as u64
         };
         logs.iter().map(left).sum()
+    }
+
+    fn live(&self) -> u64 {
+        let logs = self.logs.lock().unwrap();
+        logs.iter().map(|log| log.live_bytes() as u64).sum()
     }
 }
 
@@ -1060,15 +1066,24 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
             let (over, held) = ran(&sim, &mut script);
             let siblings = if act == Act::LoseLease { 2 } else { 1 };
             let lines = sim.lines();
+            let ends_as = match act {
+                Act::LoseLease => Over::Requested,
+                _ => Over::Done,
+            };
             assert_eq!(
                 (over, held),
-                (Over::Requested, vec![0]),
-                "{act:?}: the loop names the owner: {lines:?}"
+                (ends_as, vec![0]),
+                "{act:?}: the loop names the owner, and behind a lost port it returns once both owners ended: {lines:?}"
             );
             let (kept, unwound, noted, unproven, undone) = ends(&lines, 0)[0];
             assert!(
                 kept.storage == 0 && kept.arena > 0,
                 "{act:?}: the storage is finalized and the arena stays registered and mapped: {lines:?}"
+            );
+            assert_eq!(
+                sim.live(),
+                kept.arena,
+                "{act:?}: a thread that the owner left behind can still read the arena: {lines:?}"
             );
             assert_eq!(
                 (unwound, noted, unproven, undone),

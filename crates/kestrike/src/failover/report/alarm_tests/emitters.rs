@@ -517,6 +517,7 @@ fn the_load_guard_gives_the_load_refusal() {
         n_max: 8,
         record_chunk_len: 8192,
         extents: 1,
+        tails: false,
     };
     let empty = LoadLimits {
         payload_end: 0,
@@ -881,6 +882,7 @@ mod survey {
                 store: true,
             },
             unnamed: Some(0),
+            unjudged: 0,
             gate: None,
             owed: 0,
             tick: 1,

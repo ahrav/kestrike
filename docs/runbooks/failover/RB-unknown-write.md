@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). The operator retries no write. |
 | Applies to / excludes | A restart's attempt bump or closing write, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -43,9 +43,18 @@ acts on that rule without an operator:
   a record at a later tenure ends it `Deposed` (TRANSFER-OFF-POLL in `host/duties_roll.rs`).
 
 The owner process starts these sequences: `recover` in `host/recover.rs` runs the restart or the fresh acquisition
-by the role it read, and `stand_by` runs a waiting host's takeover. On this tree only tests call the two, and no
-production binary runs an owner process ([reading a host report](README.md#reading-a-host-report)): no entry
-this runbook reads exists before the change that ships one ([RB-activation](RB-activation.md)).
+by the role it read, and `stand_by` runs a waiting host's takeover. Outside test code one program calls the two,
+through `incarnate`: a lab build of `kestrike-owner`, by its word `run`. It runs the restart
+and the fresh acquisition. It runs no takeover: on a host that the records name standby, its run ends with status 7
+ahead of the wait's first role read. A lab run that meets a store reply of unknown outcome ends with status 9, and
+the next start waits for a person's `reset` ([RB-activation](RB-activation.md)).
+
+A deployed owner is kept from both by the host gate. Each of the two takes a `HostGate`, and a default build
+compiles no constructor of one (HOST-GATE), so its `kestrike-owner` refuses every invocation with
+exit status 2 and opens no device, table or store. The takeover takes a `StandbyGate` as well. No
+production binary runs an owner process ([reading a host report](README.md#reading-a-host-report)): outside the
+report file of a lab host, no entry this runbook reads exists before the change that ships one
+([RB-activation](RB-activation.md)).
 
 **A restart held on an attempt bump with an unknown reply does not clear by itself.** The owner's restart refuses
 with check `bump`, next `hold`, store class `unknown`, and holds. Nothing in the host or the reconciler runs the
@@ -338,7 +347,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   A value used to select an entry must decode as the requested shard; so must every saved value before deciding
   tenure. If a decode fails or names another shard, including on a repeat, take this step's Deviation. Compare
   decoded namespaces before comparing counters. Even for the first blocker lookup, the evidence must tie each read
-  used to this write's table instance and its decoded namespace must match that instance. If the namespaces differ
+  used to this write's table instance and its decoded namespace must match that instance. The tie is the
+  `Table.TableId` that `describe-table` returns under the capture's own profile, Region and table, equal to the one
+  the running reconciler printed ([reading a store record](README.md#reading-a-store-record)). If the namespaces differ
   or either check fails or cannot be made, keep the replies and take this step's Deviation without choosing an
   entry or tenure. A name and matching namespaces do not establish the instance: a restored copy can keep the same
   bytes. For the read behind the entry and each repeat with a prior item, also compare consecutive decoded items

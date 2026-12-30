@@ -23,7 +23,7 @@ const INTERVAL_US: u64 = 2_000;
 const STALL_US: u64 = 3_000;
 const CUTS: u64 = 40;
 /// One cut holds 102 MiB.
-const AT_ONCE: usize = 5;
+const AT_ONCE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beside {
@@ -286,7 +286,7 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 /// judge finds a fill 7.9 ms old at 1.0 ms a write.
 #[test]
 fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
-    let _memory = holding_mib(740);
+    let _memory = holding_mib(1_110);
     let mut oldest = Vec::new();
     for write_us in [400, 1_000] {
         for beside in [Beside::Load, Beside::Pass, Beside::Stall, Beside::Wrap] {
@@ -502,4 +502,270 @@ fn no_cut_brings_back_a_version_whose_invalidate_was_acknowledged_behind_an_open
         taken >= 4,
         "premise: cuts with the command out that took the open block along: {cuts:?}"
     );
+}
+
+const MEMBERS: u64 = 256;
+
+/// What two clients know of one key: each version whose PUT ended published with its time, each acknowledged INVALIDATE
+/// with its highest version, and the highest version whose INVALIDATE was sent.
+#[derive(Debug, Clone, Default)]
+struct Story {
+    published: Vec<(u64, u64)>,
+    removed: u64,
+    leaving: u64,
+}
+
+#[derive(Debug, Default)]
+struct Behind {
+    /// The keys served older than the claim allows, those served behind an acknowledged INVALIDATE, and those missed
+    /// though a version older than the claim stands.
+    older: Vec<(u64, u64)>,
+    revived: Vec<(u64, u64)>,
+    missed: Vec<u64>,
+    /// The PUTs and INVALIDATEs acknowledged ahead of the cut, those acknowledged inside the pass, the newest versions the
+    /// cut took, the longest journal command, and the time of the cut behind the pass's first command.
+    acknowledged: u64,
+    inside: u64,
+    taken: u64,
+    longest: u64,
+    into_us: u64,
+}
+
+/// Two clients put and invalidate [`MEMBERS`] keys while a capture pass over the members takes `pass_us`, half of it for the
+/// write of its units and half for their read-back. The power is cut at the fraction `at` of [`CUTS`] of the pass, and the
+/// owner restarts and reads each key.
+fn cut_beside_a_pass(write_us: u64, pass_us: u64, at: u64) -> Behind {
+    let _memory = holding_mib(70);
+    use super::{get, put};
+    use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4_096,
+        volume_iops: Some(64_000),
+        volume_bytes_per_sec: Some(4_000_000_000),
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let layout = plan.layout();
+    let region = delta_blocks(&layout);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let _projected = Projected;
+    LIMITS.set(Some(config.limits));
+    let mut stories = vec![Story::default(); MEMBERS as usize];
+    let (mut uploads, mut sent) = ([None, None], [0_u64, 1]);
+    let mut leaving = [None::<(u64, u64, u64)>; 2];
+    let (mut open, mut from, mut cut) = (false, None::<u64>, None::<(Volume, u64)>);
+    let mut behind = Behind::default();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if cut.is_some() {
+            return;
+        }
+        let now = round.now;
+        round.control.advance_to(now);
+        let sent_writes: Vec<_> = (round.control.capture().events.iter())
+            .filter_map(|event| match event {
+                Captured::Submitted {
+                    token,
+                    operation,
+                    device,
+                    ..
+                } => Some((
+                    *token,
+                    *operation == Operation::Write,
+                    device.start() / IO_UNIT as u64,
+                    device.byte_len() as u64 / IO_UNIT as u64,
+                )),
+                _ => None,
+            })
+            .collect();
+        round.control.clear_capture();
+        let full = stories
+            .iter()
+            .filter(|story| !story.published.is_empty())
+            .count() as u64
+            == MEMBERS;
+        for (token, write, unit, blocks) in sent_writes {
+            let slot =
+                (crate::failover::records::FIRST_SLOT_UNIT..layout.units - region).contains(&unit);
+            let us = if slot && open && full {
+                pass_us / 2
+            } else {
+                write_us
+            };
+            if slot && open && full {
+                from.get_or_insert(now);
+            }
+            if write && (layout.units - region..layout.units).contains(&unit) {
+                behind.longest = behind.longest.max(blocks);
+            }
+            let _ = round.control.try_delay(token, now + us - ROUND_US);
+        }
+        open = open || opened(&volume);
+        if !open {
+            return;
+        }
+        if let Some(from) = from
+            && now >= from + at * pass_us / CUTS + 100 * (at % 9)
+        {
+            behind.into_us = now - from;
+            round.control.cut(at + 1);
+            cut = Some((volume.copied(), now));
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        // REMOVEs of no member stand for other changes. They bring the head to half its region, where a pass begins, and
+        // then come as a burst of ten blocks each 16 ms.
+        let head = round.storage.with_suffix(|log| log.head()).unwrap_or(0);
+        let burst = match (full, from) {
+            (true, None) => 200 * u64::from(head < region / 2 + 64),
+            (true, Some(from)) if (now - from).is_multiple_of(16_000) => 540,
+            _ => 0,
+        };
+        for _ in 0..burst {
+            if !matches!(round.storage.probe_append(now * 1_000), Some(Ok(_))) {
+                break;
+            }
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            if client.state() != SessionState::Active {
+                continue;
+            }
+            while let Some(done) = client.take_invalidated() {
+                if let Some((n, version, _)) = leaving[peer]
+                    && (done.key, done.high) == (object_key(n), version)
+                {
+                    stories[n as usize].removed = version;
+                    behind.acknowledged += 1;
+                    behind.inside += u64::from(from.is_some());
+                    leaving[peer] = None;
+                    sent[peer] += 2;
+                }
+            }
+            if let Some((n, version, asked)) = &mut leaving[peer] {
+                if now >= *asked + 20_000 && client.invalidate(object_key(*n), 0, *version).is_ok()
+                {
+                    *asked = now;
+                }
+                continue;
+            }
+            let turn = sent[peer] / MEMBERS;
+            let n = sent[peer] % MEMBERS;
+            let version = 1 + turn;
+            if uploads[peer].is_none() && n < 16 && !turn.is_multiple_of(2) {
+                if client.invalidate(object_key(n), 0, version).is_ok() {
+                    stories[n as usize].leaving = version;
+                    leaving[peer] = Some((n, version, now));
+                }
+                continue;
+            }
+            match put(
+                client,
+                &mut uploads[peer],
+                (object_key(n), version),
+                &object_of(n, version),
+                now,
+            )
+            .0
+            {
+                None => {}
+                Some(UploadOutcome::Published) => {
+                    stories[n as usize].published.push((version, now));
+                    behind.acknowledged += 1;
+                    behind.inside += u64::from(from.is_some());
+                    sent[peer] += 2;
+                }
+                Some(UploadOutcome::Failed(_)) => {}
+                Some(other) => panic!("a PUT ended {other:?}"),
+            }
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let _ = tenure_under(&plan, config.volume_bytes, fresh, (2, Some(LAB)), script);
+    let (cut, at_us) = cut.expect("the power was cut");
+    let settled_us = at_us - (INTERVAL_US + 2 * write_us + ROUND_US);
+    let before = cut.shard();
+    let page = crate::storage::store::Key::Page(before.shard, 0);
+    let page = crate::storage::store_tests::client(&cut.store)
+        .read::<crate::failover::records::CoveragePage>(page);
+    let page = page.expect("the coverage page");
+    assert!(
+        !page.value().saturated,
+        "premise: the INVALIDATEs shut out their own keys alone"
+    );
+    let (mut fetch, mut n) = (None, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if n == MEMBERS {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let Some((outcome, bytes)) =
+            get(&mut round.clients[0], &mut fetch, object_key(n), round.now)
+        else {
+            return;
+        };
+        let story = &stories[n as usize];
+        let served = match outcome {
+            Fetched::Complete => {
+                let version = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+                assert!(bytes == object_of(n, version), "key {n}: a wrong byte");
+                version
+            }
+            Fetched::Missing => 0,
+            other => panic!("key {n} answers {other:?}"),
+        };
+        let settled = (story.published.iter()).filter(|(_, since)| *since <= settled_us);
+        let settled = settled.map(|(version, _)| *version).max().unwrap_or(0);
+        let newest = story.published.last().map_or(0, |(version, _)| *version);
+        behind.taken += u64::from(served < newest && newest > story.leaving);
+        if served != 0 && served <= story.removed {
+            behind.revived.push((n, served));
+        } else if served == 0 && settled > story.leaving {
+            behind.missed.push(n);
+        } else if served != 0 && served < settled {
+            behind.older.push((n, served));
+        }
+        n += 1;
+    };
+    let restart = (Role::Restart, &cut);
+    let ended = tenure_under(&plan, config.volume_bytes, restart, (1, Some(LAB)), script);
+    assert_eq!(
+        ended,
+        (crate::host::Exit::Stopped, true),
+        "the restart loads warm"
+    );
+    behind
+}
+
+/// Two shapes of the four that a pass of 1 s and of 9 s give at writes of 0.4 and 1.0 ms.
+#[test]
+fn no_cut_beside_a_pass_of_1_s_or_of_9_s_takes_a_put_older_than_the_claim_or_brings_back_an_invalidated_version()
+ {
+    // Sixteen cuts hold 60 MiB each.
+    let _memory = holding_mib(970);
+    let ats: Vec<_> = (0..CUTS).collect();
+    for (write_us, pass_us) in [(400, 1_000_000), (1_000, 9_000_000)] {
+        let cuts = ats.chunks(16).flat_map(|ats| {
+            std::thread::scope(|scope| {
+                let cuts: Vec<_> = (ats.iter())
+                    .map(|&at| scope.spawn(move || cut_beside_a_pass(write_us, pass_us, at)))
+                    .collect();
+                let ended = cuts.into_iter().map(|cut| cut.join().expect("the cut"));
+                ended.collect::<Vec<_>>()
+            })
+        });
+        let cuts: Vec<_> = cuts.collect();
+        let bad = cuts.iter().filter(|cut| {
+            !cut.older.is_empty() || !cut.revived.is_empty() || !cut.missed.is_empty()
+        });
+        let bad: Vec<_> = bad.collect();
+        assert!(bad.is_empty(), "{bad:?}");
+        let met = |of: fn(&Behind) -> bool| cuts.iter().filter(|cut| of(cut)).count();
+        assert!(
+            met(|cut| cut.inside > 0) >= 36
+                && met(|cut| cut.taken > 0) >= 4
+                && met(|cut| cut.longest >= 15) == 40,
+            "premise, {write_us} us and a pass of {pass_us} us: changes acknowledged inside the pass, cuts that take one, and \
+             commands of 15 blocks or more: {cuts:?}"
+        );
+    }
 }
