@@ -771,13 +771,16 @@ argv of a recorded case of its form under its own invariant, and holds its `case
 of its own. While `quint/mint.qnt` has the recorded blob, the test applies the case's mutation and
 holds the mutated `mint.qnt` to a second digest; where the blob differs and `BEHIND` names the family,
 it skips both.
-The join family's mutant
-`join-coverage-preserve-mutant-acknowledged-entry-stays-live` takes its
-fields, argv and source digests from the recorded row of a mutant of the same projection, and
-the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
-recorded `joins.qnt`. The fourteen cases of the projection `coverage-replacement` take their fields and argv
+The join family's mutants
+`join-coverage-preserve-mutant-acknowledged-entry-stays-live`,
+`join-coverage-preserve-mutant-recover-reads-acks-alone` and
+`join-coverage-preserve-mutant-cover-at-submission` take their
+fields and argv from the recorded row of a mutant of the same projection, and hold each `case.qnt` to a
+digest of its own. The fourteen cases of the projection `coverage-replacement` take their fields and argv
 from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
-invariants and replacements, and hold each `case.qnt` to a digest of its own.
+invariants and replacements, and hold each `case.qnt` to a digest of its own. The seven cases of
+`pass-publication` take theirs in the same way from the recorded rows of `capture-suffix`, whose prefix and
+reduction they share, and the safety case has a deadline of its own beside them.
 The preserve family's case takes its
 fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
 copy it shares and of the run whose recipe it follows, with each text of its replacement behind the
@@ -847,7 +850,8 @@ head's `blobs` where `again` holds none, and each path of `again.changed` writte
 document that holds its text. In `quint_check/join_recorded.json`, `quint_check/join_cli_recorded.json`,
 `quint_check/traces_recorded.json`,
 `quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
-`quint_check/standbys/writer_recorded.json` and `tests/quint_check_command_recorded.json` the header's
+`quint_check/standbys/writer_recorded.json`, `tests/quint_tenure_replay_recorded.json` and
+`tests/quint_check_command_recorded.json` the header's
 `again` is a list of such objects, one for each set of rows the recording took over a later tree, and each
 member named here reads for each object of the list. The tenure model, whose restart takes the resume of a
 first acquisition and whose takeover fences every host other than the successor, and its 21 replay traces
@@ -855,6 +859,12 @@ were laid this way under the tenure rows of
 `traces_recorded.json` and every row of `tests/quint_tenure_replay_recorded.json`. The rows
 `the-workers-option` and `the-tenure-family-runs-a-case` of
 `tests/quint_check_command_recorded.json` took the model alone.
+The seven handoff traces of that model, the tenure declaration's 24th to 30th, were laid this way over the
+model whose restart asks a throttled bump again: seven rows of `quint_check/tenure/writer_recorded.json`, whose head holds this
+`again` beside its `over`; the seven blobs, the declaration's entries and the step counts of
+`traces_recorded.json`; and in `tests/quint_tenure_replay_recorded.json` the log and the row of `tenure-replay`
+and the row `replay-wrong-action-total`, which state the count of traces and steps, with the digest of that
+recording's refusal stimuli in `tests/quint_family_refusals.json`. Every other row of the three stands.
 The coverage model whose tenure answers a repeat of an acknowledged INVALIDATE with no request was
 laid this way under five recordings: the 44 input rows of `coverage_recorded.json`, the 61 rows of
 `coverage_cli_recorded.json`, the model's pin and eleven rows of `join_recorded.json`, ten rows of
@@ -880,6 +890,16 @@ module behind it. `blobs` of the two suffix heads names the blob of that module,
 `tests/quint_suffix.rs` holds the second head whole. The tool `suffix_fixtures` wrote the 40 replay traces
 at that commit. The cases that the family adds, those of the ring and of the journal command among them,
 stand in `added_cases.json` and take no row of these recordings.
+The preservation model that holds the committed coverage, with the `quint/joins.qnt` whose projection
+`coveragePreserve` commits it, was laid this way under four recordings. In `preserve_recorded.json` and
+`preserve_cli_recorded.json`: the pin and each digest of a copy of the model, mutated or not. In
+`join_recorded.json` and `join_cli_recorded.json`: the two pins, the typecheck rows and the digests of the join
+of coverage with preservation, whose case `join-coverage-preserve-reach-witnessLostReplyExcluded` took the
+place, the name and the witness of `join-coverage-preserve-reach-witnessLostReplyRetained` in its rows. Every
+other part of each row stands as recorded.
+The `quint/joins.qnt` that also holds the module `passPublication` was laid this way under the two join
+recordings: the model's pin and the typecheck row of `join_recorded.json`, and the three rows of
+`join_cli_recorded.json` that start `join-typecheck`, took the SHA-256 of its copy.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
