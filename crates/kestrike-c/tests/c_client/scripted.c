@@ -3,7 +3,8 @@
  * A stand-in for the library, for the cases that run a `serve` to its end:
  * the thirteen calls the service makes, with no runtime behind them, and
  * `poll`, which the service calls for room on standard output ahead of a
- * line's write. A case builds it under the library's file name and links the
+ * line's write, and `nanosleep`, its wait ahead of a request it submits
+ * again. A case builds it under the library's file name and links the
  * service against it. The ready line's case reads what a `serve` does behind
  * a `READY` line that went out inside its bound and behind one that went out
  * past it, the signals' case reads which signals a `serve` that is up
@@ -44,14 +45,17 @@
  * serves, and the rows' call gives that owner's rows, one for each peer of
  * the start's record. The owner keeps each object a put published, its key
  * and its bytes, and a get returns the bytes of its key or ends missing. Its
- * clock stands at a number of microseconds and moves on by OWNER_STEP_US at
- * each put and each get that is submitted, between the request's first
- * attempt and its end, and at nothing else, so a case works each time of a
- * reply from the count of the requests. The first peer's client holds the
+ * clock stands at a number of microseconds and moves at two places alone: by
+ * OWNER_STEP_US at each put and each get that is submitted, between the
+ * request's first attempt and its end, and by the time asked at each
+ * `nanosleep` of the service, which so takes none of the host's time. So a
+ * case works each time of a reply from the count of the requests and of the
+ * waits. The first peer's client holds the
  * first session: one activation, boot 1 of the owner boot nonce, tenure 1.8.
- * A case writes an act's word into the acts' file between two request lines;
- * the stand-in reads the file at the next lend or get, removes it and takes
- * the act:
+ * A case writes the words of one act or more into the acts' file between two
+ * request lines; the stand-in reads the file where the next step first reads
+ * the clock, removes it and takes the acts, and a word that is none ends the
+ * process:
  *
  * - `restart`: the owner at the serving endpoint was started again and kept
  *   its objects. Its row holds a new session, one activation more, the next
@@ -61,12 +65,19 @@
  *   over and holds no object. Its row holds a session at the next generation
  *   of the tenure, epoch 1, the former owner's row holds none, and the next
  *   request meets the owner that is gone, as behind a restart.
+ * - `reopened`: the serving endpoint's session is activated anew under its
+ *   boot nonce at the next epoch of its tenure, and the owner serves on.
+ * - `spent`: the serving endpoint's row holds no session from here on, as
+ *   one whose send sequence was spent, and the owner serves on.
  * - `moved`: a session is activated at the serving endpoint between the
  *   submit of the next put that publishes and its completion's read.
  * - `puts:<endings>`: the endings of the puts from here on, a comma apart,
  *   one for each put that is submitted and the last one for every put behind
- *   the list: `failed`, with OWNER_REFUSAL as the owner's status, `unknown`,
- *   `stopped`, `contained`, or `published`, which is the owner's own answer.
+ *   the list: `failed`, `unknown`, `unavailable`, `stopped`, `contained`,
+ *   `refused`, for a submit that gives no ticket, or `published`, which is
+ *   the owner's own answer.
+ * - `gets:<endings>`: the endings of the gets from here on, in the same
+ *   form: `missing`, or `read`, which is the owner's own answer.
  *
  * `poll` returns the C library's answer. Under a script, the word of
  * KESTRIKE_SCRIPT_READY, it first holds back its first answer that standard
@@ -93,8 +104,8 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,7 +121,7 @@
 #define INSIDE_MS 100
 /* How far a submitted request moves the scripted owner's clock on. */
 #define OWNER_STEP_US 1000
-/* The owner's status of a put that the act `puts` ends failed. */
+/* The owner's status of the first put that the act `puts` ends failed; each later one states one more. */
 #define OWNER_REFUSAL 25
 /* The objects the scripted owner keeps, and the requests it holds, at the most. */
 #define OWNER_OBJECTS 16
@@ -175,43 +186,33 @@ static void told(const kestrike_config *config)
  * calls from several threads. `acts` is the acts' file, null with no script;
  * `row` holds the rows of the start's `peers` peers and `serving` the
  * endpoint that serves; `gone` marks an act the next request meets, `moving`
- * the act `moved`, and `puts` holds the list of the act of that name, of
- * which `ending` is the next put's; `lent` holds the bytes
- * of the loan under way; and a request stands in `flight` from its submit to
+ * the act `moved`, and `puts` and `gets` hold the lists of the acts of those
+ * names, of which `putting` and `getting` are the next request's endings;
+ * `refusals` counts the puts that ended failed; `lent` holds the bytes of
+ * the loan under way; and a request stands in `flight` from its submit to
  * its release.
  */
-static atomic_flag owner_busy = ATOMIC_FLAG_INIT;
+static pthread_mutex_t owner_busy = PTHREAD_MUTEX_INITIALIZER;
 static struct {
-	const char *acts, *ending;
-	char puts[64];
+	const char *acts, *putting, *getting;
+	char puts[64], gets[64];
 	uint32_t peers, serving, lent_len;
 	int gone, moving;
-	uint64_t now_us, generation;
+	uint16_t refusals;
+	uint64_t now_us;
 	kestrike_peer_row row[2];
 	struct {
 		uint8_t key[KESTRIKE_OBJECT_KEY_LEN];
 		uint32_t metadata, body;
-		uint8_t *bytes;
+		uint8_t bytes[OWNER_ROOM];
 	} object[OWNER_OBJECTS];
 	unsigned objects;
 	uint8_t lent[OWNER_ROOM];
 	struct {
 		int used;
-		uint64_t generation;
 		kestrike_completion completion;
 	} flight[OWNER_FLIGHT];
 } owner;
-
-static void owner_lock(void)
-{
-	while (atomic_flag_test_and_set(&owner_busy))
-		;
-}
-
-static void owner_unlock(void)
-{
-	atomic_flag_clear(&owner_busy);
-}
 
 /*
  * Activates a session at endpoint `at`: one activation more, an owner boot
@@ -239,6 +240,23 @@ static void owner_session(uint32_t at, uint8_t boot, uint64_t generation, uint32
 	row->tenure_host[15] = (uint8_t)(at + 1);
 }
 
+/*
+ * Leaves endpoint `at` with no active session, whose members read zero as
+ * the header says of an absent one, under the session state `state`.
+ */
+static void owner_unsessioned(uint32_t at, uint32_t state)
+{
+	kestrike_peer_row *row = &owner.row[at];
+
+	row->state = state;
+	row->active_present = KESTRIKE_ABSENT;
+	row->shard = 0;
+	row->tenure_generation = 0;
+	row->tenure_epoch = 0;
+	memset(row->owner_nonce, 0, sizeof row->owner_nonce);
+	memset(row->tenure_host, 0, sizeof row->tenure_host);
+}
+
 /* The owner as a start of `peers` peers finds it, under the acts' file `acts`. */
 static void owner_started(const char *acts, uint32_t peers)
 {
@@ -247,88 +265,101 @@ static void owner_started(const char *acts, uint32_t peers)
 	owner.acts = acts;
 	owner.peers = peers < 2 ? peers : 2;
 	owner.now_us = 1000000;
-	for (at = 0; at < owner.peers; at++) {
+	for (at = 0; at < 2; at++) {
 		owner.row[at].admitted = KESTRIKE_PEER_UNADMITTED;
 		owner.row[at].fault_present = KESTRIKE_ABSENT;
-		owner.row[at].state = KESTRIKE_SESSION_IDLE;
-		owner.row[at].active_present = KESTRIKE_ABSENT;
+		owner_unsessioned(at, KESTRIKE_SESSION_IDLE);
 	}
-	if (owner.peers > 0)
-		owner_session(0, 1, 1, 8);
+	owner_session(0, 1, 1, 8);
 }
 
 /*
- * Takes the act the acts' file names, where the file stands, and removes the
- * file, as the head of this file states the acts.
+ * Takes each act the acts' file names, where the file stands, in the file's
+ * order, and removes the file, as the head of this file states the acts. A
+ * word that names no act ends the process.
  */
 static void owner_acted(void)
 {
-	kestrike_peer_row *row = &owner.row[owner.serving];
 	FILE *file = fopen(owner.acts, "r");
-	char word[sizeof owner.puts] = "";
+	char word[sizeof owner.puts];
 
 	if (file == NULL)
 		return;
-	if (fscanf(file, "%63s", word) != 1)
-		word[0] = '\0';
+	while (fscanf(file, "%63s", word) == 1) {
+		kestrike_peer_row *row = &owner.row[owner.serving];
+		uint8_t boot = row->owner_nonce[15];
+
+		if (strcmp(word, "restart") == 0) {
+			owner_session(owner.serving, (uint8_t)(boot + 1), row->tenure_generation,
+				      row->tenure_epoch + 1);
+			owner.gone = 1;
+		} else if (strcmp(word, "takeover") == 0) {
+			uint64_t generation = row->tenure_generation + 1;
+
+			owner_unsessioned(owner.serving, KESTRIKE_SESSION_FAILED);
+			owner.serving = 1 - owner.serving;
+			owner_session(owner.serving, 1, generation, 1);
+			owner.objects = 0;
+			owner.gone = 1;
+		} else if (strcmp(word, "reopened") == 0) {
+			owner_session(owner.serving, boot, row->tenure_generation,
+				      row->tenure_epoch + 1);
+		} else if (strcmp(word, "spent") == 0) {
+			owner_unsessioned(owner.serving, KESTRIKE_SESSION_ACTIVE);
+		} else if (strcmp(word, "moved") == 0) {
+			owner.moving = 1;
+		} else if (strncmp(word, "puts:", 5) == 0) {
+			owner.putting = strcpy(owner.puts, word + 5);
+		} else if (strncmp(word, "gets:", 5) == 0) {
+			owner.getting = strcpy(owner.gets, word + 5);
+		} else {
+			abort();
+		}
+	}
 	fclose(file);
 	unlink(owner.acts);
-	if (strcmp(word, "restart") == 0) {
-		owner_session(owner.serving, (uint8_t)(row->owner_nonce[15] + 1),
-			      row->tenure_generation, row->tenure_epoch + 1);
-		owner.gone = 1;
-	} else if (strcmp(word, "takeover") == 0 && owner.peers == 2) {
-		uint64_t generation = row->tenure_generation + 1;
-		uint64_t activations = row->activations;
-
-		memset(row, 0, sizeof *row);
-		row->activations = activations;
-		row->admitted = KESTRIKE_PEER_ADMITTED;
-		row->fault_present = KESTRIKE_ABSENT;
-		row->state = KESTRIKE_SESSION_FAILED;
-		row->active_present = KESTRIKE_ABSENT;
-		owner.serving = 1 - owner.serving;
-		owner_session(owner.serving, 1, generation, 1);
-		owner.objects = 0;
-		owner.gone = 1;
-	} else if (strcmp(word, "moved") == 0) {
-		owner.moving = 1;
-	} else if (strncmp(word, "puts:", 5) == 0) {
-		strcpy(owner.puts, word + 5);
-		owner.ending = owner.puts;
-	}
 }
 
+/* An ending of the acts `puts` and `gets` that is no outcome: a put whose submit is refused. */
+#define OWNER_SUBMIT_REFUSED 255
+
 /*
- * The ending the act `puts` gives the put under way, as an outcome of the
- * header: the next word of its list, the last one again behind the list's
- * end, and published for that word and where no such act was taken.
+ * The ending an act's list gives the request under way, where `next` is the
+ * list's next word: that word, and the last one again behind the list's end.
+ * It is an outcome of the header, OWNER_SUBMIT_REFUSED, or 0 for the owner's
+ * own answer, which is also the ending where no such act was taken. A word
+ * that names no ending ends the process.
  */
-static uint8_t owner_ending(void)
+static uint8_t owner_ending(const char **next)
 {
 	static const struct {
 		const char *name;
-		uint8_t outcome;
-	} ENDING[4] = {
+		uint8_t ending;
+	} ENDING[9] = {
+		{ "published", 0 },
+		{ "read", 0 },
 		{ "failed", KESTRIKE_OUTCOME_FAILED },
 		{ "unknown", KESTRIKE_OUTCOME_UNKNOWN },
+		{ "unavailable", KESTRIKE_OUTCOME_OWNER_UNAVAILABLE },
 		{ "stopped", KESTRIKE_OUTCOME_STOPPED },
 		{ "contained", KESTRIKE_OUTCOME_CONTAINED },
+		{ "missing", KESTRIKE_OUTCOME_MISSING },
+		{ "refused", OWNER_SUBMIT_REFUSED },
 	};
-	const char *word = owner.ending, *end;
+	const char *word = *next, *end;
 	size_t length;
 	unsigned at;
 
 	if (word == NULL)
-		return KESTRIKE_OUTCOME_PUBLISHED;
+		return 0;
 	end = strchr(word, ',');
 	length = end == NULL ? strlen(word) : (size_t)(end - word);
 	if (end != NULL)
-		owner.ending = end + 1;
-	for (at = 0; at < 4; at++)
+		*next = end + 1;
+	for (at = 0; at < 9; at++)
 		if (strlen(ENDING[at].name) == length && strncmp(word, ENDING[at].name, length) == 0)
-			return ENDING[at].outcome;
-	return KESTRIKE_OUTCOME_PUBLISHED;
+			return ENDING[at].ending;
+	abort();
 }
 
 /*
@@ -346,23 +377,17 @@ static kestrike_completion *owner_submitted(uint8_t outcome, kestrike_submit_res
 	while (at < OWNER_FLIGHT - 1 && owner.flight[at].used)
 		at++;
 	owner.flight[at].used = 1;
-	owner.flight[at].generation = ++owner.generation;
 	completion = &owner.flight[at].completion;
 	memset(completion, 0, sizeof *completion);
 	completion->outcome = outcome;
 	completion->attempted_us = owner.now_us;
-	completion->admitted_us = owner.now_us;
 	owner.now_us += OWNER_STEP_US;
-	completion->decided_us = owner.now_us;
 	completion->end_us = owner.now_us;
 	completion->endpoint = owner.serving;
 	completion->endpoint_present = KESTRIKE_PRESENT;
 	completion->status_present = KESTRIKE_ABSENT;
-	completion->allocation_present = KESTRIKE_ABSENT;
-	completion->admitted_present = KESTRIKE_PRESENT;
 	result->ticket.entry = at;
-	result->ticket.generation = owner.generation;
-	result->attempted_us = completion->attempted_us;
+	result->ticket.generation = 1;
 	result->ticket_present = KESTRIKE_PRESENT;
 	result->cause = 0;
 	return completion;
@@ -409,14 +434,20 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 	return KESTRIKE_OK;
 }
 
+/*
+ * The clock of THE SCRIPTED OWNER, which every step of the service reads
+ * first: the acts' file is read here, so an act a case wrote stands from the
+ * start of the next step that asks the service something.
+ */
 int32_t kestrike_now_us(kestrike_handle_token handle, uint64_t *now_us)
 {
 	(void)handle;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	owner_lock();
+	pthread_mutex_lock(&owner_busy);
+	owner_acted();
 	*now_us = owner.now_us;
-	owner_unlock();
+	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -479,11 +510,11 @@ int32_t kestrike_counters_peers(kestrike_handle_token handle, uint32_t size,
 
 	(void)handle;
 	if (owner.acts != NULL && size == sizeof *rows) {
-		owner_lock();
+		pthread_mutex_lock(&owner_busy);
 		*count = owner.peers;
 		for (at = 0; capacity >= owner.peers && at < owner.peers; at++)
 			rows[at] = owner.row[at];
-		owner_unlock();
+		pthread_mutex_unlock(&owner_busy);
 		return KESTRIKE_OK;
 	}
 	for (at = 0; answer != NULL && at < calls && (next = strchr(answer, ',')) != NULL; at++)
@@ -514,13 +545,15 @@ static unsigned owner_found(const uint8_t *key)
 
 /*
  * A get of THE SCRIPTED OWNER: failed where it meets an owner that is gone,
- * else complete with the bytes the owner keeps under `key`, or missing.
+ * else ended as the act `gets` says, which is missing or the owner's own
+ * answer: complete with the bytes the owner keeps under `key`, or missing.
  */
 int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
 		     uint64_t intended_us, uint64_t deadline_us,
 		     kestrike_submit_result *result)
 {
 	kestrike_completion *completion;
+	uint8_t ending;
 	unsigned at;
 
 	(void)handle;
@@ -528,22 +561,19 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
 	(void)deadline_us;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	owner_lock();
-	owner_acted();
+	pthread_mutex_lock(&owner_busy);
+	ending = owner.gone ? KESTRIKE_OUTCOME_FAILED : owner_ending(&owner.getting);
+	owner.gone = 0;
 	at = owner_found(key);
-	if (owner.gone) {
-		owner.gone = 0;
-		completion = owner_submitted(KESTRIKE_OUTCOME_FAILED, result);
-		completion->endpoint_present = KESTRIKE_ABSENT;
-	} else if (at == owner.objects) {
-		(void)owner_submitted(KESTRIKE_OUTCOME_MISSING, result);
-	} else {
-		completion = owner_submitted(KESTRIKE_OUTCOME_COMPLETE, result);
+	if (ending == 0)
+		ending = at == owner.objects ? KESTRIKE_OUTCOME_MISSING : KESTRIKE_OUTCOME_COMPLETE;
+	completion = owner_submitted(ending, result);
+	if (ending == KESTRIKE_OUTCOME_COMPLETE) {
 		completion->bytes = owner.object[at].bytes;
 		completion->metadata_len = owner.object[at].metadata;
 		completion->body_len = owner.object[at].body;
 	}
-	owner_unlock();
+	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -554,15 +584,13 @@ int32_t kestrike_lend(kestrike_handle_token handle,
 	(void)handle;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	owner_lock();
-	owner_acted();
+	pthread_mutex_lock(&owner_busy);
 	owner.lent_len = 0;
 	result->loan.slot = 0;
-	result->loan.generation = ++owner.generation;
-	result->attempted_us = owner.now_us;
+	result->loan.generation = 1;
 	result->loan_present = KESTRIKE_PRESENT;
 	result->cause = 0;
-	owner_unlock();
+	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -575,21 +603,25 @@ int32_t kestrike_lent_write(kestrike_handle_token handle,
 	(void)loan;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	owner_lock();
+	pthread_mutex_lock(&owner_busy);
 	*written = len <= OWNER_ROOM ? len : 0;
 	memcpy(owner.lent, bytes, (size_t)*written);
 	owner.lent_len = (uint32_t)*written;
-	owner_unlock();
+	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
 /*
  * A put of THE SCRIPTED OWNER: unknown where it meets an owner that is gone,
- * ended as the act `puts` says where that is another ending than published,
- * failed with the owner's status among them, and else
- * published, the owner keeping the loan's bytes under the put's key in the
- * place of any it kept there. Under the act `moved` a session is activated at
- * the serving endpoint behind the publication.
+ * else ended as the act `puts` says. A submit that is refused gives no
+ * ticket and the cause of an invalid put. A put that ends failed states the
+ * owner's status, OWNER_REFUSAL and one more for each put that failed before
+ * it. Behind a put that ends unavailable a session is activated at the
+ * serving endpoint, as where an owner's session comes up while a put waits.
+ * The owner's own answer is published: it keeps the loan's bytes under the
+ * put's key, in the place of any it kept there, and under the act `moved` a
+ * session is activated at the serving endpoint behind the publication. An
+ * object beyond OWNER_OBJECTS ends the process.
  */
 int32_t kestrike_lent_put(kestrike_handle_token handle,
 			  kestrike_loan_token loan, const kestrike_put *put,
@@ -597,49 +629,48 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 {
 	kestrike_completion *completion;
 	kestrike_peer_row *row;
-	uint8_t ending;
+	uint8_t ending, boot;
 	unsigned at;
 
 	(void)handle;
 	(void)loan;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
-	owner_lock();
+	pthread_mutex_lock(&owner_busy);
 	row = &owner.row[owner.serving];
+	boot = (uint8_t)(row->owner_nonce[15] + 1);
+	ending = owner.gone ? KESTRIKE_OUTCOME_UNKNOWN : owner_ending(&owner.putting);
+	owner.gone = 0;
 	at = owner_found(put->key);
-	if (owner.gone) {
-		owner.gone = 0;
-		completion = owner_submitted(KESTRIKE_OUTCOME_UNKNOWN, result);
-		completion->endpoint_present = KESTRIKE_ABSENT;
-	} else if ((ending = owner_ending()) != KESTRIKE_OUTCOME_PUBLISHED) {
+	if (ending == OWNER_SUBMIT_REFUSED) {
+		result->ticket_present = KESTRIKE_ABSENT;
+		result->cause = KESTRIKE_CAUSE_INVALID;
+	} else if (ending != 0) {
 		completion = owner_submitted(ending, result);
-		completion->endpoint_present = KESTRIKE_ABSENT;
 		if (ending == KESTRIKE_OUTCOME_FAILED) {
-			completion->endpoint_present = KESTRIKE_PRESENT;
 			completion->status_present = KESTRIKE_PRESENT;
-			completion->status = OWNER_REFUSAL;
+			completion->status = OWNER_REFUSAL + owner.refusals++;
 		}
-	} else if (at == OWNER_OBJECTS || owner.lent_len != put->metadata_len + put->body_len) {
-		completion = owner_submitted(KESTRIKE_OUTCOME_NOT_STARTED, result);
-		completion->endpoint_present = KESTRIKE_ABSENT;
+		if (ending == KESTRIKE_OUTCOME_OWNER_UNAVAILABLE)
+			owner_session(owner.serving, boot, row->tenure_generation,
+				      row->tenure_epoch + 1);
 	} else {
+		if (at == OWNER_OBJECTS)
+			abort();
 		if (at == owner.objects)
 			owner.objects++;
 		memcpy(owner.object[at].key, put->key, sizeof owner.object[at].key);
 		owner.object[at].metadata = put->metadata_len;
 		owner.object[at].body = put->body_len;
-		owner.object[at].bytes = malloc(owner.lent_len + 1);
-		if (owner.object[at].bytes == NULL)
-			abort();
 		memcpy(owner.object[at].bytes, owner.lent, owner.lent_len);
 		(void)owner_submitted(KESTRIKE_OUTCOME_PUBLISHED, result);
 		if (owner.moving) {
 			owner.moving = 0;
-			owner_session(owner.serving, (uint8_t)(row->owner_nonce[15] + 1),
-				      row->tenure_generation, row->tenure_epoch + 1);
+			owner_session(owner.serving, boot, row->tenure_generation,
+				      row->tenure_epoch + 1);
 		}
 	}
-	owner_unlock();
+	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -648,7 +679,7 @@ int32_t kestrike_lent_release(kestrike_handle_token handle,
 {
 	(void)handle;
 	(void)loan;
-	return owner.acts == NULL ? KESTRIKE_REFUSED : KESTRIKE_OK;
+	return KESTRIKE_REFUSED;
 }
 
 /* A wait of THE SCRIPTED OWNER: the completion of the request `ticket` names. */
@@ -656,17 +687,12 @@ int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
 		      kestrike_taken *taken)
 {
 	(void)handle;
-	if (owner.acts == NULL)
+	if (owner.acts == NULL || ticket.entry >= OWNER_FLIGHT)
 		return KESTRIKE_REFUSED;
-	owner_lock();
-	memset(taken, 0, sizeof *taken);
-	taken->state = KESTRIKE_TAKEN_GONE;
-	if (ticket.entry < OWNER_FLIGHT && owner.flight[ticket.entry].used &&
-	    owner.flight[ticket.entry].generation == ticket.generation) {
-		taken->state = KESTRIKE_TAKEN_DONE;
-		taken->completion = owner.flight[ticket.entry].completion;
-	}
-	owner_unlock();
+	pthread_mutex_lock(&owner_busy);
+	taken->state = KESTRIKE_TAKEN_DONE;
+	taken->completion = owner.flight[ticket.entry].completion;
+	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
 }
 
@@ -686,10 +712,31 @@ int32_t kestrike_completion_release(kestrike_handle_token handle,
 	(void)handle;
 	if (owner.acts == NULL || ticket.entry >= OWNER_FLIGHT)
 		return KESTRIKE_REFUSED;
-	owner_lock();
+	pthread_mutex_lock(&owner_busy);
 	owner.flight[ticket.entry].used = 0;
-	owner_unlock();
+	pthread_mutex_unlock(&owner_busy);
 	return KESTRIKE_OK;
+}
+
+/*
+ * The C library's `nanosleep`, which the service calls for its wait ahead of
+ * a request it submits again. Under THE SCRIPTED OWNER the wait takes none
+ * of the host's time: it moves the owner's clock on by the time asked, so a
+ * case reads from a reply's times and counts how long the service waited.
+ */
+int nanosleep(const struct timespec *wait, struct timespec *left)
+{
+	int failed;
+
+	if (owner.acts == NULL) {
+		failed = clock_nanosleep(CLOCK_MONOTONIC, 0, wait, left);
+		errno = failed;
+		return failed == 0 ? 0 : -1;
+	}
+	pthread_mutex_lock(&owner_busy);
+	owner.now_us += (uint64_t)wait->tv_sec * 1000000 + (uint64_t)wait->tv_nsec / 1000;
+	pthread_mutex_unlock(&owner_busy);
+	return 0;
 }
 
 /*

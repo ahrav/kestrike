@@ -83,10 +83,17 @@
  * behind an attempt that ended otherwise than published, stopped or contained
  * it rests REST_US and submits the same key, version and bytes as a new
  * write, by this program's decision and never by the library's, while that
- * leaves time ahead of the step's deadline. Its reply states the count of its
- * attempts as `attempts` and, where the step did not publish, the owner's
- * status of the latest attempt that ended failed as `refused`, also where a
- * later attempt ended otherwise at the step's limit. For a put it published
+ * leaves time ahead of the step's deadline, until one attempt ends
+ * published. The header has a caller reconcile a put that ended unknown
+ * before it puts again; this program puts again with no reconciliation, as
+ * the exercise's one writer of its keys, which sends the same bytes each
+ * time: where an earlier attempt had published unread, the owner publishes
+ * the later one as a second write of the same object, or refuses it while
+ * the earlier one stands open. That is right for the exercise and no pattern
+ * for a service. Its reply states the count of its attempts as `attempts`
+ * and, where no attempt ended published, the owner's status of the latest
+ * attempt that ended failed as `refused`, also where a later attempt ended
+ * otherwise at the step's limit. For a put it published
  * the service reads the completion's deciding endpoint and that endpoint's
  * row, ahead of the submit of the request that published and behind its
  * completion, and states the session only where both reads hold the same
@@ -104,7 +111,8 @@
  * of the first complete get of the `get` step behind it, which the next `put`
  * clears. Once the start saw such a change, its `get` passes a miss of an
  * object put ahead of the change, the fill set among them, and of no object
- * put from the change on. Behind those facts stands the fact `peers`: the
+ * that a `put` published from the change on. Behind those facts stands the
+ * fact `peers`: the
  * rows kestrike_counters_peers gives, as the header gives them, a row for
  * each peer in the words' order once a turn of the polling thread has
  * finished, and none until then.
@@ -426,7 +434,8 @@ static int32_t lent_put(kestrike_handle_token handle, const uint8_t *key, const 
 }
 
 /*
- * Waits `wait_us` ahead of a request that is submitted again, AGAIN_US for
+ * Waits `wait_us`, which is below a second, ahead of a request that is
+ * submitted again, AGAIN_US for
  * one that did not start and REST_US for a put's new write, and returns
  * whether that leaves time ahead of `deadline_us`: a wait that ran late gives
  * no leave to submit at or behind the deadline.
@@ -791,8 +800,7 @@ static void keep(struct object object, const struct publisher *by, uint64_t took
 	const struct publisher *was = lasts > 0 ? &last[lasts - 1].by : NULL;
 	unsigned at, byte;
 
-	if (was != NULL && was->endpoint_read && was->session_read && by->endpoint_read &&
-	    by->session_read &&
+	if (was != NULL && was->session_read && by->session_read &&
 	    (was->endpoint != by->endpoint || was->generation != by->generation ||
 	     was->epoch != by->epoch || memcmp(was->nonce, by->nonce, sizeof by->nonce) != 0)) {
 		changed = (int)publishes;
@@ -830,15 +838,25 @@ static void keep(struct object object, const struct publisher *by, uint64_t took
 /*
  * Whether a get at `place` of the step `get`'s walk, the fill set and then
  * the published objects, may end missing: the start saw an owner change, and
- * the place is the fill set's or a published object's ahead of the first one
- * put from that change on. A cold owner misses what an earlier tenure held
- * alone. An object put again from the change on stands at a later place as
- * well, where its miss fails the step, so the walk passes no miss of an
- * object the owner that serves was given.
+ * the place is the fill set's, or a published object's that was put at no
+ * place from that change on. A cold owner misses what an earlier tenure held
+ * alone: an object put from the change on, also one that was put ahead of it
+ * as well, is one it holds, so its get returns the bytes at each place the
+ * object stands.
  */
 static int missable(unsigned place)
 {
-	return changed >= 0 && (place < 4 || place - 4 < (unsigned)changed);
+	const struct object *put;
+	unsigned later;
+
+	if (changed < 0 || place < 4)
+		return changed >= 0;
+	put = &published[place - 4];
+	for (later = (unsigned)changed; later < publishes; later++)
+		if (published[later].number == put->number &&
+		    published[later].generation == put->generation)
+			return 0;
+	return 1;
 }
 
 /* The instant `limit_ms` from now on the runtime's clock: a step's deadline. */
@@ -1083,8 +1101,8 @@ static int peered(kestrike_handle_token handle, struct line *text)
 static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 {
 	struct line text = { 0 }, us = { 0 };
-	uint64_t value[ASKS] = { 0 }, deadline_us, now_us, took_us = 0, hit_us = 0;
-	int step = asked(line, value), passed = 1, hit = 0, refused;
+	uint64_t value[ASKS] = { 0 }, deadline_us, now_us, took_us = 0;
+	int step = asked(line, value), passed = 1, refused;
 	uint32_t seed = (uint32_t)value[SEED], attempts;
 	struct object object = { ABSENT, seed, 0 };
 	struct publisher by;
@@ -1134,21 +1152,20 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 			ended = ran(handle, object, step, deadline_us, &text, &us);
 			passed &= ended.exact ||
 				  (ended.outcome == KESTRIKE_OUTCOME_MISSING && missable(at));
-			if (!hit && ended.outcome == KESTRIKE_OUTCOME_COMPLETE) {
-				hit = 1;
-				hit_us = ended.end_us;
+			/*
+			 * The time to the first hit behind an owner change: from the
+			 * `put` that met the change to the end of this step's first
+			 * complete get.
+			 */
+			if (met && ended.outcome == KESTRIKE_OUTCOME_COMPLETE) {
+				facts[FIRST_HIT] = (struct line){ 0 };
+				add(&facts[FIRST_HIT], "%" PRIu64,
+				    ended.end_us > met_us ? ended.end_us - met_us : 0);
+				kept |= 1u << FIRST_HIT;
+				met = 0;
 			}
 		}
-		/*
-		 * The time to the first hit behind an owner change: from the `put`
-		 * that met the change to the end of this step's first complete
-		 * get. The step takes the instant, with a complete get or none.
-		 */
-		if (met && hit) {
-			facts[FIRST_HIT] = (struct line){ 0 };
-			add(&facts[FIRST_HIT], "%" PRIu64, hit_us > met_us ? hit_us - met_us : 0);
-			kept |= 1u << FIRST_HIT;
-		}
+		/* The step takes the put's instant, with a complete get or none. */
 		met = 0;
 		answered(reply, passed && at == 4 + publishes, GOT, &text, &us);
 	} else if (step == MISS) {
