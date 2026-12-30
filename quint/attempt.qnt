@@ -31,7 +31,7 @@
 /// run apart from the searches of `step`, which sends each command alone and opens one fill at a time.
 /// A unit holds one checksummed chunk. A read changes nothing that a later step could depend on, so a run ends with its
 /// first read. After the recovery only reads run.
-module suffixAttempt {
+module attempt {
   const BOUND: int
   import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S from "./suffix"
 
