@@ -61,6 +61,10 @@ pub trait Supervisor: Send + Sync {
     fn leaves(&self) -> bool {
         false
     }
+
+    fn shares(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Default)]
@@ -75,6 +79,10 @@ impl Asked {
 impl Supervisor for Asked {
     fn contain(&self) {
         self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn shares(&self) -> bool {
+        true
     }
 }
 

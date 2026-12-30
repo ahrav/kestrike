@@ -1160,6 +1160,9 @@ pub(crate) fn unstopped(
     contained: bool,
 ) {
     let act = match (supervisor.leaves(), contained) {
+        _ if supervisor.shares() => {
+            "one owner of several in this process keeps the memory that the function can write, and that owner's own line behind this one states the act"
+        }
         (true, _) => LEFT,
         (false, true) => {
             "this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process"

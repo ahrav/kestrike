@@ -17,11 +17,13 @@ use std::sync::Arc;
 
 use super::{
     Cause, DataplaneConfig, Held, Native, ReleaseReport, ReleaseStage, Slot, Stages, Start,
-    StartError, Unstopped, behind, in_time,
+    StartError, Unstopped, behind, in_time, shortage,
 };
-use crate::bind::{BootMark, BootMarkRefusal, HeldRanges, HeldStart, Mappings, OwnerLock};
+use crate::bind::{
+    BootMark, BootMarkRefusal, HeldRanges, HeldStart, Mappings, NodePages, OwnerLock,
+};
 use crate::host::owners::Ran;
-use crate::host::several::{self, Closed};
+use crate::host::several::{self, Closed, Ground};
 use crate::host::several_start::{Given, Readied};
 use crate::native::dataplane::DataplaneError;
 use crate::native::dma::{DmaObserved, DmaReport};
@@ -60,10 +62,20 @@ pub trait DriveStage<'l, P: Platform, N: Driver> {
 }
 
 pub struct LentDrive<'b, 'l, N: Driver> {
-    pub drive: Drive<'l, N>,
-    pub registrations: &'b Registrations,
-    pub probe: &'b str,
+    pub(crate) drive: Drive<'l, N>,
+    pub(crate) registrations: &'b Registrations,
+    pub(crate) probe: &'b str,
     pub report: DmaReport,
+}
+
+impl<'b, N: Driver> LentDrive<'b, '_, N> {
+    pub fn registrations(&self) -> &'b Registrations {
+        self.registrations
+    }
+
+    pub fn probe(&self) -> &'b str {
+        self.probe
+    }
 }
 
 #[derive(Debug)]
@@ -81,6 +93,28 @@ pub struct SeveralEnded<R, E> {
     pub unlifted: Option<BootMarkRefusal>,
     /// Why a directory of this start stays in the hugepage pool behind the proven stop of every device.
     pub unreturned: Option<io::Error>,
+}
+
+const SPENT: &str =
+    "a bring-up took this start already, so this one takes no device and gives nothing back";
+impl<R, E> SeveralEnded<R, E> {
+    pub fn short_pool(
+        &self,
+        config: &DataplaneConfig<'_>,
+        held: Option<&HeldRanges>,
+        free: &NodePages,
+    ) -> Option<String> {
+        let head = DataplaneConfig {
+            arena: BufferConfig {
+                pools: &HEAD,
+                ..config.arena
+            },
+            ..*config
+        };
+        let unported = matches!(&self.release, Err(Stays::Stage(held)) if held.cause.unported());
+        let refused = (self.body.as_ref().err(), unported);
+        shortage(&head, refused, library(held).as_deref(), free)
+    }
 }
 
 pub(crate) fn library(held: Option<&HeldRanges>) -> Option<Arc<HeldStart>> {
@@ -107,13 +141,23 @@ where
     C: DriveStage<'l, P, N>,
     B: FnOnce(LentDrive<'_, 'l, N>) -> (Ran<Drive<'l, N>>, R),
 {
-    let given = ready.given();
-    if config.dma.allow_no_iommu && given.held.is_none() {
+    let Some(given) = ready.given() else {
+        // The earlier bring-up can have left a device that writes the start's files, so this end shows no stop.
+        return SeveralEnded {
+            body: Err(StartError::BootMark(SPENT.to_owned())),
+            release: Ok(ReleaseReport::default()),
+            stopped: false,
+            unlifted: None,
+            unreturned: None,
+        };
+    };
+    if given.admitted.ground() == Ground::Files && given.held.is_none() {
         let (lock, laid) = Laid::of(given);
         return unstarted(StartError::Unheld, (lock, laid));
     }
     let mut stages = Native {
         held: library(given.held),
+        observed: Some(given.observed),
         ..Native::default()
     };
     run(
@@ -154,7 +198,7 @@ where
     let (admitted, drive, owners) = (given.admitted, given.drive, given.cards.records());
     let owners = owners.as_slice();
     let (lock, mut laid) = Laid::of(given);
-    if config.dma.allow_no_iommu && laid.mark.is_none() {
+    if admitted.ground() == Ground::Files && laid.mark.is_none() {
         let unlaid = "the start laid no mark of the boot, and this host may run without an IOMMU";
         return unstarted(StartError::BootMark(unlaid.to_owned()), (lock, laid));
     }
@@ -236,7 +280,7 @@ where
         mappings: drive,
         supervisor,
         lines: Some(lines),
-        contained: observed.frames() == Some(false),
+        contained: observed.contained(),
         ran: Vec::new(),
         platform: PhantomData,
     };

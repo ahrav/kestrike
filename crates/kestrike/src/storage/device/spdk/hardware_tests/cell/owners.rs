@@ -369,6 +369,8 @@ impl<R: Ranges> owner_body::Owner for Process<'_, R> {
             client: None,
             returned: None,
             proof,
+            stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -442,6 +444,10 @@ impl<H: Holding> Holding for Closing<'_, H> {
             Turn::Stopped | Turn::Lending | Turn::Closing => {}
         }
         turned
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.holder.turn_beside(now_us)
     }
 
     fn close(&mut self, now_us: u64) {

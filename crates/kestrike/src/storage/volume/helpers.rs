@@ -286,6 +286,8 @@ impl Helpers {
         if pool.inline {
             return Ok(pool);
         }
+        #[cfg(not(all(test, loom)))]
+        let adopted = crate::host::panic_note::owner();
         for index in 0..limits.helpers {
             let (queue, sender) = (Arc::clone(&queue), sender.clone());
             let builder = thread::Builder::new().name(format!("recovery-{index}"));
@@ -297,6 +299,8 @@ impl Helpers {
                 )
             )]
             let handle = builder.spawn(move || {
+                #[cfg(not(all(test, loom)))]
+                crate::host::panic_note::adopt(adopted);
                 loop {
                     // The guard ends with the statement, so one job never blocks the queue.
                     let received = queue.lock().map(|queue| queue.recv());

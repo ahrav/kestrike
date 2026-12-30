@@ -2845,6 +2845,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             let ended = polled.is_ok() && !open(self.staging());
             let failed = ended && self.staging().failed_write;
+            if failed {
+                self.holder.unwritten();
+            }
             if (failed || quiet(&self.holder)) && self.leave(SeatPhase::Quiet) {
                 self.staging().failed_write = failed;
             }
@@ -3916,6 +3919,16 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     /// once the register reads prove it; until then, a removed controller
     /// included, every later call reports `Pending`.
     fn quiesce(&mut self) -> QuiesceStatus {
+        self.quiesced(true)
+    }
+}
+
+impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
+    pub(super) fn disable_shown(&self) -> bool {
+        self.stop.is_some_and(|report| report.proven)
+    }
+
+    pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus {
         if !H::DRIVER {
             return self.drain();
         }
@@ -3933,11 +3946,12 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         if let Some(stall) = self.stall.take() {
             stall();
         }
-        // SAFETY: advances the disable state machine and reads the registers
-        // of the attached controller; the masks come from the native layout.
-        let report = unsafe { Self::disable_step(self.ctrlr) };
-        self.stop = Some(report);
-        if !report.proven {
+        if !self.disable_shown() {
+            // SAFETY: advances the disable state machine and reads the registers
+            // of the attached controller; the masks come from the native layout.
+            self.stop = Some(unsafe { Self::disable_step(self.ctrlr) });
+        }
+        if !self.disable_shown() || !frees {
             return QuiesceStatus::Pending;
         }
         // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.
