@@ -160,7 +160,8 @@ fn named(hosts: &mut Vec<Host>, host: &str) -> Option<()> {
 ///
 /// The place of the first word that does not fit: its count among the words behind the command, in this
 /// module's own words. The place copies no word of the command line, so a refusal spells no path, digest or
-/// key that a slip put in another word's place.
+/// key that a slip put in another word's place. An optional word that stands in a fixed word's place is
+/// named, as one of this module's own: it is a right word ahead of its place.
 fn head<'a, const N: usize>(
     args: &'a [String],
     before: usize,
@@ -175,7 +176,16 @@ fn head<'a, const N: usize>(
                 return Err(format!("`{flag}`, word {count}, has no word behind it"));
             }
             [] => return Err(format!("`{flag}`, word {count}, is missing")),
-            _ => return Err(format!("word {count} is not `{flag}`")),
+            [word, ..] => {
+                let early = OPTIONAL.into_iter().find(|optional| word == optional);
+                return Err(match early {
+                    Some(optional) => format!(
+                        "word {count} is `{optional}`, an optional word, and `{flag}` stands ahead of every \
+                         optional word"
+                    ),
+                    None => format!("word {count} is not `{flag}`"),
+                });
+            }
         };
     }
     Ok((values, &args[2 * N..]))

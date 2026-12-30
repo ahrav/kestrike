@@ -325,7 +325,8 @@ fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
 
 /// Each line holds one slip, and its place is the slipped word's count behind the command, counted by hand.
 /// `slipped` has a key's shape and stands where a slip can put a key: in a flag's place, behind `--retire` and
-/// among the optional words.
+/// among the optional words. The three first lines hold an optional word ahead of a fixed one, as a
+/// retirement's `--retire` behind `--candidate` in `install`, where it stands in `check`.
 #[test]
 fn a_refused_word_of_check_or_install_is_named_by_its_count_and_not_printed() {
     let digest = "ab".repeat(32);
@@ -358,7 +359,24 @@ fn a_refused_word_of_check_or_install_is_named_by_its_count_and_not_printed() {
     let host = "is no host's number or names a host a second time";
     let none = "is none of `--prior`, `--prior-sha256`, `--retire`, `--lost` and `--uncompared`";
     let pair = "`--prior` and `--prior-sha256` stand one without the other".to_owned();
-    let cases: [(Vec<&str>, String); 18] = [
+    let early = |count: usize, optional: &str, fixed: &str| {
+        format!(
+            "word {count} is `{optional}`, an optional word, and `{fixed}` stands ahead of every optional word"
+        )
+    };
+    let cases: [(Vec<&str>, String); 21] = [
+        (
+            with(&["check", "--retire", "12"], &check[1..]),
+            early(1, "--retire", "--config"),
+        ),
+        (
+            [&install[..5], &["--retire", "12"], &install[5..]].concat(),
+            early(5, "--retire", "--sha256"),
+        ),
+        (
+            [&install[..9], &["--uncompared"], &install[9..]].concat(),
+            early(9, "--uncompared", "--directory"),
+        ),
         (vec!["check"], "`--config`, word 1, is missing".to_owned()),
         (
             check[..2].to_vec(),

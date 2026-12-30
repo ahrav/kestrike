@@ -1812,6 +1812,12 @@ Hold that instance to the one the step read as terminated, and stop where it is 
 for a host that the file lists `draining`. A start applies one check more than a tick or `check`: with no
 `population_cap` in `{config}` it refuses a file that lists no shard.
 
+Each word that a step adds to parts 4 and 5 (`--retire`, `--lost`, `--prior` with `--prior-sha256`, `--uncompared`)
+stands behind the last word that its part prints for the command and ahead of the redirections: behind
+`--candidate "$new"` in part 4, and behind `--directory {directory_file}` in part 5. In part 5 the place of part 4,
+ahead of `--sha256`, ends at exit 2 with an `expected` count of 1, and the counted line names the word and says
+that `--sha256` stands ahead of every optional word.
+
 An edit that adds a shard raises no census cap. Under a `{config}` with no `population_cap` the running unit keeps
 as its cap the shard count of the directory that it loaded at its start. From the tick that admits the edit,
 `cap_below` reads that cap and the higher shard count and `census-cap-below-shards` fires once, with
