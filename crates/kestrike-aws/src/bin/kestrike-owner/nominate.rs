@@ -101,7 +101,8 @@ pub(crate) const DONE: u8 = 0;
 /// standby, in the words that every record of such a takeover holds.
 pub(crate) const PREMISE: &str = "both owner hosts held the volume's attachment from the start; the loss \
     was a loss of the owner's processes, not of an instance; the listing was configured; a lab command \
-    nominated; the fixture clock ran. It is evidence for none of: a loss the control plane reports, a \
+    nominated; each owner's clock was the one its configuration named, the fixture where it names none. \
+    It is evidence for none of: a loss the control plane reports, a \
     detector's nomination, a trusted clock, expiry across a takeover. Two limits of the lab pair stand \
     beside it. The standby's attach record was written with no listing, for an attach that follows its \
     record, while this host's instance held the attachment from the start, so the record stands for an \

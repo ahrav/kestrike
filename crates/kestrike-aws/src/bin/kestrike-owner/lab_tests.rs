@@ -2484,8 +2484,9 @@ fn reset_fresh_over_an_assignment_of_another_incarnation_is_refused_by_name_with
 /// The premise of a lab takeover, what it is no evidence for, and the two
 /// limits of a lab pair's standby, written out.
 const PREMISE: &str = "both owner hosts held the volume's attachment from the start; the loss was a loss \
-    of the owner's processes, not of an instance; the listing was configured; a lab command nominated; the \
-    fixture clock ran. It is evidence for none of: a loss the control plane reports, a detector's \
+    of the owner's processes, not of an instance; the listing was configured; a lab command nominated; \
+    each owner's clock was the one its configuration named, the fixture where it names none. It is \
+    evidence for none of: a loss the control plane reports, a detector's \
     nomination, a trusted clock, expiry across a takeover. Two limits of the lab pair stand beside it. \
     The standby's attach record was written with no listing, for an attach that follows its record, while \
     this host's instance held the attachment from the start, so the record stands for an absence that did \

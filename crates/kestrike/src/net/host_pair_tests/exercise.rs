@@ -309,7 +309,8 @@
 //! - The premise line of `nominate`, on its standard error ahead of its first write
 //!   (`nominate: the premise of this run: ...`): both owner hosts held the volume's attachment from the
 //!   start; the loss was a loss of the owner's processes, not of an instance; the listing was configured;
-//!   a lab command nominated; the fixture clock ran. It is evidence for none of: a loss the control plane
+//!   a lab command nominated; each owner's clock was the one its configuration named, the fixture where
+//!   it names none. It is evidence for none of: a loss the control plane
 //!   reports, a detector's nomination, a trusted clock, expiry across a takeover. The line states two
 //!   limits of the lab pair beside it: the standby's attach record was written with no listing, for an
 //!   attach that follows its record, while the standby's instance held the attachment from the start, so
