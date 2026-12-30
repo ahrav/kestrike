@@ -10,7 +10,7 @@ use crate::net::put_tests::Scene;
 use crate::net::requests::RequestId;
 use crate::net::upload::UploadOutcome;
 use crate::sim::round::Actor;
-use crate::storage::CommandToken;
+use crate::storage::{AllocationId, CommandToken, WorkBudget};
 
 use super::reads::pending_reads;
 use super::{
@@ -148,6 +148,40 @@ fn version(bytes: &[u8], joined: &[u8], replacement: &[u8]) -> &'static str {
     }
 }
 
+/// Client 0's second upload of [`NAME`], an object of two fragments whose bytes differ from the first upload's,
+/// driven until it published.
+fn replaced(scene: &mut Scene<'_, '_>) -> Vec<u8> {
+    let replacement = payload(2 * FRAGMENT, 62);
+    let second = upload(scene, NAME, &replacement, 30_000_000);
+    for index in 0..2 {
+        let supplied = (0..400).any(|_| {
+            let taken = (scene.clients[0])
+                .supply(second, index, fragment(&replacement, index))
+                .is_ok();
+            if !taken {
+                drive(scene, 1);
+            }
+            taken
+        });
+        assert!(supplied, "premise: the second upload took fragment {index}");
+    }
+    assert_eq!(
+        uploaded(scene, second),
+        Some(UploadOutcome::Published),
+        "premise: a second PUT published under the key while the GET waited"
+    );
+    replacement
+}
+
+/// The allocation of the object a lookup of [`NAME`] finds, read on a registration of the scene's own.
+fn object(scene: &Scene<'_, '_>) -> Option<AllocationId> {
+    let mut reader = scene.storage.register().unwrap();
+    let lease = reader
+        .lookup(&key(NAME), 4, &mut WorkBudget::new(1 << 16))
+        .ok()?;
+    Some(lease.id())
+}
+
 /// A second PUT replaces the key while the GET waits for the seat. The GET joined the first upload's version,
 /// which is the key's object no longer, so it ends `RequestPressure`, the status of a declined read, with no
 /// byte handed out: its client's GET ends in pressure, and the caller may submit a fresh GET. An owner that
@@ -158,26 +192,8 @@ fn a_joined_get_whose_version_is_replaced_while_it_waits_for_a_read_seat_ends_re
  {
     scene(&PRINCIPALS, |mut scene| {
         let waiting = waiting(&mut scene);
-        let replacement = payload(2 * FRAGMENT, 62);
+        let replacement = replaced(&mut scene);
         assert_ne!(replacement, waiting.joined);
-        let second = upload(&mut scene, NAME, &replacement, 30_000_000);
-        for index in 0..2 {
-            let supplied = (0..400).any(|_| {
-                let taken = (scene.clients[0])
-                    .supply(second, index, fragment(&replacement, index))
-                    .is_ok();
-                if !taken {
-                    drive(&mut scene, 1);
-                }
-                taken
-            });
-            assert!(supplied, "premise: the second upload took fragment {index}");
-        }
-        assert_eq!(
-            uploaded(&mut scene, second),
-            Some(UploadOutcome::Published),
-            "premise: a second PUT replaced the key while the GET waited"
-        );
         let (outcome, bytes) = seated(&mut scene, &waiting);
         assert_eq!(
             (outcome, version(&bytes, &waiting.joined, &replacement)),
@@ -239,6 +255,43 @@ fn a_joined_get_whose_version_is_removed_while_it_waits_for_a_read_seat_ends_mis
             scene.clients[0].put_outcome(later),
             None,
             "premise: the later upload was open when the GET ended"
+        );
+    });
+}
+
+/// An INVALIDATE removes the joined version while the GET waits, and client 0's next upload of the key takes the
+/// slot the version left, the lowest free one of the key's window, at a later incarnation. The lookup then finds
+/// an object in the joined version's slot that is not that version, and the GET ends `RequestPressure` with no
+/// byte of it. An owner that compared the waiting GET's identity by its slot alone would answer it `Complete`
+/// with the later object's bytes.
+#[test]
+fn a_joined_get_reads_no_byte_of_a_later_object_in_the_slot_its_version_left() {
+    scene(&PRINCIPALS, |mut scene| {
+        let waiting = waiting(&mut scene);
+        let joined = object(&scene).expect("premise: the joined version is the key's object");
+        let mut budget = WorkBudget::new(1 << 12);
+        scene.owner.invalidate(&key(NAME), 4, &mut budget).unwrap();
+        assert_eq!(
+            object(&scene),
+            None,
+            "premise: the INVALIDATE removed the joined version"
+        );
+        let replacement = replaced(&mut scene);
+        assert_ne!(replacement, waiting.joined);
+        let later = object(&scene).expect("premise: the later upload's object is the key's object");
+        assert_eq!(
+            (
+                later.slot_index(),
+                later.incarnation() > joined.incarnation()
+            ),
+            (joined.slot_index(), true),
+            "premise: the later object stands in the joined version's slot at a later incarnation"
+        );
+        let (outcome, bytes) = seated(&mut scene, &waiting);
+        assert_eq!(
+            (outcome, version(&bytes, &waiting.joined, &replacement)),
+            (Some(Outcome::Pressure(Status::RequestPressure)), "no bytes"),
+            "the GET reads no byte of the object that took its version's slot"
         );
     });
 }
