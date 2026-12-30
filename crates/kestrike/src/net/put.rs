@@ -4658,6 +4658,12 @@ impl<'m> PutCore<'m> {
         }
     }
 
+    /// Whether a fragment passed its check since the last call of [`take_checked`](Self::take_checked).
+    #[inline(always)]
+    pub(super) fn has_checked(&self) -> bool {
+        self.checked_ahead
+    }
+
     /// `take_checked` consumes checked fragments in waiting-rank order. A PUT in `Claiming`, `Placing`, or `Filling::Priming` ends the scan before any higher rank.
     pub(super) fn take_checked<'s, 'a, C, P: Platform, D: Disk>(
         &mut self,
