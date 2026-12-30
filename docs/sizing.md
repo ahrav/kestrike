@@ -1433,7 +1433,11 @@ that fits no more keeps its request slot and waits with its deadline running,
 a get of at most 16,384 bytes of record in one list and a larger one in
 another, each list in order of arrival. It starts when the reads that end
 leave it room, and a get whose record passes the whole limit starts when the
-drive reads no record. A get gives its bytes back when the drive has delivered
+drive reads no record. A get that joined a fill and waits in a list behind the
+fill's end reads only the version it joined: where another put replaced that
+version before room came it ends in pressure with status 7 and reads nothing,
+and where the key holds no live object by then it ends `Missing`.
+A get gives its bytes back when the drive has delivered
 its record. It keeps its place and its read buffers until its client's receipt,
 up to 500 microseconds behind the last fragment where its client is not held
 up. So a client that answers late holds places and buffers of the owner and
