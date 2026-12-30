@@ -2860,9 +2860,8 @@ fn first_link_down(arrays: &str) -> String {
 /// capture's IPv6 program, through a [`SCRIPTED`] stand-in that prints
 /// `runs` one after another and the last of them on each further run,
 /// held to `census` where the case gives one.
-/// Returns how the run ended, held against the last of `runs`, and how
-/// many runs it took.
-fn settled_under(runs: &[&str], census: Option<Box<Census<'_>>>) -> (Ended, usize) {
+/// Returns the run's answer and how many runs it took.
+fn settled_answer(runs: &[&str], census: Option<Box<Census<'_>>>) -> (io::Result<String>, usize) {
     crate::exact_child::child_only();
     let fixture = Fixture::new(4096);
     let printed = fixture.root.join("scripted-runs");
@@ -2885,6 +2884,16 @@ fn settled_under(runs: &[&str], census: Option<Box<Census<'_>>>) -> (Ended, usiz
         .feed(SHOWS6)
         .finish();
     let ran = fs::read_to_string(&noted).map_or(0, |noted| noted.lines().count());
+    (answer, ran)
+}
+
+/// [`settled_answer`], with how the run ended, held against the last of
+/// `runs`, in the answer's place.
+fn settled_under(runs: &[&str], census: Option<Box<Census<'_>>>) -> (Ended, usize) {
+    let (answer, ran) = settled_answer(runs, census);
+    let last = runs
+        .last()
+        .expect("premise: a case scripts one run or more");
     (Ended::of(&answer, last), ran)
 }
 
@@ -3698,6 +3707,122 @@ fn a_route_on_a_device_named_dead_that_the_first_run_alone_lists_fails_the_run_a
             settled_through(&[down, &route("ens5")]),
             (Ended::Listed, 2),
             "the two flags: (how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// The fixture's two devices and an HSR device at interface index 9, whose
+/// details hold `count` as the sequence number of its supervision frames,
+/// which each frame it sends raises, and `members` behind them.
+fn links_with_a_count(count: u32, name: &str, members: &str) -> Vec<Link> {
+    let details = format!(
+        ",\"linkinfo\":{{\"info_kind\":\"hsr\",\"info_data\":{{\"slave1\":\"ens5\",\
+         \"seq_nr\":{count},\"supervision_addr\":\"01:15:4e:00:01:00\"}}}}{members}"
+    );
+    let mut links = links6();
+    links.push(Link::ether(9, name, "0a:00:00:00:00:09").with(&details));
+    links
+}
+
+/// A count of a link's details that traffic moves costs no run. `ip`
+/// prints a device's details under `-details` in the member `linkinfo`,
+/// a plain whole number that each frame raises among them, as the
+/// sequence number of an HSR device, and the binder reads no member of
+/// it. Here that number moves on every run of a capture's IPv6 program,
+/// on a device that is not the ENI, and nothing else does: the read
+/// settles in two runs and hands out the second run's output as that run
+/// printed it, the count of the second run in it. A compare of the whole
+/// element would find no two of the six runs alike and fail the read, and
+/// a read that handed out the copy it compared would lack the member.
+///
+/// The controls move one other thing on the second run, which then
+/// stays: another member of the device, which costs one run more, and
+/// the device's name, which the later runs then lack, so that read fails
+/// behind six runs.
+#[test]
+fn a_link_whose_details_hold_a_count_that_moves_on_every_run_settles_in_two_runs() {
+    let id = "bind::interrupted_listing_tests::\
+              a_link_whose_details_hold_a_count_that_moves_on_every_run_settles_in_two_runs";
+    exact_child::run(id, ALONE, || {
+        let printed = |count: u32, name: &str, members: &str| {
+            arrays6(&links_with_a_count(count, name, members), &own6())
+        };
+        let moving: Vec<String> = (17..23).map(|count| printed(count, "hsr0", "")).collect();
+        let moving: Vec<&str> = moving.iter().map(String::as_str).collect();
+        let (answer, ran) = settled_answer(&moving, None);
+        assert_eq!(
+            (answer.as_deref().map_err(ToString::to_string), ran),
+            (Ok(moving[1]), 2),
+            "a count alone moves: (the listing handed out, its runs)"
+        );
+        let one = printed(17, "hsr0", "");
+        let slower = printed(18, "hsr0", ",\"parentbus\":\"pci\"");
+        assert_eq!(
+            settled_through(&[&one, &slower]),
+            (Ended::Listed, 3),
+            "another member moves once: (how the settled listing run ended, its runs)"
+        );
+        let renamed = printed(18, "hsr9", "");
+        assert_eq!(
+            settled_through(&[&one, &renamed]),
+            (Ended::Unsettled, 6),
+            "the name moves once: (how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// A name that one run listed for a link and the later runs lack fails
+/// the read. The kernel keeps matching a rule by the index it resolved a
+/// name to, so a rule that selects by an alternative name of the ENI
+/// still selects the ENI once that name is gone, and a listing without
+/// the name shows no device for the rule.
+///
+/// In the first row the first run of a capture's IPv6 program lists the
+/// ENI with the alternative name `uplink0` and every later run lists it
+/// without. Each pair of later runs agrees and holds a link at the ENI's
+/// `ifindex`, and none holds that name there: the read fails behind six
+/// runs. A read that held a link by its `ifindex` alone would settle on
+/// its third run, on a listing without the name.
+///
+/// In the second row the second run alone lists the name, and the census
+/// moved across that run, so it does not count. The first and the third
+/// run count and agree, and neither holds the name: the read fails behind
+/// six runs. A read that asked the names of the runs that count alone
+/// would settle on its third run.
+///
+/// In the control every run but the first lists the name: a name that a
+/// link gains stands in the two runs that agree, and the read settles on
+/// its third run.
+#[test]
+fn a_link_s_name_that_one_run_listed_and_the_later_runs_lack_fails_the_run_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_link_s_name_that_one_run_listed_and_the_later_runs_lack_fails_the_run_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let plain = arrays6(&links6(), &own6());
+        let named = {
+            let links = [
+                Link::ether(5, "ens5", "0a:00:00:00:00:05"),
+                fake_links::ens6().altname("uplink0"),
+            ];
+            arrays6(&links, &own6())
+        };
+        assert_eq!(
+            settled_through(&[&named, &plain]),
+            (Ended::Unsettled, 6),
+            "a name of the first run alone: (how the settled listing run ended, its runs)"
+        );
+        assert_eq!(
+            settled_under(
+                &[&plain, &named, &plain],
+                Some(moved_across_the_second_run())
+            ),
+            (Ended::Unsettled, 6),
+            "a name of a run that does not count: (how the settled listing run ended, its runs)"
+        );
+        assert_eq!(
+            settled_through(&[&plain, &named]),
+            (Ended::Listed, 3),
+            "a name the link gains: (how the settled listing run ended, its runs)"
         );
     });
 }
