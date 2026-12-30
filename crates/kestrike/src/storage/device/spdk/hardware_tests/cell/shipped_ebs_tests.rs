@@ -58,7 +58,7 @@ const SIZES: Sizes = Sizes {
     volume_bytes: 1 << 30,
     keys_max: 98_240,
     object_bytes: 253_888,
-    engine_bytes: crate::host::config::ENGINE_BYTES,
+    engine_bytes: Some(crate::host::config::ENGINE_BYTES),
     rates: Some((OPERATIONS, BYTES_PER_SEC)),
 };
 
