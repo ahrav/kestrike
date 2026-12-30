@@ -1859,6 +1859,7 @@ where
                     let (volume, put) = (owner.volume_report(), owner.put_report());
                     *totals.borrow_mut() = serde_json::json!({
                         "received": base.received,
+                        "run_fragments": base.run_fragments,
                         "sent": base.sent,
                         "requests": serve.requests,
                         "completed": serve.completed,

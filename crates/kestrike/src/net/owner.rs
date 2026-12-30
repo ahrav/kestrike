@@ -494,6 +494,8 @@ pub struct OwnerReport {
     /// such a frame. A turn that unwound inside a datagram leaves the frames it handled in `get_frames` and that
     /// datagram out of this count.
     pub get_datagrams: u64,
+    /// `run_fragments` counts the PUT DATA frames for which `take_run` claimed a place.
+    pub run_fragments: u64,
     /// Refused frames of packed datagrams by the reason of the first check each failed, indexed by [`DropReason`]:
     /// `Version`, `Malformed`, `Unauthenticated` or `Session`. Receive refusals by reason are
     /// `dropped_by[r] + packed_dropped_by[r]`.
@@ -644,8 +646,6 @@ thread_local! {
     pub(super) static PAIRED_BARE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// PUT DATA frames passed to authentication as a group of three.
     pub(super) static TRIPLED_DATA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Groups of PUT DATA frames from which `take_run` claimed at least one place.
-    pub(super) static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// When `HELD_PLACES` is `Some`, `accept_data` queues claimed places for [`Owner::settle_held`].
     pub(super) static HELD_PLACES: std::cell::RefCell<Option<Vec<Place>>> = const { std::cell::RefCell::new(None) };
     /// Planted: a request is released while the device command of its read still holds its response buffers.
@@ -4314,11 +4314,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             &mut self.handing[keep..hand_over_at()],
         );
         if taken > 0 {
-            #[cfg(test)]
-            RUNS.set(RUNS.get() + 1);
             self.turn_fragment = true;
             self.handed += taken;
             self.report.handled += taken as u64;
+            self.report.run_fragments += taken as u64;
             self.offer_granted(run.table, now_us);
         }
         taken
