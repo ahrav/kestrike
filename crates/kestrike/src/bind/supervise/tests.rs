@@ -4615,7 +4615,7 @@ fn holder(stage: &Stage) -> Holder {
 }
 
 /// The final status of the run `incarnation` on a keyed stage's volume whose fresh first acquisition refused
-/// at the read of its records and reruns, as that end's own builder makes it
+/// at a bump its client did not send and reruns, as that end's own builder makes it
 /// (`host::recover::fresh_rerun_status`, through the early ends' fixture).
 fn fresh_refusal(stage: &Stage, incarnation: Incarnation) -> Status {
     let key = (&holder(stage), Shard::new(1).unwrap(), (1, incarnation));

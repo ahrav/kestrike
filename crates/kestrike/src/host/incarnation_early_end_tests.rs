@@ -895,18 +895,21 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
     assert_eq!(retiring, None, "a request to retire");
 }
 
-/// The final status of a fresh first acquisition whose step 1 failed its read of the records and reruns, as
-/// that end's own builder makes it (`recover::fresh_rerun_status`) for the run `key` names: from the recovery
+/// The final status of a fresh first acquisition whose bump the client did not send and that reruns, as that
+/// end's own builder makes it (`recover::fresh_rerun_status`) for the run `key` names: from the recovery
 /// status that one refused attempt of kind `fresh` leaves, read at the time its attempt started. Its entry
-/// reads kind `fresh`, outcome `refused` and the next step `stop`. The cases of a supervised host's sealed
-/// reports, which stand outside the host module, lay it out as a frame of a stub child.
+/// reads kind `fresh`, outcome `refused` and the next step `stop`. A store request that the class refused ends
+/// no cycle (`CycleEnd::of`), so an owner's process behind this refusal exits as a rerun and its supervisor
+/// starts the next one; behind a read of the records that failed as unavailable, the sequence's other rerun,
+/// that process's cycle ends and no successor follows. The cases of a supervised host's sealed reports,
+/// which stand outside the host module, lay the status out as a frame of a stub child that exits as a rerun.
 pub(crate) fn fresh_refusal_final(key: (&Holder, Shard, Run)) -> Status {
     let refusal = fresh::Refused {
-        check: fresh::Check::Records(StoreError::Unavailable),
+        check: fresh::Check::Bump(StoreError::Refused(crate::storage::store::Refusal::Unsent)),
         flip: None,
     };
     let recovery = refused(RecoveryKind::Fresh, RecoveryRefusal::from(&refusal));
-    let exit = Exit::Rerun(Rerun::Records);
+    let exit = Exit::Rerun(Rerun::Unactivated);
     fresh_rerun_status(key, &exit, &recovery, 0).expect("a fresh refusal's final status")
 }
 
