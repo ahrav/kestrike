@@ -3756,7 +3756,7 @@ fn twelve_sent<'a>(
     (core, id, wire)
 }
 
-/// Fragments 0 and 1 are eight below fragments 8 and 9, which the receipt names. Holes 3 to 7 have no named fragment of their own flow.
+/// Fragments 0 and 1 are eight below fragments 8 and 9, which the receipt names. Holes 3 to 7 have no named fragment of their own flow, so they go again alone 500 us behind the first receipt that shows them missing. A silence of one retry interval sends every fragment from the base on.
 #[test]
 fn a_hole_is_resent_at_once_where_its_own_flow_moved_on_and_behind_the_gap_wait_elsewhere() {
     let shared = arena(12);
@@ -3783,11 +3783,16 @@ fn a_hole_is_resent_at_once_where_its_own_flow_moved_on_and_behind_the_gap_wait_
     };
     assert!(core.receive(&mut requests, SESSION, &filled, 20));
     assert_eq!(staged(&mut core, &mut requests, 16), []);
-    core.tick(&mut requests, 519, &0);
+    core.tick(&mut requests, 509, &0);
     assert_eq!(staged(&mut core, &mut requests, 16), []);
-    core.tick(&mut requests, 520, &0);
-    let late: Vec<_> = (3..12).map(|index| (wire, index)).collect();
-    assert_eq!(staged(&mut core, &mut requests, 16), late);
+    core.tick(&mut requests, 510, &0);
+    let frames = |indexes: std::ops::Range<u32>| indexes.map(|at| (wire, at)).collect::<Vec<_>>();
+    assert_eq!(staged(&mut core, &mut requests, 16), frames(3..8));
+    assert_eq!(sent(&mut core, &mut requests, 510), []);
+    core.tick(&mut requests, 1_019, &0);
+    assert_eq!(staged(&mut core, &mut requests, 16), []);
+    core.tick(&mut requests, 1_020, &0);
+    assert_eq!(staged(&mut core, &mut requests, 16), frames(3..12));
 }
 
 #[test]

@@ -171,7 +171,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CBegin",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn put(", "digest": "97ea714325897b41099d0420a63d40997c0f5f44357367b494eef2773618312a"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn put(", "digest": "2b85c225fce6581597a265216bf1b9579bb979476ab6218ef53a8191aee6149d"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn send_marked(", "digest": "d01076d95f61005acde1b224e5a84477e5894b34a883fa5e33ceda48d1d40ea5"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub(super) fn handed(", "digest": "a5524e7b436bed7619f0b9446a6f7656725b09aebd2f715c4d3e00713c5db0a0"}
       ],
@@ -238,12 +238,12 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CAck",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutAck, Phase::Ready | Phase::Received) if upload.fits(header) =>", "digest": "70a14443ca1f27b817ce8ffff5700d48be135da38cbdb091d1ed6993b0954602"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutAck, Phase::Ready | Phase::Received) if upload.fits(header) =>", "digest": "bc3d299a236a0fe38f5babdf6ed45517671bb23cf76d66d043971055d4ad41a9"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn receipt(&mut self, index: u32, now_us: u64, retry_us: u64)", "digest": "9c89fb6e02c3d20723dafa9e9f85fa9b3e431e5a1f38c3084da5df82899c2365"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "fb7a28f6256719b10dd5ab22ed41c71b7eac55d9bf473518ac922e6e15e0fe05"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn release(slots: &mut [SourceSlot<'_>], free: &mut Option<u32>, upload: &mut Upload) -> bool", "digest": "5d644a506ab9dab076b188f7c53bde5d9fe955c5a40149f6d560f3a65cddf5ef"}
       ],
-      "note": "The arm for PUT ACK raises the grant, `receipt` raises the base and moves the upload to `Received` once the base covers every fragment, and `receive` then releases the passed slots. The arm also marks a hole for resend where its mask names a later fragment of the same flow, and brings the upload's retry forward for any other hole; the model's message redelivery covers both. Its first statement drops, with nothing written, an ACK whose receipt index is above the upload's count of fragments sent from fragment 0 with no gap. The model's owner sends an ACK only over credited fragments, each of which a `CSend` sent, so no step of `CAck` meets that refusal. An ACK that names the kept identity of an upload its resends ended makes that upload's PUT CANCEL due, as an AUTHORITY does, whatever its receipt index: the arm acts on an undecided upload alone."
+      "note": "The arm for PUT ACK raises the grant, `receipt` raises the base and moves the upload to `Received` once the base covers every fragment, and `receive` then releases the passed slots. The arm also marks a hole for resend where its mask names a later fragment of the same flow, and starts a wait of 500 microseconds for any other hole, behind which `scan` marks that hole alone; the model's message redelivery covers both. Its first statement drops, with nothing written, an ACK whose receipt index is above the upload's count of fragments sent from fragment 0 with no gap. The model's owner sends an ACK only over credited fragments, each of which a `CSend` sent, so no step of `CAck` meets that refusal. An ACK that names the kept identity of an upload its resends ended makes that upload's PUT CANCEL due, as an AUTHORITY does, whatever its receipt index: the arm acts on an undecided upload alone."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CResult",
@@ -266,7 +266,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CCancel",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn cancel(", "digest": "4fd556474f12ff82b97bb6e4786ec7011937997df438007a4d128baa30570525"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn cancel(", "digest": "f9fdeb107397b9e697f41f38e9bc8b549121a5f57346e8eea4812fe68e1cc505"}
       ],
       "note": "A handed upload is marked cancelled, queues PUT CANCEL and releases its slots; an unhanded one ends `NotStarted` at once. These are the model's two branches."
     },
@@ -680,7 +680,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "UBegin",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn put(", "digest": "97ea714325897b41099d0420a63d40997c0f5f44357367b494eef2773618312a"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn put(", "digest": "2b85c225fce6581597a265216bf1b9579bb979476ab6218ef53a8191aee6149d"},
         {"path": "crates/kestrike/src/net/client_namespace.rs", "quote": "pub fn admit(", "digest": "4fbe7c16bb330f7e2ab5cd582e02c8fb673629c76574cee95d21da89ec562706"}
       ],
       "note": "`UploadCore::put` admits the upload under the client namespace's next wire generation on a free wire slot (`ClientNamespace::admit`). The model's upload takes an identity the owner admitted; in the code the owner admits it at the upload's BEGIN."
@@ -688,7 +688,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "URetry",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "ebc6e60a25efdde01966a4f7571231229eab3fd1e57919c9adb074d27cf5afa6"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "150a643e3a5cb862717d359dd6a811db7311f86d90385037566d85298a0beb08"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn send_marked(", "digest": "d01076d95f61005acde1b224e5a84477e5894b34a883fa5e33ceda48d1d40ea5"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn frame(&self, now_us: u64) -> Header", "digest": "fb67f203fc82669d5d8e8ac65953f5303b8efef2f3cb1feb4fffe422d6a76418"}
       ],
@@ -710,7 +710,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "UExpire",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "ebc6e60a25efdde01966a4f7571231229eab3fd1e57919c9adb074d27cf5afa6"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "150a643e3a5cb862717d359dd6a811db7311f86d90385037566d85298a0beb08"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn uncertain(&self) -> UploadOutcome", "digest": "84c5b25410fcc1717e4294292c0f50af1495fae3cb85b0bf9f5a30a8f96337ab"}
       ],
       "note": "`scan` decides an upload whose deadline passed or whose resends ran out, `Unknown` once a send reached the transport (`uncertain`). The model's upload is always handed, so it expires only to `Unknown`."
