@@ -8,7 +8,7 @@ pub mod request;
 
 pub use machine::{
     Certified, Deadline, DeadlineError, ExitKind, Input, Limits, Planned, Position, Published,
-    StartError, State, Step, Then, Transferred,
+    StartError, State, Step, Then, Transferred, Writes,
 };
 pub use request::{
     AuthenticatedRequest, Binding, Kind, Ledger, OPERATIONS_MAX, PlannedRequest, REQUEST_LEN,

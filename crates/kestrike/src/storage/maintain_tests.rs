@@ -22,7 +22,7 @@ use super::publish_tests::{PAGE, RETRIES, index_config, storage_config};
 use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
 use super::volume::VolumeWatermarks;
-use super::{ConfigError, Finalization, Maintained};
+use super::{ConfigError, Finalization, MaintainDue, Maintained};
 use crate::index::{IndexConfig, ShardIndex};
 
 const SLOTS: usize = 40;
@@ -730,6 +730,20 @@ fn a_storage_without_watermarks_reports_no_domain() {
     let storage = storage_with(None);
     assert_eq!(storage.domain_report(), None);
     assert!(reserve_big(&storage).is_ok());
+}
+
+#[test]
+fn a_refused_run_stays_noted_behind_a_shorter_and_an_empty_note_until_a_maintenance_call_reads_it()
+{
+    for later in [1, 0] {
+        let storage = storage_capped(UNITS, Some(watermarks(3, 1)), crate::storage::IO_UNIT + 1);
+        assert_eq!(storage.domain_report().unwrap().kept_run, 0);
+        storage.await_runs(0, 2, 1);
+        storage.await_runs(0, later, 2);
+        maintain(&storage);
+        let kept = storage.domain_report().unwrap().kept_run;
+        assert_eq!(kept, 2, "a note of {later} units behind one of 2");
+    }
 }
 
 /// With members present and zero in-flight units, the headroom step evicts one member at `low_units - 1` free
@@ -3947,6 +3961,36 @@ fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() 
         ("one free run as long as the mark", base, 758, 756, false),
         ("one free run a unit under the mark", base, 757, 756, true),
         (
+            "free units as many as the mark, one of them in a run shorter than the smallest extent of late",
+            DomainReport {
+                unfit_units: 1,
+                ..base
+            },
+            758,
+            756,
+            true,
+        ),
+        (
+            "one free unit more beside that run",
+            DomainReport {
+                unfit_units: 1,
+                ..base
+            },
+            759,
+            756,
+            false,
+        ),
+        (
+            "twelve charges beside such runs on a volume whose victims leave by place",
+            DomainReport {
+                unfit_units: 244,
+                ..placed
+            },
+            1_000,
+            756,
+            false,
+        ),
+        (
             "no whole charge on a volume whose victims leave by the policy's order",
             base,
             1_000,
@@ -4507,5 +4551,692 @@ fn a_call_takes_two_victims_from_a_volume_under_its_mark_unless_a_fill_waits_or_
         maintain(&storage).evicted,
         12,
         "four free units are under half of the mark, so the first call takes the twelve units the volume lacks"
+    );
+}
+
+/// One caller of the maintenance stage over its own storage. The caller `by_word` leaves a call out while the
+/// call before it was settled and [`Storage::maintain_due`] reads `false`; the other caller calls in every turn.
+struct Caller<'s> {
+    storage: &'s Storage<TestPlatform>,
+    by_word: bool,
+    calls: u64,
+    reader: super::Registration<'s, TestPlatform>,
+    lease: Option<(u64, super::ExtentLease<'s, TestPlatform>)>,
+    claims: Vec<(u64, bool, u8, super::ExtentReservation<'s, TestPlatform>)>,
+    attempts: Vec<(u64, super::FillAttempt<'s, TestPlatform>)>,
+}
+
+/// What one turn's call did in each stage: fill service returned a record, certification moved the certificate,
+/// slot service returned an extent, expiry removed a resident, eviction took a victim.
+type Acts = [bool; 5];
+
+impl<'s> Caller<'s> {
+    fn over(storage: &'s Storage<TestPlatform>, by_word: bool) -> Self {
+        Self {
+            storage,
+            by_word,
+            calls: 0,
+            reader: storage.register().unwrap(),
+            lease: None,
+            claims: Vec::new(),
+            attempts: Vec::new(),
+        }
+    }
+
+    fn free_fill_records(&self) -> usize {
+        let free = |record: &super::fill::Record| *record == super::fill::Record::Free;
+        super::attempt_tests::records(self.storage)
+            .iter()
+            .filter(|record| free(record))
+            .count()
+    }
+
+    /// The turn's maintenance stage. `ended` holds when a fill attempt ended in the turn, which its owner reports
+    /// to the stage.
+    fn maintain(&mut self, ended: bool) -> Acts {
+        let settled = matches!(self.storage.maintain_due(), MaintainDue::Settled { .. });
+        if self.by_word && settled && !ended {
+            return [false; 5];
+        }
+        let free = self.free_fill_records();
+        let report = maintain(self.storage);
+        self.calls += 1;
+        [
+            self.free_fill_records() > free,
+            report.certify.ran && report.certify_stall.is_none(),
+            report.reclaimed_bytes > 0,
+            report.expired > 0,
+            report.evicted > 0,
+        ]
+    }
+
+    /// One turn of the drawn history: the acts that fall due, the drawn act, then the maintenance stage.
+    fn turn(&mut self, turn: u64, act: Drawn) -> Acts {
+        let storage = self.storage;
+        if self.lease.as_ref().is_some_and(|(due, _)| *due <= turn) {
+            self.lease = None;
+        }
+        let (due, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.claims)
+            .into_iter()
+            .partition(|(due, ..)| *due <= turn);
+        self.claims = held;
+        for (_, publishes, n, mut claim) in due {
+            if !publishes {
+                continue;
+            }
+            claim.mark_written();
+            if let Ok(completed) = claim.complete(key(n), u64::MAX, &mut generous()) {
+                let _ = completed.publish(RETRIES, &mut generous());
+            }
+        }
+        let attempts = self.attempts.len();
+        self.attempts.retain(|(due, _)| *due > turn);
+        let ended = self.attempts.len() != attempts;
+        match act {
+            Drawn::Idle => {}
+            Drawn::Publish { n, units, deadline } => {
+                if let Ok(mut claim) = reserve_units(storage, units) {
+                    claim.mark_written();
+                    if let Ok(completed) = claim.complete(key(n), deadline, &mut generous()) {
+                        let _ = completed.publish(RETRIES, &mut generous());
+                    }
+                }
+            }
+            Drawn::Claim {
+                n,
+                units,
+                turns,
+                publishes,
+            } => {
+                if let Ok(claim) = reserve_units(storage, units) {
+                    self.claims.push((turn + turns, publishes, n, claim));
+                }
+            }
+            Drawn::Invalidate { n } => {
+                let _ = super::attempt_tests::invalidate(storage, &key(n));
+            }
+            Drawn::Attempt { n, turns } => {
+                if let Ok(attempt) = super::attempt_tests::begin(storage, &key(n)) {
+                    self.attempts.push((turn + turns, attempt));
+                }
+            }
+            Drawn::Lease { n, turns } => {
+                if let Ok(lease) = lookup(&mut self.reader, &key(n), RETRIES) {
+                    self.lease = Some((turn + turns, lease));
+                }
+            }
+            Drawn::Clock { ticks } => storage.platform.ticks(&[Some(ticks)]),
+        }
+        self.maintain(ended)
+    }
+}
+
+fn reserve_units(
+    storage: &Storage<TestPlatform>,
+    units: usize,
+) -> Result<super::ExtentReservation<'_, TestPlatform>, ReserveError> {
+    let body = units * crate::storage::IO_UNIT - 300;
+    storage.reserve(Some(4), Some(body), &mut generous())
+}
+
+/// One act of a drawn history. `n` names the key, `turns` the turns an act holds what it took.
+#[derive(Debug, Clone, Copy)]
+enum Drawn {
+    Idle,
+    Publish {
+        n: u8,
+        units: usize,
+        deadline: u64,
+    },
+    Claim {
+        n: u8,
+        units: usize,
+        turns: u64,
+        publishes: bool,
+    },
+    Invalidate {
+        n: u8,
+    },
+    Attempt {
+        n: u8,
+        turns: u64,
+    },
+    Lease {
+        n: u8,
+        turns: u64,
+    },
+    Clock {
+        ticks: u64,
+    },
+}
+
+/// A history of `turns` acts drawn from `seed`: half of the turns idle, and each key published or claimed once.
+fn drawn_history(seed: u64, turns: u64) -> Vec<Drawn> {
+    const SECOND: u64 = 1_000_000_000;
+    let mut stream = super::seeded::SplitMix64::new(seed);
+    let mut next = 0u8;
+    let mut clock = 1;
+    (0..turns)
+        .map(|_| {
+            let units = 1 + stream.below(3) as usize;
+            let turns = 1 + stream.below(24);
+            let earlier = 1 + stream.below(u64::from(next.max(1))) as u8;
+            match stream.below(20) {
+                0..=3 if next < 250 => {
+                    next += 1;
+                    // One publication in three carries a deadline inside the history's clock.
+                    let deadline = match stream.below(3) {
+                        0 => (2 + stream.below(4)) * SECOND,
+                        _ => u64::MAX,
+                    };
+                    Drawn::Publish {
+                        n: next,
+                        units,
+                        deadline,
+                    }
+                }
+                4..=5 if next < 250 => {
+                    next += 1;
+                    Drawn::Claim {
+                        n: next,
+                        units,
+                        turns,
+                        publishes: stream.below(2) == 0,
+                    }
+                }
+                6 => Drawn::Invalidate { n: earlier },
+                7 if next < 250 => {
+                    next += 1;
+                    Drawn::Attempt { n: next, turns }
+                }
+                8 => Drawn::Lease { n: earlier, turns },
+                9 => {
+                    clock += stream.below(2) * SECOND;
+                    Drawn::Clock { ticks: clock }
+                }
+                _ => Drawn::Idle,
+            }
+        })
+        .collect()
+}
+
+/// The storage of the both-arms case: 24 units and 40 slots under marks of six units and four slots, admitting
+/// objects of three units.
+fn drawn_storage() -> Storage<TestPlatform> {
+    let body_cap = 3 * crate::storage::IO_UNIT - 300;
+    storage_arena(24, Some(watermarks(6, 4)), body_cap, 1, 0, SLOTS)
+}
+
+#[test]
+fn a_caller_that_asks_the_word_acts_in_each_stage_in_the_turns_of_a_caller_that_calls_in_every_turn()
+ {
+    const SEEDS: u64 = 400;
+    const TURNS: u64 = 160;
+    let (mut reached, mut calls) = ([0u32; 5], [0u64; 2]);
+    for seed in 0..SEEDS {
+        let history = drawn_history(seed, TURNS);
+        let storages = [drawn_storage(), drawn_storage()];
+        let mut every = Caller::over(&storages[0], false);
+        let mut word = Caller::over(&storages[1], true);
+        let mut acted = [false; 5];
+        for (turn, act) in history.iter().enumerate() {
+            let in_every = every.turn(turn as u64, *act);
+            let by_word = word.turn(turn as u64, *act);
+            assert_eq!(
+                by_word, in_every,
+                "seed {seed}, turn {turn}, behind {act:?}: the stages that acted, of fill service, \
+                 certification, slot service, expiry and eviction. A word that misses an input leaves out the \
+                 call that acts in this turn"
+            );
+            for (acted, now) in acted.iter_mut().zip(in_every) {
+                *acted |= now;
+            }
+        }
+        for (reached, acted) in reached.iter_mut().zip(acted) {
+            *reached += u32::from(acted);
+        }
+        calls[0] += every.calls;
+        calls[1] += word.calls;
+    }
+    assert!(
+        reached.iter().all(|histories| *histories >= 40),
+        "premise: each stage acts in forty histories or more: {reached:?}"
+    );
+    assert!(
+        2 * calls[1] < calls[0],
+        "premise: the word leaves out more than half of the calls: {calls:?}"
+    );
+}
+
+#[test]
+fn a_call_that_cleared_the_marks_of_read_members_and_took_no_victim_leaves_the_next_call_due() {
+    const APART: [u8; 9] = [2, 9, 16, 23, 30, 37, 44, 51, 58];
+    let storage = pool_under_a_mark_of_sixteen(&APART);
+    let mut reader = storage.register().unwrap();
+    for n in (1..=63u8).filter(|n| !APART.contains(n)) {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+    // Twice the least allowance funds a part of the hand's pass over the 54 read members in one call.
+    let work = 2 * storage.maintain_minimum();
+    let mut cleared = 0;
+    let mut calls = 0;
+    let taken = loop {
+        let report = open(storage.maintain(&mut WorkBudget::new(work)));
+        calls += 1;
+        assert!(
+            calls <= 54,
+            "the hand reaches a member whose mark it cleared"
+        );
+        if report.evicted > 0 {
+            break report.evicted;
+        }
+        assert!(
+            report.headroom.visited > 0 && report.more_work,
+            "premise: a call ahead of the first victim passes read members and reports more work: {report:?}"
+        );
+        cleared += report.headroom.visited;
+        assert_eq!(
+            storage.maintain_due(),
+            MaintainDue::Now,
+            "behind a call that passed {} read members, cleared their marks and took no victim, the next call is \
+             due with no input moved. A word that reads a call settled once it took no victim leaves the volume \
+             six units under its mark",
+            report.headroom.visited
+        );
+    };
+    assert!(
+        cleared >= 14 && taken >= 1,
+        "premise: the calls ahead of the first victim cleared the marks of {cleared} members, and the call \
+         behind them took {taken}"
+    );
+}
+
+/// Reads every key of `keys` once through one registration.
+fn read_each(burst: &Burst, keys: std::ops::Range<u32>) {
+    let mut reader = burst.storage.register().unwrap();
+    for n in keys {
+        assert!(
+            lookup(&mut reader, &burst_key(n), RETRIES).is_ok(),
+            "premise: key {n} stands"
+        );
+    }
+}
+
+#[test]
+fn a_call_over_1_300_read_residents_visits_512_members_and_the_third_call_takes_the_oldest() {
+    use super::evict::HAND_PASS;
+    let burst = Burst::at_rest(1_300, 4, true);
+    read_each(&burst, 0..1_300);
+    burst.publish(1);
+    let mut calls = Vec::new();
+    for _ in 0..3 {
+        let (report, removed) = burst.call(&mut generous());
+        calls.push((report.headroom.visited, removed, report.more_work));
+    }
+    assert_eq!(
+        HAND_PASS, 512,
+        "premise: the bound the counts below are worked from"
+    );
+    assert_eq!(
+        calls[..2],
+        [(512, vec![], true), (512, vec![], true)],
+        "each call's visits, the keys it removed and whether it asks for another call, at an allowance that \
+         funds 13,000 visits: the hand passes 512 read residents in each of two calls and each asks for the \
+         next. The wrong form visits all 1,302 members in the first call, as far as its allowance reaches"
+    );
+    assert_eq!(
+        (calls[2].0, &calls[2].1),
+        (278, &vec![0]),
+        "the third call passes the last 276 read residents and the object just published, returns to the \
+         tail and takes the oldest resident"
+    );
+}
+
+/// 1,000 residents of one unit under a mark of 80, of the free slots or with `units` of the free units, at rest
+/// with the mark just met. The volume then owes the mark one for each fill.
+fn at_a_mark_of_eighty(units: bool) -> Burst {
+    let (marks, held, slots) = match units {
+        true => (watermarks(80, 4), 1_000 + 80, 1_200),
+        false => (watermarks(2, 80), 2 * 1_080, 1_080),
+    };
+    let burst = Burst {
+        storage: storage_arena(held, Some(marks), 200, 1, 0, slots),
+        residents: 1_000,
+        published: Cell::new(0),
+    };
+    burst.publish(1_000);
+    let rest = maintain(&burst.storage);
+    let domain = rest.domain.expect("premise: the call reads the domain");
+    let read = match units {
+        true => domain.free_units,
+        false => domain.free_slots as u64,
+    };
+    assert_eq!((rest.evicted, read), (0, 80), "premise: {domain:?}");
+    burst
+}
+
+/// The keys that calls of `work` steps remove until one finds the marks met, and the most members a call visited.
+fn removed_until_met(burst: &Burst, work: usize) -> (Vec<u32>, usize) {
+    let (mut removed, mut most) = (Vec::new(), 0);
+    for _ in 0..4_000 {
+        let (report, keys) = burst.call(&mut WorkBudget::new(work));
+        removed.extend(keys);
+        most = most.max(report.headroom.visited);
+        if report.domain.is_some_and(|domain| !domain.short()) {
+            return (removed, most);
+        }
+    }
+    panic!("premise: the calls meet the marks: {removed:?}");
+}
+
+#[test]
+fn a_volume_that_owes_over_an_eighth_of_a_mark_takes_each_64th_read_resident_in_a_row_down_to_the_eighth()
+ {
+    let sixty_fourths = |victims: u32| (1..=victims).map(|row| 64 * row - 1);
+    for units in [false, true] {
+        for (fills, owed_over) in [(10, 0), (11, 1), (25, 15)] {
+            let burst = at_a_mark_of_eighty(units);
+            read_each(&burst, 0..1_000);
+            burst.publish(fills);
+            let (removed, most) = removed_until_met(&burst, 1 << 16);
+            let expected: Vec<u32> = sixty_fourths(owed_over)
+                .chain(0..fills as u32 - owed_over)
+                .collect();
+            assert_eq!(
+                removed, expected,
+                "{fills} fills owe a mark of 80 {fills}, of units: {units}, and one part in eight is 10. For \
+                 each victim owed beyond 10 the hand clears 63 marks and takes the 64th read resident. At 10 \
+                 it passes every read resident, returns to the tail at the objects just published and takes \
+                 the oldest residents, whose marks it cleared. The form with no bound takes the oldest in \
+                 each row, behind 1,000 visits; the form that bounds every walk takes a 64th resident at 10"
+            );
+            assert!(most <= super::evict::HAND_PASS, "{most} visits in a call");
+        }
+    }
+}
+
+#[test]
+fn a_row_of_read_residents_runs_on_through_calls_that_fund_fewer_visits_than_it_holds() {
+    let burst = at_a_mark_of_eighty(false);
+    read_each(&burst, 0..1_000);
+    burst.publish(11);
+    let least = burst.storage.maintain_minimum();
+    let (removed, most) = removed_until_met(&burst, least);
+    assert!(
+        most < 64,
+        "premise: a call at the storage's least of {least} steps ends inside a row: {most} visits"
+    );
+    assert_eq!(
+        removed,
+        [63, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "the first victim is the 64th read resident, over the calls that its row spans. The wrong form counts \
+         a row anew in each call, reaches no 64th resident and takes the oldest behind 1,000 visits"
+    );
+}
+
+#[test]
+fn a_whole_row_that_ends_at_an_object_just_published_and_read_takes_the_oldest_resident() {
+    let burst = at_a_mark_of_eighty(false);
+    burst.publish(40);
+    read_each(&burst, 0..1_040);
+    let (removed, _) = removed_until_met(&burst, 1 << 16);
+    let expected: Vec<u32> = (1..=15).map(|row| 64 * row - 1).chain(0..25).collect();
+    assert_eq!(
+        removed, expected,
+        "1,040 members are read and the volume owes 40 slots of a mark of 80. The hand takes the last read \
+         resident of 15 rows. The 16th row ends at key 1,023, one of the 40 bound since the marks were last \
+         met, so the hand passes it and the rest of them, returns to the tail and takes the oldest residents, \
+         whose marks it cleared. The form that ends a row at any member takes key 1,023 behind its PUT"
+    );
+}
+
+#[test]
+fn a_calm_mix_loses_its_unread_residents_alone_behind_rows_of_190_read_ones() {
+    let burst = at_a_mark_of_eighty(false);
+    let mut removed = Vec::new();
+    for round in 0..4 {
+        for row in 0..5 {
+            read_each(&burst, 200 * row..200 * row + 190);
+        }
+        burst.publish(10);
+        removed.extend(removed_until_met(&burst, 1 << 16).0);
+        assert_eq!(removed.len(), 10 * (round + 1), "a victim for each fill");
+    }
+    let unread: Vec<u32> = (0..4)
+        .flat_map(|row| 200 * row + 190..200 * row + 200)
+        .collect();
+    assert_eq!(
+        removed, unread,
+        "10 fills a round owe a mark of 80 one part in eight of it, so in each round the hand passes the 190 \
+         read residents at its place and takes the 10 unread ones behind them, and no read resident goes. The \
+         form that ends each walk at the 64th read resident takes three read ones in each round"
+    );
+}
+
+#[test]
+fn a_pass_over_600_unpublished_residents_reads_blocked_at_the_call_that_ends_it() {
+    let storage = storage_arena(2 * 604 + 2, Some(watermarks(2, 4)), 200, 1, 0, 604);
+    storage.platform.ticks(&[Some(1)]);
+    let burst = Burst {
+        storage,
+        residents: 0,
+        published: Cell::new(0),
+    };
+    let held: Vec<_> = (0..600_u32)
+        .map(|n| {
+            let mut claim = burst
+                .storage
+                .reserve(Some(4), Some(100), &mut generous())
+                .expect("premise: a free slot for each resident");
+            claim.mark_written();
+            let completed = claim.complete(burst_key(1_000 + n), u64::MAX, &mut generous());
+            let Ok(completed) = completed else {
+                panic!("premise: the resident binds");
+            };
+            completed
+        })
+        .collect();
+    burst.publish(1);
+    let blocked: Vec<bool> = (0..2)
+        .map(|_| burst.call(&mut generous()).0.blocked_by_readers_or_io)
+        .collect();
+    assert_eq!(
+        blocked,
+        [false, true],
+        "a pass from the tail over 600 residents that are bound and not published, and the object just \
+         published, ends in the second call of 512 visits, and that call reads the volume as blocked. The \
+         wrong form begins each call's walk anew, takes the second call's walk for a pass that began in the \
+         middle of the queue, and reads no call as blocked"
+    );
+    drop(held);
+}
+
+const SCENE_RESIDENTS: u32 = 2_000;
+const SCENE_GETS: u32 = 19;
+
+#[derive(Clone, Copy)]
+enum SceneReads {
+    /// The first `hot` keys of the fill, drawn evenly; `marked` reads each
+    /// once ahead of the first fill.
+    Set { hot: u32, marked: bool },
+    /// The last `newest` keys written, drawn evenly.
+    Newest { newest: u32 },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct SceneTally {
+    gets: u64,
+    missed: u64,
+    /// `missed` within the first `SCENE_RESIDENTS` fills.
+    missed_first_round: u64,
+    most_visits: usize,
+}
+
+/// A full pool of `SCENE_RESIDENTS` one-unit objects takes four times
+/// `SCENE_RESIDENTS` fills of new keys. Maintenance calls follow each fill
+/// until a call's report clears `more_work`, then `SCENE_GETS` reads follow,
+/// and a read that finds its key gone publishes the key again.
+fn read_scene(reads: SceneReads) -> SceneTally {
+    let burst = Burst::at_rest(SCENE_RESIDENTS, 4, true);
+    let mut tally = SceneTally::default();
+    let mut written: Vec<u32> = (0..SCENE_RESIDENTS).collect();
+    let put = |n: u32, tally: &mut SceneTally| {
+        let mut claim = burst
+            .storage
+            .reserve(Some(4), Some(100), &mut generous())
+            .expect("premise: a free slot for each fill");
+        claim.mark_written();
+        let completed = claim.complete(burst_key(n), u64::MAX, &mut generous());
+        let published = completed.ok().unwrap().publish(RETRIES, &mut generous());
+        published.unwrap();
+        for call in 0.. {
+            let report = maintain(&burst.storage);
+            tally.most_visits = tally.most_visits.max(report.headroom.visited);
+            if !report.more_work {
+                break;
+            }
+            assert!(call < 64, "premise: the calls behind a fill come to rest");
+        }
+    };
+    if let SceneReads::Set { hot, marked: true } = reads {
+        read_each(&burst, 0..hot);
+    }
+    let mut draw = 14_u64;
+    for fill in 0..4 * SCENE_RESIDENTS {
+        put(SCENE_RESIDENTS + fill, &mut tally);
+        written.push(SCENE_RESIDENTS + fill);
+        let mut reader = burst.storage.register().unwrap();
+        for _ in 0..SCENE_GETS {
+            draw = draw
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let drawn = (draw >> 33) as usize;
+            let n = match reads {
+                SceneReads::Set { hot, .. } => (drawn % hot as usize) as u32,
+                SceneReads::Newest { newest } => {
+                    written[written.len() - 1 - drawn % newest as usize]
+                }
+            };
+            tally.gets += 1;
+            if lookup(&mut reader, &burst_key(n), RETRIES).is_err() {
+                tally.missed += 1;
+                tally.missed_first_round += u64::from(fill < SCENE_RESIDENTS);
+                put(n, &mut tally);
+                written.push(n);
+            }
+        }
+    }
+    assert_eq!(
+        tally.gets, 152_000,
+        "premise: 19 reads behind each of 8,000 fills"
+    );
+    assert!(
+        tally.most_visits <= super::evict::HAND_PASS,
+        "a maintenance call visited {} members",
+        tally.most_visits
+    );
+    let live = burst.storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let nodes = tables.queue().nodes();
+    super::policy::check_domain(&nodes, tables.domain, |slot| {
+        use super::tables::SlotState;
+        matches!(
+            live.gate_state(slot).0,
+            SlotState::Resident | SlotState::Retired
+        )
+    });
+    access.release();
+    tally
+}
+
+#[test]
+fn a_read_set_under_nine_tenths_of_a_full_pool_loses_no_read_object() {
+    for hot in [1_200, 1_600, 1_780] {
+        let tally = read_scene(SceneReads::Set { hot, marked: true });
+        assert_eq!(
+            tally.missed, 0,
+            "{hot} of 2,000 residents are read, 19 reads a fill, and each fill is a key nobody reads. The other \
+             residents and the fills stand ahead of the newest tenth, so each victim is an unread object: \
+             {tally:?}"
+        );
+    }
+}
+
+#[test]
+fn a_read_set_of_95_in_100_of_a_full_pool_loses_no_more_reads_than_5_308_of_152_000() {
+    let tally = read_scene(SceneReads::Set {
+        hot: 1_900,
+        marked: true,
+    });
+    assert!(
+        tally.missed <= 5_308,
+        "1,900 of 2,000 residents are read, more than the nine tenths the newest tenth leaves, so the hand \
+         clears each mark it meets, returns to the tail at the spared fills and takes read objects: {} of \
+         152,000 reads found their key gone, 3.5 in 100, which is the hand's count in this scene with its \
+         clearing spread over calls of 512 visits. A form that loses more than that here is no gain: \
+         {tally:?}",
+        tally.missed
+    );
+}
+
+#[test]
+fn readers_of_the_newest_quarter_half_and_eight_tenths_keep_their_keys_and_no_call_visits_over_512_members()
+ {
+    for (newest, most) in [(500, 0), (1_000, 15), (1_600, 304)] {
+        let tally = read_scene(SceneReads::Newest { newest });
+        assert!(
+            tally.missed <= most,
+            "every read asks a key drawn from the last {newest} keys written, 19 reads a fill, over a pool of \
+             2,000: {} of 152,000 reads found their key gone for a bound of {most} (none; 0.01; 0.2 in 100). \
+             The keys the readers have left stand at the tail with their marks, and the newest keys are the \
+             readers' next, so a hand that takes the newest unread keys, or that takes a member it has just \
+             cleared, loses keys the readers still ask: {tally:?}",
+            tally.missed
+        );
+    }
+}
+
+#[test]
+fn the_first_round_behind_a_start_with_no_mark_loses_304_reads_of_a_set_of_1_200_and_none_behind_it()
+ {
+    let tally = read_scene(SceneReads::Set {
+        hot: 1_200,
+        marked: false,
+    });
+    assert!(
+        tally.missed_first_round <= 304 && tally.missed == tally.missed_first_round,
+        "1,200 of 2,000 residents are read from a start at which no member carries a mark: {} reads found \
+         their key gone in the first 2,000 fills and {} in all, for a bound of 304, each a key that no read \
+         had reached when the first victims left: {tally:?}",
+        tally.missed_first_round,
+        tally.missed
+    );
+}
+
+#[test]
+fn free_units_over_the_low_mark_beside_both_wanted_runs_leave_a_pool_of_small_members_at_rest() {
+    let read = DomainReport {
+        members: 7_432,
+        charge_units: 63,
+        used_units: 7_432,
+        low_units: 758,
+        min_free_slots: 0,
+        free_units: 806,
+        placeable_units: 126,
+        longest_run: 63,
+        kept_run: 63,
+        runs_free: 2,
+        runs_out: 0,
+        runs_wanted: 2,
+        ..ready(6).domain_report().unwrap()
+    };
+    assert!(
+        !read.runs_short(),
+        "premise: both wanted runs stand free: {read:?}"
+    );
+    assert!(
+        !read.short(),
+        "806 units stand free over a mark of 758 and both runs stand, so no one-unit member leaves: {read:?}"
     );
 }

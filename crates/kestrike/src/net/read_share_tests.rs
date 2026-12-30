@@ -118,7 +118,7 @@ fn stream_visited(keys: u8, read_commands: u32, step: u64, read_ahead: u8) -> (V
     let receive = pool();
     let client_pool = super::packet::test_pool(8 * u32::from(keys) + 32, 8).unwrap();
     let releases = Releases::new(u32::from(keys), &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 1, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 1, [Faults::default(); 2]);
     let objects: Vec<Vec<u8>> = (0..keys).map(|n| payload(LEN, 40 + u64::from(n))).collect();
     let slots = u32::from(keys);
     let caps = Caps { slots, ..CAPS };

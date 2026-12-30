@@ -1209,7 +1209,7 @@ fn asked_by_key<'s>(
 }
 
 #[test]
-fn a_two_extent_object_s_read_asks_its_admission_with_its_last_record_s_sector() {
+fn a_two_extent_object_s_read_asks_its_admission_with_its_last_record_s_payload() {
     let _sessions = restart_sessions();
     let storage = sequence_storage();
     let buffers = arena_with(8, 4);
@@ -1222,11 +1222,36 @@ fn a_two_extent_object_s_read_asks_its_admission_with_its_last_record_s_sector()
     );
     assert_eq!(
         asked,
-        [EXTENT_PAYLOAD + 512],
-        "one full extent, and the one sector of a last record of a header and {LAST} bytes"
+        [EXTENT_PAYLOAD + LAST as u64],
+        "one full extent, and the {LAST} payload bytes of its last record"
     );
     let (asked, _) = asked_by_key(&storage, &mut device, (false, false));
     assert_eq!(asked, [2 * EXTENT_PAYLOAD], "two full extents with no look");
+}
+
+#[test]
+fn a_one_extent_object_s_read_asks_its_admission_with_its_payload_where_the_gate_is_free() {
+    let _sessions = restart_sessions();
+    let storage = sequence_storage();
+    let buffers = arena_with(8, 4);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &KEY, 0, &[0x5a; 8_192]);
+    let (asked, refused) = asked_by_key(&storage, &mut device, (true, false));
+    assert_eq!(
+        refused.err(),
+        Some(KeyReadError::Read(ReadRefusal::Declined))
+    );
+    assert_eq!(
+        asked,
+        [8_192],
+        "the 8,192 payload bytes of a record that its header carries into the sector ending at 8,704"
+    );
+    let (asked, _) = asked_by_key(&storage, &mut device, (false, false));
+    assert_eq!(asked, [8_704], "the record's last sector with no look");
+    let held = storage.live_pool().unwrap().lock().unwrap();
+    let (asked, _) = asked_by_key(&storage, &mut device, (true, false));
+    assert_eq!(asked, [8_704], "the record's last sector under a busy gate");
+    drop(held);
 }
 
 #[test]

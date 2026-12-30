@@ -15,6 +15,8 @@ pub enum DeviceStatus {
     Nvme(u16),
     /// A kernel I/O result: bytes transferred when non-negative, a negated `errno` otherwise.
     Kernel(i32),
+    /// The device accepted only a prefix of a command's parts, and every part of that prefix finished.
+    Unsent,
 }
 
 /// What a completion means for its command.
@@ -36,7 +38,7 @@ impl DeviceStatus {
     pub fn generic_code(self) -> Option<u16> {
         match self {
             Self::Nvme(raw) if raw & 0x0E00 == 0 => Some((raw >> 1) & 255),
-            Self::Nvme(_) | Self::Kernel(_) => None,
+            Self::Nvme(_) | Self::Kernel(_) | Self::Unsent => None,
         }
     }
 
@@ -60,7 +62,7 @@ impl DeviceStatus {
     pub fn classify(self, requested: u32) -> Classification {
         match self {
             Self::Nvme(raw) if raw & NVME_STATUS_MASK == 0 => Classification::Success,
-            Self::Nvme(_) => Classification::Failed,
+            Self::Nvme(_) | Self::Unsent => Classification::Failed,
             Self::Kernel(result) => match u32::try_from(result) {
                 Ok(done) if done == requested => Classification::Success,
                 Ok(transferred) if transferred < requested => Classification::Short { transferred },

@@ -59,6 +59,7 @@ fn rig(bdf: &str, function: impl FnOnce(&Path)) -> Rig {
         format!("{MARK}\n"),
     )
     .unwrap();
+    super::super::super::withheld_tests::record_mark(&setup.state, MARK);
     Rig {
         setup,
         env: Environment::detached(),

@@ -123,6 +123,9 @@ const MAKERS: &[(&str, &str)] = &[
     ),
     // `launch` builds an `/usr/bin/env` command for the executable named by `--fio`.
     ("src/tools/measure_judge.rs", "launch"),
+    ("src/tools/measure_host/run/command.rs", "listed"),
+    ("src/tools/measure_raw/disk/spdk.rs", "bind_once"),
+    ("src/tools/measure_raw/disk/spdk.rs", "release"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),
     ("src/tools/measure_trace/linux/trace.rs", "traced"),

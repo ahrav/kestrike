@@ -2,7 +2,8 @@
 //! inline lane. Each case takes the mutex at one point of one step: at its sample, by holding it across the turn
 //! that submits the step; and behind the store's commit of its write, by the storage's plant of a held mutex at
 //! the suffix entry, which stands from that commit until the submitting turn returned. Two cases hand the duties a
-//! step's completion themselves, behind ends they committed to the record. The property each case holds: the ends
+//! step's completion themselves, behind ends they committed to the record. One case holds an INVALIDATE on the turn
+//! that sends the step, so the step shares its lane job with a page write. The property each case holds: the ends
 //! the store committed stand in the log on the turn that adopts the step that lost the try, or on the first turn
 //! whose try lands where the case holds the mutex across that turn as well, and the sample's own writes are made
 //! by a step one turn behind the adoption, with no step period between and where the log shows no need as well;
@@ -10,6 +11,7 @@
 //! stays owed until its block is written, and a poisoned mutex ends the debt. A control holds that an end the
 //! store did not commit moves no end of the log.
 
+use super::super::cover_tests::{entry, hold, key_on, pages};
 use super::*;
 use crate::failover::records::{Namespace, Record as _};
 use crate::storage::SUFFIX_BUSY;
@@ -141,6 +143,9 @@ struct Seen {
     held: u32,
     /// The turn that submitted the step.
     at: Option<u32>,
+    /// Behind that turn, for a case that reads them: whether the duties had a page write and a step under way, and
+    /// the lane's count of outstanding jobs.
+    sent: Option<(bool, bool, usize)>,
     /// The reading behind the step.
     behind: Option<Reading>,
     /// Whether `Storage::admits_prepare` read room behind the step, for a case that asks it there. The question
@@ -344,6 +349,14 @@ enum Then {
 /// pool's count of lost tries across each turn behind the step, from the adopting one on, and the lane's counts
 /// behind the last turn.
 fn certification_lost(held: u32, then: Then) -> (Seen, Vec<usize>, LostTries) {
+    certification_lost_beside(false, held, then)
+}
+
+/// [`certification_lost`], and with `paged` set one INVALIDATE of an absent key held on the turn that sends the
+/// step, so the turn's page request and the step leave in one lane job. An INVALIDATE of a key with no object
+/// puts no record into the log, so the log's ends and its room stand as without it. What the case read holds, in
+/// `Seen::sent`, the duties' marks and the lane's count behind the turn that sent the step.
+fn certification_lost_beside(paged: bool, held: u32, then: Then) -> (Seen, Vec<usize>, LostTries) {
     let mut seen = Seen {
         held,
         ..Seen::default()
@@ -366,6 +379,10 @@ fn certification_lost(held: u32, then: Then) -> (Seen, Vec<usize>, LostTries) {
                 if due {
                     armed.set(Some((session, Plant::Busy)));
                     duties.step_at = 0;
+                }
+                if due && paged {
+                    let count = pages(owner);
+                    hold(owner, entry(key_on(0, count, 0)));
                 }
                 let behind = seen.at.map_or(0, |at| turn.saturating_sub(at));
                 let poisons = then == Then::Poisons && behind > held;
@@ -402,6 +419,7 @@ fn certification_lost(held: u32, then: Then) -> (Seen, Vec<usize>, LostTries) {
                 if due && armed.get().is_none() {
                     let behind = Reading::of(&shared, storage, session);
                     (seen.at, seen.behind) = (Some(turn), Some(behind));
+                    seen.sent = Some((duties.paging, duties.stepping, duties.lane.outstanding()));
                 }
                 let read = match poisons {
                     true => behind >= held + 3,
@@ -445,6 +463,30 @@ fn certification_lost(held: u32, then: Then) -> (Seen, Vec<usize>, LostTries) {
 fn a_step_whose_certification_lost_the_capture_mutex_lands_the_certified_end_on_the_turn_that_adopts_it()
  {
     let (seen, pool, _) = certification_lost(0, Then::Lands);
+    landed(&seen, |store, log| log.0 < store.0 && log.1 == store.1);
+    assert_eq!(
+        pool,
+        [0],
+        "the apply that landed on the adopting turn raised nothing in the pool's count of lost tries"
+    );
+}
+
+/// A step that shares its lane job with a page write owes as a step that leaves alone does. The history is the
+/// one of the lost certification above with one INVALIDATE held on the turn that sends the step: the turn's page
+/// request and the step leave in one lane job, the store takes the page's write and then the record's, and the
+/// plant takes the mutex at the record's commit, so the step's apply of the certified end 24 loses its try while
+/// the log holds 23 under the reserved end 31. On the turn that adopts that job's completion the log's certified
+/// end stands at the store's, 24. Duties that owe an end only at the completion of a step that left alone leave
+/// the log at 23 on that turn, and the check fails.
+#[test]
+fn a_page_step_whose_certification_lost_the_capture_mutex_lands_the_certified_end_on_the_turn_that_adopts_it()
+ {
+    let (seen, pool, _) = certification_lost_beside(true, 0, Then::Lands);
+    assert_eq!(
+        seen.sent,
+        Some((true, true, 1)),
+        "premise: the turn that sent the step left a page write and the step under way in one lane job"
+    );
     landed(&seen, |store, log| log.0 < store.0 && log.1 == store.1);
     assert_eq!(
         pool,
@@ -836,7 +878,7 @@ fn a_continuation_s_ends_behind_a_lost_apply_land_the_reserved_end_at_once_and_t
                     };
                     (duties.writing, duties.stepping) = (true, true);
                     let ahead = storage.with_suffix(|log| (log.head(), log.durable(), log.idle()));
-                    assert_eq!(duties.adopt(owner, stepped, now), None);
+                    assert_eq!(duties.adopt(owner, stepped, now, &mut || now), None);
                     at = Some(turn);
                     let exit = duties.turn(owner, now);
                     adopted = Some((ahead, Reading::of(&shared, storage, session)));
@@ -943,7 +985,7 @@ fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next
                         },
                     };
                     (duties.writing, duties.stepping) = (true, true);
-                    assert_eq!(duties.adopt(owner, stepped, now), None);
+                    assert_eq!(duties.adopt(owner, stepped, now, &mut || now), None);
                     let ends = stored(&shared, session).expect("the tenure's suffix");
                     let read = (durable, ends, logged(storage), commits(&shared));
                     (at, behind) = (Some(turn), Some(read));

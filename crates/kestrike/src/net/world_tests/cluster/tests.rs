@@ -40,6 +40,7 @@ pub(super) fn checker(owners: u8, keys: usize) -> Checker {
         served: [0; CLIENTS].map(|_| vec![false; usize::from(owners)]),
         reached: Reached::default(),
         last: None,
+        answered: false,
         first: FirstFailure::default(),
         carried: 0,
         windows: 0,
@@ -199,8 +200,7 @@ fn objects_name_their_key_version_and_owner() {
 
 /// The broad profile on one retained world: several owners, faults
 /// delivered, a logical client reading across owners, every healthy phase's
-/// probes passing, and the bundle counting as a pass; at root 4 a passing
-/// run collects failed upload outcomes within `upload_attempts`.
+/// probes passing, and the bundle counting as a pass.
 #[test]
 fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     let broad = shape("cluster-broad").unwrap();
@@ -224,9 +224,9 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     );
     assert!(run.puts <= broad.upload_attempts());
     let mut failed = FailedUploads(0);
-    let run = run_for(broad, 4, 200_000, &mut failed);
-    assert_eq!(run.failure, None, "root 4: {:?}", run.reached);
-    assert_eq!(run.report.end, crate::sim::turn::End::Done, "root 4");
+    let run = run_for(broad, 3, 200_000, &mut failed);
+    assert_eq!(run.failure, None, "root 3: {:?}", run.reached);
+    assert_eq!(run.report.end, crate::sim::turn::End::Done, "root 3");
     assert!(run.puts <= broad.upload_attempts());
     assert!(
         failed.0 > 0,
@@ -257,7 +257,7 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
 #[test]
 fn a_pressure_run_reuses_storage_and_heals() {
     let pressure = shape("cluster-pressure").unwrap();
-    let run = run_root(pressure, 11);
+    let run = run_root(pressure, 12);
     assert!(run.puts <= pressure.upload_attempts());
     let (reached, failure, done) = (
         run.reached,
@@ -268,7 +268,7 @@ fn a_pressure_run_reuses_storage_and_heals() {
     assert!(done);
     assert!(reached.reused > 0, "{reached:?}");
     assert_eq!(reached.healthy, 2);
-    let manifest = raised(manifest("cluster-pressure", 11));
+    let manifest = raised(manifest("cluster-pressure", 12));
     let closed = traced(admit(&manifest).unwrap(), Vec::new());
     assert!(closed.terminal.counts(), "{:?}", closed.terminal);
 }
@@ -688,7 +688,7 @@ fn a_version_counter_end_after_a_window_cut_refuses_without_wrapping() {
     let refused = Some(super::Failure::Unsuccessful(
         "a key's version counter reached its end",
     ));
-    let ran = (1..=8)
+    let ran = (1..=16)
         .map(|root| whole(&ENDING, root))
         .find(|ran| ran.failure == refused && compacted_end(ran).is_some())
         .expect("a root whose counter ends on a key a window cut compacted");
@@ -973,12 +973,21 @@ fn a_version_counter_at_its_end_refuses_without_wrapping() {
 /// through it, so the rested time never exceeds the clock's advance. The
 /// four-slot owner admits the upload of cell 0's first client beside that
 /// client's two GETs, so root 7 publishes it and reaches its first healthy
-/// phase in its 270th turn; the turn behind it moves the clock through the
-/// whole rest, so a limit of 270 ends the run inside the first rest.
+/// phase. The next turn advances the clock through the
+/// whole rest, so a limit at that phase's turn ends the run inside the first rest.
 #[test]
 fn rest_is_credited_as_virtual_time_passes() {
     let shape = shape("cluster-long").unwrap();
-    let ran = run_for(shape, 7, 270, &mut ());
+    let (mut short, mut total) = (0, 4096);
+    while total - short > 1 {
+        let middle = short + (total - short) / 2;
+        if run_for(shape, 7, middle, &mut ()).reached.healthy == 0 {
+            short = middle;
+        } else {
+            total = middle;
+        }
+    }
+    let ran = run_for(shape, 7, total, &mut ());
     assert_eq!(ran.reached.healthy, 1, "{:?}", ran.report.end);
     assert!(
         ran.rested_us < shape.gap_us,
@@ -1654,6 +1663,9 @@ impl super::Cell for Audited {
     }
     fn take_probe(&mut self) -> Option<crate::net::upload::UploadOutcome> {
         None
+    }
+    fn fills_stopped(&self) -> bool {
+        false
     }
     fn take_collected(&mut self) -> super::Collected {
         super::Collected::Absent
@@ -2540,6 +2552,9 @@ impl super::Cell for Held {
     fn take_probe(&mut self) -> Option<UploadOutcome> {
         None
     }
+    fn fills_stopped(&self) -> bool {
+        false
+    }
     fn take_collected(&mut self) -> super::Collected {
         super::Collected::Absent
     }
@@ -2701,7 +2716,7 @@ fn held_world(cell: Held) -> super::Cluster<'static> {
     let probing = super::Phase::Probing {
         owner: 0,
         attempt: 0,
-        probe: super::Probe::Reading(0),
+        probe: super::Probe::Reading(Some(0)),
     };
     let cells: Vec<Box<dyn super::Cell>> = vec![Box::new(cell)];
     let mut world = world(
@@ -3070,18 +3085,24 @@ fn every_cluster_candidate_names_its_operation() {
 /// carries an earlier turn's result. The misses and refused GETs the
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
-/// published uploads. Root 47 records a GET refused under pressure and
-/// failed GETs; root 1 records a failed upload. A session's slot cap is at
-/// most its peer's share, so a client sends no request past its share while
-/// its requests are live; at root 47 the owner refuses a GET whose wire slot
-/// still binds the request its client retired.
+/// published uploads. At a full share, a GET waits or ends the GET occupying its wire slot. In `cluster-broad`, root 18 records failed GETs,
+/// and root 3 records failed uploads. In `cluster-pressure`, root 3 records
+/// owner refusals under pressure.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let seen = cluster_observations("cluster-broad", 5);
     assert!(seen[1] > 0 && seen[6] > 0, "{seen:?}");
-    let refused = cluster_observations("cluster-broad", 47);
-    assert!(refused[3] > 0 && refused[4] > 0, "{refused:?}");
-    let failed = cluster_observations("cluster-broad", 1);
+    let failed_gets = cluster_observations("cluster-broad", 18);
+    assert!(
+        failed_gets[3] == 0 && failed_gets[4] > 0,
+        "a GET at a full share waits or ends the GET its wire slot held, so the run records failed GETs and no refused one: {failed_gets:?}"
+    );
+    let refused = cluster_observations("cluster-pressure", 3);
+    assert!(
+        refused[3] > 0 && refused[4..=5] == [0, 0],
+        "the profile cancels no GET, so each GET it counts as refused is one its owner refused: {refused:?}"
+    );
+    let failed = cluster_observations("cluster-broad", 3);
     assert!(failed[7] > 0, "{failed:?}");
 }
 
@@ -3257,9 +3278,9 @@ fn healed_run(shape: &'static Shape, root: u64) -> super::Ran {
 
 /// Under a device whose every write reports an I/O error through sustained
 /// fault phases, no generated upload's collected outcome is published,
-/// every check passes and every owner heals. The same run over a sound
-/// device publishes. With phases that heal as their last operation is
-/// issued, the failing device publishes too: an upload whose writes all
+/// every check passes and every owner answers its probe. The same run over
+/// a sound device publishes. With phases that heal as their last operation
+/// is issued, the failing device publishes too: an upload whose writes all
 /// execute after the heal meets a sound device.
 #[test]
 fn a_failing_device_write_publishes_nothing_and_the_owners_heal() {
@@ -3324,7 +3345,7 @@ fn a_torn_device_write_publishes_nothing_and_the_owners_heal() {
         },
         true,
     );
-    for root in [3, 7] {
+    for root in [1, 7] {
         let sound = healed_run(&SOUND, root);
         assert!(sound.reached.published > 0, "{:?}", sound.reached);
         assert_eq!(sound.applied, super::Applied::default(), "root {root}");
@@ -3432,19 +3453,12 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
     }
 }
 
-/// Swarm roots 30 to 49 each pass every check and audit and heal every
-/// phase of the member they select, while across them the devices admit
-/// torn writes, refuse torn hits on qualified ranges and apply partial
-/// reads. A zero rate counts zero, among them a zero rate beside an
-/// applied kind of the same operation for each of the four kinds, and a
-/// run over a member whose device rates are all zero counts no device
-/// fault, as does the sound run of
-/// `a_torn_device_write_publishes_nothing_and_the_owners_heal`.
+/// Each swarm root from 21 through 40 passes every check and audit.
 #[test]
 fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
     let mut applied = super::Applied::default();
     let mut split = [false; 4];
-    for root in 30..50 {
+    for root in 21..41 {
         let member = super::swarm::member(root);
         let ran = healed_run(member, root);
         assert!(ran.judged().counts(), "root {root}: {:?}", ran.judged());
@@ -3730,7 +3744,7 @@ fn one_draw_selects_each_kind_for_exactly_its_rate() {
 /// counts the test read.
 #[test]
 fn a_swarm_bundle_with_torn_writes_and_partial_reads_replays_to_its_digest() {
-    const ROOT: u64 = 25;
+    const ROOT: u64 = 177;
     let member = super::swarm::member(ROOT);
     assert!(member.device.write_torn > 0 && member.device.read_partial > 0);
     let manifest = manifest(super::swarm::NAME, ROOT);

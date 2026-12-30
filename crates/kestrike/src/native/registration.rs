@@ -30,6 +30,8 @@ pub enum RegistrationStep {
     Capacity(Capacity),
     /// A backing page's physical address lookup fails, or its IOVA violates hugepage alignment.
     Address,
+    /// In no-IOMMU mode, registration stops before frame lookup if the process's pin refuses the arena's range.
+    Pin,
     ExtmemRegister,
     SpdkRegister,
     /// `map` ran before, or the container refused the mapping.
@@ -188,8 +190,21 @@ impl DeviceLease {
 
     /// The proof a driver hands back once it observed the device's stop.
     pub(crate) fn stopped(self) -> DeviceStopped {
-        DeviceStopped(self.device)
+        DeviceStopped(self.device, None)
     }
+
+    /// The caller certifies that the driver completed every command it accepted during `tenure` and ended
+    /// native calls for that tenure. [`ArenaRegistration::device_stopped`] compares `tenure` with the lease's own.
+    pub(crate) fn drained(self, tenure: RangeTenure) -> DeviceStopped {
+        DeviceStopped(self.device, Some(tenure))
+    }
+}
+
+/// `range` is a range's index on its drive, and `tenure` is the number of that range's lend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RangeTenure {
+    pub range: usize,
+    pub tenure: u64,
 }
 
 /// Why a refused attach leaves its device attached with its lease counted.
@@ -201,14 +216,20 @@ pub(crate) enum Kept {
 }
 
 /// Proof that one leased device stopped and can no longer reach the arena.
-/// Only [`DeviceLease`] creates one, and it names that lease's device.
+/// Only [`DeviceLease`] creates one, and it names that lease's device. A proof from
+/// [`DeviceLease::drained`] also names the tenure its maker observed drained.
 #[derive(Debug)]
-pub struct DeviceStopped(DeviceId);
+pub struct DeviceStopped(DeviceId, Option<RangeTenure>);
 
 impl DeviceStopped {
     /// The device whose stop this proves.
     pub(crate) fn device(&self) -> DeviceId {
         self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tenure(&self) -> Option<RangeTenure> {
+        self.1
     }
 }
 
@@ -272,6 +293,10 @@ impl fmt::Debug for Retained<'_> {
 }
 
 impl Retained<'_> {
+    pub(crate) fn port_counted(&self) -> bool {
+        self.registration.port_counted()
+    }
+
     pub fn report(&self) -> DmaReport {
         self.registration.report()
     }
@@ -306,6 +331,8 @@ pub struct ArenaRegistration<'a> {
     report: DmaReport,
     iovas: Vec<u64>,
     page_shift: u32,
+    /// Whether this registration's own call pinned the arena's range.
+    pinned: bool,
     mapped: bool,
     /// Whether every page's translation verified and no recheck since found one changed.
     verified: Readiness,
@@ -313,6 +340,8 @@ pub struct ArenaRegistration<'a> {
     devices: u32,
     /// Leases made, which numbers the next one; one per nanosecond takes about 584 years to reach `u64::MAX`.
     leases: u64,
+    /// Each unreturned lease of [`range_attached`](Self::range_attached): its number and its tenure.
+    ranges: Vec<(u64, RangeTenure)>,
     /// Why the latest refused attach keeps its device's lease counted.
     kept: Option<Kept>,
 }
@@ -433,6 +462,8 @@ impl<'a> ArenaRegistration<'a> {
             return refuse(hold, RegistrationStep::Capacity(capacity), None, None);
         }
         let pages = extent / page;
+        // Whether this call pinned the arena's range: a range that stood in the table is another holder's, as a start's or a live registration's, and stays.
+        let mut pinned = false;
         let (iovas, physical_pages): (Vec<u64>, usize) = match mode {
             DmaMode::Iommu => (
                 (0..pages)
@@ -440,18 +471,37 @@ impl<'a> ArenaRegistration<'a> {
                     .collect(),
                 0,
             ),
-            DmaMode::NoIommu => match port.physical_addresses(base, page, pages) {
-                Ok(addresses) => {
-                    let found = addresses.len();
-                    (addresses, found)
+            DmaMode::NoIommu => {
+                // A frame is the page's device address only while the pin holds the page there.
+                match port.pin(base, extent) {
+                    Ok(own) => pinned = own,
+                    Err(code) => return refuse(hold, RegistrationStep::Pin, Some(code), None),
                 }
-                Err(index) => return refuse(hold, RegistrationStep::Address, None, Some(index)),
-            },
+                match port.physical_addresses(base, page, pages) {
+                    Ok(addresses) => {
+                        let found = addresses.len();
+                        (addresses, found)
+                    }
+                    Err(index) => {
+                        if pinned {
+                            port.unpin(base, extent);
+                        }
+                        return refuse(hold, RegistrationStep::Address, None, Some(index));
+                    }
+                }
+            }
+        };
+        // A refusal behind this call's own pin gives the range back: no device was given a frame of it.
+        let unpinned = |port: &mut Box<dyn DmaPort>| {
+            if pinned {
+                port.unpin(base, extent);
+            }
         };
         if let Some(index) = iovas
             .iter()
             .position(|iova| !iova.is_multiple_of(page as u64))
         {
+            unpinned(&mut port);
             return refuse(hold, RegistrationStep::Address, None, Some(index));
         }
         let mut table = env.table();
@@ -459,6 +509,7 @@ impl<'a> ArenaRegistration<'a> {
         // outstanding, and a hold that never ends keeps it mapped for the
         // process's life; `iovas` has one IOVA per backing page.
         if let Err(code) = unsafe { port.extmem_register(base, extent, &iovas, page) } {
+            unpinned(&mut port);
             return refuse(hold, RegistrationStep::ExtmemRegister, Some(code), None);
         }
         // From here native state may outlive a failure, so the environment counts it.
@@ -468,6 +519,7 @@ impl<'a> ArenaRegistration<'a> {
             let spdk_undone = code == libc::EBUSY || port.spdk_unregister(base, extent).is_ok();
             if spdk_undone && port.extmem_unregister(base, extent).is_ok() {
                 table.unregistered();
+                unpinned(&mut port);
                 return refuse(hold, RegistrationStep::SpdkRegister, Some(code), None);
             }
             return Err(error(
@@ -498,10 +550,12 @@ impl<'a> ArenaRegistration<'a> {
             report,
             iovas,
             page_shift: page.trailing_zeros(),
+            pinned,
             mapped: false,
             verified: Readiness::default(),
             devices: 0,
             leases: 0,
+            ranges: Vec::new(),
             kept: None,
         })
     }
@@ -634,6 +688,14 @@ impl<'a> ArenaRegistration<'a> {
         self.devices
     }
 
+    pub(crate) fn port_counted(&self) -> bool {
+        self.devices as usize > self.ranges.len()
+    }
+
+    pub(crate) fn range_leased(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+
     /// Whether every page verified, the precondition for any arena command or descriptor.
     pub fn is_ready(&self) -> bool {
         self.verified.get()
@@ -712,11 +774,28 @@ impl<'a> ArenaRegistration<'a> {
         }
     }
 
+    /// Leases the device to the driver of `tenure`. [`device_stopped`](Self::device_stopped) retires the
+    /// lease only when its [`DeviceStopped`] proof names `tenure`.
+    pub fn range_attached(&mut self, tenure: RangeTenure) -> DeviceLease {
+        let lease = self.device_attached();
+        self.ranges.push((lease.device.lease, tenure));
+        lease
+    }
+
     /// Retires one leased device whose driver proved its stop.
+    ///
+    /// # Errors
+    ///
+    /// The method returns `DeviceStop` if the proof names another registration, or if its optional tenure
+    /// differs from the tenure [`range_attached`](Self::range_attached) recorded for the lease. The lease
+    /// stays counted.
     pub fn device_stopped(&mut self, stopped: DeviceStopped) -> Result<(), RegistrationError> {
-        if stopped.0.registration != self.id {
+        let DeviceStopped(device, named) = stopped;
+        let leased = (self.ranges.iter()).position(|&(lease, _)| lease == device.lease);
+        if device.registration != self.id || named != leased.map(|at| self.ranges[at].1) {
             return Err(error(RegistrationStep::DeviceStop, None, None, false));
         }
+        leased.map(|at| self.ranges.swap_remove(at));
         self.devices = self.devices.saturating_sub(1);
         Ok(())
     }
@@ -761,6 +840,11 @@ impl<'a> ArenaRegistration<'a> {
                 error: error(step, code, None, true),
                 registration: Box::new(self),
             });
+        }
+        // Every leased device proved its stop ahead of the undo, so the arena's frames are no device's address any more, and the pin this registration made ends.
+        if self.pinned {
+            let (base, extent) = self.range();
+            self.port.unpin(base, extent);
         }
         self.hold.end();
         Ok(Unregistered(self.id, PhantomData))

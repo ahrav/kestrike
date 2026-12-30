@@ -95,9 +95,13 @@ pub const FENCE_SPAN_US: u64 = 30_000_000;
 
 pub const FENCE_LIMIT_US: u64 = 600_000_000;
 
-/// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a throttled
-/// write.
+/// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a read that
+/// returned no value.
 pub const FENCE_WAIT_US: u64 = FENCE_CALL_US;
+
+/// [`Fencing::fenced`] passes `FENCE_PACE_US` microseconds to [`Client::pause`] after a fence pass in which every
+/// read returned a value.
+pub const FENCE_PACE_US: u64 = 1_000;
 
 /// `fence_calls` returns two store calls for each [`AT_ONCE`] pages, a partial group included.
 pub const fn fence_calls(pages: NonZeroU16) -> u64 {
@@ -1839,6 +1843,10 @@ impl PartialEq for Step {
 
 impl Eq for Step {}
 
+type Writes<'r> = Vec<(&'r Read<CoveragePage>, CoveragePage)>;
+
+type Written = Result<Read<CoveragePage>, StoreError>;
+
 /// The store request of one coverage step on one page. [`PageRequest::run`] issues it on the thread that calls it:
 /// the store lane, or the caller of a synchronous composition ([`Fencing::cover_page`], `Owner::cover_pending`).
 /// Only a [`Fencing`] builds one, and its reply carries the request's [`Step`], so the fencing applies the reply
@@ -1894,6 +1902,29 @@ impl PageRequest {
         requests: Vec<Self>,
         client: &mut Client<S, L>,
     ) -> Vec<PageReply> {
+        Self::run_over(requests, client, |client, writes| {
+            (client.replace_all(writes), ())
+        })
+        .0
+    }
+
+    /// `run_beside` returns replies in request order with `lead`'s value. It issues the writes and runs `lead` in
+    /// one [`Client::replace_beside`] call, then each re-read.
+    pub(crate) fn run_beside<S: Store, L: WatermarkLog, T>(
+        requests: Vec<Self>,
+        client: &mut Client<S, L>,
+        lead: impl FnOnce(&mut Client<S, L>) -> T,
+    ) -> (Vec<PageReply>, T) {
+        Self::run_over(requests, client, |client, writes| {
+            client.replace_beside(writes, lead)
+        })
+    }
+
+    fn run_over<S: Store, L: WatermarkLog, T>(
+        requests: Vec<Self>,
+        client: &mut Client<S, L>,
+        write: impl for<'r> FnOnce(&mut Client<S, L>, Writes<'r>) -> (Vec<Written>, T),
+    ) -> (Vec<PageReply>, T) {
         let (mut bases, mut nexts) = (Vec::new(), Vec::new());
         let staged: Vec<_> = requests
             .into_iter()
@@ -1921,13 +1952,14 @@ impl PageRequest {
                 (step, page, page_bytes, index, reread)
             })
             .collect();
-        let writes = bases.iter().map(|basis| &**basis).zip(nexts);
-        let mut written = client.replace_all(writes).into_iter();
+        let writes = bases.iter().map(|basis| &**basis).zip(nexts).collect();
+        let (written, led) = write(client, writes);
+        let mut written = written.into_iter();
         let keys: Vec<Key> = (staged.iter())
             .filter_map(|(.., reread)| reread.as_ref().ok().map(|&(_, key)| key))
             .collect();
         let mut reread_values = client.read_all::<CoveragePage>(&keys).into_iter();
-        staged
+        let replies = staged
             .into_iter()
             .map(|(step, page, page_bytes, mut index, reread)| {
                 let answer = match reread {
@@ -1956,7 +1988,8 @@ impl PageRequest {
                     index,
                 }
             })
-            .collect()
+            .collect();
+        (replies, led)
     }
 
     /// A re-read of `page` that no fencing awaits, under no page bound.
@@ -2217,7 +2250,11 @@ impl Fencing {
             if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
-            let within = match (started, gained, client.pause(FENCE_WAIT_US)) {
+            let wait = match passed.unread {
+                0 => FENCE_PACE_US,
+                _ => FENCE_WAIT_US,
+            };
+            let within = match (started, gained, client.pause(wait)) {
                 (Some(started), Some(gained), Some(now)) => {
                     now.saturating_sub(gained) < FENCE_SPAN_US
                         && now.saturating_sub(started) < FENCE_LIMIT_US
@@ -2852,6 +2889,13 @@ impl Fencing {
     pub fn admits(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         self.coverage()
             .is_some_and(|coverage| !coverage.excludes(key, version))
+    }
+
+    /// Whether every page is fenced, the tenure is not withdrawn, and the coverage, pending entries included,
+    /// [excludes](Coverage::excludes) `version` of `key`.
+    pub fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
+        self.coverage()
+            .is_some_and(|coverage| coverage.excludes(key, version))
     }
 
     /// Returns `true` when every page is fenced, the tenure is not withdrawn, and the known value of `key`'s page is

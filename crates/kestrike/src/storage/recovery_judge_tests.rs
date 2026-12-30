@@ -498,3 +498,23 @@ fn control_an_encoder_that_leaves_its_buffer_s_bytes_in_a_unit_does_not_encode_a
     let compact = "an accepted slot of the compact form loads other entries than its encoding";
     assert_eq!(judged, [Err(written), Err(written), Err(compact)]);
 }
+
+#[test]
+fn a_pad_s_empty_part_list_packs_to_its_mark_and_seals_again_to_the_pad_s_bytes() {
+    use super::super::recovery::delta_tests::{SESSION, block, pad_unit};
+    let crc = Crc32c::detect();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let block = block(7);
+        let pad = pad_unit(write, block, 3, |_| {});
+        let mut opened = *pad;
+        let parts = delta::open(crc, write, block, SESSION, &mut opened, vec![]);
+        let parts = parts.expect("the reader accepts a pad");
+        assert!(parts.is_empty(), "{write:?}");
+        let mut payload = packed(&parts);
+        assert_eq!(payload, b"IMGCKPAD\0\0", "{write:?}");
+        delta::restate(&mut payload, 3);
+        let mut again = [!0; UNIT_LEN];
+        delta::seal_under(crc, write, block, &payload, &mut again);
+        assert!(again == *pad, "{write:?}");
+    }
+}

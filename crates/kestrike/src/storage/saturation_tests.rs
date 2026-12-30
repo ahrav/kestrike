@@ -200,6 +200,7 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
             queue_blocks: 4,
             oldest_ns: 1_000,
             uncertified: 1 << 40,
+            rest_ns: 50_000_000,
         };
         assert!(log.open(
             (Crc32c::detect(), shard()),
@@ -464,6 +465,7 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
             queue_blocks: 4,
             oldest_ns: 1 << 40,
             uncertified: 1 << 40,
+            rest_ns: 50_000_000,
         };
         let mut log = SuffixLog::default();
         assert!(log.open(
@@ -661,15 +663,16 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
         &mut stage,
     )
     .unwrap();
-    drop(s.pool().capture_lock().unwrap().finish());
+    s.pool().capture_lock().unwrap().finish();
     // The proof made the tenure's history required, so the log opens and the clock reads before the removals below
     // record in it.
     s.platform.ticks(&[Some(1)]);
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 4,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let opened = s.with_suffix(|log| {
         log.open(
@@ -706,8 +709,14 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
         Err(CaptureError::Abandoned),
         "an abandoned pass mints no proof, so no Publish names its cut"
     );
-    let saved = s.pool().capture_lock().unwrap().finish();
-    assert_eq!(saved.len(), 1, "the side list never passed its cap");
+    let mut capture = s.pool().capture_lock().unwrap();
+    capture.finish();
+    assert_eq!(
+        capture.side_kept().len(),
+        1,
+        "the side list never passed its cap"
+    );
+    drop(capture);
     assert_eq!(possible.slots(), [named.slot]);
     assert!(possible.quarantined().is_empty());
     assert!(possible.free_slot().is_some(), "no stage took a slot");
@@ -751,6 +760,7 @@ fn the_suffix_queue_and_age_caps_hold_at_every_step_of_a_stalled_writer_case() {
             queue_blocks: 4,
             oldest_ns: 400,
             uncertified: 1 << 40,
+            rest_ns: 50_000_000,
         };
         let mut log = SuffixLog::default();
         assert!(log.open(
@@ -889,6 +899,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
             queue_blocks: 4,
             oldest_ns: 1 << 40,
             uncertified: 1 << 40,
+            rest_ns: 50_000_000,
         };
         let mut log = SuffixLog::default();
         assert!(log.open(
@@ -949,6 +960,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
                     queue_blocks: 4,
                     oldest_ns: 1 << 40,
                     uncertified: 1 << 40,
+                    rest_ns: 50_000_000,
                 };
                 log.open((Crc32c::detect(), shard()), (limits, &layout), fifth, 0);
             }
@@ -1012,10 +1024,11 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
 #[test]
 fn a_record_spilling_past_the_open_block_counts_against_the_queue_bound() {
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 2,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let mut log = SuffixLog::default();
     assert!(log.open(
@@ -1084,6 +1097,7 @@ fn suffix_blocks_drain_one_per_interval_under_the_recovery_io_share() {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
+        rest_ns: 50_000_000,
     };
     let opened = || {
         let mut log = SuffixLog::default();

@@ -1238,6 +1238,8 @@ fn the_quint_gates_and_the_withheld_ids_agree_over_the_records_the_shape_rule_ad
         "controls": [{"test": "unit::held", "violation": "v"}], "reference": "r"}"#;
     let lacking = r#"{"id": "lacking", "property": "p", "transition": "t", "invariant": "i",
         "job": "quint", "tests": ["unit::held"], "controls": []}"#;
+    let ungated = r#"{"id": "ungated", "property": "p", "transition": "t", "invariant": "i",
+        "job": "quint", "tests": ["unit::open"], "controls": [], "reference": "r"}"#;
     let catalog = |records: &[&str]| {
         json::parse(&format!(r#"{{"records": [{}]}}"#, records.join(", "))).expect("a catalog")
     };
@@ -1247,8 +1249,12 @@ fn the_quint_gates_and_the_withheld_ids_agree_over_the_records_the_shape_rule_ad
     };
     let held = r#"{"by-control": {"unit::held": "a gate"}}"#;
     assert_eq!(gates(&catalog(&[lacking, by_control, r#""a text""#])), held);
-    let admitted = catalog(&[by_control]);
-    assert_eq!(gates(&admitted), held);
+    let admitted = catalog(&[by_control, ungated]);
+    assert_eq!(
+        gates(&admitted),
+        held,
+        "an admitted record that cites no blocked case has no entry"
+    );
     let withheld = quint_withheld(&scratch.0, &admitted).expect("the ids are read");
     assert_eq!(
         withheld.into_iter().collect::<Vec<_>>(),

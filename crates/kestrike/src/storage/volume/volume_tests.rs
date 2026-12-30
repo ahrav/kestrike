@@ -421,7 +421,18 @@ pub(super) fn record_at(
     session: u64,
     seed: u64,
 ) -> Record {
-    let layout = RecordConfig { chunk_len: CHUNK }
+    record_chunked(CHUNK, start_unit, metadata_len, body_len, session, seed)
+}
+
+pub(super) fn record_chunked(
+    chunk_len: u32,
+    start_unit: u64,
+    metadata_len: u32,
+    body_len: u32,
+    session: u64,
+    seed: u64,
+) -> Record {
+    let layout = RecordConfig { chunk_len }
         .validate()
         .expect("valid")
         .layout(metadata_len, body_len);

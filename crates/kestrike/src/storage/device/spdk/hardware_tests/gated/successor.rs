@@ -1135,16 +1135,19 @@ impl Record {
             return Err("the record of an accepted open holds no Report".to_owned());
         }
         if !self.takeover {
-            let own = self.holders.first().is_some_and(|(_, holding)| {
-                holding
-                    .iter()
-                    .any(|host| Some(host) == self.hosts.1.as_ref())
+            let held = self.holders.first().map(|(_, holding)| {
+                let own = |host: &Registered| Some(host) == self.hosts.1.as_ref();
+                (holding.iter().any(own), holding.iter().all(own))
             });
-            if !own {
-                return Err(
-                    "the restart's first Report shows the successor's pair holding nothing"
-                        .to_owned(),
-                );
+            let refused = match held {
+                Some((true, true)) => None,
+                Some((true, false)) => Some(
+                    "the restart's first Report shows another pair holding beside the successor's",
+                ),
+                _ => Some("the restart's first Report shows the successor's pair holding nothing"),
+            };
+            if let Some(why) = refused {
+                return Err(why.to_owned());
             }
             let own = (self.behind.as_ref())
                 .and_then(|behind| behind.ordinal.checked_add(behind.tries)?.checked_add(1));

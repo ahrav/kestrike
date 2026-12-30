@@ -46,7 +46,7 @@ mod format_set_refusal;
 #[path = "../../kestrike/tests/support/file_size_limit.rs"]
 mod file_size_limit;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -95,6 +95,11 @@ const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
 /// DynamoDB `TableId`.
 const OPENED: &str = "kestrike-reconciler: store table \"kestrike-store\" at dynamodb.zz-fixture-1.amazonaws.com: \
                       opened, TableId 07070707-0707-0707-0707-070707070707";
+
+fn opened(scratch: &Scratch) -> String {
+    format!("{OPENED}, state {}", scratch.path().join("state").display())
+}
+
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
 /// The format 2 fixture contains a watermark with marks.
@@ -312,6 +317,8 @@ type Log = Rc<RefCell<Vec<String>>>;
 /// A store table holding `items`; a key in `once` is read once and then reads absent. A read of a key that starts
 /// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
 /// fault. Where `limit` is set, the first answered read sets the process's soft file size limit to [`LIMIT`].
+/// Where `lost` is set, the first failed read of the tick it names stores a lost call in its cell; the table
+/// numbers a tick by the census reads its log holds.
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
@@ -319,12 +326,26 @@ struct FakeTable {
     link: Option<(PathBuf, PathBuf)>,
     limit: bool,
     faults: Vec<(&'static str, Fault)>,
+    lost: Option<(usize, Rc<Cell<Option<CallFaults>>>)>,
 }
 
 impl Exchange for FakeTable {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().push(format!("GetItem {key}"));
         if let Some((_, fault)) = (self.faults.iter()).find(|(prefix, _)| key.starts_with(prefix)) {
+            let census = (self.log.borrow().iter())
+                .filter(|call| *call == "GetItem standbys#1")
+                .count();
+            if let Some((_, lost)) = self.lost.take_if(|(tick, _)| *tick == census) {
+                let first = CallFault {
+                    action: "GetItem",
+                    stage: Stage::Connect,
+                    step: Some(Step::Lookup),
+                    kind: std::io::ErrorKind::TimedOut,
+                    elapsed: Duration::from_secs(1),
+                };
+                lost.set(Some(CallFaults { first }));
+            }
             return Err(fault.clone());
         }
         if let Some((file, name)) = self.link.take() {
@@ -1270,10 +1291,13 @@ mod init {
         kestrike-reconciler verdict --config <file>\n       \
         kestrike-reconciler marks <file>\n       \
         kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] \
-        [--retire <host>]... [--uncompared]\n       \
+        [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
-        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
-        kestrike-reconciler format-set\n";
+        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... \
+        [--uncompared]\n       \
+        kestrike-reconciler format-set\n       \
+        kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+        kestrike-reconciler report --config <file> <report file>\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1412,7 +1436,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names the seven operational commands, each on a line of its own.
+    /// usage names the nine operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1438,9 +1462,13 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
+            "family=Report reads=9-14".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
-            format!("family=status.json writes={0}-{0}", status::FORMAT),
+            format!(
+                "family=status.json reads=14-{0} writes={0}-{0}",
+                status::FORMAT
+            ),
             format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
         ];
         let answered = |args: &[&std::ffi::OsStr]| {
@@ -1664,11 +1692,13 @@ mod format_set {
              kestrike-reconciler verdict --config <file>\n       \
              kestrike-reconciler marks <file>\n       \
              kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
-             <digest>] [--retire <host>]... [--uncompared]\n       \
+             <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
              kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
              --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-             [--uncompared]\n       \
-             kestrike-reconciler format-set\n"
+             [--lost <host>]... [--uncompared]\n       \
+             kestrike-reconciler format-set\n       \
+             kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+             kestrike-reconciler report --config <file> <report file>\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -1727,8 +1757,8 @@ mod check {
         let digest = sha256sum(&next);
         let line = |compared: &Path, phrases: &str| {
             format!(
-                "kestrike-reconciler: candidate {next}: a loop that last admitted directory file {} admits it: \
-                 {phrases}\nkestrike-reconciler: candidate {next}: SHA-256 of its bytes {digest}\n",
+                "kestrike-reconciler: candidate {next}: zone 1; a loop that last admitted directory file {} admits \
+                 it: {phrases}\nkestrike-reconciler: candidate {next}: SHA-256 of its bytes {digest}\n",
                 compared.display(),
                 next = next.display()
             )
@@ -1745,12 +1775,15 @@ mod check {
         assert!(admitted.stderr.is_empty(), "{}", stderr(&admitted));
 
         let over_kept = check(&config, &next, Some(&kept));
-        assert_eq!(over_kept.status.code(), Some(0), "{}", stderr(&over_kept));
+        assert_eq!(over_kept.status.code(), Some(2), "{over_kept:?}");
+        assert!(over_kept.stdout.is_empty(), "{over_kept:?}");
         assert_eq!(
-            String::from_utf8_lossy(&over_kept.stdout),
-            line(
-                &kept,
-                "version 1 -> 2; the version alone changed; 2 of at most 4096 hosts listed"
+            stderr(&over_kept),
+            format!(
+                "kestrike-reconciler: candidate {}: refused: `--prior` takes the copy of the directory that the \
+                 running loop holds while it refuses its directory file, and the status document {} is absent\n",
+                next.display(),
+                scratch.path().join("state").join("status.json").display()
             )
         );
 
@@ -1827,7 +1860,7 @@ mod check {
         assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
         assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
         let first = format!(
-            "kestrike-reconciler: candidate {}: no directory file stands at {}, so the candidate is compared \
+            "kestrike-reconciler: candidate {}: zone 1; no directory file stands at {}, so the candidate is compared \
              with no earlier directory and passes the directory file's checks: version 1; zone_hold false; \
              host_roles_max 10;",
             candidate.display(),
@@ -1864,7 +1897,7 @@ mod check {
         assert_eq!(
             String::from_utf8_lossy(&admitted.stdout),
             format!(
-                "kestrike-reconciler: candidate {}: disks listed: 2; a loop that last admitted directory file {} \
+                "kestrike-reconciler: candidate {}: zone 1; disks listed: 2; a loop that last admitted directory file {} \
                  admits it: version 1 -> 2; disk vol-0a added, host 11, reach instance, units 8; disk vol-0b \
                  added, host 12, reach attached, units 9; 2 of at most 4096 hosts listed\n\
                  kestrike-reconciler: candidate {}: SHA-256 of its bytes {}\n",
@@ -1942,23 +1975,196 @@ mod check {
         );
     }
 
+    type Edit<'a> = &'a dyn Fn(&mut Value);
+
+    fn publish(scratch: &Scratch, read: &Value, held: &Value, age_us: u64) {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let state = scratch.path().join("state");
+        if !state.exists() {
+            fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        }
+        let document = json!({
+            "format": 14, "zone": 1, "tick": 9, "observed_at_us": wall_us() - age_us,
+            "run": { "invocation": null, "directory": scratch.path().join("directory.json") },
+            "directory_version": null, "directory_read": read, "directory_held": held,
+        });
+        let staged = state.join(".status.json.case");
+        let _ = fs::remove_file(&staged);
+        let mut options = fs::OpenOptions::new();
+        let mut file = (options.write(true).create_new(true).mode(0o600))
+            .open(&staged)
+            .unwrap();
+        file.write_all(document.to_string().as_bytes()).unwrap();
+        fs::rename(&staged, state.join("status.json")).unwrap();
+    }
+
+    #[test]
+    fn a_repair_ends_at_2_by_name_for_each_wrong_base_and_at_0_for_the_one_the_loop_holds() {
+        let scratch = Scratch::new("check-bases");
+        let config = scratch.config(|_| {});
+        let document = scratch.path().join("state").join("status.json");
+        let older = written(&scratch, "directory.json.kept.older", |d| {
+            d["version"] = json!(4);
+        });
+        let held = written(&scratch, "directory.json.kept.held", |d| {
+            d["version"] = json!(5);
+        });
+        let installed = |d: &mut Value| {
+            d["version"] = json!(6);
+            d["zone_hold"] = json!(true);
+        };
+        let stands = scratch.directory(installed);
+        let of_refused = written(&scratch, "directory.json.kept.refused", installed);
+        let repair = written(&scratch, "candidate.json", |d| d["version"] = json!(7));
+        let refusal =
+            json!({ "outcome": "refused", "check": "Disks", "sha256": sha256sum(&stands) });
+        let held_digest = sha256sum(&held);
+        let loop_holds = json!({ "version": 5, "sha256": held_digest });
+        let opens = format!(
+            "kestrike-reconciler: candidate {}: refused: `--prior` takes the copy of the directory that the \
+             running loop holds while it refuses its directory file, and the status document {} ",
+            repair.display(),
+            document.display()
+        );
+        publish(&scratch, &refusal, &loop_holds, 0);
+        let control = check(&config, &repair, Some(&held));
+        assert_eq!(control.status.code(), Some(0), "{}", stderr(&control));
+        let line = format!(
+            "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: \
+             version 5 -> 7; the version alone changed; 2 of at most 4096 hosts listed\n",
+            repair.display(),
+            held.display()
+        );
+        let printed = String::from_utf8_lossy(&control.stdout).into_owned();
+        assert!(printed.starts_with(&line), "{printed}");
+        for wrong in [&older, &of_refused] {
+            let refused = check(&config, &repair, Some(wrong));
+            let line = format!(
+                "{opens}reads `refused` and its loop holds version 5, SHA-256 {held_digest}; the bytes of {} have \
+                 SHA-256 {}\n",
+                wrong.display(),
+                sha256sum(wrong)
+            );
+            assert_eq!((refused.status.code(), stderr(&refused)), (Some(2), line));
+            assert!(refused.stdout.is_empty(), "{refused:?}");
+        }
+        let before = json!({ "outcome": "refused", "check": "Disks", "sha256": "e".repeat(64) });
+        publish(&scratch, &before, &loop_holds, 0);
+        let earlier = check(&config, &repair, Some(&held));
+        let line = format!(
+            "kestrike-reconciler: candidate {}: refused: `--prior` takes the copy of the directory that the \
+             running loop holds while it refuses its directory file, and the tick of the status document {} \
+             refused bytes of SHA-256 {}, and {} holds bytes of SHA-256 {}; a document of a later tick reads the \
+             file as it stands\n",
+            repair.display(),
+            document.display(),
+            "e".repeat(64),
+            stands.display(),
+            sha256sum(&stands)
+        );
+        assert_eq!((earlier.status.code(), stderr(&earlier)), (Some(2), line));
+        publish(&scratch, &refusal, &loop_holds, 31_000_000);
+        let late = check(&config, &repair, Some(&held));
+        assert_eq!(late.status.code(), Some(2), "{late:?}");
+        let line = stderr(&late);
+        assert!(line.starts_with(&format!("{opens}is late: ")), "{line}");
+        assert!(
+            line.ends_with(
+                "a document counts for 3 tick periods (30000000 us) behind its tick's start\n"
+            ),
+            "{line}"
+        );
+        let admitted = json!({ "outcome": "admitted", "version": 5 });
+        fs::copy(&held, &stands).unwrap();
+        publish(&scratch, &admitted, &loop_holds, 0);
+        let healthy = check(&config, &repair, Some(&of_refused));
+        assert_eq!(healthy.status.code(), Some(2), "{healthy:?}");
+        let line = stderr(&healthy);
+        let names = format!(
+            "{opens}reads `admitted` and its loop holds version 5, SHA-256 {held_digest}; "
+        );
+        assert!(line.starts_with(&names), "{line}");
+
+        let failing = scratch.directory(|d| {
+            d["version"] = json!(6);
+            d["hosts"][1]["instance"] = json!("i-0000000000000000b");
+        });
+        let uncompared = |edit: &dyn Fn(&mut Value)| {
+            let fix = written(&scratch, "candidate.json", |d| {
+                d["version"] = json!(7);
+                edit(d);
+            });
+            let mut args: Vec<&std::ffi::OsStr> = vec!["check".as_ref(), "--config".as_ref()];
+            args.extend([config.as_os_str(), "--candidate".as_ref(), fix.as_os_str()]);
+            args.push("--uncompared".as_ref());
+            binary(&args)
+        };
+        let control = uncompared(&|_| {});
+        assert_eq!(control.status.code(), Some(0), "{}", stderr(&control));
+        let rule = format!(
+            "kestrike-reconciler: candidate {}: refused: under `--uncompared` a candidate keeps every host and every \
+             shard that directory file {} lists, with its row and its keys, and the file's `zone_hold` and \
+             `host_roles_max`, and changes only what the file's error names; ",
+            repair.display(),
+            failing.display()
+        );
+        let error = "; the error reads: refused: DuplicateInstance(Host(12)): host 12 names the instance of a \
+                     lower-numbered host\n";
+        let rows: [(Edit<'_>, &str); 2] = [
+            (
+                &|d| {
+                    d["hosts"][0]["instance"] = json!("i-0000000000000000c");
+                    d["hosts"][1]["instance"] = json!("i-0000000000000000b");
+                },
+                "it changes the instance of host 11",
+            ),
+            (
+                &|d| {
+                    for list in ["hosts", "report_keys", "request_keys"] {
+                        d[list].as_array_mut().unwrap().pop();
+                    }
+                },
+                "it leaves out host 12",
+            ),
+        ];
+        for (edit, names) in rows {
+            let refused = uncompared(edit);
+            assert_eq!(
+                (refused.status.code(), stderr(&refused)),
+                (Some(2), format!("{rule}{names}{error}"))
+            );
+        }
+        let unraised = uncompared(&|d| d["version"] = json!(6));
+        let line = format!(
+            "kestrike-reconciler: candidate {}: refused: it has version 6, and a repair takes a version above 6, \
+             the version of directory file {}, which it replaces\n",
+            repair.display(),
+            failing.display()
+        );
+        assert_eq!((unraised.status.code(), stderr(&unraised)), (Some(2), line));
+    }
+
     #[test]
     fn check_without_a_candidate_exits_2_with_the_usage() {
         let scratch = Scratch::new("check-usage");
         let config = scratch.config(|_| {});
         let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and then optional \
                      `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, and `--uncompared`, which excludes `--prior` after check\n\
+                     retires, `--lost <host>` beside it for each such host that the compared directory does \
+                     not list `draining`, and `--uncompared`, which excludes `--prior` after check\n\
                      usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
                      kestrike-reconciler marks <file>\n       \
                      kestrike-reconciler check --config <file> --candidate <file> [--prior <file> \
-                     --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
+                     --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
                      <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-                     [--uncompared]\n       \
-                     kestrike-reconciler format-set\n";
+                     [--lost <host>]... [--uncompared]\n       \
+                     kestrike-reconciler format-set\n       \
+                     kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+                     kestrike-reconciler report --config <file> <report file>\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -2708,7 +2914,7 @@ mod install {
         let next = site.scratch.write(NEW, &text(&raised));
         let line = |compared: &Path, phrases: &str| {
             format!(
-                "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: version \
+                "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: version \
                  1 -> 2; zone_hold false -> true; {phrases}2 of at most 4096 hosts listed\n",
                 next.display(),
                 compared.display()
@@ -2725,6 +2931,220 @@ mod install {
         let installed = site.install(&next, &sha256sum(&next));
         assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
         assert!(out(&installed).starts_with(&undone), "{installed:?}");
+    }
+
+    /// The compared fixture lists hosts 11 and 12 of zone 1 as `active`.
+    #[test]
+    fn a_retirement_ends_at_2_by_name_for_a_host_never_drained_and_at_0_behind_a_drain_or_under_the_word_lost()
+     {
+        let site = site("retire-rows");
+        let edited = |version: u64, index: usize, state: &str| {
+            let current = fs::read_to_string(&site.configured).unwrap();
+            let mut directory: Value = serde_json::from_str(&current).unwrap();
+            directory["version"] = json!(version);
+            directory["hosts"][index]["state"] = json!(state);
+            site.scratch.write(NEW, &directory.to_string())
+        };
+        let run = |next: &Path, tail: &[&str]| {
+            let checked = site.check(next, tail);
+            let installed = site.command(next, &sha256sum(next)).args(tail).output();
+            (checked, installed.unwrap())
+        };
+        let named = |next: &Path| format!("kestrike-reconciler: candidate {}: ", next.display());
+        let unnamed = |host: u64| {
+            format!("it sets host {host} to `retired` and no `--retire {host}` names that host")
+        };
+        let unretired =
+            |host: u64| format!("`--retire {host}` names a host that it does not set to `retired`");
+        let undrained = |host: u64| {
+            format!(
+                "it sets host {host} to `retired`, which the compared directory does not list `draining`, and no \
+                 `--lost {host}` names that host"
+            )
+        };
+        let refused = |index: usize, tail: &[&str], parts: &[String]| {
+            let former = fs::read(&site.configured).unwrap();
+            let next = edited(2, index, "retired");
+            let (checked, installed) = run(&next, tail);
+            let rule = format!(
+                "{}refused by the retirement rule: {}; every later directory keeps a retired host retired",
+                named(&next),
+                parts.join("; ")
+            );
+            assert_eq!(checked.status.code(), Some(2), "{tail:?}");
+            assert_eq!(stderr(&checked), format!("{rule}\n"), "{tail:?}");
+            assert_eq!(installed.status.code(), Some(2), "{tail:?}");
+            assert_eq!(stderr(&installed), format!("{rule}; {}", site.stood()));
+            assert!(checked.stdout.is_empty() && installed.stdout.is_empty());
+            assert_eq!(fs::read(&site.configured).unwrap(), former, "{tail:?}");
+        };
+        refused(0, &["--retire", "11"], &[undrained(11)]);
+        refused(
+            1,
+            &["--retire", "11"],
+            &[unnamed(12), unretired(11), undrained(12)],
+        );
+        refused(
+            0,
+            &["--retire", "12"],
+            &[unnamed(11), unretired(12), undrained(11)],
+        );
+        refused(1, &["--retire", "12"], &[undrained(12)]);
+        let admitted = |next: &Path, tail: &[&str], phrases: &str| {
+            let (checked, installed) = run(next, tail);
+            let line = format!(
+                "{}zone 1; a loop that last admitted directory file {} admits it: {phrases}; 2 of at most 4096 \
+                 hosts listed\n",
+                named(next),
+                site.configured.display()
+            );
+            assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+            assert!(out(&checked).starts_with(&line), "{}", out(&checked));
+            assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+            assert!(out(&installed).starts_with(&line), "{}", out(&installed));
+        };
+        let drain = edited(2, 0, "draining");
+        admitted(
+            &drain,
+            &[],
+            "version 1 -> 2; host 11 state active -> draining",
+        );
+        let neighbour = edited(3, 1, "retired");
+        let (checked, _) = run(&neighbour, &["--retire", "12"]);
+        assert_eq!(checked.status.code(), Some(2));
+        assert!(
+            stderr(&checked).contains(&undrained(12)),
+            "{}",
+            stderr(&checked)
+        );
+        let retire = edited(3, 0, "retired");
+        let tail = ["--retire", "11"];
+        admitted(
+            &retire,
+            &tail,
+            "version 2 -> 3; host 11 state draining -> retired",
+        );
+        let lost = edited(4, 1, "retired");
+        let tail = ["--retire", "12", "--lost", "12"];
+        let phrases = "version 3 -> 4; host 12 state active -> retired; host 12 is retired with no drain under \
+                       `--lost 12`, the word for a host whose instance i-0000000000000000c reads terminated; this \
+                       command reads no instance";
+        admitted(&lost, &tail, phrases);
+    }
+
+    #[test]
+    fn check_and_install_open_their_first_line_with_the_zone_of_the_directory_they_judge() {
+        let mut site = site("zone-line");
+        site.config = site.scratch.config(|config| config["zone"] = json!(2));
+        let neighbour = |directory: &mut Value| {
+            directory["zone"] = json!(2);
+            for (host, instance, digits) in [
+                (21, "i-0000000000000000d", ["5", "7"]),
+                (22, "i-0000000000000000e", ["6", "8"]),
+            ] {
+                directory["hosts"].as_array_mut().unwrap().push(json!({
+                    "host": host, "instance": instance, "zone": 2, "partition": 1, "color": 0, "state": "active"
+                }));
+                for (list, digit) in ["report_keys", "request_keys"].into_iter().zip(digits) {
+                    let key = json!({ "host": host, "key": digit.repeat(64) });
+                    directory[list].as_array_mut().unwrap().push(key);
+                }
+            }
+        };
+        site.scratch.directory(neighbour);
+        let next = site.scratch.write(
+            NEW,
+            &text(&|directory| {
+                neighbour(directory);
+                directory["version"] = json!(2);
+                directory["hosts"][0]["state"] = json!("draining");
+            }),
+        );
+        let line = format!(
+            "kestrike-reconciler: candidate {}: zone 2; a loop that last admitted directory file {} admits it: \
+             version 1 -> 2; host 11 state active -> draining; 4 of at most 4096 hosts listed\n",
+            next.display(),
+            site.configured.display()
+        );
+        let checked = site.check(&next, &[]);
+        assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+        assert!(out(&checked).starts_with(&line), "{}", out(&checked));
+        let installed = site.install(&next, &sha256sum(&next));
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert!(out(&installed).starts_with(&line), "{}", out(&installed));
+        let again = site.check(&next, &[]);
+        assert!(
+            out(&again).contains(": zone 2; a loop that last admitted directory file "),
+            "{}",
+            out(&again)
+        );
+        fs::remove_file(&site.configured).unwrap();
+        let first = site.check(&next, &[]);
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let opens = format!(
+            "kestrike-reconciler: candidate {}: zone 2; no directory file stands at ",
+            next.display()
+        );
+        assert!(out(&first).starts_with(&opens), "{}", out(&first));
+    }
+
+    #[test]
+    fn check_prints_a_line_of_its_own_for_a_host_of_another_zone_that_an_edit_adds_or_sets_active()
+    {
+        let added = |zone: u64, state: &'static str, version: u64| {
+            text(&move |directory| {
+                directory["version"] = json!(version);
+                directory["hosts"].as_array_mut().unwrap().push(json!({
+                    "host": 13, "instance": "i-0000000000000000d", "zone": zone, "partition": 3, "color": 0,
+                    "state": state
+                }));
+                for (list, digit) in [("report_keys", "3"), ("request_keys", "4")] {
+                    let key = json!({ "host": 13, "key": digit.repeat(64) });
+                    directory[list].as_array_mut().unwrap().push(key);
+                }
+            })
+        };
+        let lines = |site: &Site, next: &Path| {
+            let checked = site.check(next, &[]);
+            assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+            assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
+            let named = format!("kestrike-reconciler: candidate {}: ", next.display());
+            let printed = out(&checked);
+            let lines: Vec<String> = printed
+                .lines()
+                .map(|line| line.strip_prefix(&named).expect(line).to_owned())
+                .collect();
+            assert!(
+                lines[0].starts_with("zone 1; a loop that last admitted "),
+                "{printed}"
+            );
+            let digest = format!("SHA-256 of its bytes {}", sha256sum(next));
+            assert_eq!(lines.last(), Some(&digest), "{printed}");
+            lines[1..lines.len() - 1].to_vec()
+        };
+        let site = site("zone-of-a-host");
+        let other = site.scratch.write(NEW, &added(2, "draining", 2));
+        let listed = "host 13 is added with zone 2, another zone than the directory file's zone 1";
+        assert_eq!(lines(&site, &other), [listed]);
+        let installed = site.install(&other, &sha256sum(&other));
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert_eq!(out(&installed).lines().count(), 2, "{}", out(&installed));
+        let active = site.scratch.write(NEW, &added(2, "active", 3));
+        let set =
+            "host 13 is set to `active` with zone 2, another zone than the directory file's zone 1";
+        assert_eq!(lines(&site, &active), [set]);
+        let held = site.scratch.write(
+            NEW,
+            &text(&|directory| {
+                let mut next: Value = serde_json::from_str(&added(2, "draining", 3)).unwrap();
+                next["zone_hold"] = json!(true);
+                *directory = next;
+            }),
+        );
+        assert_eq!(lines(&site, &held), [""; 0]);
+        let inside = self::site("zone-of-its-own-host");
+        let own = inside.scratch.write(NEW, &added(1, "draining", 2));
+        assert_eq!(lines(&inside, &own), [""; 0]);
     }
 
     #[test]
@@ -2749,7 +3169,7 @@ mod install {
                        bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout \
                        changed, units 64 -> 128; 2 of at most 4096 hosts listed";
         let line = format!(
-            "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: {phrases}\n",
+            "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: {phrases}\n",
             next.display(),
             site.configured.display()
         );
@@ -2771,6 +3191,109 @@ mod install {
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(log().matches(": admitted: ").count(), 1, "{}", log());
+    }
+
+    fn in_time(run: impl Fn() -> Output) -> Output {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let output = run();
+            if !stderr(&output).contains(" is late: ") || Instant::now() > until {
+                return output;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_repair_goes_in_under_the_copy_of_the_file_the_running_loop_holds_and_under_no_older_copy()
+    {
+        let scratch = Scratch::new("install-held");
+        let mut child = spawn(&scratch, "directory");
+        await_line(&scratch, 0, |_| true);
+        let site = Site {
+            config: scratch.path().join("config.json"),
+            configured: scratch.path().join("directory.json"),
+            lock: scratch.write("lock", ""),
+            scratch,
+        };
+        let log = || fs::read_to_string(site.scratch.path().join("stderr")).unwrap();
+        let await_log = |line: &str, child: &mut ServiceChild| {
+            let until = Instant::now() + Duration::from_secs(60);
+            while !log().contains(line) {
+                assert!(Instant::now() < until && child.running(), "{}", log());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let older = PathBuf::from(site.kept(0));
+        let second = site.scratch.write(NEW, &text(&raised));
+        let held_digest = sha256sum(&second);
+        let installed = site.install(&second, &held_digest);
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        await_log(": admitted: version 1 -> 2; ", &mut child);
+        let outside = text(&|directory| {
+            directory["version"] = json!(3);
+            directory["hosts"][0]["instance"] = json!("i-0000000000000000f");
+        });
+        site.scratch.write("directory.json", &outside);
+        let refused_digest = sha256sum(&site.configured);
+        let printed = status_lines(&site.scratch).len();
+        let refused = await_line(&site.scratch, printed + 1, |line| {
+            line.contains("states=Unobserved:2")
+        });
+        let document = document_at(&site.scratch, refused);
+        assert_eq!(
+            document["directory_read"],
+            json!({ "outcome": "refused", "succession": "Reassigned(Host(11))", "sha256": refused_digest }),
+            "{document}"
+        );
+        assert_eq!(
+            document["directory_held"],
+            json!({ "version": 2, "sha256": held_digest }),
+            "{document}"
+        );
+        let repair = text(&|directory| {
+            raised(directory);
+            directory["version"] = json!(4);
+        });
+        let repair = site.scratch.write("directory.json.repair", &repair);
+        let older_digest = sha256sum(&older);
+        let under = |copy: &Path, digest: &str| {
+            let copy = copy.to_str().unwrap().to_owned();
+            let tail = ["--prior", &copy, "--prior-sha256", digest];
+            in_time(|| site.check(&repair, &tail))
+        };
+        let wrong = under(&older, &older_digest);
+        assert_eq!(wrong.status.code(), Some(2), "{wrong:?}");
+        let names = format!(
+            "reads `refused` and its loop holds version 2, SHA-256 {held_digest}; the bytes of {} have SHA-256 \
+             {older_digest}\n",
+            older.display()
+        );
+        assert!(stderr(&wrong).ends_with(&names), "{}", stderr(&wrong));
+        let right = under(&second, &held_digest);
+        assert_eq!(right.status.code(), Some(0), "{}", stderr(&right));
+        let line = format!(
+            "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: \
+             version 2 -> 4; the version alone changed; 2 of at most 4096 hosts listed\n",
+            repair.display(),
+            second.display()
+        );
+        assert!(out(&right).starts_with(&line), "{}", out(&right));
+        let digest = sha256sum(&repair);
+        let installed = in_time(|| {
+            let mut command = site.command(&repair, &digest);
+            command.args(["--prior".as_ref(), second.as_os_str()]);
+            command.args(["--prior-sha256", &held_digest]);
+            command.output().unwrap()
+        });
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert!(out(&installed).starts_with(&line), "{}", out(&installed));
+        await_log(
+            ": admitted: version 2 -> 4; 2 of at most 4096 hosts listed\n",
+            &mut child,
+        );
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
     }
 
     #[test]
@@ -2984,7 +3507,9 @@ mod runs {
             link: None,
             limit: scenario == "refused",
             faults: Vec::new(),
+            lost: None,
         };
+        let lost = Rc::new(Cell::new(None));
         let record = Item {
             version: Version::FIRST,
             value: shard_record().encode(),
@@ -2996,6 +3521,7 @@ mod runs {
             "steady" => Some(PAUSED_TICK),
             "faulted-shards" => {
                 table.faults.push(("shard#", Fault::Unsent));
+                table.lost = Some((FAULTED_TICK, Rc::clone(&lost)));
                 Some(PAUSED_TICK)
             }
             "regression" => {
@@ -3099,23 +3625,12 @@ mod runs {
             uncaused: scenario == "uncaused",
         };
         let instances = FakeInstances(log.clone(), scenario.starts_with("unlisted"));
-        let mut asked = 0;
-        let faulted = scenario.starts_with("faulted");
         let refused = scenario == "refused";
         let faults = move || {
             if refused {
                 file_size_limit(None);
             }
-            asked += 1;
-            (faulted && asked == FAULTED_TICK).then_some(CallFaults {
-                first: CallFault {
-                    action: "GetItem",
-                    stage: Stage::Connect,
-                    step: Some(Step::Lookup),
-                    kind: std::io::ErrorKind::TimedOut,
-                    elapsed: Duration::from_secs(1),
-                },
-            })
+            lost.take()
         };
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
@@ -3309,6 +3824,14 @@ mod runs {
                 .collect();
             unavailable.dedup();
             assert_eq!(unavailable, errors, "{scenario}: {document}");
+            let complete = ["instances", "volumes"].map(|listing| {
+                let failed = format!("{listing}: ");
+                let named = named[0].iter().any(|line| line.starts_with(&failed));
+                (listing, &document["complete"][listing], json!(!named))
+            });
+            for (listing, read, expected) in complete {
+                assert_eq!(read, &expected, "{scenario}: {listing}: {document}");
+            }
         }
     }
 
@@ -3336,7 +3859,7 @@ mod runs {
         }
         // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `room` bytes
         // free in that buffer, the two lines a run prints ahead of its first tick.
-        let room = times.len() + OPENED.len() + 1;
+        let room = times.len() + opened(&scratch).len() + 1;
         // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
         assert!(room < page, "{room} bytes");
@@ -3391,7 +3914,11 @@ mod runs {
                          report_period_us=3000001 (3.000001 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
-            assert_eq!(log.lines().nth(1), Some(OPENED), "{name}: {log}");
+            assert_eq!(
+                log.lines().nth(1),
+                Some(&*opened(&scratch)),
+                "{name}: {log}"
+            );
             assert_eq!(log.matches("opened, TableId").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
@@ -3558,7 +4085,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(13));
+            assert_eq!(document["format"], json!(14));
             assert_eq!(document["status_schema"], json!(SCHEMA), "{document}");
             assert_eq!(
                 document["unit_holders"].as_array().map(Vec::len),
@@ -3705,6 +4232,11 @@ mod runs {
         let scratch = Scratch::new("directory");
         let mut child = spawn(&scratch, "directory");
         let first = await_line(&scratch, 0, |_| true);
+        let file = scratch.path().join("directory.json");
+        let digest = |version: u64| json!({ "version": version, "sha256": sha256sum(&file) });
+        let first_held = digest(1);
+        let document = document_at(&scratch, first);
+        assert_eq!(document["directory_held"], first_held, "{document}");
         scratch.write("directory.json", "{}");
         let broken = await_line(&scratch, first + 1, |line| {
             line.contains("states=Unobserved:2")
@@ -3712,9 +4244,11 @@ mod runs {
         let document = document_at(&scratch, broken);
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
-        let syntax = json!({ "outcome": "refused", "check": "Syntax" });
+        let empty_object = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+        assert_eq!(sha256sum(&file), empty_object);
+        let syntax = json!({ "outcome": "refused", "check": "Syntax", "sha256": empty_object });
         assert_eq!(document["directory_read"], syntax, "{document}");
-        let file = scratch.path().join("directory.json");
+        assert_eq!(document["directory_held"], first_held, "{document}");
         let line_of = |document: &Value, text: &str| {
             let (tick, file) = (&document["tick"], file.display());
             let line = format!("kestrike-reconciler: tick {tick}: directory file {file}: {text}");
@@ -3723,6 +4257,7 @@ mod runs {
         };
         line_of(&document, "missing field `format` at line 1 column 2");
         scratch.directory(|directory| directory["version"] = json!(2));
+        let second_held = digest(2);
         let admitted = await_line(&scratch, broken + 1, |line| {
             line.contains("states=Initial:1,Unobserved:1")
         });
@@ -3730,6 +4265,7 @@ mod runs {
         assert_eq!(document["directory_version"], json!(2), "{document}");
         let second = json!({ "outcome": "admitted", "version": 2 });
         assert_eq!(document["directory_read"], second, "{document}");
+        assert_eq!(document["directory_held"], second_held, "{document}");
         let fresh = (json!(2), json!("Initial"), json!("Fresh"));
         assert_eq!(classes(&document), [unread(1), fresh], "{document}");
         let named = format!(
@@ -3768,8 +4304,10 @@ mod runs {
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(document["inflight"], Value::Null, "{document}");
         assert_eq!(document["verdicts"], Value::Null, "{document}");
-        let version = json!({ "outcome": "refused", "succession": "Version" });
+        let version =
+            json!({ "outcome": "refused", "succession": "Version", "sha256": sha256sum(&file) });
         assert_eq!(document["directory_read"], version, "{document}");
+        assert_eq!(document["directory_held"], second_held, "{document}");
         let rule = "the loop admits that listing and its report and request keys at its `version`, or a higher \
                     `version` that keeps every host it listed, with its instance and zone, and every retired host \
                     retired";
@@ -3788,6 +4326,7 @@ mod runs {
         let document = behind_change();
         let absent = json!({ "outcome": "unread", "kind": "NotFound" });
         assert_eq!(document["directory_read"], absent, "{document}");
+        assert_eq!(document["directory_held"], second_held, "{document}");
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         line_of(&document, "No such file or directory (os error 2)");
         scratch.directory(|directory| {
@@ -3795,15 +4334,16 @@ mod runs {
             directory["zone"] = json!(2);
         });
         let document = behind_change();
-        let foreign = json!({ "outcome": "refused", "check": "Zone" });
+        let foreign = json!({ "outcome": "refused", "check": "Zone", "sha256": sha256sum(&file) });
         assert_eq!(document["directory_read"], foreign, "{document}");
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
         line_of(&document, "zone 2, the configuration's zone is 1");
         fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
         let document = behind_change();
-        let shared = json!({ "outcome": "refused", "check": "Shared" });
+        let shared = json!({ "outcome": "refused", "check": "Shared", "sha256": null });
         assert_eq!(document["directory_read"], shared, "{document}");
+        assert_eq!(document["directory_held"], second_held, "{document}");
         let private =
             "a key file must belong to this process's user and grant no group or other permission";
         line_of(&document, private);
@@ -5007,7 +5547,7 @@ mod verdicts {
         assert_eq!(entries(&scratch), files);
         let (written, errors, code) = run(&scratch, "complete");
         let lines = [
-            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=4\n",
+            "kestrike-reconciler: verdict zone=1 name=zz-fixture-1a volumes=complete observations=1 loss_run=2 listed=4\n",
             "volume=vol-f state=Available status=InsufficientData verdict=none\n",
             "volume=vol-0a state=InUse status=Ok verdict=Available\n",
             "volume=vol-0b state=InUse status=Warning verdict=Impaired\n",
@@ -5053,7 +5593,7 @@ mod verdicts {
         let (written, errors, code) = run(&scratch, "failed");
         assert_eq!(
             written,
-            "kestrike-reconciler: verdict zone=7 volumes=incomplete observations=1 loss_run=3\n"
+            "kestrike-reconciler: verdict zone=7 name=zz-fixture-1a volumes=incomplete observations=1 loss_run=3\n"
         );
         assert_eq!(
             errors,
@@ -5080,13 +5620,13 @@ mod verdicts {
         let (written, errors, code) = run(&scratch, "between");
         assert_eq!(
             written,
-            "kestrike-reconciler: verdict zone=1 volumes=incomplete observations=1 loss_run=2\n"
+            "kestrike-reconciler: verdict zone=1 name=zz-fixture-1a volumes=incomplete observations=1 loss_run=2\n"
         );
         assert_eq!(errors, "");
         assert_eq!(code, Some(5));
         let (written, errors, code) = run(&scratch, "one-form");
         let lines = [
-            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=2\n",
+            "kestrike-reconciler: verdict zone=1 name=zz-fixture-1a volumes=complete observations=1 loss_run=2 listed=2\n",
             "volume=vol-0a state=InUse status=Ok verdict=Available\n",
             "volume=vol-0b state=InUse status=Ok verdict=Available\n",
         ];
@@ -5413,7 +5953,7 @@ mod long_ticks {
 
     /// Runs the child over `shards` shards under `shape` and returns its exit code, its standard error and
     /// each tick's `status.json`.
-    fn documents(
+    fn published(
         name: &str,
         shards: u32,
         tick_us: u64,
@@ -5452,11 +5992,23 @@ mod long_ticks {
                 _ => read_json(&scratch.path().join(format!("status-{tick}.json"))),
             };
             assert_eq!(document["tick"], json!(tick), "{name}: {document}");
-            assert_eq!(document["overran"], json!(true), "{name}: {document}");
             assert_eq!(document["complete"]["volumes"], json!(true), "{name}");
             document
         });
         (code, log, documents.collect())
+    }
+
+    fn documents(
+        name: &str,
+        shards: u32,
+        tick_us: u64,
+        shape: Shape,
+    ) -> (Option<i32>, String, Vec<Value>) {
+        let (code, log, documents) = published(name, shards, tick_us, shape);
+        for document in &documents {
+            assert_eq!(document["overran"], json!(true), "{name}: {document}");
+        }
+        (code, log, documents)
     }
 
     fn state(document: &Value) -> Value {
@@ -5513,6 +6065,10 @@ mod long_ticks {
                 let took = |field: &str| document[field].as_u64().unwrap();
                 let length_us = took("ended_us") - took("observed_us");
                 assert_eq!(length_us, 7 * READ_US, "{name}, {seven}: {document}");
+                assert_eq!(
+                    document["part"]["surveys_late"], document["tick"],
+                    "{name}, a survey of 2.8 s on each tick of 1 s: {document}"
+                );
                 let store = &document["complete"]["store"];
                 assert_eq!(store, &json!(true), "{name}: {document}");
             }
@@ -5527,6 +6083,34 @@ mod long_ticks {
             let printed = log.matches(slow).count();
             let expected = if shape.publish_us > 0 { LAST_TICK } else { 0 };
             assert_eq!(printed, expected, "{name}: {log}");
+        }
+    }
+
+    #[test]
+    fn the_part_counts_the_one_tick_whose_survey_outlasts_its_period_and_no_tick_that_a_slow_publish_follows()
+     {
+        let slow_publish = Shape {
+            read_us: 100_000,
+            publish_us: 1_500_000,
+            ..Shape::default()
+        };
+        let one_wait = Shape {
+            wait_us: TICK_US,
+            ..slow_publish
+        };
+        for (name, shape, late) in [
+            ("survey-in-time", slow_publish, [0, 0, 0, 0]),
+            ("survey-late-once", one_wait, [0, 1, 0, 0]),
+        ] {
+            let (code, log, documents) = published(name, 2, TICK_US, shape);
+            assert_eq!(code, Some(0), "{name}: {log}");
+            let counted: Vec<&Value> = (documents.iter())
+                .map(|document| &document["part"]["surveys_late"])
+                .collect();
+            assert_eq!(counted, late.map(Value::from).each_ref(), "{name}: {log}");
+            let overran: Vec<&Value> = documents.iter().map(|d| &d["overran"]).collect();
+            let expected = late.map(|count| json!(count > 0));
+            assert_eq!(overran, expected.each_ref(), "{name}: {log}");
         }
     }
 
@@ -5873,6 +6457,8 @@ mod long_ticks {
 mod unread_shards {
     use std::cell::Cell;
 
+    use kestrike::failover::attachments::InstanceId;
+    use kestrike::failover::records::{AttachmentEvent, ERA, EventKind, VolumeState};
     use kestrike::failover::report::status::ZonePart;
     use kestrike::failover::zone_loop::evidence::{
         ListedVolumeState, VolumeCondition, VolumeStatus,
@@ -5892,15 +6478,33 @@ mod unread_shards {
         "zones.flags.store",
     ];
 
-    /// `History` specifies the tick count, volume losses, and shard read failures for one child run.
+    /// `History` configures one child run. Each `shown` entry specifies a shard, first tick, optional inclusive last
+    /// tick, and `Shown` value. The first matching entry applies. `unlisted` specifies the inclusive tick ranges when
+    /// volume listing fails. `unread` specifies a shard and the inclusive tick range when reads of that shard's
+    /// record fail.
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
-    struct History {
-        ticks: usize,
-        losses: Vec<(u32, usize, Option<usize>)>,
-        unread: (u32, usize, usize),
+    pub(super) struct History {
+        pub(super) ticks: usize,
+        pub(super) shown: Vec<(u32, usize, Option<usize>, Shown)>,
+        pub(super) unlisted: Vec<(usize, usize)>,
+        pub(super) unread: Option<(u32, usize, usize)>,
+        pub(super) bound: Option<u64>,
     }
 
-    fn volume_of(shard: u32) -> String {
+    /// `Shown` selects the row that the volume listing returns for a shard's volume.
+    #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+    pub(super) enum Shown {
+        /// The row reads state `error` and status `impaired`.
+        Error,
+        /// The row reads state `error` and status `insufficient-data`.
+        ErrorUnvalued,
+        /// The row reads state `in-use` and status `insufficient-data`.
+        Unvalued,
+        /// The listing returns no row for the volume.
+        Omitted,
+    }
+
+    pub(super) fn volume_of(shard: u32) -> String {
         format!("vol-{:02x}", shard + 9)
     }
 
@@ -5908,7 +6512,7 @@ mod unread_shards {
     struct Table {
         reads: Rc<Cell<u64>>,
         tick: usize,
-        unread: (u32, usize, usize),
+        unread: Option<(u32, usize, usize)>,
         items: BTreeMap<String, Item>,
     }
 
@@ -5918,8 +6522,10 @@ mod unread_shards {
             if key.starts_with("standbys#") {
                 self.tick += 1;
             }
-            let (shard, first, last) = self.unread;
-            if key == format!("shard#{shard}") && (first..=last).contains(&self.tick) {
+            let unread = self.unread.is_some_and(|(shard, first, last)| {
+                key == format!("shard#{shard}") && (first..=last).contains(&self.tick)
+            });
+            if unread {
                 return Err(Fault::Transport);
             }
             Ok(self.items.get(key).cloned())
@@ -5958,27 +6564,42 @@ mod unread_shards {
                 // SAFETY: `serve` installed the stop handler for SIGTERM before the loop's first tick.
                 assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
             }
-            let losses = &self.history.losses;
-            let lost = |shard: u32| {
-                losses.iter().any(|&(of, first, last)| {
+            if (self.history.unlisted.iter()).any(|(first, last)| (first..=last).contains(&&tick)) {
+                return Err(Unlisted);
+            }
+            let spans = &self.history.shown;
+            let shown = |shard: u32| {
+                let span = spans.iter().find(|&&(of, first, last, _)| {
                     of == shard && tick >= first && last.is_none_or(|last| tick <= last)
-                })
+                });
+                span.map(|&(.., shown)| shown)
             };
-            let listed = (1..=SHARDS).map(|shard| {
-                let (state, status, attachments) = match lost(shard) {
-                    true => (ListedVolumeState::Error, VolumeStatus::Impaired, Vec::new()),
-                    false => {
-                        let owner = format!("i-{:017x}", 10 + shard.min(2));
-                        (ListedVolumeState::InUse, VolumeStatus::Ok, vec![owner])
+            let listed = (1..=SHARDS).filter_map(|shard| {
+                let owner = || vec![format!("i-{:017x}", 10 + shard.min(2))];
+                let (state, status, attachments) = match shown(shard) {
+                    Some(Shown::Omitted) => return None,
+                    Some(Shown::Error) => {
+                        (ListedVolumeState::Error, VolumeStatus::Impaired, Vec::new())
                     }
+                    Some(Shown::ErrorUnvalued) => (
+                        ListedVolumeState::Error,
+                        VolumeStatus::InsufficientData,
+                        Vec::new(),
+                    ),
+                    Some(Shown::Unvalued) => (
+                        ListedVolumeState::InUse,
+                        VolumeStatus::InsufficientData,
+                        owner(),
+                    ),
+                    None => (ListedVolumeState::InUse, VolumeStatus::Ok, owner()),
                 };
-                ListedVolume {
+                Some(ListedVolume {
                     volume: VolumeId::new(&volume_of(shard)).unwrap(),
                     condition: VolumeCondition { state, status },
                     attachments,
                     units: 64,
                     layout: None,
-                }
+                })
             });
             Ok(listed.collect())
         }
@@ -6005,7 +6626,17 @@ mod unread_shards {
                 ..shard_record()
             };
             items.insert(format!("shard#{shard}"), item(record.encode()));
-            let record = volume_record(&volume, shard);
+            let mut record = volume_record(&volume, shard);
+            if let Some(number) = history.bound {
+                (record.state, record.next) = (VolumeState::Active, 1);
+                record.events.push(AttachmentEvent {
+                    seq: 0,
+                    kind: EventKind::Attach,
+                    host: Host::new(10 + u64::from(shard.min(2))).unwrap(),
+                    era: ERA,
+                    instance: InstanceId::new(&format!("i-{number:017x}")),
+                });
+            }
             items.insert(format!("volume#{volume}"), item(record.encode()));
         }
         let reads = Rc::new(Cell::new(0));
@@ -6034,8 +6665,13 @@ mod unread_shards {
         std::process::exit(i32::from(exit.code()));
     }
 
-    fn sealed(name: &str, history: &History) -> Vec<ZonePart> {
+    pub(super) fn sealed(name: &str, history: &History) -> Vec<ZonePart> {
         let scratch = Scratch::new(name);
+        ran(&scratch, name, history);
+        runs::sealed_parts(&scratch, history.ticks)
+    }
+
+    fn ran(scratch: &Scratch, name: &str, history: &History) -> String {
         let config = scratch.config(|config| config["tick_us"] = json!(TICK_US));
         let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
         scratch.directory(|directory| {
@@ -6062,30 +6698,40 @@ mod unread_shards {
         let code = exit_code(&mut child);
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         assert_eq!(code, Some(0), "{name}: {log}");
-        runs::sealed_parts(&scratch, history.ticks)
+        log
     }
 
-    fn pages(id: &str, parts: &[ZonePart]) -> Vec<u64> {
+    pub(super) fn fires(id: &str, parts: &[ZonePart]) -> Vec<u64> {
         let catalog = "../kestrike/src/failover/report/alarms.json";
         let catalog = read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join(catalog));
         let rows = catalog["rows"].as_array().unwrap();
-        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        let row = rows.iter().find(|row| row["id"] == id);
+        let row = row.unwrap_or_else(|| panic!("the catalog holds no row {id}"));
         assert_eq!(
-            (&row["source"], &row["condition"], &row["where"]),
-            (&json!("status"), &json!({ "op": "positive" }), &json!([])),
+            (&row["source"], &row["condition"]),
+            (&json!("status"), &json!({ "op": "positive" })),
             "{id}"
         );
-        assert_eq!(
-            (&row["window"], &row["again"]),
-            (&json!({ "reports": 1 }), &json!({ "reports": 0 })),
-            "{id}"
-        );
-        let guards = row["guard"].as_array().unwrap();
-        for guard in guards {
-            let field = guard["field"].as_str().unwrap();
-            assert!(COMPLETENESS.contains(&field), "{id}: a guard on {field}");
-        }
-        let (mut last, mut fired) = (None, Vec::new());
+        let window = row["window"]["reports"].as_u64().unwrap();
+        assert_eq!(row["window"], json!({ "reports": window }), "{id}");
+        let rising = match row.get("again") {
+            None => false,
+            Some(again) => {
+                assert_eq!((again, window), (&json!({ "reports": 0 }), 1), "{id}");
+                true
+            }
+        };
+        let filters = |name: &str| -> Vec<Value> {
+            let filters = row[name].as_array().unwrap();
+            for filter in filters {
+                let field = filter["field"].as_str().unwrap();
+                assert!(COMPLETENESS.contains(&field), "{id}: {name} on {field}");
+            }
+            filters.clone()
+        };
+        let (guards, wheres) = (filters("guard"), filters("where"));
+        let (mut run, mut latched, mut last) = (0, false, None);
+        let mut fired = Vec::new();
         for part in parts {
             let view = part::view(part);
             let read = |field: &Value| {
@@ -6094,21 +6740,33 @@ mod unread_shards {
                     .fold(&view, |at, member| &at[member])
                     .clone()
             };
-            let count = read(&row["signal"]).as_u64().unwrap();
-            let rises = count > 0 && last.is_none_or(|last| count > last);
-            let held = |guard: &Value| {
-                guard["in"]
+            let held = |filter: &Value| {
+                filter["in"]
                     .as_array()
                     .unwrap()
-                    .contains(&read(&guard["field"]))
+                    .contains(&read(&filter["field"]))
             };
-            if guards.iter().any(held) && !rises {
+            let partial = guards.iter().any(held);
+            let wanted = wheres.iter().all(held);
+            let count = read(&row["signal"]).as_u64().unwrap();
+            let above = last.is_none_or(|last| count > last);
+            if partial && !(wanted && count > 0 && above) {
                 continue;
             }
-            if rises {
+            if !wanted || count == 0 {
+                (run, latched, last) = (0, false, None);
+                continue;
+            }
+            let rose = rising && last.is_some() && above;
+            run += 1;
+            let starts = run >= window && !latched;
+            latched |= run >= window;
+            if rising {
+                last = Some(count);
+            }
+            if starts || rose {
                 fired.push(part.tick);
             }
-            last = (count > 0).then_some(count);
         }
         fired
     }
@@ -6117,28 +6775,234 @@ mod unread_shards {
     fn each_lost_volume_pages_once_while_ticks_leave_a_shard_unread() {
         let second = History {
             ticks: 110,
-            losses: vec![(1, 21, Some(60)), (2, 71, None)],
-            unread: (3, 1, 110),
+            shown: vec![(1, 21, Some(60), Shown::Error), (2, 71, None, Shown::Error)],
+            unlisted: Vec::new(),
+            unread: Some((3, 1, 110)),
+            bound: None,
         };
         let parts = sealed("second-loss", &second);
         assert!(
             parts.iter().all(|part| !part.flags.store),
             "every tick leaves shard 3 unread"
         );
-        assert_eq!(pages("volume-lost", &parts), [22, 72]);
+        assert_eq!(fires("volume-lost", &parts), [22, 72]);
 
         let own = History {
             ticks: 110,
-            losses: vec![(1, 21, None)],
-            unread: (1, 40, 49),
+            shown: vec![(1, 21, None, Shown::Error)],
+            unlisted: Vec::new(),
+            unread: Some((1, 40, 49)),
+            bound: None,
         };
         let parts = sealed("own-shard-unread", &own);
         let unread = parts.iter().filter(|part| !part.flags.store);
         let unread: Vec<u64> = unread.map(|part| part.tick).collect();
         assert_eq!(unread, (40..=49).collect::<Vec<u64>>());
-        assert_eq!(pages("volume-lost", &parts), [22]);
+        assert_eq!(fires("volume-lost", &parts), [22]);
+    }
+
+    #[test]
+    fn a_run_over_a_table_that_binds_no_instance_of_the_directory_names_both_once() {
+        for (name, bound, named) in [("bound-elsewhere", 0x900, 1), ("bound-here", 11, 0)] {
+            let scratch = Scratch::new(name);
+            let history = History {
+                ticks: 4,
+                shown: Vec::new(),
+                unlisted: Vec::new(),
+                unread: None,
+                bound: Some(bound),
+            };
+            let log = ran(&scratch, name, &history);
+            let line = format!(
+                "kestrike-reconciler: tick 1: no live attach entry in store table \"kestrike-store\" names an instance \
+                 of directory file {}, so the loop holds every step\n",
+                scratch.path().join("directory.json").display()
+            );
+            assert_eq!(log.matches(&line).count(), named, "{name}: {log}");
+            assert_eq!(
+                log.matches("holds every step").count(),
+                named,
+                "{name}: {log}"
+            );
+        }
+    }
+}
+
+mod unjudged_volumes {
+    use super::unread_shards::{History, Shown, fires, sealed};
+
+    const NONE: [u64; 0] = [];
+
+    #[test]
+    fn a_volume_in_state_error_with_no_status_value_pages_at_its_second_listing() {
+        let history = History {
+            ticks: 60,
+            shown: vec![(2, 21, None, Shown::ErrorUnvalued)],
+            unlisted: Vec::new(),
+            unread: None,
+            bound: None,
+        };
+        let parts = sealed("error-unvalued", &history);
+        assert!(
+            parts
+                .iter()
+                .all(|part| part.flags.store && part.flags.volumes)
+        );
+        assert_eq!(parts[19].volumes, [4, 0, 0, 0]);
+        assert_eq!(parts[20].volumes, [3, 1, 0, 0]);
+        for part in &parts[21..] {
+            assert_eq!(part.volumes, [3, 0, 1, 0], "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-lost", &parts), [22]);
+        assert_eq!(fires("volume-unjudged", &parts), NONE);
+    }
+
+    #[test]
+    fn a_volume_the_listing_omits_raises_volume_unjudged_at_its_36th_status_and_no_page() {
+        let history = History {
+            ticks: 80,
+            shown: vec![(2, 21, None, Shown::Omitted)],
+            unlisted: Vec::new(),
+            unread: None,
+            bound: None,
+        };
+        let parts = sealed("omitted", &history);
+        assert!(
+            parts
+                .iter()
+                .all(|part| part.flags.store && part.flags.volumes)
+        );
+        assert_eq!(parts[19].volumes, [4, 0, 0, 0]);
+        for part in &parts[20..] {
+            assert_eq!(part.volumes, [3, 0, 0, 1], "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-unjudged", &parts), [56]);
+        assert_eq!(fires("volume-lost", &parts), NONE);
+    }
+
+    #[test]
+    fn a_status_value_that_arrives_within_35_statuses_raises_no_ticket_and_the_36th_raises_one() {
+        let cases: [(usize, Vec<u64>); 3] = [(50, vec![]), (55, vec![]), (56, vec![56])];
+        for (last, fired) in cases {
+            let history = History {
+                ticks: 70,
+                shown: vec![(2, 21, Some(last), Shown::Unvalued)],
+                unlisted: Vec::new(),
+                unread: None,
+                bound: None,
+            };
+            let parts = sealed(&format!("unvalued-{last}"), &history);
+            for part in &parts {
+                let unknown = u32::from((21..=last as u64).contains(&part.tick));
+                assert_eq!(part.volumes, [4 - unknown, 0, 0, unknown], "{last}");
+            }
+            assert_eq!(fires("volume-unjudged", &parts), fired, "{last}");
+            assert_eq!(fires("volume-lost", &parts), NONE, "{last}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_lost_volume_ends_the_page_s_firing_and_raises_volume_unjudged_36_statuses_on() {
+        let history = History {
+            ticks: 110,
+            shown: vec![
+                (2, 21, Some(60), Shown::Error),
+                (2, 61, None, Shown::Omitted),
+            ],
+            unlisted: Vec::new(),
+            unread: None,
+            bound: None,
+        };
+        let parts = sealed("deleted", &history);
+        for part in &parts[21..60] {
+            assert_eq!(part.volumes, [3, 0, 1, 0], "tick {}", part.tick);
+        }
+        for part in &parts[60..] {
+            assert_eq!(part.volumes, [3, 0, 0, 1], "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-lost", &parts), [22]);
+        assert_eq!(fires("volume-unjudged", &parts), [96]);
+    }
+
+    #[test]
+    fn a_tick_that_leaves_a_shard_unread_counts_toward_volume_unjudged_and_its_zero_ends_no_run() {
+        let beside = History {
+            ticks: 80,
+            shown: vec![(2, 21, None, Shown::Omitted)],
+            unlisted: Vec::new(),
+            unread: Some((3, 1, 80)),
+            bound: None,
+        };
+        let parts = sealed("omitted-beside-unread", &beside);
+        assert!(parts.iter().all(|part| !part.flags.store));
+        assert_eq!(fires("volume-unjudged", &parts), [56]);
+
+        let own = History {
+            ticks: 80,
+            shown: vec![(2, 21, None, Shown::Omitted)],
+            unlisted: Vec::new(),
+            unread: Some((2, 30, 34)),
+            bound: None,
+        };
+        let parts = sealed("omitted-own-unread", &own);
+        for part in &parts[20..] {
+            let unread = (30..=34).contains(&part.tick);
+            assert_eq!(part.flags.store, !unread, "tick {}", part.tick);
+            assert_eq!(part.volumes[3], u32::from(!unread), "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-unjudged", &parts), [61]);
+    }
+
+    #[test]
+    fn a_volume_listing_that_fails_for_36_statuses_raises_volume_unjudged_at_the_36th() {
+        let history = History {
+            ticks: 90,
+            shown: Vec::new(),
+            unlisted: vec![(21, 70)],
+            unread: None,
+            bound: None,
+        };
+        let parts = sealed("unlisted", &history);
+        for part in &parts {
+            let failed = (21..=70).contains(&part.tick);
+            let flags = (part.flags.volumes, part.flags.store);
+            assert_eq!(flags, (!failed, true), "tick {}", part.tick);
+            let unknown = if failed { 4 } else { 0 };
+            assert_eq!(part.volumes[3], unknown, "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-unjudged", &parts), [56]);
+    }
+
+    #[test]
+    fn a_volume_the_listing_omits_raises_volume_unjudged_through_a_listing_that_fails_each_fifth_tick()
+     {
+        let fifths = || (5..=90).step_by(5).map(|tick| (tick, tick)).collect();
+        let omitted = |shown| History {
+            ticks: 90,
+            shown,
+            unlisted: fifths(),
+            unread: None,
+            bound: None,
+        };
+        let parts = sealed(
+            "omitted-fifths",
+            &omitted(vec![(2, 21, None, Shown::Omitted)]),
+        );
+        for part in &parts {
+            let failed = part.tick % 5 == 0;
+            assert_eq!(part.flags.volumes, !failed, "tick {}", part.tick);
+            let unknown = if failed { 4 } else { u32::from(part.tick > 20) };
+            assert_eq!(part.volumes[3], unknown, "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-unjudged", &parts), [55]);
+
+        let parts = sealed("listed-fifths", &omitted(Vec::new()));
+        assert_eq!(fires("volume-unjudged", &parts), NONE);
     }
 }
 
 #[path = "service/listed_disks.rs"]
 mod listed_disks;
+
+#[path = "service/viewers.rs"]
+mod viewers;

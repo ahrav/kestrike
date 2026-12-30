@@ -106,6 +106,9 @@
     "Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names",
     "Write the line `maxclockerror 50` to `/etc/chrony.d/90-kestrike-clock.conf` and run",
     "`systemctl restart chronyd`, ahead of the unit's first start",
+    "The unit makes that read at its own start alone",
+    "takes the read by hand, behind the change and ahead of chronyd's restart",
+    "The unit is bound to no stop and no restart of chronyd (`PartOf=`)",
     "Put the `ExecStartPre=` line of \"The units\" in each owner's unit, which waits at most 30 s for the record,",
     "Read `/run/kestrike-clock-writer`"
    ]

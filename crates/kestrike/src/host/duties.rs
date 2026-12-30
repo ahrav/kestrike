@@ -30,8 +30,9 @@
 //!
 //! After an unanswered or refused View or write, the tenure retries from the next periodic View using the same
 //! [`PossiblyNamed`]. If the record names a checkpoint and the log stays closed, the
-//! tenure retries Open with the returned read at least `view_us` after submission. A busy capture mutex can keep
-//! the log closed. [`Open::Stopped`] ends job submission for the open. A completion that shows the lane's client
+//! tenure retries Open with the returned read; the wait ahead of that retry is judged on the turn's sample
+//! (TURN-SAMPLE).
+//! [`Open::Stopped`] ends job submission for the open. A completion that shows the lane's client
 //! withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next
 //! incarnation opens one from the durable watermark.
 //!
@@ -42,13 +43,15 @@
 //! left unanswered returns the open to its View with the latch set, and the next Open sends the certification
 //! writes the viewed record still lacks and no other request before it refuses `Spent`.
 //!
-//! The record view runs once per view period: the duties snapshot the last Report the authority evaluated and the
-//! last listing, then submit a [`Job::View`]. Its completion feeds [`Owner::observe_shard_view`], refreshes the
-//! freshness clock or marks a failed read, using the view's send time on the serving clock for either outcome, and
+//! A view is submitted when it is due on the turn's sample (TURN-SAMPLE).
+//! A completed [`Job::View`] feeds [`Owner::observe_shard_view`] and uses its send time on the serving clock to
+//! refresh the freshness clock or mark a failed read. The view completion
 //! runs [`Owner::owner_poll`] over the snapshot, the reads and that send time. A view whose volume read fails polls
 //! with the standby binding of the last volume record, the peers the instance lookup bound and the instances that
 //! record's attach and ended entries bound, when READ-ORDER admits it. A missing or undecodable view record ends the
-//! tenure with [`Rerun::Withdrawn`]. A [`Job::Listing`] reads the attachment listing once per listing period.
+//! tenure with [`Rerun::Withdrawn`]. A [`Job::Listing`] reads the attachment listing once per listing period, due
+//! on the turn's sample (TURN-SAMPLE); its request stamp, and its age at its adoption and at a view's submission,
+//! read the clock at their own step (STEP-READING).
 //!
 //! A view read that shows a later tenure, another active volume or a retired own volume withdraws the owner as
 //! deposed, and a shard read below the tenure's `(g, E)` withdraws it as a regression; the serving loop ends the
@@ -70,23 +73,28 @@
 //! condition, an unknown outcome or a refused submit, the next poll uses a fresh read to determine which pairs to
 //! drop; a store error that withdraws the client ends the incarnation with [`Rerun::Withdrawn`].
 //!
-//! The coverage duty writes held INVALIDATEs' pages through [`Job::Page`] and submits each page job only to an idle
-//! lane, so a page job is the lane's one outstanding job: a due view, listing or shard-record write waits until the
-//! page completion is adopted. That turn submits a due view and defers the next page job to a later turn.
+//! The coverage duty writes held INVALIDATEs' pages through [`Job::Page`], or through [`Job::PageStep`] on a turn
+//! that submits a suffix step, and submits either job only to an idle lane, so that job is the lane's one
+//! outstanding job: a due view, listing or other shard-record write waits until its completion is adopted. That
+//! turn submits a due view and defers the next page job to a later turn.
 //! The job holds at most one request when
 //! `page_single` is true and at most `page_most` requests otherwise. Requests
 //! the lane refuses wait for a later turn. Each page completion goes to [`Owner::cover_end`], which acknowledges
 //! the write's entries only on its acknowledged commit; an unresolved write with no value of the page from the
-//! store, an unknown outcome or an unavailable re-read, holds every page job for one view period. A coverage
+//! store, an unknown outcome or an unavailable re-read, holds every page job for one view period. A page job, and
+//! the end of a throttled page's hold, are due on the turn's sample (TURN-SAMPLE). A coverage
 //! withdrawal ends the incarnation with the exit the authority names, which is [`Exit::Deposed`] for a page fence
 //! of a later activated session, or with [`Rerun::Withdrawn`] while the authority still serves; an authority
 //! already withdrawn that names no exit keeps its post-withdrawal poll.
 //!
 //! Once the open reached `Opened` over a record that names a checkpoint, a [`Job::Step`] runs one suffix store step: it
 //! certifies the durable prefix and extends the reserved end, and the log admits records only up to the ends the store
-//! committed. A submitted step sets the next one due one step period later. A due step waits for an idle lane, so it
+//! committed. A submitted step sets the next one due one step period later, and a step is due, by its period or
+//! by need, on the turn's sample (TURN-SAMPLE). A due step waits for an idle lane, so it
 //! is the lane's one outstanding job from its submit to its adoption, and while the duties hold no read; the periods
-//! it waits through count toward that one due step. A capture pass's encode leaves the set on the owner thread, so
+//! it waits through count toward that one due step. When a turn gathers page requests and submits a suffix step,
+//! [`Job::PageStep`] carries both. On adoption, the owner handles the step result and each page reply
+//! independently, using the rules for [`Job::Step`] and [`Job::Page`], respectively. A capture pass's encode leaves the set on the owner thread, so
 //! steps go out while it runs. After a Publish over a record that already named a checkpoint ends with a store error, a [`Job::Confirm`] over
 //! the next view's read settles the set before the next capture start. A due handoff, a capture start with no free
 //! checkpoint slot, a stage refused for placement and, for duties with no capture policy, a due publication set
@@ -134,8 +142,7 @@
 //! mutex poisoned; a submit, a lost try and a step's store error clear nothing. A try that finds the mutex held
 //! raises the pool's count of lost tries by one, as the owner thread's other calls of the suffix entry do, and
 //! nothing in the lane's counts. A step whose sample lost its try made none of the sample's writes, so the step
-//! behind it goes out whatever [`Duties::needed`] reads, until a step's sample lands. An Open that lost a try keeps
-//! its view period.
+//! behind it goes out whatever [`Duties::needed`] reads, until a step's sample lands.
 //!
 //! Invariants:
 //!
@@ -148,7 +155,8 @@
 //!   takeover's Predecessor check. The guard and the takeover's shard-first step-1 read close the order in which the
 //!   end, the drop and a designation of that host fall between the takeover's two step-1 reads only while the
 //!   owner's View reads the volume record before the shard record.
-//! - SERIAL-ISSUE, PossNamedCoversStore: one shard-record job (Confirm, Open, Step, Publish or Certify) is outstanding
+//! - SERIAL-ISSUE, PossNamedCoversStore: one shard-record job (Confirm, Open, Step, PageStep, Publish or Certify) is
+//!   outstanding
 //!   at a time, and it takes the one [`PossiblyNamed`] the duties hold; the transfer, the one shard-record job of a
 //!   withdrawn owner, follows the acknowledged certify and carries no set; a second such job while the set is away
 //!   fails the single-holder check. A capture encode takes a slot reservation the owner thread made in the set and
@@ -179,9 +187,39 @@
 //!   to an idle lane, where only a drop joins it, so one submitted after the takeover write holds a due view for
 //!   its one store call and that drop's. The bound holds while each Report certifies within its deadline, each
 //!   store call returns within the store deadline, and the lane thread and the owner thread run.
-//! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries of a page
-//!   write whose acknowledged commit the turn adopted: the entries the write carried, and with a saturated commit
-//!   every entry held on its page.
+//! - TURN-SAMPLE: each turn hands the duties one sample of the turn clock, the reading the serving loop took at
+//!   the turn's start, and a decision of the kind "due at or behind a time" reads that sample and no other: the
+//!   view (`view_at`), the open's and the settling write (`open_at`), the listing (`listing_at`), the coverage
+//!   page and the hold of a throttled page (`page_at`, `page_until`), the suffix step by its period and by need
+//!   (`step_at`, `need_at`), the capture's start and pacing, the bound roll's retry, its awaited admission and its
+//!   least age, the stopped-fill roll's least age and the time of its request (`kept_roll_at`),
+//!   and the status period. The sample is the contract of each: where the owner's thread pauses between
+//!   the sample and the decision, the decision can come one turn late, and the next due time it stamps from the
+//!   sample lands early by that pause, for one period. None of them judges a bound, and no deadline counts from
+//!   their stamps. Three further stamps are the sample by the same contract. The open's start (`open_from`) is the
+//!   sample of the turn that set the open under way, and the least age of a roll over a record with no standby
+//!   counts from it, so that roll can start short of its least age behind that step by that one turn's pause.
+//!   The time the report's checkpoint age counts from ([`Owner::observe_shard_view`],
+//!   [`Owner::checkpoint_current`]) is the sample of the turn that adopted the view or found the checkpoint
+//!   current, and the status subtracts it from the sample of the turn that builds it: the age reads longer than
+//!   the checkpoint has been named by the pause between the sample and the adoption, once for each naming, and a
+//!   status built in the naming turn reads the age zero.
+//!   The end of the REQUEST-AGAIN window (`again_until` in `duties_roll.rs`) is stamped from the sample of the
+//!   turn whose step resumed the restart at its deadline, and the receipt it is judged against is a reading of
+//!   the clock (STEP-READING): behind a pause between that sample and the step the window ends early by the
+//!   pause, and a restart received in that stretch gets a first request's reach.
+//! - STEP-READING: a decision of the kind "still inside a bound", and a stamp that a deadline counts from, reads
+//!   the turn clock at its own step, through the clock [`Duties::turn_reading`] takes, so no pause between the
+//!   turn's sample and the step passes the bound or dates the stamp early: the listing's age at the view's
+//!   submission, against the listing period; the listing's age at its adoption, against the listing deadline, with
+//!   the adoption stamp the first age counts from; the listing's request stamp, read ahead of the submit, which
+//!   the second age counts from; a planned request's receipt; the deadline of an accepted request and of a
+//!   running exit, and the bound roll's start (TURN-CLOCK in `duties_roll.rs`). Every time the duties hand the
+//!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock.
+//! - Submitting a listing sets `listed_last`, and a turn that ends with a shard-record or page job outstanding
+//!   clears `listed_last`. When `listed_last` is clear, the turn gives a due listing priority over page writes, the
+//!   suffix step, Publish and certify. When `listed_last` is set, the turn gives those jobs priority over a due
+//!   listing.
 //! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
@@ -220,7 +258,7 @@ use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
 use crate::failover::records::{
-    Host, Layout, NamedCheckpoint, Reach, ShardRecord, VolumeRecord, VolumeState,
+    Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Enumeration, Gauge};
 use crate::failover::retire::{Target, Trigger};
@@ -228,9 +266,12 @@ use crate::failover::serving::{Cause, Event, ReportTrigger, State};
 use crate::failover::withhold::W_US;
 use crate::net::{Datagrams, Owner};
 use crate::storage::checkpoint::{
-    PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
+    LostTries, PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, certain_end, inherited,
+    required_history,
 };
-use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest, Withdraw};
+use crate::storage::page_coverage::{
+    Cover, Entry as CoverageEntry, PageReply, PageRequest, Withdraw,
+};
 use crate::storage::store::{
     AT_ONCE, Read, Refusal, Store, StoreError, Tally, Version, WatermarkLog,
 };
@@ -311,6 +352,12 @@ fn throttle_hold(view_us: u64, row: u32) -> u64 {
     let halvings = THROTTLE_STEPS.saturating_sub(row.saturating_sub(1));
     (view_us >> halvings).max(1)
 }
+
+fn again_holds(view_us: u64) -> (u64, u64) {
+    (throttle_hold(view_us, 1), throttle_hold(view_us, 3))
+}
+
+const VIEW_RETRY_US: u64 = 1_000;
 
 /// The assumed attachment-listing period.
 pub const LISTING_US: u64 = 60_000_000;
@@ -486,6 +533,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     open_from: Option<u64>,
     viewing: Option<Snapshot>,
     view_at: u64,
+    view_retried: bool,
     /// The views the duties submitted this tenure; the completed view is number `views`, since one is outstanding at
     /// a time.
     pub(super) views: u64,
@@ -494,6 +542,9 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// view without the volume record judges its listing against this set, which is the set the record admitted.
     peers: Option<Stamped<Vec<Peer>>>,
     listing_at: u64,
+    /// [`Duties::list`] sets it when the lane takes a listing, and a turn that ends with a shard-record or page job
+    /// outstanding clears it.
+    listed_last: bool,
     /// The last listing with its adoption time and stamp.
     listed: Option<(Vec<String>, u64, u64)>,
     listing_sent_on_serving_clock: u64,
@@ -535,6 +586,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// adopted job with zero throttled replies doubles it,
     /// up to [`AT_ONCE`].
     page_most: usize,
+    /// When `page_due` is set, a certified-end ask counts only if it serves a claim.
+    page_due: bool,
     page_retried: Vec<u16>,
     acknowledged: Vec<CoverageEntry>,
     capture: Option<capture::Capture>,
@@ -550,9 +603,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// The checkpoint names this tenure's own Publishes wrote: the name of the last acknowledged Publish, and of each
     /// Publish since that ended in a store error and may have committed. A later own success that settles the set to
     /// another checkpoint disproves such a Publish and leaves its name here, so a name counts only while the set
-    /// holds its slot. The completion of a Publish is its one writer, and `names_own`, the guard of a later View,
-    /// its one reader (LOAD-BEFORE-CHAIN).
-    wrote: Vec<NamedCheckpoint>,
+    /// `possible` holds the name's slot. `names_own` guards a later View by these names (LOAD-BEFORE-CHAIN).
+    wrote: Vec<(NamedCheckpoint, Option<u32>)>,
     quarantine: Gauge,
     step_at: u64,
     /// `need_at` sets the earliest turn time for a step ahead of `step_at`.
@@ -586,6 +638,9 @@ pub struct Duties<'l, S, L, P: Platform> {
     roll_due: bool,
     /// A suffix step sampled the signals.
     sampled: bool,
+    /// `kept_roll_at` stays `None` until storage stops fills, then holds the scheduled time for the tenure's roll
+    /// request.
+    kept_roll_at: Option<u64>,
     linking: Option<status::Linking<'l>>,
     /// The `(g, owner, E)` of the last shard record the tenure read.
     target: Option<Target>,
@@ -674,9 +729,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             open_from: None,
             viewing: None,
             view_at: 0,
+            view_retried: false,
             views: 0,
             peers: None,
             listing_at: 0,
+            listed_last: false,
             listed: None,
             listing_sent_on_serving_clock: 0,
             listed_sent_on_serving_clock: 0,
@@ -698,6 +755,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_quiet: None,
             page_misses: 0,
             page_most: AT_ONCE,
+            page_due: false,
             page_retried: Vec::new(),
             acknowledged: Vec::new(),
             capture: None,
@@ -725,6 +783,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             step_refusal: None,
             roll_due: false,
             sampled: false,
+            kept_roll_at: None,
             settling: None,
             linking: None,
             target: None,
@@ -748,11 +807,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// duties built through [`Duties::requesting`], and adopts at most one lane completion; adopting a View runs the
     /// owner poll and the reclaim step. While a withdrawn tenure's transfer waits for its outcome the turn submits no
     /// view and no listing. The turn then submits, in order: the view when due and no view, shard-record or page job
-    /// is outstanding; the open's next job when the lane is idle and the owner admits the job; the listing when due
-    /// and no view, shard-record, page or drop job is outstanding; the drop of the pairs the adopted View's reclaim
-    /// step returned when no drop job is outstanding; and a page job when the lane is idle and the turn adopted no
-    /// page completion. The planned exit's step runs last, and it can withdraw the authority, close the owner and
-    /// submit the transfer job in that turn. It publishes the owner's status last; a turn that returns an exit, or
+    /// is outstanding; the open's next job when the lane is idle and the owner admits the job; the listing when due,
+    /// `listed_last` is clear and no view, shard-record, page or drop job is outstanding; the drop of the pairs the
+    /// adopted View's reclaim step returned when no drop job is outstanding; and, when the lane is idle, a due suffix
+    /// step and the page writes of a turn that adopted no page completion, as one job. The planned exit's step runs
+    /// behind them, and it can withdraw the authority, close the owner and submit the transfer job in that turn. When
+    /// `listed_last` is set, the turn submits a due listing after the planned exit's step if no view, shard-record,
+    /// page or drop job is outstanding. The turn publishes the owner's status last; a turn that returns
+    /// an exit, or
     /// that leaves the owner in a state for which [`super::serve::ended`] names one, publishes it whatever the status
     /// period.
     ///
@@ -772,14 +834,21 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// ended with no settling Confirm pending, no view, listing or suffix step due, no coverage work and no capture
     /// policy calls none of them.
     ///
+    /// `now` is the turn's sample, the reading of the turn clock the serving loop took at the turn's start, and
+    /// `clock` reads that clock again: nondecreasing and on the timeline of `now`, as [`super::serve::serve`]
+    /// requires of its `now`. A decision that is due at or behind a time reads `now` (TURN-SAMPLE). A bound, and a
+    /// stamp a deadline counts from, reads `clock` at its own step (STEP-READING), so a turn with no such step
+    /// reads `clock` not at all; the end of the REQUEST-AGAIN window alone is stamped from `now` (TURN-SAMPLE).
+    ///
     /// # Panics
     ///
     /// When a shard-record job would take the set while another carries it (PossNamedCoversStore), or the lane
     /// refuses a submit while no job is outstanding.
-    pub fn turn<'a, D: Disk, T: Datagrams<'a>>(
+    pub fn turn_reading<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
+        clock: &mut dyn FnMut() -> u64,
     ) -> Option<Exit> {
         if let Some(exit) = self.misbound(owner) {
             self.open = Open::Stopped;
@@ -788,7 +857,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         self.inbound(owner, now);
         if !self.delivered.is_empty() {
-            self.intake(owner, now);
+            self.intake(owner, now, clock);
         }
         self.acknowledged.clear();
         if self.reclaimed.is_some() {
@@ -797,9 +866,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let mut paged = false;
         let mut stepped = false;
         if let Some(done) = self.lane.poll() {
-            paged = matches!(done, Done::Page { .. });
-            stepped = matches!(done, Done::Step { .. });
-            let exit = self.adopt(owner, done, now);
+            paged = matches!(done, Done::Page { .. } | Done::PageStep { .. });
+            stepped = matches!(done, Done::Step { .. } | Done::PageStep { .. });
+            let exit = self.adopt(owner, done, now, clock);
+            owner.cover_answers(&mut self.acknowledged);
+            if let Some(monitors) = self.lane.monitors() {
+                owner.note_store_calls(monitors.silent, monitors.calls);
+            }
             let latch = self.spent;
             #[cfg(test)]
             let latch = latch
@@ -812,6 +885,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.publish(owner, now, true);
                 return Some(exit);
             }
+        } else {
+            owner.cover_answers(&mut self.acknowledged);
         }
         if let Set::Here(set) = &mut self.possible
             && owner.storage().strayed()
@@ -828,13 +903,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         // transfer waits on the lane; the reread a refused or unknown outcome asks for is submitted as usual.
         let transferring = self.transfer_waits(owner);
         if now >= self.view_at && self.viewing.is_none() && !transferring {
-            self.view(owner, now);
+            self.view(owner, now, clock);
         }
         if matches!(self.open, Open::Confirming | Open::Opening) || self.settling.is_some() {
             self.write(owner, now);
         }
-        if now >= self.listing_at && self.plane.is_some() && !transferring {
-            self.list(now, owner.serving_sample());
+        let listing = now >= self.listing_at && self.plane.is_some() && !transferring;
+        let yields = listing && self.listed_last;
+        if listing && !yields {
+            self.list(now, owner.serving_sample(), clock);
         }
         if let Some((read, pairs)) = self.reclaimed.take() {
             self.drop_pairs(owner, read, pairs);
@@ -845,34 +922,58 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if !covers {
             self.page_quiet = None;
         }
+        let midway = self.page_after.is_some();
+        let mut pages = Vec::new();
         if !paged
             && covers
             && !self.paging
             && now >= self.page_at
-            && let Some(exit) = self.cover(owner, now)
+            && let Some(exit) = self.cover(owner, now, &mut pages)
         {
             self.publish(owner, now, true);
             return Some(exit);
         }
-        // A step by need goes ahead of the pass, whose Publish holds the lane for its store call. Adopting a step
-        // leaves the set and the lane available to the pass for that turn.
-        if !stepped && self.open == Open::Opened && self.suffix_moved(now) && !self.roll_sealed() {
-            self.step(owner, now);
+        let wrapped = midway && self.page_after.is_none();
+        self.page_due = covers && pages.is_empty() && (paged || wrapped) && !yields;
+        // A submitted step shares one lane job with the turn's page requests.
+        let steps = !stepped && self.open == Open::Opened && !self.roll_sealed();
+        let beside = steps && !pages.is_empty() && now >= self.step_at;
+        if beside || (steps && (self.asked(now) || self.suffix_moved(now))) {
+            self.step(owner, now, &mut pages);
+        }
+        if !pages.is_empty() {
+            self.page(pages);
         }
         // The pass takes the set before the step of the period on a turn both need it, so a step period at or below
         // a lane round trip still leaves the pass its turns. A pass that ends the tenure ends the turn.
-        if self.capture.is_some()
-            && let Some(exit) = self.capture(owner, now)
-        {
+        if let Some(exit) = self.capture(owner, now) {
             self.publish(owner, now, true);
             return Some(exit);
         }
         if self.open == Open::Opened && now >= self.step_at && !self.roll_sealed() {
-            self.step(owner, now);
+            self.step(owner, now, &mut Vec::new());
         }
-        let exit = self.roll(owner, now);
+        if owner.storage().kept_units() != 0 {
+            self.kept_place_roll(owner, now);
+        }
+        let exit = self.roll(owner, now, clock);
+        if self.writing || self.paging {
+            self.listed_last = false;
+        } else if yields && exit.is_none() && !self.transfer_waits(owner) {
+            self.list(now, owner.serving_sample(), clock);
+        }
         self.publish(owner, now, exit.is_some());
         exit
+    }
+
+    /// [`Duties::turn_reading`] for a caller whose clock does not move inside a turn: every reading of the turn is
+    /// `now`, the turn's sample.
+    pub fn turn<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) -> Option<Exit> {
+        self.turn_reading(owner, now, &mut || now)
     }
 
     fn misbound<'a, D: Disk, T: Datagrams<'a>>(
@@ -913,6 +1014,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
+        pages: &mut Vec<PageRequest>,
     ) -> Option<Exit> {
         if self.lane.outstanding() > 0 || now < self.page_at {
             return None;
@@ -930,12 +1032,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let lowest = self.page_after.is_none();
         let follows = !requests.is_empty();
         let most = if self.page_single { 1 } else { self.page_most };
-        let ahead = requests.len() + most.saturating_sub(requests.len()) / 2;
+        let stays = self.page_waiting.len() >= AT_ONCE;
+        let ahead = match stays {
+            true => most,
+            false => requests.len() + most.saturating_sub(requests.len()) / 2,
+        };
         if self.cover_due(owner, &mut requests, ahead, now).is_err() {
             return withdrawn(owner);
         }
         let (mut found, mut lapped) = (false, false);
-        while requests.len() < most {
+        while !stays && requests.len() < most {
             match owner.cover_begin_past(self.page_after, &self.page_waiting, now) {
                 Ok(Some(request)) => {
                     self.page_after = Some(request.page());
@@ -966,6 +1072,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if !owner.cover_open() {
             return None;
         }
+        *pages = requests;
+        None
+    }
+
+    fn page(&mut self, requests: Vec<PageRequest>) {
         match self.lane.submit(Job::Page { requests }) {
             Ok(()) => self.paging = true,
             Err(job) => {
@@ -974,7 +1085,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
             }
         }
-        None
     }
 
     fn cover_due<'a, D: Disk, T: Datagrams<'a>>(
@@ -1007,12 +1117,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         now: u64,
+        clock: &mut dyn FnMut() -> u64,
     ) {
         if self.viewing.is_some() || self.writing || self.paging || now < self.view_at {
             return;
         }
+        // STEP-READING: the listing's age is judged here, at the view's submission.
         let listed = (self.listed.as_ref())
-            .filter(|(_, at, _)| now.saturating_sub(*at) <= self.periods.listing_us)
+            .filter(|(_, at, _)| clock().saturating_sub(*at) <= self.periods.listing_us)
             .map(|(listed, _, stamp)| (listed.clone(), self.listed_sent_on_serving_clock, *stamp));
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
@@ -1032,7 +1144,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     #[inline(never)]
-    fn list(&mut self, now: u64, serving_sample: u64) {
+    fn list(&mut self, now: u64, serving_sample: u64, clock: &mut dyn FnMut() -> u64) {
         if self.viewing.is_some()
             || self.writing
             || self.paging
@@ -1044,15 +1156,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let Some(plane) = self.plane.take() else {
             return;
         };
+        // STEP-READING: the listing deadline counts from this reading, taken ahead of the submit.
         let job = Job::Listing {
             plane,
             volume: self.records.holder.volume,
-            sent_at: now,
+            sent_at: clock(),
         };
         match self.lane.submit(job) {
             Ok(()) => {
                 self.listing_at = now.saturating_add(self.periods.listing_us);
                 self.listing_sent_on_serving_clock = serving_sample;
+                self.listed_last = true;
             }
             Err(job) => {
                 if let Job::Listing { plane, .. } = *job {
@@ -1068,6 +1182,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         done: Done,
         now: u64,
+        clock: &mut dyn FnMut() -> u64,
     ) -> Option<Exit> {
         match done {
             Done::View {
@@ -1084,16 +1199,20 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 confirmed,
             } => {
                 let ended = write_withdrew(owner, &confirmed, now);
+                let adopted = confirmed.as_ref().ok().map(|read| *read.value());
                 if self.open == Open::Opened {
                     if self.resettled(possible, confirmed) {
                         owner.replaced();
                     }
+                    lends(owner, adopted);
                 } else {
+                    let settles = matches!(self.open, Open::Confirming | Open::Opening);
                     self.returned(possible);
                     let confirmed = confirmed.map(|read| (read, false));
                     if self.settle((confirmed, false), Open::Opening, now) {
                         owner.replaced();
                     }
+                    lends(owner, adopted.filter(|_| settles));
                 }
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1108,7 +1227,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 owner.lane_lost(lost);
                 self.returned(possible);
                 let ended = write_withdrew(owner, &opened, now);
-                self.settle((opened, spent), Open::Opened, now);
+                let settles = matches!(self.open, Open::Confirming | Open::Opening);
+                let adopted = opened.as_ref().ok().map(|(read, _)| *read.value());
+                let hold = match lost.placement > 0 || lost.open > 0 {
+                    true => 1,
+                    false => self.periods.view_us,
+                };
+                self.settle((opened, spent), Open::Opened, now.saturating_add(hold));
+                lends(owner, adopted.filter(|_| settles));
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
@@ -1119,26 +1245,23 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 due,
                 lost,
             } => {
-                owner.lane_lost(lost);
-                let ended = write_withdrew(owner, &stepped, now);
-                // An apply that lost its try behind the commit left the log below the store: the committed read
-                // holds the ends, and a step that returned a refusal leaves them to the next view's read.
-                if lost.continuation > 0 || lost.certification > 0 || lost.extension > 0 {
-                    match &stepped {
-                        Ok(read) => self.owe(owner, read.value()),
-                        Err(_) => self.owed_from_view = true,
-                    }
+                if self.step_done(owner, (possible, stepped, due, lost), now) {
+                    return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
-                self.stepped(possible, stepped, due);
-                self.sample_lost = lost.sample > 0;
-                if self.sample_lost {
-                    // A missed sample invalidates `suffix_seen`.
-                    self.need_at = 0;
-                    self.suffix_seen = !self.lane.storage().suffix_stamp();
-                }
+            }
+            Done::PageStep {
+                replies,
+                possible,
+                stepped,
+                due,
+                lost,
+            } => {
+                let ended = self.step_done(owner, (possible, stepped, due, lost), now);
+                let exit = self.page_done(owner, replies, now);
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
+                return exit;
             }
             Done::Publish {
                 possible,
@@ -1148,10 +1271,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let ended = matches!(&published, Err(WriteRefused::Store(error))
                     if client_withdrawn(owner, [error], now));
                 let committed = published.is_ok();
+                let adopted = published.as_ref().ok().map(|read| *read.value());
                 self.published(possible, staged, published);
                 if committed {
                     owner.replaced();
                 }
+                lends(owner, adopted);
                 if ended {
                     self.open = Open::Stopped;
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1162,10 +1287,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 certified,
             } => {
                 let ended = write_withdrew(owner, &certified, now);
+                let adopted = certified.as_ref().ok().map(|read| *read.value());
                 if let Ok(read) = &certified {
                     self.owe(owner, read.value());
                 }
                 self.roll_certified(possible, certified);
+                lends(owner, adopted);
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
@@ -1179,10 +1306,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.listing_returned = true;
                 self.listed_sent_on_serving_clock = self.listing_sent_on_serving_clock;
                 self.stamp += 1;
+                // STEP-READING: the listing's age is judged here, at its adoption, and its age at a later view's
+                // submission counts from this reading.
+                let at = clock();
                 self.listed = listed
                     .ok()
-                    .filter(|_| now.saturating_sub(sent_at) <= self.periods.listing_deadline_us)
-                    .map(|listed| (listed, now, self.stamp));
+                    .filter(|_| at.saturating_sub(sent_at) <= self.periods.listing_deadline_us)
+                    .map(|listed| (listed, at, self.stamp));
             }
             Done::Transfer { gate, transferred } => {
                 self.standby = Some(gate);
@@ -1196,57 +1326,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
             }
-            Done::Page { replies } => {
-                self.paging = false;
-                self.page_single = false;
-                let view_us = self.periods.view_us;
-                let retried = std::mem::take(&mut self.page_retried);
-                let (mut throttled, mut answered) = (0_usize, 0_usize);
-                let (mut scanned, mut missed) = (0_usize, 0_usize);
-                let mut replies = replies.into_iter();
-                while let Some(reply) = replies.next() {
-                    let page = reply.page();
-                    let fresh = usize::from(!retried.contains(&page));
-                    scanned += fresh;
-                    match owner.cover_end(reply, &mut self.acknowledged, now) {
-                        Ok(Cover::Next(request)) => {
-                            answered += 1;
-                            self.page_next.push(request);
-                        }
-                        Ok(Cover::Unresolved) => {
-                            self.page_at = now.saturating_add(view_us);
-                            self.page_single = true;
-                        }
-                        Ok(Cover::Throttled) => {
-                            throttled += 1;
-                            missed += fresh;
-                            self.page_waiting.push(page);
-                            self.page_until
-                                .push(now.saturating_add(throttle_hold(view_us, 1)));
-                        }
-                        Ok(Cover::Rebased | Cover::Done) => answered += 1,
-                        Err(_) => {
-                            for left in replies.as_slice() {
-                                owner.cover_evidence(left, now);
-                            }
-                            return withdrawn(owner);
-                        }
-                    }
-                }
-                if throttled == 0 || (scanned > 0 && missed == 0) {
-                    self.page_most = (self.page_most * 2).min(AT_ONCE);
-                } else if scanned > 0 && missed * 2 >= scanned {
-                    self.page_most = answered.max(1);
-                }
-                if answered > 0 {
-                    self.page_misses = 0;
-                } else if throttled > 0 {
-                    self.page_misses = self.page_misses.saturating_add(1);
-                    let hold = throttle_hold(view_us, self.page_misses);
-                    self.page_at = self.page_at.max(now.saturating_add(hold));
-                    self.page_single = true;
-                }
-            }
+            Done::Page { replies } => return self.page_done(owner, replies, now),
             #[cfg(test)]
             Done::Held => {}
             #[cfg(test)]
@@ -1255,6 +1335,101 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.open = Open::Stopped;
                 return Some(Exit::Rerun(Rerun::Unwound));
             }
+        }
+        None
+    }
+
+    /// `step_done` returns whether the step's store error withdrew the store client.
+    fn step_done<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        (possible, stepped, due, lost): (
+            PossiblyNamed,
+            Result<Read<ShardRecord>, WriteRefused>,
+            Option<SuffixDue>,
+            LostTries,
+        ),
+        now: u64,
+    ) -> bool {
+        owner.lane_lost(lost);
+        let ended = write_withdrew(owner, &stepped, now);
+        let adopted = stepped.as_ref().ok().map(|read| *read.value());
+        // An apply that lost its try behind the commit left the log below the store: the committed read
+        // holds the ends, and a step that returned a refusal leaves them to the next view's read.
+        if lost.continuation > 0 || lost.certification > 0 || lost.extension > 0 {
+            match &stepped {
+                Ok(read) => self.owe(owner, read.value()),
+                Err(_) => self.owed_from_view = true,
+            }
+        }
+        self.stepped(possible, stepped, due);
+        lends(owner, adopted);
+        self.sample_lost = lost.sample > 0;
+        if self.sample_lost {
+            // A missed sample invalidates `suffix_seen`.
+            self.need_at = 0;
+            self.suffix_seen = !self.lane.storage().suffix_stamp();
+        }
+        ended
+    }
+
+    fn page_done<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        replies: Vec<PageReply>,
+        now: u64,
+    ) -> Option<Exit> {
+        self.paging = false;
+        self.page_single = false;
+        let view_us = self.periods.view_us;
+        let retried = std::mem::take(&mut self.page_retried);
+        // A request that waits in `page_next` keeps its retry mark.
+        let waits = |page: &u16| (self.page_next.iter()).any(|request| request.page() == *page);
+        self.page_retried = retried.iter().copied().filter(waits).collect();
+        let (mut throttled, mut answered) = (0_usize, 0_usize);
+        let (mut scanned, mut missed) = (0_usize, 0_usize);
+        let mut replies = replies.into_iter();
+        while let Some(reply) = replies.next() {
+            let page = reply.page();
+            let fresh = usize::from(!retried.contains(&page));
+            scanned += fresh;
+            match owner.cover_commit(reply, now) {
+                Ok(Cover::Next(request)) => {
+                    answered += 1;
+                    self.page_next.push(request);
+                }
+                Ok(Cover::Unresolved) => {
+                    self.page_at = now.saturating_add(view_us);
+                    self.page_single = true;
+                }
+                Ok(Cover::Throttled) => {
+                    throttled += 1;
+                    missed += fresh;
+                    self.page_waiting.push(page);
+                    self.page_until
+                        .push(now.saturating_add(throttle_hold(view_us, 1)));
+                }
+                Ok(Cover::Rebased | Cover::Done) => answered += 1,
+                Err(_) => {
+                    for left in replies.as_slice() {
+                        owner.cover_evidence(left, now);
+                    }
+                    return withdrawn(owner);
+                }
+            }
+        }
+        if throttled == 0 || (scanned > 0 && missed == 0) {
+            self.page_most = (self.page_most * 2).min(AT_ONCE);
+        } else if scanned > 0 && missed * 2 >= scanned {
+            self.page_most = answered.max(1);
+        }
+        if answered > 0 {
+            self.page_misses = 0;
+        } else if throttled > 0 {
+            self.page_misses = self.page_misses.saturating_add(1);
+            let hold = throttle_hold(view_us, self.page_misses);
+            self.page_at = self.page_at.max(now.saturating_add(hold));
+            self.page_single = true;
         }
         None
     }
@@ -1277,6 +1452,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .any(|e| matches!(e, StoreError::Codec(_) | StoreError::Absent));
         let ended = client_withdrawn(owner, errors.into_iter().flatten(), now) || refused;
         self.view_at = self.view_at.max(now.saturating_add(1));
+        let failed =
+            shard.is_err() && !ended && owner.window_basis() == Some(crate::storage::Basis::Record);
+        if failed && !self.view_retried {
+            self.view_at = self.view_at.min(now.saturating_add(VIEW_RETRY_US));
+        }
+        self.view_retried = failed;
         let (volume, shard) = (volume.ok(), shard.ok());
         if let Some(read) = &shard {
             self.target = Some(Target::of(read.value()));
@@ -1483,7 +1664,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> bool {
         owner.warm_layout().is_some()
             || (record.checkpoint).is_none_or(|named| {
-                self.wrote.contains(&named)
+                self.wrote.iter().any(|(own, _)| *own == named)
                     && matches!(&self.possible, Set::Here(set) if set.contains(named.slot))
             })
     }
@@ -1550,8 +1731,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let session = owner.tenure().get();
             let named = record.checkpoint;
             let tenure = (owner.tenure().shard(), session);
-            let alone = record.reach != Reach::Shared;
-            let set = PossiblyNamed::new(tenure, layout, named).drained(alone);
+            let set = PossiblyNamed::new(tenure, layout, named).drained(true);
             self.possible = Set::Here(set);
         }
         self.read = Some(shard);
@@ -1645,7 +1825,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         (written, spent): (Result<(Read<ShardRecord>, bool), WriteRefused>, bool),
         next: Open,
-        now: u64,
+        again_at: u64,
     ) -> bool {
         self.writing = false;
         self.spent |= spent;
@@ -1666,7 +1846,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.read = Some(read);
                 self.unsettled = None;
                 if next == Open::Opened && !opened && named {
-                    self.open_at = now.saturating_add(self.periods.view_us);
+                    self.open_at = again_at;
                 } else {
                     self.reopen(next);
                 }
@@ -1809,6 +1989,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     possible: self.take_set(),
                     read,
                     own,
+                    holds: again_holds(self.periods.view_us),
                 }
             }
             Open::Opening => {
@@ -1824,6 +2005,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     own,
                     ends,
                     bounds: self.bounds,
+                    holds: again_holds(self.periods.view_us),
                 }
             }
             Open::Opened if settling => Job::Confirm {
@@ -1833,6 +2015,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     .take()
                     .expect("the settling Confirm follows the view it read"),
                 own,
+                holds: again_holds(self.periods.view_us),
             },
             Open::Due | Open::Viewing | Open::Opened | Open::Stopped => return,
         };
@@ -1853,6 +2036,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         now: u64,
+        pages: &mut Vec<PageRequest>,
     ) {
         if self.open != Open::Opened || self.lane.outstanding() > 0 {
             return;
@@ -1871,17 +2055,50 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         // A step sent for a lost sample went out for no need of the log, so one that finds no work is no idle early
         // step: `stepped` then leaves the steps by need standing.
         self.step_from = Some((read.version(), early && !self.sample_lost));
-        let job = Job::Step {
-            possible: self.take_set(),
-            read,
-            own: owner.tenure().target(),
-            bounds: self.bounds,
+        let mut requests = std::mem::take(pages);
+        // The step write occupies one of the store call's `AT_ONCE` slots.
+        if requests.len() >= AT_ONCE {
+            self.page_next = requests.split_off(AT_ONCE - 1);
+        }
+        let (possible, own, bounds) = (self.take_set(), owner.tenure().target(), self.bounds);
+        let holds = again_holds(self.periods.view_us);
+        self.paging = !requests.is_empty();
+        let job = match self.paging {
+            true => Job::PageStep {
+                requests,
+                possible,
+                read,
+                own,
+                bounds,
+                holds,
+            },
+            false => Job::Step {
+                possible,
+                read,
+                own,
+                bounds,
+                holds,
+            },
         };
         (self.writing, self.stepping) = (true, true);
         self.step_at = now.saturating_add(self.periods.step_us);
         self.lane
             .submit(job)
             .expect("the duties hold one shard-record job outstanding");
+    }
+
+    /// Whether the storage asks for a certified end at a time a step by need may go.
+    fn asked(&self, now: u64) -> bool {
+        #[cfg(test)]
+        if self.period_only {
+            return false;
+        }
+        now >= self.need_at && self.ask_counts()
+    }
+
+    fn ask_counts(&self) -> bool {
+        let storage = self.lane.storage();
+        storage.asks_certified() && (!self.page_due || storage.presses_certified())
     }
 
     /// `suffix_moved` gates early calls to [`Duties::needed`].
@@ -1923,9 +2140,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let stamp = storage.suffix_stamp();
         let SuffixBounds { step, margin, .. } = self.bounds;
         let held = self.due.unwrap_or_default();
+        let waits = self.ask_counts();
         let needed = storage.with_suffix_counted(|log| {
             log.extension(step, margin).is_some()
                 || log.certification_due(margin)
+                || (waits && log.certifiable())
                 || (!held.handoff && log.handoff_due(margin))
                 || (!held.publication && log.publication_due(margin))
         });
@@ -2071,9 +2290,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// Whether the tenure stands at a bound that asks for a planned same-host restart: latched by a due handoff, a
-    /// capture start refused with no free checkpoint slot, a stage refused for placement, or, for duties with no
-    /// capture policy, a due publication. The tenure keeps serving hits; the log refuses a mutation only at its own
+    /// Whether the tenure stands at a bound that asks for a planned same-host restart. The tenure keeps serving hits; the log refuses a mutation only at its own
     /// bound. The flag stays set for the rest of the tenure. Duties built through [`Duties::capturing`] and
     /// [`Duties::rolling`] start the roll that ends the tenure; duties of any other build serve at the bound until
     /// the tenure ends another way.
@@ -2096,8 +2313,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.unobserved
     }
 
-    /// The entries acknowledged by the page completion this turn adopted, once each; empty after a turn that
-    /// adopted none. The next turn replaces them, so a caller reads them after each turn.
     pub fn acknowledged(&self) -> &[CoverageEntry] {
         &self.acknowledged
     }
@@ -2147,6 +2362,17 @@ fn closed_to_writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         || owner.readiness() != Readiness::Live
         || owner.lost()
         || owner.poisoned()
+}
+
+fn lends<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    adopted: Option<ShardRecord>,
+) {
+    if let Some(record) = adopted {
+        let session = owner.tenure().get();
+        owner.lend_ahead(!inherited(&record, session));
+        owner.certify_to(certain_end(&record, session));
+    }
 }
 
 /// Whether the store error that refused a shard-record job's write withdrew the store client, as
@@ -2245,10 +2471,12 @@ fn cause(trigger: &Trigger) -> Cause {
 
 #[path = "duties_capture.rs"]
 mod capture;
-pub use capture::{CaptureRefusal, Uncaptured};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use capture::{Ahead, PassAt, Passes, blocks_let_in, publish_ahead_due};
+pub use capture::{CaptureRefusal, NamedVersion, Uncaptured};
 #[path = "duties_status.rs"]
 mod status;
-pub use status::{Linked, STATUS_US};
+pub use status::{Linked, STATUS_US, StorePace};
 #[cfg(test)]
 #[path = "duties_capture_tests.rs"]
 pub(crate) mod capture_tests;
@@ -2278,7 +2506,7 @@ pub(super) mod read_fault_tests;
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
 mod roll;
-pub use roll::{Composes, Filed, StrayedRoll};
+pub use roll::{Composes, Filed, StoppedFills, StrayedRoll};
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;

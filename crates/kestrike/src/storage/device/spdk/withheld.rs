@@ -32,7 +32,8 @@
 //!   library sends the admin commands of its own initialization, which in the pinned release are the
 //!   Identifies, the Asynchronous Event Configuration with its outstanding event requests, the Number of
 //!   Queues, and Keep Alive where the controller asks for it; no case of this tree pins that list; and the
-//!   driver creates its one I/O queue pair. Both host identifiers are zero in
+//!   driver requests `AttachShape::queue_pairs(kind)` I/O queue pairs and keeps those it is granted, one at the
+//!   least. Both host identifiers are zero in
 //!   the connect's options, so SPDK sends no Set Features Host Identifier, and the controller holds the
 //!   identifier its reset left until the install. Ahead of the install the driver sends no reservation command,
 //!   a Report included, no read or write, and no command that formats, sanitizes or manages a namespace. It
@@ -67,8 +68,8 @@
 //! - INSTALL-KEEPS-WITHHELD: an installed driver still refuses reads and writes until a gate pass for its own
 //!   pair (`Disk::admit_medium`), as an attach under an authority does. A refused install hands the driver back
 //!   with no authority, no pair and the medium withheld.
-//! - HAND-BACK: an end of the stage holds the controller as a [`Handed`]: the handle of a connect that never
-//!   ran, the driver a connect took, or a fencer's table that still owns a command. [`Handed::stop`] quiesces
+//! - HAND-BACK: an end of the stage holds the controller as a [`Handed`]: the handle that no connect
+//!   took, the driver a connect took, or a fencer's table that still owns a command. [`Handed::stop`] quiesces
 //!   it to `Stopped` within its patience and takes the stop proof; [`Stopped::detach`] takes the proof of the
 //!   registration's undo. A stop that stays unproven parks nothing and returns what it held ([`Unproven`]):
 //!   the caller keeps it, and the buffers of an outstanding table with it, for the process's life, since the
@@ -165,6 +166,10 @@ impl<'l, N: Native> Pending<'l, N> {
         let queue = Disk::attach_facts(&self.disk).and_then(|facts| facts.identify.queue());
         let granted = queue.map_or(0, |queue| queue.pairs);
         (granted < self.config.queue_pairs).then_some((self.config.queue_pairs, granted))
+    }
+
+    pub fn part_grant(&self) -> Option<(u32, u32)> {
+        Disk::attach_facts(&self.disk).and_then(|facts| facts.part_grant())
     }
 
     /// The stage's check over the verified registration (CHECK-RECORDS-RANGE).
@@ -284,8 +289,8 @@ impl<'l, N: Native> Pending<'l, N> {
 /// What an end of the owner's stage holds of its controller, for the stage's stop (HAND-BACK).
 #[must_use = "a controller that was handed back ends through its stop"]
 pub enum Handed<'a, 'l, N: Native = Spdk> {
-    /// The connect never ran: the sequence refused ahead of its first device call, the role waits, or the
-    /// process was asked to stop.
+    /// No connect took the handle: the sequence refused ahead of its first device call, the role waits, the
+    /// process was asked to stop, or the connect ended ahead of its take of the handle.
     Pending(Pending<'l, N>),
     /// The driver a connect took: an installed one that a sequence, a volume or a teardown gave back with every
     /// command ended, or the one a refused install handed back.

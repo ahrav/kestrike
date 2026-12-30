@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use super::binder::{BindError, Binder, Released, mappings_path};
 use super::binder_tests::{aged, bind_eni, kernel_logs, new_binder, observed, rewritten, standing};
 use super::expected_identity_tests::recorded_on_vfio;
-use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{
+    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, owner_dir, record_at,
+};
 use super::identity::ControllerIdentity;
 use super::mappings::MappingsError;
 
@@ -50,7 +52,7 @@ fn recorded(fixture: &Fixture, boot: Boot) -> PathBuf {
     if let Boot::Earlier = boot {
         let restored = new_binder(fixture).release(&[]);
         restored.expect("premise: the controller back on nvme");
-        fs::write(&path, record).expect("premise: the record of the earlier boot");
+        record_at(&path, record).expect("premise: the record of the earlier boot");
         fixture.file("proc/sys/kernel/random/boot_id", &format!("{LATER_BOOT}\n"));
     }
     path
@@ -200,8 +202,9 @@ fn a_release_that_names_its_volume_consults_the_other_owners_it_was_given() {
     let record = recorded(&fixture, Boot::Earlier);
     aged(&record);
     let other = fixture.root.join("owner-b");
-    fs::create_dir_all(&other).expect("premise: another owner's directory");
-    fs::copy(&record, mappings_path(&other)).expect("premise: its record of the same address");
+    owner_dir(&other).expect("premise: another owner's directory");
+    record_at(mappings_path(&other), fs::read(&record).unwrap())
+        .expect("premise: its record of the same address");
     let binder = new_binder(&fixture);
     let peer = Binder {
         state_dir: other.clone(),

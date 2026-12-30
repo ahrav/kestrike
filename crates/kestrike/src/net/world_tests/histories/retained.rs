@@ -10,9 +10,7 @@
 //! Both histories run the single-owner world, whose scene publishes version
 //! A under key 1 before the run, and both withhold the links' transmit
 //! references (`hold_nic`) before client 1, peer B, issues its GET of key 1.
-//! The owner sends B the object's DATA from its retained chunk, the link's
-//! device delivers it and keeps the reference, and B's GET ends once the
-//! owner's COMPLETE reaches it.
+//! With `hold_nic` enabled, the link's device delivers the object's DATA to peer B and retains the transmit reference.
 //!
 //! - `rt1-get-retained`: the step that collects B's read runs while the
 //!   references are still withheld. That the read ended `Complete` with

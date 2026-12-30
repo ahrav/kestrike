@@ -7,7 +7,9 @@
 //!   judges an entry only as the held directory's own entry on that directory's mount: an entry on another
 //!   mount, one whose mount ID the kernel does not give and one whose mount does not read refuse the start
 //!   at the read, whatever the file there holds.
-//! - CREATE-ONLY: a lay takes a name that links nothing and leaves every entry that stands at it.
+//! - CREATE-ONLY: a lay takes a name that links nothing and leaves every entry that stands at it. Behind its
+//!   directory's sync it answers that its mark stands only where the directory's own entry at the name, on
+//!   the directory's mount, is the file it laid.
 //! - REMOVES-ITS-FILE: a lift and an admission's removal take the mark's name only while it links their file,
 //!   put back an entry of another writer that reached the name behind their look, and leave that entry at the
 //!   process's name where the mark's name is taken again ahead of the return.
@@ -807,6 +809,17 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// with an entry: over another boot's id it admits at an aside name and removes the entry at the mark's
 /// name, and over the running boot's id it refuses by the bytes. So does one that takes an unread or unnamed
 /// mount for a stale entry or for none, and one that reopens the entry and then gives the same refusal.
+/// The two readers of tests and the lab build open the mark's name as the admission does: under each cause,
+/// over either id, the read ahead of the lock fails with an error of invalid data that holds the cause's
+/// words in the entry's name, and the read under the lock finds no mark of the boot. Neither reopens the
+/// entry: the failure scripted behind a reopen is left unspent, within the limit stated above for that seam.
+/// Under the mount that does not read, each reader spends the scripted failure of that read. The missing
+/// mount ID is a mask that stands until the row ends it, and the rows record no use of it, so there they
+/// tell a reader by its answers and by the reopen alone. A reader that opens the name with no comparison of
+/// its mount with the directory's fails every row: it reopens the entry and spends the failure scripted
+/// behind the reopen, and under the first cause it leaves the scripted failure of the mount's read unspent.
+/// So does one that reads the entry and then gives the placement's refusal, and one that hands the refusal
+/// on under another kind of error.
 #[test]
 fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entry_s_name() {
     use super::held_directory::{UNCOMPARED, UNREAD, UNREPORTED};
@@ -879,6 +892,32 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
         expected.push(format!(
             "{cause} with no entry: ok; a scripted failure left: {once}; no entry: true"
         ));
+        for held in [EARLIER, BOOT] {
+            let state = State::new();
+            fs::write(state.mark(), held).unwrap();
+            arm();
+            UNCOMPARED.set(Some(libc::EIO));
+            let ahead = OwnerLock::boot_mark_ahead(&state.dir, BOOT).map_or_else(
+                |error| format!("{:?}: {error}", error.kind()),
+                |current| format!("a mark of the boot: {current}"),
+            );
+            let (left_ahead, unopened_ahead) = ended();
+            arm();
+            UNCOMPARED.set(Some(libc::EIO));
+            let under = state.lock.current_boot_mark(BOOT).is_some();
+            let (left_under, unopened_under) = ended();
+            let row = format!("{cause} at {MARK} over {held}, by the two readers");
+            seen.push(format!(
+                "{row}: ahead of the lock, {ahead}; under the lock, a mark of the boot: {under}; a \
+                 scripted failure left: {left_ahead} and {left_under}; no reopen of the entry: \
+                 {unopened_ahead} and {unopened_under}"
+            ));
+            expected.push(format!(
+                "{row}: ahead of the lock, InvalidData: {}; under the lock, a mark of the boot: false; \
+                 a scripted failure left: false and false; no reopen of the entry: true and true",
+                why(MARK)
+            ));
+        }
     }
     assert_eq!(seen, expected);
 }
@@ -913,11 +952,13 @@ fn mount_id(path: &Path) -> Result<u64, i32> {
 /// so that the lock's descriptor is opened in the namespace that holds the mount, and returns four rows for
 /// each directory: whether the covering file has the directory's device number, what a read of the entry by
 /// its path gives, the words of an entry on another mount with the two mount IDs the kernel states, and the
-/// admission's answer.
+/// admission's answer. Behind those rows it returns two for the directory whose covered entry stands at the
+/// mark's name: what the two readers of tests and the lab build answer there, ahead of the lock and under
+/// it, in the boot whose id the covering file holds and in the boot whose id the entry under it holds.
 fn judged_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
     own_user_namespace(libc::CLONE_NEWNS)?;
     let cover = root.join("cover");
-    let mut rows = Vec::new();
+    let (mut rows, mut readers) = (Vec::new(), Vec::new());
     for (state, entry) in COVERED {
         let dir = root.join(state);
         mount_code(&cover, &dir.join(entry), c"", libc::MS_BIND)?;
@@ -938,14 +979,28 @@ fn judged_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
             ),
             said(lock.admit_boot(Some(BOOT))),
         ]);
+        if entry == MARK {
+            for boot in [EARLIER, BOOT] {
+                let ahead = OwnerLock::boot_mark_ahead(&dir, boot).map_or_else(
+                    |error| format!("{:?}: {error}", error.kind()),
+                    |current| format!("a mark of the boot: {current}"),
+                );
+                let under = lock.current_boot_mark(boot).is_some();
+                readers.push(format!(
+                    "{entry} read in the boot {boot}: ahead of the lock, {ahead}; under the lock, a mark \
+                     of the boot: {under}"
+                ));
+            }
+        }
     }
+    rows.extend(readers);
     Ok(rows)
 }
 
-/// Writes the rows of [`judged_under_mounts`] to the file `report` of `root`, one a line, and returns the
+/// Writes the rows that `rows` returns for `root` to the file `report` of `root`, one a line, and returns the
 /// copy's exit code.
-fn reported(root: &Path) -> i32 {
-    let rows = match judged_under_mounts(root) {
+fn reported(root: &Path, rows: fn(&Path) -> Result<Vec<String>, i32>) -> i32 {
+    let rows = match rows(root) {
         Ok(rows) => rows,
         Err(code) => return code,
     };
@@ -973,7 +1028,17 @@ fn reported(root: &Path) -> i32 {
 /// that refusal, and where it refuses the mount, the case is not run. An admission that opens an entry with no
 /// comparison of its mount with the directory's fails it: it admits the start beside the covered aside entry,
 /// and at the mark's name it goes on to the removal of a stale mark, whose rename the kernel refuses for a
-/// mount point. So does one that compares device numbers.
+/// mount point. So does one that compares device numbers. The two readers of tests and the lab build are
+/// asked at the covered mark's name in two boots: the one whose id the covering file holds, in which the
+/// covering file reads as a mark of the running boot, and the one whose id the entry under it holds. In
+/// both the read ahead of the lock fails as the admission's read does, with an error of invalid data that
+/// holds the words of an entry on another mount with the same two mount IDs, and the read under the lock
+/// finds no mark of the boot. The rows show the two answers, and not that the covering file was left
+/// unopened. A reader that opens the name with no comparison of its mount with the directory's fails those
+/// two rows: in the covering file's boot it answers, ahead of the lock and under it, that a mark of the
+/// boot stands, and in the other boot it answers ahead of the lock that none does, with no refusal. So does
+/// a reader that compares device numbers, a read ahead of the lock that turns the refusal into the answer
+/// that no mark of the boot stands, and one that hands the refusal on under another kind of error.
 #[test]
 fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount() {
     run_body(
@@ -999,7 +1064,7 @@ fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount()
             };
             let before = standing();
             let until = Instant::now() + (DEADLINE - STOP);
-            let code = in_a_copy_by(until, || reported(root));
+            let code = in_a_copy_by(until, || reported(root, judged_under_mounts));
             let report = fs::read_to_string(root.join("report"));
             let after = standing();
             fs::remove_dir_all(root).unwrap();
@@ -1017,7 +1082,7 @@ fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount()
             }
             let report = report.expect("the copy's report");
             let seen: Vec<&str> = report.lines().collect();
-            let mut expected = Vec::new();
+            let (mut expected, mut readers) = (Vec::new(), Vec::new());
             for (at, (_, entry)) in COVERED.into_iter().enumerate() {
                 let mounts = seen.get(4 * at + 2).copied().unwrap_or_default();
                 expected.extend([
@@ -1026,10 +1091,20 @@ fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount()
                     mounts.to_owned(),
                     format!("{entry}: read: {mounts}"),
                 ]);
+                if entry == MARK {
+                    readers.extend([EARLIER, BOOT].map(|boot| {
+                        format!(
+                            "{entry} read in the boot {boot}: ahead of the lock, InvalidData: {mounts}; \
+                             under the lock, a mark of the boot: false"
+                        )
+                    }));
+                }
             }
+            expected.extend(readers);
             assert_eq!(
                 seen, expected,
-                "each start is refused at the read, in its entry's name"
+                "each start is refused at the read, in its entry's name, and neither reader takes the \
+                 covering file for a mark"
             );
             assert!(
                 before == after,
@@ -1261,13 +1336,44 @@ fn a_lay_whose_directory_sync_fails_removes_the_mark_it_linked() {
     }
 }
 
+/// An answer as [`said`] gives it, with the kind of a failed step's error ahead of the refusal's text.
+fn said_with_kind<T>(answer: Result<T, BootMarkRefusal>) -> String {
+    let kind = match &answer {
+        Err(BootMarkRefusal::Step(_, error)) => format!("{:?}: ", error.kind()),
+        _ => String::new(),
+    };
+    kind + &said(answer)
+}
+
 /// CREATE-ONLY behind the directory's sync: a lay answers that the mark stands only where the name still links
 /// the file it laid. Where another writer takes the entry from the name at the lay's directory sync, the lay
 /// refuses at its look and leaves no entry; where another writer renames its own file onto the name there, the
 /// lay refuses as `Displaced`, that file stands by its inode and its bytes, and the boot's next admission is
-/// refused by it. A lay that answers behind its directory sync with no look at the name fails both.
+/// refused by it. A lay that answers behind its directory sync with no look at the name fails both. The look
+/// holds the entry to the directory's mount: where the mount of the entry does not read at the look, and
+/// where the kernel gives no mount ID for it, the lay refuses at its look by an error of invalid data that
+/// holds the cause's words in the entry's name, spends the scripted failure of the mount's read, and removes
+/// the mark it linked by a removal's own steps. The causes are scripted at the two seams that stand in the
+/// held directory: the thread's next comparison of an entry's mount with its directory's fails with an
+/// input/output error, and every `statx` answer on the thread lacks its mount ID. Neither seam fails the
+/// entry's own read alone: the first stands in for the whole comparison, and the second fails the
+/// directory's read first. A look by device and inode alone fails both rows: it reads no mount, answers that
+/// the mark stands and leaves the scripted failure unspent. A look that takes two missing mount IDs for one
+/// mount fails the second. A lay that hands the refusal on under another kind of error fails both, and so
+/// does a lay that refuses and leaves its mark. Where the comparison is scripted to answer two different
+/// mount IDs, the lay refuses at its look as an entry on another mount, with those IDs, reaches no step of a
+/// removal, and the laid entry stands at the name. That row rests on a scripted answer of the comparison and
+/// binds no file. A lay that runs its cleanup there fails it: the cleanup looks by device and inode, finds
+/// the laid file and removes it. Two rows act behind the look's pin of the name. Where the look pins another
+/// writer's file and the laid file is back at the name behind that pin, the lay refuses as `Displaced`,
+/// removes the mark it laid by a removal's own steps, and the boot's next start is admitted: a lay that makes
+/// no cleanup behind `Displaced` leaves its mark and fails the row. Where the mark is unlinked behind the
+/// pin, the laid file has no link left at the comparison, the lay refuses as `Displaced`, and its cleanup
+/// finds a name that links nothing: a look that holds no link count answers that the mark stands and fails
+/// the row.
 #[test]
 fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync() {
+    use super::held_directory::{MOUNTED, PINNED, UNREAD, UNREPORTED};
     let state = State::new();
     let mark = state.mark();
     let taken = at_step(RecordStep::DirectorySync, 1, move || {
@@ -1298,6 +1404,268 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
         "the other writer's file"
     );
     assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
+
+    let unread = std::io::Error::from_raw_os_error(libc::EIO);
+    let unheld: [(fn(), String); 2] = [
+        (
+            || UNREAD.set(Some(libc::EIO)),
+            format!("the mount of the file {MARK} or of its directory could not be read: {unread}"),
+        ),
+        (
+            || UNREPORTED.set(libc::STATX_MNT_ID),
+            format!("the kernel reports no mount ID for the file {MARK} or for its directory"),
+        ),
+    ];
+    for (arm, why) in unheld {
+        let state = State::new();
+        let armed = at_step(RecordStep::DirectorySync, 1, arm);
+        let (laid, reached) = scripted_run(&[], armed, || state.lock.lay_boot_mark(BOOT));
+        UNREPORTED.set(0);
+        let left = UNREAD.take().is_some();
+        assert_eq!(
+            (said_with_kind(laid), left),
+            (format!("InvalidData: {MARK}: look: {why}"), false),
+            "the answer, and whether a scripted failure of the mount's read was left"
+        );
+        assert_eq!(steps(&reached), [&LAY[..], &REMOVAL[..]].concat(), "{why}");
+        assert_eq!(state.entries(), [], "{why}");
+    }
+
+    let state = State::new();
+    let elsewhere = at_step(RecordStep::DirectorySync, 1, || MOUNTED.set(Some((7, 3))));
+    let (laid, reached) = scripted_run(&[], elsewhere, || state.lock.lay_boot_mark(BOOT));
+    let left = MOUNTED.take().is_some();
+    let on_another = format!(
+        "InvalidData: {MARK}: look: the file {MARK} stands on another mount (mount ID 7) than its directory \
+         (mount ID 3)"
+    );
+    assert_eq!(
+        (said_with_kind(laid), left),
+        (on_another, false),
+        "the answer, and whether the scripted answer of the comparison was left"
+    );
+    assert_eq!(steps(&reached), LAY, "no step of a removal");
+    let laid = inode(&state.mark());
+    assert_eq!(
+        state.entries(),
+        [(MARK.to_owned(), laid, Some(BOOT.as_bytes().to_vec()))],
+        "the laid entry stands at the name"
+    );
+
+    let state = State::new();
+    let (mark, saved) = (state.mark(), state.dir.join("saved"));
+    let returned = at_step(RecordStep::DirectorySync, 1, move || {
+        fs::rename(&mark, &saved).unwrap();
+        fs::write(&mark, BOOT).unwrap();
+        let (saved, mark) = (saved.clone(), mark.clone());
+        PINNED.set(Some(Box::new(move || fs::rename(&saved, &mark).unwrap())));
+    });
+    let (laid, reached) = scripted_run(&[], returned, || state.lock.lay_boot_mark(BOOT));
+    let left = PINNED.take().is_some();
+    assert_eq!(
+        (told(laid).as_str(), left),
+        ("Displaced", false),
+        "the answer, and whether the action behind the pin was left"
+    );
+    assert_eq!(steps(&reached), [&LAY[..], &REMOVAL[..]].concat());
+    assert_eq!(state.entries(), [], "the laid mark is removed");
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok");
+
+    let state = State::new();
+    let mark = state.mark();
+    let unlinked = at_step(RecordStep::DirectorySync, 1, move || {
+        let mark = mark.clone();
+        PINNED.set(Some(Box::new(move || fs::remove_file(&mark).unwrap())));
+    });
+    let (laid, reached) = scripted_run(&[], unlinked, || state.lock.lay_boot_mark(BOOT));
+    let left = PINNED.take().is_some();
+    assert_eq!(
+        (told(laid).as_str(), left),
+        ("Displaced", false),
+        "the answer, and whether the action behind the pin was left"
+    );
+    assert_eq!(steps(&reached), [&LAY[..], &unlaid[..]].concat());
+    assert_eq!(state.entries(), [], "no entry is left");
+}
+
+/// The name the case of a covered lay moves the laid entry to: no name of the form a removal sets the mark
+/// aside to, so no admission lists it.
+const LAID: &str = "laid";
+
+/// The two state directories of the case of a covered lay, each with whether its hook binds the laid file
+/// itself over the mark's name. In `bound` the hook moves the laid entry to [`LAID`], puts a file that holds
+/// another boot's id at the mark's name and binds the laid file over that name. In `covered` it binds the
+/// file `cover` of the case's root, which holds another boot's id, over the laid entry, which stays.
+const LAYS: [(&str, bool); 2] = [("bound", true), ("covered", false)];
+
+/// Runs in a copy, in a user namespace and a mount namespace of its own. For each state directory of
+/// [`LAYS`] it takes the directory's owner lock, so that the lock's descriptor is opened in the namespace
+/// that holds the mount, and lays a mark there; at the lay's directory sync, behind its link and ahead of its
+/// look, a hook makes the directory's bind. Returns five rows for each directory: the premise of what the
+/// mark's name resolves to under the bind, the words of an entry on another mount with the two mount IDs the
+/// kernel states, the lay's answer with the kind of its error, the steps the lay reached, and the
+/// directory's entries as the hook left them ahead of the bind.
+fn laid_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let cover = root.join("cover");
+    let place = |path: &Path| {
+        let meta = fs::metadata(path).map_err(|_| NO_PLACE)?;
+        Ok::<_, i32>((meta.dev(), meta.ino()))
+    };
+    let mut rows = Vec::new();
+    for (state, own) in LAYS {
+        let dir = root.join(state);
+        let lock = OwnerLock::acquire(&dir).map_err(|_| NO_LOCK)?;
+        let mark = dir.join(MARK);
+        let bound = if own { dir.join(LAID) } else { cover.clone() };
+        let stood = Rc::new(RefCell::new(Err(NOT_COVERED)));
+        let (stands, at, over, from) =
+            (Rc::clone(&stood), dir.clone(), mark.clone(), bound.clone());
+        let binding = at_step(RecordStep::DirectorySync, 1, move || {
+            let replaced = match own {
+                true => fs::rename(&over, &from).and_then(|()| fs::write(&over, EARLIER)),
+                false => Ok(()),
+            };
+            *stands.borrow_mut() = match replaced {
+                Ok(()) => {
+                    let entries = entries_of(&at);
+                    mount_code(&from, &over, c"", libc::MS_BIND).map(|()| entries)
+                }
+                Err(_) => Err(NO_PLACE),
+            };
+        });
+        let (answer, reached) = scripted_run(&[], binding, || lock.lay_boot_mark(BOOT));
+        let entries = stood.replace(Err(NOT_COVERED))?;
+        let (named, source) = (place(&mark)?, place(&bound)?);
+        let premise = if own {
+            format!("the laid file's device and inode: {}", named == source)
+        } else {
+            let laid =
+                (entries.iter()).find_map(|(name, inode, _)| (name == MARK).then_some(*inode));
+            let other = laid.is_some_and(|laid| laid != named.1);
+            format!(
+                "the covering file, of the directory's device and another inode than the laid file's: {}",
+                named == source && other && named.0 == place(&dir)?.0
+            )
+        };
+        let (file, directory) = (mount_id(&mark)?, mount_id(&dir)?);
+        if file == directory {
+            return Err(NOT_COVERED);
+        }
+        rows.extend([
+            format!("premise: {MARK} of {state} resolves to {premise}"),
+            format!(
+                "the file {MARK} stands on another mount (mount ID {file}) than its directory (mount ID \
+                 {directory})"
+            ),
+            said_with_kind(answer),
+            format!("{:?}", steps(&reached)),
+            format!("{entries:?}"),
+        ]);
+    }
+    Ok(rows)
+}
+
+/// CREATE-ONLY behind the directory's sync, over a real mount, in two state directories. In each, between a
+/// lay's link and its look, in the mount namespace of the process that lays, another writer binds a file
+/// over the mark's name. In the first it moves the laid entry to another name, puts a file that holds
+/// another boot's id at the mark's name and binds the laid file over that name: the mark's name then
+/// resolves to the laid file's device and inode, so a look by device and inode passes, while the directory's
+/// own entry is the other file, which reads as a stale mark once the mount is gone. In the second it binds a
+/// file of the directory's own file system, which holds another boot's id, over the laid entry, which stays:
+/// the covering file has the directory's device number, and the mount ID alone tells it from the entry. Each
+/// lay refuses at its look, in the mark's name, by an error of invalid data, as an entry on another mount
+/// than its directory, with the two mount IDs the kernel states for the two descriptors, and reaches no step
+/// of a removal behind that look. Read outside that namespace, where no mount covers them, each directory's
+/// entries stand as the writer left them, by their inodes and their bytes, and so does the covering file of
+/// the second. The case mounts in a user namespace and a mount namespace of a copy's own: where its host
+/// refuses the user namespace, the wait for the copy fails with that refusal, and where it refuses the
+/// mount, the case is not run. A lay that looks by device and inode fails it: in the first directory it
+/// answers that the mark stands, and in the second it refuses as `Displaced`. So does a look that compares
+/// device and inode ahead of the mount, by the second directory's answer, and a lay that runs a removal
+/// under the cover, by the rows of the steps.
+#[test]
+fn a_lay_whose_file_is_bound_over_its_replaced_name_is_refused_at_its_look() {
+    run_body(
+        "bind::boot_mark_tests::a_lay_whose_file_is_bound_over_its_replaced_name_is_refused_at_its_look",
+        DEADLINE,
+        || {
+            let owner = fs::metadata("/proc/self").unwrap().uid();
+            // The guard removes the tree where the case returns or unwinds, as where the wait for the copy
+            // panics. It stays in this process: the copy ends through `_exit` and drops nothing.
+            let scratch = ReplayScratch::create(&states(owner), "boot-mark-lay-bound");
+            let root = scratch.path();
+            let cover = root.join("cover");
+            fs::write(&cover, EARLIER).unwrap();
+            for (state, _) in LAYS {
+                let dir = root.join(state);
+                fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+                drop(OwnerLock::acquire(&dir).unwrap());
+            }
+            let covering = || (inode(&cover), fs::read(&cover).unwrap());
+            let before = covering();
+            let until = Instant::now() + (DEADLINE - STOP);
+            let code = in_a_copy_by(until, || reported(root, laid_under_mounts));
+            let report = fs::read_to_string(root.join("report"));
+            let after = LAYS.map(|(state, _)| entries_of(&root.join(state)));
+            let covered = covering();
+            fs::remove_dir_all(root).unwrap();
+            match code {
+                0 => {}
+                NO_MOUNT => {
+                    return not_run("this host refuses a mount in a user and mount namespace");
+                }
+                MOUNT_FAILED => panic!("premise: a mount fails with an error other than a refusal"),
+                NO_LOCK => panic!("premise: the copy takes the owner lock of each state directory"),
+                NO_PLACE => panic!("premise: the copy moves the laid entry and reads each place"),
+                NOT_COVERED => panic!("premise: a file is bound over the mark's name"),
+                NO_REPORT => panic!("premise: the copy writes its report"),
+                code => panic!("the copy exited {code}"),
+            }
+            let report = report.expect("the copy's report");
+            let seen: Vec<&str> = report.lines().collect();
+            let mut expected = Vec::new();
+            for (at, (state, own)) in LAYS.into_iter().enumerate() {
+                let mounts = seen.get(5 * at + 1).copied().unwrap_or_default();
+                let resolved = match own {
+                    true => "the laid file's device and inode",
+                    false => {
+                        "the covering file, of the directory's device and another inode than the laid \
+                         file's"
+                    }
+                };
+                expected.extend([
+                    format!("premise: {MARK} of {state} resolves to {resolved}: true"),
+                    mounts.to_owned(),
+                    format!("InvalidData: {MARK}: look: {mounts}"),
+                    format!("{LAY:?}"),
+                    format!("{:?}", after[at]),
+                ]);
+            }
+            assert_eq!(
+                seen, expected,
+                "each lay is refused at its look and reaches no step of a removal, and each directory's \
+                 entries stand"
+            );
+            let held = after.each_ref().map(|entries| {
+                (entries.iter())
+                    .map(|(name, _, bytes)| (name.as_str(), bytes.as_deref()))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                held,
+                [
+                    vec![
+                        (MARK, Some(EARLIER.as_bytes())),
+                        (LAID, Some(BOOT.as_bytes()))
+                    ],
+                    vec![(MARK, Some(BOOT.as_bytes()))]
+                ],
+                "the other file at the mark's name with the laid file beside it, and the laid mark alone"
+            );
+            assert!(before == covered, "the covering file stands as it stood");
+        },
+    );
 }
 
 /// REMOVES-ITS-FILE: a lift removes the mark its lay wrote, behind a look, a rename aside, a look there and a

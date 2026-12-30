@@ -3,10 +3,11 @@
 //! filter runs in a fresh process so its settings cannot affect other
 //! cases.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::ops::Range;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -14,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::descriptor;
 use super::fixture::answered;
 use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
@@ -251,6 +253,39 @@ fn a_listing_run_whose_error_read_fails_returns_the_read_s_error() {
     assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
 }
 
+/// A caller may read the standard error of a listing run that ends with a
+/// failure as the run's answer to its whole input, as a neighbor read's
+/// keyed lookups are read, so a read of that stream that fails comes ahead
+/// of the text: what the tool wrote may stand in what the read left
+/// unread. The tool exits with a failure and the run reads a directory in
+/// the place of its error pipe. The listing run fails with that read's
+/// error. The same run that is no listing run answers `Other` with the
+/// text it captured, none here, as the other runs' order has it: a
+/// nonzero exit ahead of a failure on standard error.
+#[test]
+fn a_failed_listing_run_whose_error_read_fails_returns_the_read_s_error() {
+    let run = |listing: bool| {
+        let mut child = spawn_sh_quiet("exit 3");
+        let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+        child.stderr = Some(directory.into());
+        let running = Running::new(child);
+        let mut running = match listing {
+            true => running.listing(),
+            false => running,
+        };
+        running.feed("");
+        let error = (running.run()).expect_err("a tool that exits with a failure");
+        (error.kind(), error.raw_os_error(), error.to_string())
+    };
+    let (_, read, said) = run(true);
+    assert_eq!(read, Some(libc::EISDIR), "a listing run: {said}");
+    assert_eq!(
+        run(false),
+        (ErrorKind::Other, None, String::new()),
+        "a run that is no listing run"
+    );
+}
+
 /// A run given a standard-output bound of its own captures up to that
 /// bound and is stopped at the first byte past it, as a run with none is
 /// stopped past the envelope's. The tool prints one byte more than the
@@ -317,6 +352,23 @@ fn sh(script: &str) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command
+}
+
+/// The count of bytes a case has `child` write to its standard output
+/// ahead of the run's first read of it: 20,000, or what that pipe holds
+/// where it holds less, by the capacity the kernel reports for it
+/// (`F_GETPIPE_SZ`). A tool that writes more than its pipe holds stands
+/// in that write until a read makes room, so it does not end while
+/// nothing reads. A pipe of the kernel's default size holds 16 pages, and
+/// one that the kernel made while its user held more pipe pages than the
+/// soft limit (`/proc/sys/fs/pipe-user-pages-soft`) holds a page or two.
+fn room(child: &Child) -> usize {
+    let pipe = child.stdout.as_ref().expect("the tool's standard output");
+    // SAFETY: `fcntl` with `F_GETPIPE_SZ` takes a descriptor and touches no memory of the caller.
+    let held = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    let held = usize::try_from(held)
+        .unwrap_or_else(|_| panic!("F_GETPIPE_SZ: {}", std::io::Error::last_os_error()));
+    held.min(20_000)
 }
 
 /// A missing `/proc/{pid}` entry shows the kernel released the process.
@@ -1069,8 +1121,651 @@ fn a_status_that_arrives_inside_the_last_pause_of_a_wait_for_an_exit_is_taken() 
     );
 }
 
-/// The waits that do not block never follow one another with no call
-/// that sleeps or yields. Where the `poll` of the pause between two of
+/// The run's wait for a tool's exit gives the tool up at its deadline only
+/// behind one more wait, and takes what that wait finds: a tool that ended
+/// ahead of its deadline, while the runner's thread was held between a
+/// wait and the reading of the clock, gives the run its own result. The
+/// tool here reads its fed line and ends, and the run's deadline is an
+/// instant behind that end, so the wait's first reading of the clock finds
+/// the deadline passed. The case's hook answers the run's first wait as a
+/// tool that still runs, as a wait made ahead of the tool's end does; the
+/// drop of a second runner sends the signal the hook counts from, and its
+/// wait, which blocks, takes none of the count. The case holds the tool's
+/// output pipes itself, so the capture ends with no reading of the deadline.
+/// The run returns the tool's empty output behind the held wait and one
+/// wait that found the exit, with no signal. A wait that returned at the
+/// passed deadline with no further wait refuses this run as past its
+/// deadline, and so does one that makes the further wait and drops its
+/// status. A stall of this thread at any place only moves the reading
+/// further behind the deadline, so the case rests on no schedule.
+#[test]
+fn a_tool_that_ended_ahead_of_its_deadline_gives_the_run_its_output_behind_a_wait_held_past_it() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_ended_ahead_of_its_deadline_gives_the_run_its_output_behind_a_wait_held_past_it",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("read line");
+            let pid = child.id();
+            let _unread = (child.stdout.take(), child.stderr.take());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("go\n");
+            await_state(pid, None, 'Z');
+            tool::hold_behind_signal(1);
+            drop(Running::new(spawn_sh("exec sleep 60")));
+            assert_eq!(
+                tool::acts(),
+                [
+                    OPENED,
+                    RUNNING,
+                    BY_DESCRIPTOR,
+                    blocked(By::Descriptor, Found::Exited)
+                ],
+                "premise: the second runner's drop sends the signal and holds no wait"
+            );
+            let mut running = running.ending_by(Instant::now());
+            let output = running
+                .run()
+                .map_err(|error| (error.kind(), error.to_string()));
+            assert_eq!(output, Ok(String::new()), "the run's answer");
+            assert_eq!(
+                tool::acts(),
+                [
+                    polled(By::Descriptor, Found::Running),
+                    polled(By::Descriptor, Found::Exited)
+                ],
+                "the run's waits: the held one, and the one behind the passed deadline"
+            );
+            assert!(!is_child(pid), "the run left {pid} unreaped");
+        },
+    );
+}
+
+/// The stop's wait in `poll` for a killed tool's reap gives the tool up at
+/// the cleanup bound only behind one more wait, and records the reap that
+/// wait makes. The tool here reads its fed line and ends, and the run's
+/// deadline is an instant behind that end. The case puts the read end of a
+/// pipe of its own in the place of the tool's standard output and holds
+/// the write end through the run, so the capture's last pass, behind its
+/// first reading of the clock, finds that pipe open and stops the run, and
+/// the stop's signal goes to a tool
+/// that has ended. The case's hooks answer the stop's first wait behind
+/// that signal as a tool that still runs, and return it 200 ms behind the
+/// cleanup bound: the runner's thread is held between that wait and its
+/// reading of the clock until the bound has passed. The stop records the
+/// tool as reaped, behind its signal, the held wait and one wait that
+/// found the exit, and the tool is no child of this process any more. A
+/// wait that returned at the passed bound with no further wait records
+/// the reap as incomplete and leaves the ended tool unreaped. The case
+/// reads as its premise that the run took the cleanup bound at the least:
+/// behind a held wait that returned at once, the wait in `poll` finds the
+/// exit inside the bound, whatever follows the bound's passing. A stall of
+/// this thread at any place only lengthens the hold, so the case rests on
+/// no schedule.
+#[test]
+fn a_tool_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_wait_in_poll_held_past_it() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_wait_in_poll_held_past_it",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("read line");
+            let pid = child.id();
+            let (open, _held) = std::io::pipe().expect("a pipe");
+            child.stdout = Some(OwnedFd::from(open).into());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("go\n");
+            await_state(pid, None, 'Z');
+            tool::hold_behind_signal(1);
+            tool::lengthen_last_held_wait(Some(LIMITS.cleanup + Duration::from_millis(200)));
+            let mut running = running.ending_by(Instant::now());
+            let started = Instant::now();
+            let error = running.run().expect_err("the run past its deadline");
+            let took = started.elapsed();
+            tool::lengthen_last_held_wait(None);
+            assert!(
+                took >= LIMITS.cleanup,
+                "premise: the held wait returns behind the cleanup bound; the run took {took:?}"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                tool::acts(),
+                [
+                    BY_DESCRIPTOR,
+                    polled(By::Descriptor, Found::Running),
+                    polled(By::Descriptor, Found::Exited)
+                ],
+                "the stop's signal, its held wait and the wait behind the passed bound"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
+/// The stop's waits that do not block, for a tool it killed by PID, give
+/// the tool up at the cleanup bound only behind one more wait by PID, and
+/// record the reap that wait makes. The tool here sleeps for a minute
+/// under a deadline that has passed, with `pidfd_open` refused, so the
+/// capture stops the run, the stop kills the tool by PID and waits for it
+/// with no `poll`. The case's hooks answer the stop's first two waits
+/// behind that signal as a tool that still runs, the wait of the refused
+/// retry and the first of the waits that do not block, and return the
+/// second 200 ms behind the cleanup bound: the runner's thread is held
+/// between that wait and its reading of the clock until the bound has
+/// passed, and the kernel ends the killed tool inside the hold. The stop
+/// records the tool as reaped by one more wait by PID, and the tool is no
+/// child of this process any more. Waits that ended at the passed bound
+/// with no further wait record the reap as incomplete, also where the
+/// wait in `poll` makes its further wait. The case reads as its premise
+/// that the run took the cleanup bound at the least: behind a held wait
+/// that returned at once, a wait inside the bound finds the exit. A stall
+/// of this thread at any place only lengthens the hold, so the case rests
+/// on no schedule of it: it rests on the kernel's end of a killed tool
+/// inside the hold, as each case here that requires a reap behind a kill
+/// does.
+#[test]
+fn a_tool_killed_by_pid_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_held_wait() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_killed_by_pid_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_held_wait",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_pidfd_open, libc::ENOSYS);
+            let child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let running = Running::new(child);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            tool::hold_behind_signal(2);
+            tool::lengthen_last_held_wait(Some(LIMITS.cleanup + Duration::from_millis(200)));
+            let mut running = running.ending_by(Instant::now());
+            let started = Instant::now();
+            let error = running.run().expect_err("the run past its deadline");
+            let took = started.elapsed();
+            tool::lengthen_last_held_wait(None);
+            assert!(
+                took >= LIMITS.cleanup,
+                "premise: the held wait returns behind the cleanup bound; the run took {took:?}"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                tool::acts(),
+                [
+                    UNOPENED, RUNNING, BY_PID, UNOPENED, RUNNING, RUNNING, EXITED
+                ],
+                "the stop: its kill by PID behind a wait, the refused retry's held wait, the held wait \
+                 with no `poll`, and the wait behind the passed bound"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
+/// The cleanup bound still ends the stop's waits: a tool that the wait
+/// behind the passed bound finds running is given up, and its reap is
+/// recorded as incomplete. The tool, its deadline and the refused
+/// `pidfd_open` are those of the case above. The case's hooks answer the
+/// stop's first four waits behind its signal as a tool that still runs,
+/// and lengthen each pause between two waits past the cleanup bound, so
+/// the bound passes in the first pause and the hook answers each wait the
+/// stop makes inside the bound and at once behind it. The stop records the
+/// tool as killed with its reap incomplete, no wait of its log found an
+/// exit, and the tool is still a child of this process. Waits that went on
+/// behind the passed bound until the tool's end reap the tool once the
+/// hook's count is spent, and record it as reaped.
+#[test]
+fn a_tool_that_the_wait_behind_the_cleanup_bound_finds_running_is_left_with_its_reap_incomplete() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_the_wait_behind_the_cleanup_bound_finds_running_is_left_with_its_reap_incomplete",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_pidfd_open, libc::ENOSYS);
+            let child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let running = Running::new(child);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            tool::hold_behind_signal(4);
+            tool::lengthen_pauses_behind_signal(Some(LIMITS.cleanup + Duration::from_millis(200)));
+            let mut running = running.ending_by(Instant::now());
+            let error = running.run().expect_err("the run past its deadline");
+            tool::lengthen_pauses_behind_signal(None);
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: false,
+                }),
+                "{error}"
+            );
+            let text = error.to_string();
+            assert!(
+                text.ends_with("killed, its reap incomplete; its host effect is unknown"),
+                "{text}"
+            );
+            let acts = tool::acts();
+            let exit = |act: &Act| {
+                matches!(
+                    act,
+                    Act::Wait {
+                        found: Found::Exited,
+                        ..
+                    }
+                )
+            };
+            assert!(!acts.iter().any(exit), "a wait found an exit: {acts:?}");
+            assert!(is_child(pid), "a wait outside the log reaped {pid}");
+        },
+    );
+}
+
+/// The run's wait for a tool's exit returns the error of the wait it makes
+/// behind a deadline that has passed, as it returns each other wait's: the
+/// run answers that error in the deadline's place, and the tool gets no
+/// signal. The tool, the held wait, the second runner and the deadline are
+/// those of the case of the run's own wait above. Behind the second
+/// runner's drop a filter answers each wait through a descriptor on this
+/// thread with `EINVAL`, so the one wait behind the passed deadline fails.
+/// The run returns `EINVAL` behind the held wait and the wait that failed,
+/// with no signal, and the tool is still a child of this process. A wait
+/// that answered a failed further wait as a tool that still runs refuses
+/// this run as past its deadline, with an error that carries no OS code.
+#[test]
+fn a_wait_behind_a_passed_deadline_that_fails_ends_the_run_with_its_error_and_no_signal() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_behind_a_passed_deadline_that_fails_ends_the_run_with_its_error_and_no_signal",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("read line");
+            let pid = child.id();
+            let _unread = (child.stdout.take(), child.stderr.take());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("go\n");
+            await_state(pid, None, 'Z');
+            tool::hold_behind_signal(1);
+            drop(Running::new(spawn_sh("exec sleep 60")));
+            assert_eq!(
+                tool::acts(),
+                [
+                    OPENED,
+                    RUNNING,
+                    BY_DESCRIPTOR,
+                    blocked(By::Descriptor, Found::Exited)
+                ],
+                "premise: the second runner's drop sends the signal and holds no wait"
+            );
+            refuse_first(libc::SYS_waitid, libc::P_PIDFD, libc::EINVAL);
+            let mut running = running.ending_by(Instant::now());
+            let error = running.run().expect_err("the run whose last wait fails");
+            assert_eq!(error.raw_os_error(), Some(libc::EINVAL), "{error}");
+            assert_eq!(
+                tool::acts(),
+                [
+                    polled(By::Descriptor, Found::Running),
+                    polled(By::Descriptor, EINVAL)
+                ],
+                "the run's waits: the held one, and the one behind the passed deadline, which failed"
+            );
+            assert!(is_child(pid), "a wait reaped {pid}");
+        },
+    );
+}
+
+/// The capture of a tool's output gives the run up at its deadline only
+/// behind one last pass over the two output pipes, and takes what that
+/// pass finds: a tool that wrote its output and ended ahead of a deadline
+/// that the capture's first reading of the clock finds passed gives the
+/// run its own result. Each tool
+/// here reads its fed line, writes and ends, and the run's deadline is an
+/// instant behind that end, so the capture makes no turn ahead of its
+/// first reading of the clock, which
+/// finds the deadline passed with every byte and each stream's end unread
+/// in the pipes. The case below holds the pass's place behind a reading
+/// for a deadline that lies ahead at the run's start. The first tool
+/// writes the count of bytes its fed line names: 20,000, or what its
+/// output pipe holds where that is less ([`room`]), since nothing reads
+/// that pipe until the tool has ended. The run returns them behind
+/// one wait, which found the exit, and the tool is no child of this
+/// process any more. A capture that stopped at the passed deadline with
+/// no pass refuses this run as past its deadline, and so does a pass of
+/// one read of each pipe, which leaves bytes or the stream's end unread,
+/// whatever the pipe holds. Where the pipe holds the 20,000 bytes, as a
+/// pipe of the kernel's default size does, three reads take them, with
+/// the stream's end in a fourth, and the case rejects a pass of two reads
+/// of each pipe as well. Where it holds less, fewer reads take them, and
+/// where it holds 8,192 bytes or fewer, the size of one read, one read
+/// takes them and a second the stream's end, so there a pass of two
+/// reads passes the case. The second tool writes a line to its standard error and exits
+/// 3: the run fails with that line, as a failed tool's run does ahead of
+/// its deadline. The third run is the first again behind a filter that
+/// fails each `ppoll` of this thread with `EPERM`: a pass that went
+/// through `poll` fails that run with the filter's error. A stall of this
+/// thread at any place only moves the reading further behind the
+/// deadline, so the case rests on no schedule.
+#[test]
+fn a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_behind_a_capture_held_past_it()
+ {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_behind_a_capture_held_past_it",
+        CHILD_DEADLINE,
+        || {
+            let held_past = |script: &str, unpolled: bool| {
+                let child = spawn_sh(script);
+                let pid = child.id();
+                let count = room(&child);
+                let mut running = Running::new(child);
+                running.feed(&format!("{count}\n"));
+                await_state(pid, None, 'Z');
+                let _new = tool::acts();
+                if unpolled {
+                    refuse(libc::SYS_ppoll, libc::EPERM);
+                }
+                let mut running = running.ending_by(Instant::now());
+                let answer = running
+                    .run()
+                    .map(|output| (output.len(), output.bytes().all(|byte| byte == 0)))
+                    .map_err(|error| (error.kind(), error.to_string()));
+                (answer, tool::acts(), is_child(pid), count)
+            };
+            let exit = [polled(By::Descriptor, Found::Exited)];
+            let wrote = "read count; head -c \"$count\" /dev/zero";
+            let (answer, acts, unreaped, count) = held_past(wrote, false);
+            assert_eq!(answer, Ok((count, true)), "the run's answer");
+            assert_eq!(acts, exit, "the run's one wait, which found the exit");
+            assert!(!unreaped, "the run left its tool unreaped");
+            let (answer, acts, unreaped, _) =
+                held_past("read line; echo refused >&2; exit 3", false);
+            assert_eq!(
+                answer,
+                Err((ErrorKind::Other, "refused\n".to_owned())),
+                "the answer of the run whose tool failed"
+            );
+            assert_eq!(
+                acts, exit,
+                "the failed tool's one wait, which found the exit"
+            );
+            assert!(!unreaped, "the run left its failed tool unreaped");
+            let (answer, acts, unreaped, count) = held_past(wrote, true);
+            assert_eq!(
+                answer,
+                Ok((count, true)),
+                "the run's answer with no `ppoll`"
+            );
+            assert_eq!(acts, exit, "the run's one wait with no `ppoll`");
+            assert!(!unreaped, "the run with no `ppoll` left its tool unreaped");
+        },
+    );
+}
+
+/// The capture's last pass stands behind the reading of the clock that
+/// found the deadline reached, and one look ahead of that reading does not
+/// stand for it. The tool here reads its fed line, writes the count of
+/// bytes that line names and ends, under a deadline that lies five
+/// seconds ahead at the run's start: 20,000 bytes, or what its output
+/// pipe holds where that is less ([`room`]), since the listener keeps
+/// every byte unread until the tool has ended.
+/// A listener holds the capture's first read of standard output, which a
+/// turn makes ahead of the deadline, until the tool has ended and the
+/// deadline has passed, and then answers that read as one that would
+/// block: the runner's thread is held between a turn's drains and the
+/// reading of the clock behind them, with every byte and the stream's end
+/// unread in the pipe. The run returns the tool's whole output behind one
+/// wait, which found the exit, and the tool is no child of this process
+/// any more. A capture that stopped at the passed deadline with no pass
+/// refuses this run as past its deadline, and so does one that drains the
+/// pipes at the head of each turn and reads the clock behind that drain:
+/// each of the two stops the run with the held read's bytes unread,
+/// whatever their count, so the case rejects both on a pipe that holds
+/// less than the 20,000 bytes as well.
+/// A form with two looks ahead of the reading passes the case, since no
+/// call shows where the clock is read. The case reads as its premise that
+/// the held read stood ahead of the deadline: a stall of this thread of
+/// five seconds ahead of that read fails the premise, and a stall at any
+/// other place only moves the reading further behind the deadline.
+#[test]
+fn a_tool_that_ended_in_a_hold_behind_a_turn_s_read_gives_the_run_its_output_at_the_last_pass() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_ended_in_a_hold_behind_a_turn_s_read_gives_the_run_its_output_at_the_last_pass",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("read count; head -c \"$count\" /dev/zero");
+            let pid = child.id();
+            let count = room(&child);
+            let output = child.stdout.as_ref().map(AsRawFd::as_raw_fd);
+            let output = output.and_then(|output| u32::try_from(output).ok());
+            let output = output.expect("the tool's standard output");
+            let mut running = Running::new(child);
+            running.feed(&format!("{count}\n"));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // Whether the capture's first read of standard output came ahead of the deadline.
+            let mut ahead = None;
+            let (answer, acts) = answered(
+                &statements(libc::SYS_read, Some(output), libc::SECCOMP_RET_USER_NOTIF),
+                move || {
+                    let mut running = running.ending_by(deadline);
+                    let answer = running
+                        .run()
+                        .map(|output| (output.len(), output.bytes().all(|byte| byte == 0)))
+                        .map_err(|error| (error.kind(), error.to_string()));
+                    (answer, tool::acts())
+                },
+                |_| {
+                    if ahead.is_some() {
+                        return None;
+                    }
+                    ahead = Some(Instant::now() < deadline);
+                    if ahead == Some(false) {
+                        return None;
+                    }
+                    await_state(pid, None, 'Z');
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    tool::idle(left).expect("premise: the listener waits the deadline out");
+                    Some(Err(libc::EAGAIN))
+                },
+            );
+            assert_eq!(
+                ahead,
+                Some(true),
+                "premise: the capture's first read of standard output stood ahead of the deadline"
+            );
+            assert_eq!(answer, Ok((count, true)), "the run's answer");
+            assert_eq!(
+                acts,
+                [polled(By::Descriptor, Found::Exited)],
+                "the run's one wait, which found the exit"
+            );
+            assert!(!is_child(pid), "the run left {pid} unreaped");
+        },
+    );
+}
+
+/// A tool whose output pipe stands open at the capture's last pass is
+/// still stopped for its deadline, with the record and the words of a
+/// stop: the pass ends the capture with what it took only where it left
+/// every pipe closed. The tool here reads its fed line, writes a line and
+/// sleeps for a minute with its pipes open, under a deadline that has
+/// passed. The pass takes the line, and its next read would block, so the
+/// capture stops the run: the run's first act is the stop's signal, and
+/// the stop records the deadline and the tool's reap. A pass that
+/// returned what it took with a pipe open sends this run on to its wait
+/// for the exit, whose waits then stand ahead of that signal.
+#[test]
+fn a_tool_whose_output_pipe_stands_open_at_the_capture_s_last_pass_is_stopped_at_its_deadline() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_whose_output_pipe_stands_open_at_the_capture_s_last_pass_is_stopped_at_its_deadline",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("read line; echo part; exec sleep 60");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            await_state(pid, Some("sleep"), 'S');
+            let _new = tool::acts();
+            let mut running = running.ending_by(Instant::now());
+            let error = running.run().expect_err("the run past its deadline");
+            assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "tool {pid} passed its deadline: killed and reaped; its host effect is unknown"
+                )
+            );
+            let acts = tool::acts();
+            assert!(
+                acts.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&acts[1..]),
+                "the capture stops the run, so the stop's signal stands ahead of each wait: {acts:?}"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
+/// What the capture's last pass finds is honored as at every other turn:
+/// a stream past its byte bound stops the run for that bound, and a failed
+/// read of standard output ends the run with the read's error. Both runs
+/// stand under a deadline that has passed. The first tool reads its fed
+/// line, writes 2,000 bytes and ends, under a standard-output bound of
+/// 1,000 bytes: the stop records that bound and the reap of the ended
+/// tool. The second tool sleeps for a minute, and the run reads a
+/// directory in the place of its output pipe, whose read answers
+/// `EISDIR`: the run answers that error with the tool killed and reaped.
+/// The third tool reads its fed line, writes a line of eight bytes to its
+/// standard error and exits 3, under a standard-output bound of 4 bytes:
+/// the run fails with the whole line, since the pass holds standard error
+/// to that stream's own bound. The case reads its three runs ahead of its
+/// first assertion. A pass that dropped what a read of it returned stops
+/// the first two runs for the deadline, as a capture with no pass does,
+/// and a pass that read standard error under the run's bound of standard
+/// output stops the third for a bound.
+#[test]
+fn a_bound_passed_and_a_read_that_fails_in_the_capture_s_last_pass_end_the_run_as_at_each_turn() {
+    exact_child::run(
+        "bind::tool_tests::a_bound_passed_and_a_read_that_fails_in_the_capture_s_last_pass_end_the_run_as_at_each_turn",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("read line; head -c 2000 /dev/zero");
+            let wrote = child.id();
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            await_state(wrote, None, 'Z');
+            let mut running = running.within(1000).ending_by(Instant::now());
+            let bounded = running.run().expect_err("the run past its output bound");
+
+            let mut child = spawn_sh("exec sleep 60");
+            let slept = child.id();
+            let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+            child.stdout = Some(directory.into());
+            let mut running = Running::new(child).ending_by(Instant::now());
+            running.feed("");
+            let unread = (running.run()).expect_err("a run whose standard output cannot be read");
+
+            let child = spawn_sh("read line; echo refused >&2; exit 3");
+            let failed = child.id();
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            await_state(failed, None, 'Z');
+            let mut running = running.within(4).ending_by(Instant::now());
+            let refused = running.run().expect_err("the run of a tool that failed");
+
+            let ended = |error: &std::io::Error| {
+                let bound = stop_record(error).map(|stopped| stopped.bound);
+                (bound, error.raw_os_error())
+            };
+            assert_eq!(
+                [ended(&bounded), ended(&unread), ended(&refused)],
+                [
+                    (Some(Bound::Stdout), None),
+                    (None, Some(libc::EISDIR)),
+                    (None, None)
+                ],
+                "the bound each run's stop records and each run's OS code: {bounded}; {unread}; {refused}"
+            );
+            assert_eq!(
+                stop_record(&bounded),
+                Some(Stopped {
+                    pid: wrote,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{bounded}"
+            );
+            assert_eq!(
+                (refused.kind(), refused.to_string()),
+                (ErrorKind::Other, "refused\n".to_owned()),
+                "the answer of the run whose tool failed"
+            );
+            assert!(
+                !is_child(wrote) && !is_child(slept) && !is_child(failed),
+                "a run left its tool, {wrote}, {slept} or {failed}, unreaped"
+            );
+        },
+    );
+}
+
+/// The capture's last pass writes no input: a run with input left
+/// unwritten at its deadline is stopped for the deadline, also where its
+/// tool has ended, so no tool is given the rest of its input, or its end,
+/// just ahead of its kill. The tool here reads one line and ends, and the
+/// case feeds it that line ahead of 4 MiB, more than a pipe takes at once,
+/// under a deadline that has passed. The stop records the deadline and the
+/// reap of the ended tool. A pass that also wrote the input meets the
+/// error of a pipe with no reader, and this run answers that error in the
+/// deadline's place.
+#[test]
+fn a_run_with_input_left_unwritten_at_its_deadline_is_stopped_though_its_tool_has_ended() {
+    exact_child::run(
+        "bind::tool_tests::a_run_with_input_left_unwritten_at_its_deadline_is_stopped_though_its_tool_has_ended",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("read line");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            running.feed(&format!("go\n{}", "x".repeat(4 << 20)));
+            await_state(pid, None, 'Z');
+            let mut running = running.ending_by(Instant::now());
+            let error = running.run().expect_err("the run past its deadline");
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
+/// A call that sleeps or yields stands between each two of the waits that
+/// a run makes a millisecond apart once `poll` on the tool's descriptor
+/// has failed or none opens, but for the one wait behind a bound that has
+/// passed, which follows at once and is the last. Where the `poll` of the pause between two of
 /// them fails, the pause sleeps its millisecond in `nanosleep` in its
 /// place, so a run that waits on for a killed tool behind a `poll` that
 /// keeps failing does not spin through its cleanup bound. The case's
@@ -1172,6 +1867,13 @@ pub(crate) fn forbid(call: libc::c_long) {
 }
 
 fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
+    crate::seccomp::install(&statements(call, first, action), 0);
+}
+
+/// The statements of a filter that gives `action` to each invocation of
+/// `call`, or, with `first`, to each whose first argument's low 32 bits
+/// equal `first`, and allows every other call.
+fn statements(call: libc::c_long, first: Option<u32>, action: u32) -> Vec<libc::sock_filter> {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
@@ -1196,7 +1898,7 @@ fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
         statement(libc::BPF_RET, action),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ]);
-    crate::seccomp::install(&statements, 0);
+    statements
 }
 
 /// A filter's errno action carries 0, which answers a call with success, and
@@ -3200,43 +3902,120 @@ fn a_wait_of_a_second_and_a_fraction_sleeps_in_three_polls_at_most() {
     );
 }
 
+fn asked(memory: &File, call: &libc::seccomp_data) -> Option<(i64, i64)> {
+    let mut words = [0; 16];
+    if call.args[2] == 0 || memory.read_exact_at(&mut words, call.args[2]).is_err() {
+        return None;
+    }
+    let (seconds, nanos) = words.split_at(8);
+    Some((
+        i64::from_ne_bytes(seconds.try_into().ok()?),
+        i64::from_ne_bytes(nanos.try_into().ok()?),
+    ))
+}
+
 #[test]
-fn a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more() {
+fn a_poll_asks_for_the_whole_milliseconds_left_one_at_the_least_and_a_second_at_the_most() {
     exact_child::run(
-        "bind::tool_tests::a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more",
+        "bind::tool_tests::a_poll_asks_for_the_whole_milliseconds_left_one_at_the_least_and_a_second_at_the_most",
         CHILD_DEADLINE,
         || {
-            let silent = Duration::from_millis(5500);
             let rows = [
-                ("open", spawn_sh("read line; exec sleep 5.5")),
+                (Duration::ZERO, (0, 1_000_000)),
+                (Duration::from_nanos(1), (0, 1_000_000)),
+                (Duration::from_micros(999), (0, 1_000_000)),
+                (Duration::from_millis(1), (0, 1_000_000)),
+                (Duration::from_micros(1999), (0, 1_000_000)),
+                (Duration::from_millis(250), (0, 250_000_000)),
+                (Duration::from_micros(999_999), (0, 999_000_000)),
+                (Duration::from_secs(1), (1, 0)),
+                (Duration::new(1, 1), (1, 0)),
+                (Duration::from_millis(1001), (1, 0)),
+                (Duration::from_millis(5500), (1, 0)),
+                (Duration::MAX, (1, 0)),
+            ];
+            let memory = File::open("/proc/self/mem").expect("this process's memory");
+            let mut timeouts = Vec::new();
+            let polled = answered(
+                &reporting(&[POLL]),
+                || {
+                    rows.map(|(left, _)| {
+                        descriptor::poll::<0>([], left).map_err(|error| error.to_string())
+                    })
+                },
+                |call| {
+                    timeouts.push(asked(&memory, call));
+                    Some(Ok(0))
+                },
+            );
+            assert_eq!(
+                (polled, timeouts),
+                (
+                    rows.map(|_| Ok([])),
+                    rows.map(|(_, timeout)| Some(timeout)).to_vec()
+                ),
+                "(each poll's answer, the timeout each `ppoll` asked for) over the times left \
+                 {:?}",
+                rows.map(|(left, _)| left)
+            );
+        },
+    );
+}
+
+#[test]
+fn a_run_whose_tool_is_silent_past_a_second_asks_each_poll_for_a_second_at_the_most() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_tool_is_silent_past_a_second_asks_each_poll_for_a_second_at_the_most",
+        CHILD_DEADLINE,
+        || {
+            let silent = Duration::from_millis(1500);
+            let rows = [
+                ("open", spawn_sh("read line; exec sleep 1.5")),
                 (
                     "closed",
-                    spawn_sh("read line; exec >&- 2>&-; exec sleep 5.5"),
+                    spawn_sh("read line; exec >&- 2>&-; exec sleep 1.5"),
                 ),
             ];
-            let replies = Mutex::new(Replies::default());
-            let seen = scripted(&replies, &[POLL], || {
-                rows.map(|(pipes, tool)| {
-                    Replies::set(&replies, &[]);
-                    let pid = tool.id();
-                    let mut running = Running::new(tool);
-                    let fed = Instant::now();
-                    running.feed("go\n");
-                    await_state(pid, Some("sleep"), 'S');
-                    let ran = running.run().map_err(|error| error.to_string());
-                    (pipes, ran, fed.elapsed(), Replies::seen(&replies, POLL))
-                })
-            });
+            let memory = File::open("/proc/self/mem").expect("this process's memory");
+            let timeouts = Mutex::new(Vec::new());
+            let seen = answered(
+                &reporting(&[POLL]),
+                || {
+                    rows.map(|(pipes, tool)| {
+                        let pid = tool.id();
+                        let mut running = Running::new(tool);
+                        let fed = Instant::now();
+                        running.feed("go\n");
+                        await_state(pid, Some("sleep"), 'S');
+                        let ran = running.run().map_err(|error| error.to_string());
+                        let asked = std::mem::take(
+                            &mut *timeouts.lock().unwrap_or_else(PoisonError::into_inner),
+                        );
+                        (pipes, ran, fed.elapsed(), asked)
+                    })
+                },
+                |call| {
+                    (timeouts.lock().unwrap_or_else(PoisonError::into_inner))
+                        .push(asked(&memory, call));
+                    None
+                },
+            );
+            let sliced = |timeout: &Option<(i64, i64)>| {
+                matches!(timeout, Some((0, 1..=999_999_999) | (1, 0)))
+            };
             let wrong: Vec<_> = (seen.iter())
-                .filter(|(_, ran, took, polls)| {
-                    ran.as_deref() != Ok("") || *took < silent || *polls < 4
+                .filter(|(_, ran, took, asked)| {
+                    ran.as_deref() != Ok("")
+                        || *took < silent
+                        || asked.is_empty()
+                        || !asked.iter().all(sliced)
                 })
                 .collect();
             assert!(
                 wrong.is_empty(),
-                "(the output pipes, the run's answer, its time from the input, its polls): a \
-                 run whose tool stays silent for {silent:?} makes four polls or more, each of \
-                 which waits a second at most: {wrong:?}"
+                "(the output pipes, the run's answer, its time from the input, the timeout each \
+                 `ppoll` asked for): a run whose tool stays silent for {silent:?} polls once or \
+                 more and asks each poll for a positive time of a second at the most: {wrong:?}"
             );
         },
     );

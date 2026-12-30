@@ -57,7 +57,7 @@ const fn entry(file: &'static str, owner: &'static str, name: &'static str, form
     }
 }
 
-const ENTRIES: [Entry; 11] = [
+const ENTRIES: [Entry; 12] = [
     entry("failover/fresh.rs", "Fresh", "run", Form::Sequence("fresh")),
     entry(
         "failover/restart.rs",
@@ -118,6 +118,12 @@ const ENTRIES: [Entry; 11] = [
         "Client",
         "take_over",
         Form::Method,
+    ),
+    entry(
+        "failover/fresh_resume.rs",
+        "Fresh",
+        "resume",
+        Form::Sequence("fresh"),
     ),
 ];
 
@@ -442,7 +448,7 @@ fn a_source_that_names_an_entry_point_fails_the_name_rule_by_its_row() {
 
 #[test]
 fn a_sequence_row_named_through_a_renamed_module_fails_the_name_rule_by_its_type_and_name() {
-    let renamed: [(&str, &str, &[&str]); 8] = [
+    let renamed: [(&str, &str, &[&str]); 9] = [
         (
             "kestrike::failover::fresh",
             "Fresh::run",
@@ -482,6 +488,11 @@ fn a_sequence_row_named_through_a_renamed_module_fails_the_name_rule_by_its_type
             "kestrike::failover::single_reach",
             "Fresh::run",
             &["failover/fresh.rs", "failover/single_reach.rs"],
+        ),
+        (
+            "kestrike::failover::fresh",
+            "Fresh::resume",
+            &["failover/fresh_resume.rs"],
         ),
     ];
     let sequences: Vec<(String, String)> = (ENTRIES.iter())

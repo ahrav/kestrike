@@ -53,6 +53,7 @@ mod offers;
 mod owners;
 mod purges;
 mod questions;
+mod refused_sends;
 mod session_limits;
 mod sessions;
 mod waits;
@@ -171,6 +172,9 @@ pub(super) enum Plant {
     PurgeSentAgain,
     QuestionEachPurge,
     HolderInTheRing,
+    LentKept,
+    /// A pass offers each waiting INVALIDATE, also behind one that its endpoint's transport refused in that turn.
+    EveryInvalidateOffered,
 }
 
 thread_local! {
@@ -417,13 +421,13 @@ fn scene_of(
     let releases = Releases::new(shape.request_slots, &mut budget).unwrap();
     let routes = super::client_tests::routes();
     let capacity = 64.max(2 * sizes.batch as usize);
-    let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
+    let (end, owner_end, net) = network(capacity, 8400, seed, [super::link::Faults::default(); 2]);
     let address = owner_end.rejoin();
     // The uploader joins a link of its own, which the owner serves as its second peer.
     let (uploader, owner_ends) = match &upload_memory {
         Some((receive, sourcing, releases)) => {
             let (end, owner_side, net) =
-                network(64, 8384, seed.rotate_left(17), Default::default());
+                network(64, 8400, seed.rotate_left(17), Default::default());
             let slots = sources(sourcing, 2, &mut EngineBudget::new(1 << 20)).unwrap();
             let client = sourced_client(1, receive, releases, end, slots, fixed(0xC1));
             (Some(Uploader { client, net }), vec![owner_end, owner_side])
@@ -737,7 +741,7 @@ pub(crate) fn linked(
         .expect("the arena's receive view");
     let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
     let capacity = 64.max(2 * batch as usize);
-    let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
+    let (end, owner_end, net) = network(capacity, 8400, seed, [super::link::Faults::default(); 2]);
     let address = owner_end.rejoin();
     let device = Device::new(&storage, &buffers);
     let (mut owner, control) = super::put_tests::start_on(
@@ -978,7 +982,7 @@ impl<'m> Scene<'_, 'm> {
         self.counted(|driver| driver.cancel(id))
     }
 
-    /// Rounds until the table holds no operation, then requires what a drained driver leaves: no live engine request, no reserved receive box and no lease of the receive view, of its data buffers or of its control reserve; and that no call of the driver that the scene counted allocated.
+    /// A successful drain requires an empty operation table within 2,000 rounds, zero active or draining requests, zero filed gets, and the return of all receive reservations and leases. Counted driver calls must total zero allocations across the scene.
     fn drain(&mut self) {
         for _ in 0..2_000 {
             if self.driver.counters().entries_in_use == 0 {
@@ -991,10 +995,11 @@ impl<'m> Scene<'_, 'm> {
             (
                 self.driver.counters().entries_in_use,
                 census.active + census.draining,
+                self.driver.gets_filed(),
                 self.driver.client().reserved(),
                 self.receive.report().data + self.receive.report().control,
             ),
-            (0, 0, 0, 0),
+            (0, 0, 0, 0, 0),
             "after the drain the table is empty and every lease returned"
         );
         assert_eq!(self.allocated, 0, "no driver call allocated");
@@ -3721,7 +3726,7 @@ fn a_missing_get_names_the_endpoint_and_no_status_under_either_wire_status() {
     });
 }
 
-/// The heal by a put: a get that ends with the integrity status is refilled by its caller as for a miss. One payload byte of a published record flips on the device, and a get of its key ends `Failed` with the owner's `IntegrityError`, number 16 on the wire, names no object and gives no byte. The owner invalidates, evicts and marks nothing for the failed check: a second get ends the same way, where an owner that dropped the object would answer it `Missing`, the key's index pair and its slot's facts stand behind each get as they stood ahead of the first, and the owner's volume counts two reads that failed their chunk check, so each get read the record. The refill is the caller's put of the object's own bytes under the version it was published at, which a coverage mark left on the key would refuse: it ends `Published`, and the get behind it ends `Complete` with those bytes, which the damaged record cannot give, and the volume counts one complete read and no further failed one.
+/// After a get returns `IntegrityError` and the owner removes the damaged record, the caller can republish the original bytes at the same version.
 #[test]
 fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
     use super::observe_tests::{bound_slots, flip};
@@ -3729,36 +3734,42 @@ fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
     let published = [(key(1), 0, source.as_slice())];
     scene_with(0x4EA1, slot_zero, &published, |mut scene| {
         scene.open(1);
-        let resident = bound_slots(scene.storage);
+        assert_eq!(bound_slots(scene.storage).len(), 1);
         // Byte 300 of the record lies in its payload, behind the header.
         flip(scene.storage, &scene.control, 300);
-        for get in 0..2 {
-            let id = scene.submit(key(1), Request::Get, &[], 40_000);
-            let (terminal, errors) = scene.end_seeing(id, 400, Kind::Error);
-            assert_eq!(errors, [16], "get {get}: the owner's reply on the wire");
-            assert_eq!(
-                (
-                    terminal.outcome,
-                    terminal.status,
-                    terminal.endpoint,
-                    terminal.object,
-                    terminal.bytes()
-                ),
-                (
-                    Outcome::Failed,
-                    Some(Status::IntegrityError),
-                    Some(0),
-                    None,
-                    &[][..]
-                ),
-                "get {get} of the damaged record"
-            );
-            assert_eq!(
-                bound_slots(scene.storage),
-                resident,
-                "get {get} unbinds and retires nothing"
-            );
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let (terminal, errors) = scene.end_seeing(id, 400, Kind::Error);
+        assert_eq!(errors, [16], "the owner's reply on the wire");
+        assert_eq!(
+            (
+                terminal.outcome,
+                terminal.status,
+                terminal.endpoint,
+                terminal.object,
+                terminal.bytes()
+            ),
+            (
+                Outcome::Failed,
+                Some(Status::IntegrityError),
+                Some(0),
+                None,
+                &[][..]
+            ),
+            "the get of the damaged record"
+        );
+        let mut rounds = 0;
+        while !bound_slots(scene.storage).is_empty() {
+            assert!(rounds < 400, "the object leaves within 400 rounds");
+            scene.round();
+            rounds += 1;
         }
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let missed = scene.end(id, 400);
+        assert_eq!(
+            (missed.outcome, missed.status, missed.endpoint),
+            (Outcome::Missing, None, Some(0)),
+            "the get behind the removal"
+        );
         let counted = |scene: &Scene<'_, '_>| {
             let reads = (scene.owner.as_ref())
                 .expect("an owner stands")
@@ -3767,8 +3778,8 @@ fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
         };
         assert_eq!(
             counted(&scene),
-            (2, 0, 0),
-            "each get read the record and failed its payload's checksum"
+            (1, 0, 0),
+            "the one get read the record and failed its payload's checksum"
         );
         // The version the fixture published the object at.
         let put = Request::Put {
@@ -3792,7 +3803,7 @@ fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
         );
         assert_eq!(
             counted(&scene),
-            (2, 0, 1),
+            (1, 0, 1),
             "the refilled record counts no further failed read"
         );
         scene.drain();
@@ -3969,7 +3980,7 @@ fn the_last_failure_follows_each_failed_poll_through_a_failed_send_another_numbe
         scene.net.borrow_mut().set_max_len(1);
         scene.round();
         // The maximum every scene's link starts with.
-        scene.net.borrow_mut().set_max_len(8384);
+        scene.net.borrow_mut().set_max_len(8400);
         assert_eq!(
             failed_polls(&scene),
             (2, Some(Some(libc::EMSGSIZE))),
@@ -4136,7 +4147,7 @@ fn refusal_and_table(
         peers,
         routes,
     };
-    let (mut end, _owner_end) = super::link::link(64, 8384);
+    let (mut end, _owner_end) = super::link::link(64, 8400);
     end.set_ring(stand.ring);
     let before = *budget;
     let mut drawn = 0;
@@ -4908,10 +4919,11 @@ fn open_log_to(scene: &Scene<'_, '_>, end: u64) {
         end,
     };
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 8,
         oldest_ns: 1 << 41,
         uncertified: end,
+        rest_ns: 50_000_000,
     };
     let layout = crate::failover::records::Layout {
         units: (4 * end).max(64),

@@ -39,10 +39,10 @@ use crate::storage::store::{
 };
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{layout, object_key, region};
+use crate::storage::warm_sim::{PlanReserve, layout, object_key, plan_reserve, region};
 use crate::storage::{
     CacheVersion, CapturePolicy, EngineBudget, FillPublishError, InvalidateError, Storage,
-    SuffixRefusal, WorkBudget,
+    SuffixRefusal, SuffixShort, WorkBudget,
 };
 
 #[path = "duties_power_cut_tests.rs"]
@@ -59,6 +59,15 @@ mod slot_return_tests;
 
 #[path = "duties_reuse_tests.rs"]
 mod reuse_tests;
+
+#[path = "duties_page_step_tests.rs"]
+mod page_step_tests;
+
+#[path = "duties_ask_tests.rs"]
+mod ask_tests;
+
+#[path = "duties_lane_round_tests.rs"]
+mod lane_round_tests;
 
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
@@ -122,6 +131,7 @@ pub(super) struct Churn<'w> {
     pub(super) published: u32,
     pub(super) refused: Vec<FillPublishError>,
     pub(super) refusing: u32,
+    pub(super) unreserved: u32,
     /// The key of the last FILL whose publish the storage refused.
     pub(super) refused_key: Option<u8>,
 }
@@ -134,6 +144,7 @@ impl<'w> Churn<'w> {
             published: 0,
             refused: Vec::new(),
             refusing: 0,
+            unreserved: 0,
             refused_key: None,
         }
     }
@@ -157,7 +168,10 @@ impl<'w> Churn<'w> {
             &mut self.filling,
             (self.key, &content(self.key, self.key)),
         ) {
-            None if self.filling.is_none() => self.next(),
+            None if self.filling.is_none() => {
+                self.unreserved += 1;
+                self.next();
+            }
             None => {}
             Some(Ok(())) => {
                 let mut budget = WorkBudget::new(1 << 20);
@@ -185,6 +199,15 @@ pub(super) fn wide() -> SuffixBounds {
         margin: 5,
         ..bounds()
     }
+}
+
+pub(super) fn plan_reserve_in_small() -> PlanReserve {
+    let removals = wide().limits.uncertified;
+    assert_eq!(
+        removals, 16,
+        "the plan's reserve in small: one unit for each block the suffix log admits above its certified end"
+    );
+    plan_reserve(removals)
 }
 
 fn step_duties_every<'w>(
@@ -349,7 +372,8 @@ fn a_step_each_period_and_sooner_by_need_records_the_ends_in_the_store_before_th
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert!(
-            (churn.refused.iter()).all(|refused| *refused == FillPublishError::History),
+            (churn.refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
             "{:?}",
             churn.refused
         );
@@ -380,6 +404,7 @@ fn a_step_each_period_and_sooner_by_need_records_the_ends_in_the_store_before_th
 }
 
 fn churned_within_one_period(rounds: u64, period_only: bool) -> (u32, Vec<FillPublishError>) {
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties_every(&stage, None, 1 << 40);
         duties.period_only = period_only;
@@ -445,7 +470,7 @@ fn duties_that_step_at_the_period_alone_stop_at_their_first_reservation() {
     assert!(u64::from(published) <= wide().step, "{published} published");
     assert!(!refused.is_empty(), "the log refused no FILL");
     assert!(
-        (refused.iter()).all(|refused| *refused == FillPublishError::History),
+        (refused.iter()).all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
         "{refused:?}"
     );
 }
@@ -582,6 +607,7 @@ fn a_step_by_need_whose_sample_lost_the_capture_mutex_goes_again_one_turn_behind
 
 #[test]
 fn a_pass_under_way_has_the_set_on_the_turn_that_adopts_a_step_by_need() {
+    let _reserve = plan_reserve_in_small();
     let (mut met, mut kept, mut behind) = (0_u32, 0_u32, 0_u32);
     for flight in 4_u32..=10 {
         staged_over(warm_volume_certified(0), |mut stage| {
@@ -693,6 +719,7 @@ fn a_need_whose_sample_found_the_capture_mutex_busy_sends_its_step_on_the_next_t
 
 #[test]
 fn a_step_by_need_that_wrote_nothing_holds_the_next_until_the_period() {
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties_every(&stage, None, 1 << 40);
         let storage = stage.storage;
@@ -739,7 +766,8 @@ fn a_step_by_need_that_wrote_nothing_holds_the_next_until_the_period() {
         );
         assert!(!churn.refused.is_empty(), "the log refused no FILL");
         assert!(
-            (churn.refused.iter()).all(|refused| *refused == FillPublishError::History),
+            (churn.refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
             "{:?}",
             churn.refused
         );
@@ -847,6 +875,7 @@ fn a_step_the_store_left_unanswered_is_sent_again_behind_one_view_and_a_second_f
  {
     const STEP: u64 = 8 * VIEW_US;
     const AT_ONCE: u64 = 4 * ROUND_US;
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
         let armed = Rc::clone(&store.armed);
@@ -925,7 +954,8 @@ fn a_step_the_store_left_unanswered_is_sent_again_behind_one_view_and_a_second_f
         );
         assert!(!churn.refused.is_empty(), "the log refused no FILL");
         assert!(
-            (churn.refused.iter()).all(|refused| *refused == FillPublishError::History),
+            (churn.refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
             "{:?}",
             churn.refused
         );
@@ -1199,49 +1229,6 @@ fn a_store_that_throttles_one_write_in_ten_receives_one_view_more_for_each_run_o
     );
 }
 
-/// A due step waits while the lane holds a page job: an INVALIDATE held on the turn a step is due sends its page job
-/// first, and the step goes out on a later turn, so a page job stays the lane's one outstanding job.
-#[test]
-fn a_due_step_waits_for_the_adoption_of_a_page_job() {
-    staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, None);
-        let mut invalidated = None;
-        let mut paged_while_due = false;
-        let mut stepped_after = false;
-        let ended = Cell::new(false);
-        let (served, _) = stage.serve_until(
-            |_, _, stop| {
-                if ended.get() {
-                    stop.store(true, Ordering::Release);
-                }
-            },
-            |owner, now| {
-                let due =
-                    duties.open == Open::Opened && now >= duties.step_at && duties.read.is_some();
-                if invalidated.is_none() && due && duties.lane.outstanding() == 0 {
-                    let mut budget = WorkBudget::new(1 << 20);
-                    let interval = Interval::new(CacheVersion(3), CacheVersion(5)).unwrap();
-                    let held = owner.invalidate_interval(&object_key(4), interval, 2, &mut budget);
-                    invalidated = Some(held.is_ok());
-                }
-                let at = duties.step_at;
-                let exit = duties.turn(owner, now);
-                assert!(
-                    !duties.paging || duties.lane.outstanding() == 1,
-                    "a page job beside another unadopted job"
-                );
-                paged_while_due |= duties.paging && invalidated.is_some() && duties.step_at == at;
-                stepped_after |= paged_while_due && duties.step_at != at;
-                ended.set(stepped_after);
-                exit
-            },
-        );
-        assert_eq!(served.exit, Exit::Stopped);
-        assert_eq!(invalidated, Some(true));
-        assert!(paged_while_due, "the page job went out before the step");
-    });
-}
-
 /// A due step waits for an idle lane: a listing due on the turn a step is due goes out first, and the step stays
 /// unsubmitted while the listing's completion is unadopted, so a step is the lane's one outstanding job at its
 /// submit. The step goes out once the listing is adopted.
@@ -1430,7 +1417,10 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
             "the pass started by the next turn"
         );
         assert!(rolled.is_some(), "the handoff set roll_due");
-        assert_eq!(churn.refused.last(), Some(&FillPublishError::History));
+        assert_eq!(
+            churn.refused.last(),
+            Some(&FillPublishError::History(SuffixShort::Room))
+        );
         let (appended, removal) = at_bound.expect("the log reached the bound");
         assert_eq!(
             appended,
@@ -1473,12 +1463,13 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
     });
 }
 
-/// QuarantineUntilBarrier: the tenure's passes publish into every checkpoint slot in turn. The start that follows
-/// is refused with `roll_due` set, the tenure keeps serving, and each capture staged a slot no other capture of the
-/// tenure staged.
+/// QuarantineUntilBarrier on a tenure whose second use has ended: the tenure's passes publish into every checkpoint
+/// slot in turn. The start that follows is refused with `roll_due` set, the tenure keeps serving, and each capture
+/// staged a slot no other capture of the tenure staged.
 #[test]
 fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         let mut slots = Vec::new();
         let mut changed = 0;
@@ -1951,7 +1942,7 @@ type Beside = (bool, usize, bool);
 fn step_beside(duties: &mut CaptureDuties<'_>, owner: &TestOwner<'_>, now: u64) -> Beside {
     let at = duties.step_at;
     duties.writing = false;
-    duties.step(owner, now + VIEW_US);
+    duties.step(owner, now + VIEW_US, &mut Vec::new());
     let submitted = duties.stepping || duties.step_at != at;
     (submitted, duties.lane.outstanding(), duties.set_here())
 }
@@ -2004,7 +1995,7 @@ fn a_step_over_a_set_that_is_away_fails_the_single_holder_check() {
                 }
                 let away = duties.take_set();
                 let planted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    duties.step(owner, now + VIEW_US);
+                    duties.step(owner, now + VIEW_US, &mut Vec::new());
                 }));
                 duties.returned(away);
                 failure = planted
@@ -2170,15 +2161,25 @@ pub(super) fn run_cycle_as(
     use super::roll_tests::Trigger;
     let requested = matches!(
         roll,
-        Some(Trigger::Transfer | Trigger::Requested | Trigger::RequestedClosed)
+        Some(
+            Trigger::Transfer
+                | Trigger::StrayedTransfer
+                | Trigger::Requested
+                | Trigger::RequestedClosed
+        )
     );
+    let _reserve = plan_reserve_in_small();
     crate::host::serve::loop_tests::staged_restart_as(identity, (volume, registry), |mut stage| {
-        if roll.is_some() {
+        if roll.is_some_and(|roll| roll != Trigger::Transfer) {
             stage.rounds.write_once(&layout());
         }
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         duties.period_only = CYCLE_PERIOD_ONLY.with(Cell::get);
+        if let Some(flush_ns) = CYCLE_FLUSH_NS.with(Cell::get) {
+            duties.bounds.limits.flush_ns =
+                u32::try_from(flush_ns).expect("the interval fits 32 bits");
+        }
         if roll.is_some_and(|roll| roll != Trigger::Abrupt && roll != Trigger::RequestedClosed) {
             duties = duties.rolling(super::roll_tests::deadline(), super::roll_tests::least_us());
         }
@@ -2209,7 +2210,7 @@ pub(super) fn run_cycle_as(
                         pending = Some((n, rounds.get(n), Vec::new()));
                     }
                     if let Some((n, id, bytes)) = pending.as_mut()
-                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                        && let Some(outcome) = rounds.fetched_late(*id, bytes)
                     {
                         let got = (*n, outcome, std::mem::take(bytes));
                         if let Err(mismatch) = judged(&expected, got) {
@@ -2271,6 +2272,8 @@ pub(super) fn run_cycle_as(
                     && !planted
                 {
                     planted = trigger.plant(&mut duties);
+                    let rests = storage.with_suffix(|log| !log.idle()) == Ok(true);
+                    CYCLE_RESTING.with(|resting| resting.set(resting.get() + u32::from(planted && rests)));
                 }
                 if published_at.is_none() && mutations >= 4 && published(&duties) > 0 {
                     published_at = Some((mutations, published(&duties)));
@@ -2334,7 +2337,7 @@ pub(super) fn run_cycle_as(
                                     mutations += 1;
                                     target = None;
                                 }
-                                Some(Err(FillPublishError::History)) => target = None,
+                                Some(Err(FillPublishError::History(_))) => target = None,
                                 Some(Err(FillPublishError::Closed)) if draining(owner) => {
                                     target = None;
                                 }
@@ -3919,6 +3922,10 @@ pub(super) fn default_signal() -> bool {
 
 thread_local! {
     pub(super) static CYCLE_PERIOD_ONLY: Cell<bool> = const { Cell::new(false) };
+    /// A `Some` value overrides the cycle's suffix flush interval in nanoseconds.
+    pub(super) static CYCLE_FLUSH_NS: Cell<Option<u64>> = const { Cell::new(None) };
+    /// `CYCLE_RESTING` counts successful `plant` calls whose subsequent suffix check reports a non-idle log.
+    pub(super) static CYCLE_RESTING: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Drives [`Duties::stepped`] with a committed read and no signal, the completion of a step whose sample's one try
@@ -4132,6 +4139,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
                 read: read.clone(),
                 own,
                 bounds: wide,
+                holds: (1_000, 1_000),
             };
             assert!(duties.lane.submit(job).is_ok(), "the lane is idle");
             let Some(Done::Step {
@@ -4284,7 +4292,10 @@ struct Ahead {
     single_free_slot: bool,
 }
 
-fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, u64)) -> Ahead {
+fn a_tenure_behind_publications_made_by_hand(
+    publications: u64,
+    (measured, earlier): ((u64, u64), [(u64, u64); 2]),
+) -> Ahead {
     use crate::failover::takeover::tests::designate;
     use crate::host::serve::tests::inline;
     inline(|| {
@@ -4316,6 +4327,7 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
                     if ready {
                         capture.pace.rates = [(1, 100); 2];
                         capture.measured = Some(measured);
+                        capture.earlier = earlier.map(|(run_us, beside_us)| (run_us, beside_us, 0));
                     }
                     let exit = duties.turn(owner, now);
                     let pass = &duties.capture.as_ref().unwrap().pass;
@@ -4356,7 +4368,8 @@ fn a_tenure_whose_cut_lies_outside_the_reach_publishes_twice_its_pass_ahead_of_t
     ] {
         let held_us = (UNITS - 1) * BLOCK_US;
         let lets_in = (beside_us + (UNITS * a_unit_us).max(held_us)).div_ceil(BLOCK_US);
-        let ahead = a_tenure_behind_publications_made_by_hand(1, (a_unit_us, beside_us));
+        let ahead =
+            a_tenure_behind_publications_made_by_hand(1, ((a_unit_us, beside_us), [(0, 0); 2]));
         assert_eq!(
             ahead.started_with_blocks_left, started,
             "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by \
@@ -4370,10 +4383,39 @@ fn a_tenure_whose_cut_lies_outside_the_reach_publishes_twice_its_pass_ahead_of_t
 }
 
 #[test]
+fn a_tenure_starts_its_pass_by_the_longest_of_its_last_three_measured_passes() {
+    const UNITS: u64 = 2;
+    const BLOCK_US: u64 = 100;
+    let (margin, half) = (wide().margin, region() / 2);
+    let fits = 2 * half - margin;
+    assert!(margin + 2 < half && 2 * UNITS < fits, "the premise");
+    let (short, long) = ((0, 0), (2 * BLOCK_US, (fits - 2 * UNITS) * BLOCK_US));
+    for (measured, earlier, started) in [
+        (short, [short, short], margin + 2),
+        (long, [short, short], half),
+        (short, [long, short], half),
+        (short, [short, long], half),
+    ] {
+        let ahead = a_tenure_behind_publications_made_by_hand(1, (measured, earlier));
+        assert_eq!(
+            ahead.started_with_blocks_left,
+            Some(started),
+            "the blocks left to the bound where the second pass starts behind the measures {measured:?} and \
+             {earlier:?}, the last pass first, at a block each {BLOCK_US} microseconds: the short pass lets in \
+             the one block of the policy's hold and starts twice that and the margin of {margin} ahead, the \
+             long pass lets in {fits} blocks and starts at half the region, {half}, and the longest of the \
+             three places the start, so a tenure that reads its last pass alone starts {} blocks ahead in \
+             the last two rows",
+            margin + 2
+        );
+    }
+}
+
+#[test]
 fn a_tenure_with_a_single_free_slot_publishes_none_ahead_of_its_bound() {
     let ahead_of_the_bound = wide().margin + 2;
     for (publications, single, started) in [(1, false, Some(ahead_of_the_bound)), (2, true, None)] {
-        let ahead = a_tenure_behind_publications_made_by_hand(publications, (0, 0));
+        let ahead = a_tenure_behind_publications_made_by_hand(publications, ((0, 0), [(0, 0); 2]));
         assert_eq!(
             ahead.single_free_slot, single,
             "the premise: behind {publications} publications of the tenure, of three slots"

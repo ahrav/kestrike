@@ -45,7 +45,9 @@ use crate::failover::evidence::Pair;
 use crate::failover::flip::volume_state;
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::{StandbyGate, flip_pends};
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{
+    Host, ShardRecord, StatedLimits, VolumeId, VolumeRecord, VolumeState,
+};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
@@ -54,7 +56,8 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
-    Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
+    Alarm, CallTimes, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred,
+    WatermarkLog,
 };
 use crate::storage::{CpuSet, LoadedEnds, Platform, Storage, contain};
 
@@ -79,6 +82,7 @@ pub enum Job {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
+        holds: (u64, u64),
     },
     /// `ends` identifies the predecessor suffix ends the load certified for the owner's attach.
     /// Over a storage that returns `None` for its block-write verdict the job sends no store request and returns the
@@ -89,8 +93,10 @@ pub enum Job {
         own: Target,
         ends: LoadedEnds,
         bounds: SuffixBounds,
+        holds: (u64, u64),
     },
-    /// Lists the attachments of `volume` through `plane`; `sent_at` is the owner's turn time at the submit.
+    /// Lists the attachments of `volume` through `plane`; `sent_at` is a reading of the turn clock taken at the
+    /// submit (STEP-READING in `duties.rs`).
     Listing {
         plane: Plane,
         volume: VolumeId,
@@ -104,6 +110,15 @@ pub enum Job {
         read: Read<ShardRecord>,
         own: Target,
         bounds: SuffixBounds,
+        holds: (u64, u64),
+    },
+    PageStep {
+        requests: Vec<PageRequest>,
+        possible: PossiblyNamed,
+        read: Read<ShardRecord>,
+        own: Target,
+        bounds: SuffixBounds,
+        holds: (u64, u64),
     },
     /// Publishes `staged` over `read`, which shows `own`, under the proof `cut` and the capture epoch `epoch` the owner
     /// thread read directly before the submit. The tenure knows `read`'s checkpoint when its set holds that slot.
@@ -116,6 +131,7 @@ pub enum Job {
         own: Target,
         session: u64,
         end: u64,
+        holds: (u64, u64),
     },
     /// The withdrawn owner's planned transfer ([`Client::transfer`]) of `read`, the record its certify committed, to
     /// `target` for the tenure `outgoing` names. The job carries the standby gate and its completion returns it.
@@ -136,6 +152,7 @@ pub enum Job {
         read: Read<ShardRecord>,
         outgoing: Outgoing,
         target: Host,
+        own: Option<StatedLimits>,
     },
     /// The owner's pair drop: an exact-version replace of `read`, the volume record a [`Job::View`] returned, with
     /// [`VolumeRecord::dropped`] of `pairs` for `session`, which keeps the record's fence (EndOrder). The caller
@@ -212,6 +229,13 @@ pub enum Done {
         due: Option<SuffixDue>,
         lost: LostTries,
     },
+    PageStep {
+        replies: Vec<PageReply>,
+        possible: PossiblyNamed,
+        stepped: Result<Read<ShardRecord>, WriteRefused>,
+        due: Option<SuffixDue>,
+        lost: LostTries,
+    },
     /// The Publish's set and stage, and the committed read or the refusal.
     Publish {
         possible: PossiblyNamed,
@@ -274,8 +298,11 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             mut possible,
             read,
             own,
+            holds,
         } => {
-            let confirmed = checkpoint::confirm(client, &mut possible, &read, own);
+            let confirmed = client.again(holds, |client| {
+                checkpoint::confirm(client, &mut possible, &read, own)
+            });
             Done::Confirm {
                 possible,
                 confirmed,
@@ -287,16 +314,19 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             ends,
             bounds,
+            holds,
         } => {
             let mut lost = LostTries::default();
-            let (opened, spent) = checkpoint::open_suffix(
-                client,
-                &mut possible,
-                (read, own),
-                (storage, &ends),
-                bounds,
-                &mut lost,
-            );
+            let (opened, spent) = client.again(holds, |client| {
+                checkpoint::open_suffix(
+                    client,
+                    &mut possible,
+                    (read, own),
+                    (storage, &ends),
+                    bounds,
+                    &mut lost,
+                )
+            });
             Done::Open {
                 possible,
                 opened,
@@ -324,17 +354,49 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             read,
             own,
             bounds,
+            holds,
         } => {
             let mut lost = LostTries::default();
-            let (stepped, due) = checkpoint::suffix_step(
-                client,
-                &mut possible,
-                (read, own),
-                storage,
-                bounds,
-                &mut lost,
-            );
+            let (stepped, due) = client.again(holds, |client| {
+                checkpoint::suffix_step(
+                    client,
+                    &mut possible,
+                    (read, own),
+                    storage,
+                    bounds,
+                    &mut lost,
+                )
+            });
             Done::Step {
+                possible,
+                stepped,
+                due,
+                lost,
+            }
+        }
+        Job::PageStep {
+            requests,
+            mut possible,
+            read,
+            own,
+            bounds,
+            holds,
+        } => {
+            let mut lost = LostTries::default();
+            let (replies, (stepped, due)) = PageRequest::run_beside(requests, client, |client| {
+                client.again(holds, |client| {
+                    checkpoint::suffix_step(
+                        client,
+                        &mut possible,
+                        (read, own),
+                        storage,
+                        bounds,
+                        &mut lost,
+                    )
+                })
+            });
+            Done::PageStep {
+                replies,
                 possible,
                 stepped,
                 due,
@@ -350,19 +412,22 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 epoch,
                 mut staged,
                 loss,
+                holds,
             } = *publish;
             // The tenure knows the checkpoints its set holds: a read naming a slot outside it is refused `Known`.
             let known = (read.value().checkpoint).filter(|named| possible.contains(named.slot));
             let published = match loss.as_ref().is_some_and(crate::storage::LossWord::is_lost) {
                 true => Err(WriteRefused::Lost),
-                false => checkpoint::publish(
-                    client,
-                    &mut possible,
-                    &read,
-                    (own, known),
-                    (&cut, epoch),
-                    &mut staged,
-                ),
+                false => client.again(holds, |client| {
+                    checkpoint::publish(
+                        client,
+                        &mut possible,
+                        &read,
+                        (own, known),
+                        (&cut, epoch),
+                        &mut staged,
+                    )
+                }),
             };
             Done::Publish {
                 possible,
@@ -376,15 +441,16 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             session,
             end,
+            holds,
         } => {
             let ancestry = read.value().ancestry;
             let own_suffix = (ancestry.as_slice().iter()).any(|suffix| suffix.session == session);
             // A tenure whose log never opened records no suffix of its own: its own exact-version write over the
             // record settles the set and proves the record still holds the tenure.
-            let certified = match own_suffix {
+            let certified = client.again(holds, |client| match own_suffix {
                 true => checkpoint::certify(client, &mut possible, (&read, own), end),
                 false => checkpoint::confirm(client, &mut possible, &read, own),
-            };
+            });
             Done::Certify {
                 possible,
                 certified,
@@ -395,6 +461,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             read,
             outgoing,
             target,
+            own,
         } => {
             #[cfg(test)]
             let skips = crate::host::duties::transfer_tests::planted_enrollment_unread();
@@ -402,7 +469,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let skips = false;
             let enrolled = match skips {
                 true => Ok(()),
-                false => admits_transfer(client, read.value(), target),
+                false => admits_transfer(client, read.value(), target, own.as_ref()),
             };
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
@@ -442,10 +509,15 @@ pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     record: &ShardRecord,
     target: Host,
+    own: Option<&StatedLimits>,
 ) -> Result<(), StoreError> {
     let refused = StoreError::Stale(Stale::Target);
     let volume = client.read::<VolumeRecord>(Key::Volume(record.active))?;
     if !transferable(record, volume.value(), target) {
+        return Err(refused);
+    }
+    let stated = own.zip(volume.value().stated(target));
+    if stated.is_some_and(|(own, stated)| !stated.holds(own)) {
         return Err(refused);
     }
     if record.spare.is_none() {
@@ -468,6 +540,7 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
+    pub holds: (u64, u64),
     /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true`, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged.
     pub loss: Option<crate::storage::LossWord>,
 }
@@ -483,11 +556,14 @@ impl std::fmt::Debug for Plane {
     }
 }
 
-/// The store client's tally since `Client::open` and its alarm, copied on the lane thread after a job.
+/// After a job, the lane thread snapshots the store client's monitors. `outcomes` covers the period since
+/// `Client::open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Monitors {
     pub outcomes: Tally,
     pub alarm: Alarm,
+    pub silent: u64,
+    pub calls: Option<CallTimes>,
 }
 
 impl Monitors {
@@ -495,6 +571,8 @@ impl Monitors {
         Self {
             outcomes: client.outcomes(),
             alarm: client.alarm(),
+            silent: client.silent(),
+            calls: client.call_times(),
         }
     }
 }
@@ -920,7 +998,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
     /// A deferred `Job::Step` uses the `(head, durable)` pair captured at submission when `with_suffix` succeeds.
     fn queue(&mut self, job: Job) {
         let sample = match &job {
-            Job::Step { .. } => {
+            Job::Step { .. } | Job::PageStep { .. } => {
                 let sampled = self.storage.with_suffix(|log| (log.head(), log.durable()));
                 sampled.ok()
             }

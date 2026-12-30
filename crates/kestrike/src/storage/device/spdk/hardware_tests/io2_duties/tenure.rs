@@ -165,12 +165,19 @@ pub(super) struct Turn<'t> {
     /// Set by a watch that asks the duties for a pass over a tenure that changed nothing ([`host_form::owe`]).
     pub(super) owed: &'t Cell<bool>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
+    stray: &'t dyn Fn(),
 }
 
 impl Turn<'_> {
     /// The checkpoint in the owner's report entry, which the last record view read. Each call builds an entry.
     pub(super) fn checkpoint(&self) -> Option<NamedCheckpoint> {
         (self.named)()
+    }
+
+    /// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area
+    /// that ends otherwise than written does.
+    pub(super) fn stray(&self) {
+        (self.stray)();
     }
 }
 
@@ -560,10 +567,10 @@ where
             let released = match ended.device {
                 Release::Driver(disk) => stopped(disk),
                 Release::Outstanding(table) => Err(kept(&rig, table, "the fencer's table")),
-                Release::Unconnected if unsettled => {
+                Release::Unconnected | Release::Refused if unsettled => {
                     Err(kept(&rig, (), "the rig did not settle its driver's start"))
                 }
-                Release::Unconnected => Ok(()),
+                Release::Unconnected | Release::Refused => Ok(()),
             };
             let cut = Cut::new(what).behind(released);
             // A connect that this tenure or its rig refused says so, and whether the rig proved the stop behind it.
@@ -602,6 +609,7 @@ where
                 },
                 transport,
                 receive: &receive,
+                body_check_cpus: Vec::new(),
             },
             &mut budget,
             None,
@@ -670,6 +678,7 @@ where
                         captures: duties.captures(),
                         owed: &owed,
                         named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
+                        stray: &|| storage.stray(),
                     });
                     if owed.get() {
                         host_form::owe(duties);
