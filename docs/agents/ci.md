@@ -1165,6 +1165,10 @@ runner of the lane is measured.
 
 ### A landing gate outside the workflow
 
+Before landing, follow [Source pushes](#source-pushes) even if the branch
+has stayed at its reviewed commit. The current base can require checks
+that the gate omits.
+
 A gate that lands branches on `main` from outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
 the script commands of the `comment-policy` job. The `lane-script`,
