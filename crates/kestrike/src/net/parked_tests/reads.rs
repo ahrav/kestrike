@@ -383,13 +383,15 @@ fn a_woken_get_completes_after_its_bound_read_stalled_past_a_ladder() {
             for _ in 0..400 {
                 turn_taking(&mut scene, &mut disk, &mut bytes);
                 let woke = scene.owner.report().parked.woke;
-                if woke == 1 && !pending_reads(&scene.control).is_empty() {
+                // The script stops the device once the row's count of read commands was delivered, and in that step holds each read that is pending; behind the first chunk the reader has also handed out a byte of it.
+                let stopped = disk.stopped_us.is_some() && (after == 0 || !bytes.is_empty());
+                if woke == 1 && stopped && !pending_reads(&scene.control).is_empty() {
                     held = Some(scene.turn * TURN_US);
                     break;
                 }
             }
             let held = held.expect(
-                "premise: the fill published, the wake bound the GET to a read, and the device holds a command of that read",
+                "premise: the fill published, the wake bound the GET to a read, and the device holds a command of that read, behind the row's count of delivered commands",
             );
             let before = (
                 scene.owner.report().parked,
