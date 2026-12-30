@@ -1126,6 +1126,12 @@ A driver that keeps fewer commands than the plan asked lowers the gets and
 the puts, and the start ends with the same words where the lower counts leave
 a client no place.
 
+A client process has one polling thread, and that thread bounds what the
+process reads. In one run it carried 16,958 bodies of 241,011 bytes a second,
+32.7 gigabits, on an i9g.48xlarge beside one owner on a local drive. A service
+that asks for more runs a second client process, with a network function of its
+own.
+
 **What a client may have open.** Of two or more clients each has gets of its
 own: half of an even share of the owner's gets, rounded up. No other client
 takes them, also while their client is quiet. Every other get is common: a

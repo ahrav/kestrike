@@ -5413,6 +5413,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "a bare program whose writes the volume joins wrote 3,594 MB/s for the 1,771 to 1,783 of the one above;",
     );
     page.states("No volume stated between 16,000 and 256,000 operations was read with two hosts.");
+    page.states(
+        "In one run it carried 16,958 bodies of 241,011 bytes a second, 32.7 gigabits, on an i9g.48xlarge beside one \
+         owner on a local drive.",
+    );
     page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     page.states(
         "In the runs without it a fill's 99th percentile was 69.1 us with four places and 274 us with one.",

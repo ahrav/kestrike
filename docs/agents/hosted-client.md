@@ -1205,7 +1205,7 @@ The client's own port recovers in place on the polling thread, behind the public
 | `late_results: u64` | Results that came too late for their ticket, where a reply of the owner decided it: a result the polling thread published behind a caller's expiry, a cancel, the stop or a containment, and the driver's own count as of the last finished turn. A cancelled put's conclusive answer counts when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not |
 | `strangers: u64` | Datagrams the request driver dropped at its receive as of no configured endpoint: the transport attributed them to no peer, or to a peer index the runtime holds no client for. None of them reached a client. As the last finished turn left it, and zero until a turn has finished. Over the native port the count stays zero: the port refuses a frame of a source that is no configured peer at its own frame check and counts it in its own report, of which the snapshot holds the two counts of recoveries alone, so a zero is no sign that no such frame came |
 | `received: u64` | Datagrams the client's port handed the request driver, the dropped ones among them. As the last finished turn left it, and zero until a turn has finished |
-| `stale: u64` | Of `received`, the frames that arrived whole and that the client refused as too late: their sequence lies below the replay window of the active session they name. A count that rises says that one of the eight flows brings frames far behind the others; a get asks for such a fragment again after 500 microseconds. As the last finished turn left it |
+| `stale: u64` | Of `received`, the frames that arrived whole and that the client refused as too late: their sequence lies below the replay window of the active session they name. As the last finished turn left it ([Frames that come too late](#frames-that-come-too-late)) |
 | `bw_in_allowance_exceeded: Option<u64>` | The client port's count of inbound packets the host's bandwidth allowance queued or dropped |
 | `bw_out_allowance_exceeded: Option<u64>` | The client port's count of outbound packets the host's bandwidth allowance queued or dropped |
 | `pps_allowance_exceeded: Option<u64>` | The client port's count of packets the host's allowance of packets a second queued or dropped |
@@ -1256,6 +1256,14 @@ Give every client of a service the same slot order, count, key function and decl
 - The count never falls and never starts again while a handle of the runtime lives: not across a session's loss and its return, and not behind a stop, where it reads the last turn's count. At the largest count it stands.
 - A pass of the polling thread that finds admission closed is no turn: it returns ahead of the driver's turn, makes no report and is not counted. That pass is the one that ends the thread's loop at a stop.
 - The count is of turns and no clock. While a recovery of the client's own port holds the polling thread no turn runs and the count stands ([A recovery of the client's own port](#a-recovery-of-the-clients-own-port)); a call of the counters adds nothing to it.
+
+### Frames that come too late
+
+An owner spreads a session's fragments over eight source ports, and the network keeps no order between two of them. The client takes a fragment that up to 1,024 later frames of its session have passed. It refuses one that comes later still and counts it in `stale`. The get asks for that fragment again after 500 microseconds, so it ends late, or `Expired` at its deadline.
+
+- **What a rising `stale` means.** One flow between an owner and this client runs far behind the others. A few such frames are no fault. A count that rises for as long as the gets run is one: the owner sends the same fragments twice, and the client's rate falls.
+- **What to do.** Ask this client for fewer bytes a second, or give a part of the gets to a second client process with a network function of its own. Look at where the two hosts stand as well: outside a shared cluster placement group the provider holds one flow to 5 gigabits a second, so the eight flows of one owner to 40.
+- **`received` tells a lost frame from a late one.** Where an owner sent more frames than `received` rose by, the network or the card lost the rest.
 
 ### The client port's counts
 
