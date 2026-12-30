@@ -439,8 +439,9 @@ impl Case {
             .collect();
         words.extend([OsStr::new("--record"), record.as_os_str()]);
         let (code, out, err) = called(&words);
-        let record = fs::read(&record).expect("the record stands");
-        let record = parse(&record).expect("the record is one JSON value");
+        let text = fs::read(&record).expect("the record stands");
+        fs::remove_file(record).expect("the record goes");
+        let record = parse(&text).expect("the record is one JSON value");
         (code, out, err, record)
     }
 }
@@ -485,7 +486,11 @@ fn said(value: &Value, path: &str) -> String {
 }
 
 fn judged(series: &[Made]) -> (String, Value) {
-    let (code, out, err, record) = Case::new(series).run();
+    judged_of(&Case::new(series))
+}
+
+fn judged_of(case: &Case) -> (String, Value) {
+    let (code, out, err, record) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
     let Value::Array(rows) = at(&record, "rows") else {
         panic!("the rows are no list");
@@ -509,7 +514,11 @@ fn stated(record: &Value, rows: &[(&str, &str)]) {
 }
 
 fn refused(word: &str, reasons: &[&str], series: &[Made]) {
-    let (code, out, err, record) = Case::new(series).run();
+    refused_of(&Case::new(series), word, reasons);
+}
+
+fn refused_of(case: &Case, word: &str, reasons: &[&str]) {
+    let (code, out, err, record) = case.run();
     assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
     assert!(
         err.starts_with(&format!("measure-host: {word}: ")),
@@ -2869,12 +2878,76 @@ fn a_side_s_record_stands_in_one_series_of_a_call_and_the_ceiling_s_point_in_sev
         "series-1/series: raw-0 and raw-0 are one record of two sides",
     ];
     refused("doubled", &reasons, &[made("hit", "half"), copy]);
+    let state: Edit = |name, text| match name {
+        "raw-3" => refusal(text, "idle"),
+        "raw-state-3" => text.replace(" of ninety", " of half"),
+        _ => text,
+    };
+    let [cut] = edited("hit", "ninety", state);
+    let reasons = [
+        "series-0/series and ",
+        "series-1/series: raw-state-3 and raw-state-3 are one record of two sides",
+    ];
+    refused("doubled", &reasons, &[made("hit", "half"), cut]);
+}
+
+#[test]
+fn one_ceiling_s_point_behind_one_condition_stands_in_the_series_of_several_loads() {
+    let loads = |edit: Edit| {
+        ["half", "ninety"]
+            .map(|load| two("hit", load, edit))
+            .concat()
+    };
     let one: Edit = |name, text| match name.starts_with("ceiling") {
-        true => text.replace(" of half", "").replace(" of ninety", ""),
+        true => text.replace(" of ninety", " of half"),
         false => text,
     };
-    let loads = ["half", "ninety"].map(|load| two("hit", load, one));
-    judged(&loads.concat());
+    let case = Case::new(&loads(one));
+    judged_of(&case);
+    for name in ["ceiling-point", "ceiling-state"] {
+        let read = |series: &str| fs::read(case.scratch.0.join(series).join(name));
+        let read = ["series-0", "series-1"].map(|series| read(series).expect("the record"));
+        assert_eq!(read[0], read[1], "premise: one {name}");
+    }
+    let apart: [(&str, Edit); 2] = [
+        ("ceiling-point", |name, text| match name {
+            "ceiling-point" => text.replace(" of ninety", " of half"),
+            _ => text,
+        }),
+        ("ceiling-state", |name, text| match name {
+            "ceiling-state" => text.replace(" of ninety", " of half"),
+            _ => text,
+        }),
+    ];
+    for (name, edit) in apart {
+        let reason = format!("{name} and {name} are one record of two sides");
+        refused("doubled", &[&reason], &loads(edit));
+    }
+}
+
+#[test]
+fn a_ceiling_s_point_is_no_pair_s_side_of_another_series_in_either_order_of_the_call() {
+    let loads = ["half", "ninety"]
+        .map(|load| two("hit", load, same))
+        .concat();
+    let mut case = Case::new(&loads);
+    let of = |series: &str, name: &str| case.scratch.0.join(series).join(name);
+    let point = fs::read(of("series-0", "ceiling-point")).expect("the point");
+    let (raw, series) = (of("series-1", "raw-0"), of("series-1", "series"));
+    let former = sha256::hex(&fs::read(&raw).expect("the raw side"));
+    let text = fs::read_to_string(&series).expect("the series");
+    let text = swapped(text, &former, &sha256::hex(&point));
+    fs::write(raw, point).expect("the raw side is written");
+    fs::write(series, text).expect("the series is written");
+    for [first, second] in [["ceiling-point", "raw-0"], ["raw-0", "ceiling-point"]] {
+        let reason = format!("{first} and {second} are one record of two sides");
+        refused_of(
+            &case,
+            "doubled",
+            &["series-0/series", "series-1/series", &reason],
+        );
+        case.named.reverse();
+    }
 }
 
 #[test]

@@ -82,8 +82,8 @@ A refusal prints one word and the reason, for unlike with both sides' settings:
   count      under ten pairs, or another count than was set ahead of the first run
   order      instants against the stated order, or ten or more whole pairs of one order alone
   volatile   fills or mixed on a drive that does not report write through
-  doubled    two series of one load and build, more than two builds, or one record named by two sides, of one
-             series or of two; several series can name one ceiling's point
+  doubled    two series of one load and build, more than two builds, or one record of exit 0 named by two
+             sides, of one series or of two; several series can name one ceiling's point with its condition
 A figure is one line SHARE. Exit 0: the record and every line are written whole, whatever the states; with
 standard output closed the command writes the record, prints no line and exits 0.
 Exit 1: a refusal, with its record and no line. Exit 2: a usage fault or an entry at --record. Exit 3:
