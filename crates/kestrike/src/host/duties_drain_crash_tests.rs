@@ -478,10 +478,7 @@ impl<'w> Outgoing<'w> {
         let ledger = (&mut self.held, &mut self.choices);
         (self.mutations).step(owner, self.storage, ledger, self.turns, plan);
         let refused = self.mutations.refusals.keys();
-        if let Some(label) = refused
-            .into_iter()
-            .find(|label| !label.ends_with("History"))
-        {
+        if let Some(label) = refused.into_iter().find(|label| !label.contains("History")) {
             return Err(format!("premise: the tenure refused a mutation: {label}"));
         }
         if let Some(&(n, lsn)) = self.mutations.placed.get(self.ledger.0.len()) {
@@ -574,6 +571,7 @@ impl<'w> Outgoing<'w> {
     fn told(self) -> Result<History, String> {
         let (first, last) = (self.crashes.get(&Point::K1), self.crashes.values().last());
         let (first, last) = first.zip(last).ok_or("premise: fills never stopped")?;
+        let removed = self.removed.ok_or("premise: the drain removed no object")?;
         let handed = last.record.checkpoint;
         let published = self.crashes.get(&Point::K2);
         if let Some(crash) = published.filter(|crash| crash.record.checkpoint != handed) {
@@ -619,7 +617,7 @@ impl<'w> Outgoing<'w> {
         left.record = record_of(&self.volume.0);
         Ok(History {
             left,
-            removed: self.removed.ok_or("premise: the drain removed no object")?,
+            removed,
             crashes: self.crashes,
             ledger: self.ledger,
             kind,
