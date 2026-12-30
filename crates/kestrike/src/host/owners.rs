@@ -17,7 +17,9 @@
 //!   ended one incarnation, or passed [`WAITED_US`] behind its own turn to start. The loop reports an owner
 //!   that passes the bound to [`Holding::unmapped`] once.
 //! - HEAD-WAIT: while [`Holding::waits`] returns `true` for an owner's range and the first owner's core is
-//!   active, the loop withholds that owner's ticks, preventing its incarnation starts and ends.
+//!   active, the loop withholds that owner's ticks, preventing its incarnation starts and ends. When owner 0 has
+//!   exited and both `asked` and `lost` are false, the loop marks a waiting owner done and calls
+//!   [`Holding::unformatted`] once for its range if `running` is `None` and `exited`, `held`, and `done` are false.
 
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -52,6 +54,8 @@ pub trait Holding {
 
     fn turn(&mut self, now_us: u64) -> Turn;
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn;
+
     fn close(&mut self, now_us: u64);
 
     /// No start of `range` mapped its arena in the `waited_us` behind its turn to start, and the loop holds
@@ -60,9 +64,17 @@ pub trait Holding {
 
     fn unstarted(&mut self, _range: usize) {}
 
+    fn unformatted(&mut self, _range: usize) {}
+
     fn undrained(&self) -> Option<usize> {
         None
     }
+
+    fn failed(&self) -> Option<usize> {
+        None
+    }
+
+    fn silent(&mut self, _range: usize) {}
 
     /// If the driver drops before proving the device stopped, the holder returns `Some(DeviceStopped)` after
     /// draining `range`.
@@ -329,7 +341,14 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
 
     fn attend(&mut self, at: usize, now: u64) {
         let first = self.owners[..at].iter().all(|below| below.passed);
-        let waits = !self.owners[0].exited && self.holder.waits(at);
+        let waits = self.holder.waits(at);
+        let ended = self.owners[0].exited && !self.asked && !self.lost;
+        let owner = &mut self.owners[at];
+        if waits && ended && owner.running.is_none() && !owner.exited && !owner.held && !owner.done
+        {
+            owner.done = true;
+            self.holder.unformatted(at);
+        }
         let (owner, pulse) = (&mut self.owners[at], &self.pulses[at]);
         let count = pulse.statuses.load(Ordering::Acquire);
         if let Some(running) = owner.running.as_ref().filter(|_| count != owner.seen.0) {
@@ -371,6 +390,10 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                 if pulse.served.load(Ordering::Acquire) && quiet_us >= RESTART_GRACE_US {
                     self.ranges[at].stop.store(true, Ordering::Release);
                     if now.saturating_sub(*owner.asked_us.get_or_insert(now)) >= DRAIN_BOUND_US {
+                        if self.over.is_none() {
+                            self.over = Some(Over::Closed);
+                            self.holder.silent(at);
+                        }
                         self.holder.close(now);
                     }
                 }
@@ -536,12 +559,20 @@ impl<N: Native> Holding for Drive<'_, N> {
         Drive::turn(self, now_us)
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        Drive::turn_beside(self, now_us)
+    }
+
     fn close(&mut self, now_us: u64) {
         Drive::close(self, now_us);
     }
 
     fn undrained(&self) -> Option<usize> {
         Drive::undrained(self)
+    }
+
+    fn failed(&self) -> Option<usize> {
+        Drive::failed(self)
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {

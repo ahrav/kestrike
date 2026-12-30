@@ -24,7 +24,9 @@ use crate::host::owner_body::Tenure;
 use crate::host::owners::{Over, Owned};
 use crate::host::plan::INTERVALS;
 use crate::host::plan::tests::{cpus, shared_by};
+use crate::host::provision::tests::init;
 use crate::host::range_process::{Finished, Pace, Process, Way, driven};
+use crate::host::several::tests::UNCONTAINED;
 use crate::host::several::{
     Frame, Frames, Ground, Lends, Road, Serves, Several, road, stays, unstarted,
 };
@@ -35,8 +37,8 @@ use crate::native::bringup_tests::PEERS;
 use crate::native::bringup_tests::owner_ports::{Calls, Rigged, cards, record, registered};
 use crate::native::bringup_tests::several::{Raise, raised};
 use crate::native::{
-    ArenaRegistration, DmaPolicy, Handoff, Registrations, Stage, StartupReport, Watchdog,
-    registration_tests,
+    ArenaRegistration, DmaObserved, DmaPolicy, Handoff, Registrations, Stage, StartupReport,
+    Watchdog, registration_tests,
 };
 use crate::net::owner_tests::{CROWD, OWNER, crowd_entries};
 use crate::net::ownership::ShardGeneration;
@@ -159,6 +161,8 @@ pub(crate) struct World {
     pub(crate) fails: Option<Stage>,
     pub(crate) loses: Option<usize>,
     pub(crate) leaks: Option<usize>,
+    pub(crate) shuts: Option<usize>,
+    observed: DmaObserved,
 }
 
 fn made(dir: &Path) {
@@ -173,6 +177,10 @@ impl World {
     }
 
     fn over(slot: u8, contents: [Content; 2]) -> Self {
+        Self::stated(slot, Some(contents), false)
+    }
+
+    fn stated(slot: u8, contents: Option<[Content; 2]>, no_iommu: bool) -> Self {
         let mut setup = rig(NVME, &format!("0000:e8:{slot:02x}.0"), DRIVE);
         let drive = setup.lock.mappings().unwrap();
         let entry = drive.nvme.clone().unwrap();
@@ -181,19 +189,24 @@ impl World {
             principal: CROWD[0],
             address: std::net::SocketAddrV4::new(address, port),
         };
+        let files = setup.state.with_file_name("files");
+        made(&files);
         let config = Config {
             state: setup.state.clone(),
             clients: vec![client],
             put: vec![CROWD[0]],
             endpoint: OWNER.endpoint,
+            keys: files.join("principals.1"),
+            no_iommu,
             ..shared_by(OWNERS)
         };
         let cards = [0, 1].map(|owner| record(0x70 + slot, owner));
+        let signed = contents.map_or([None; 2], |contents| contents.map(Some));
         let several = match road(&config, cpus(), &entry) {
             Ok(Road::Ranges(several)) => several,
             other => panic!("two owners plan the ranges of the scripted drive: {other:?}"),
         };
-        for ((card, planned), content) in cards.iter().zip(several.owners()).zip(contents) {
+        for ((card, planned), content) in cards.iter().zip(several.owners()).zip(signed) {
             let state = &planned.config.state;
             made(state);
             let own = Mappings {
@@ -203,6 +216,7 @@ impl World {
                 ..drive.clone()
             };
             own.write(&state.join("mappings")).unwrap();
+            let Some(content) = content else { continue };
             let assignment = Assignment {
                 volume: planned.range.clone(),
                 content,
@@ -214,6 +228,12 @@ impl World {
             private(&state.join("assignment"), &signed);
         }
         let host = setup.host();
+        if contents.is_none() {
+            for name in ["host.key", "assignment"] {
+                std::fs::remove_file(setup.state.join(name)).unwrap();
+            }
+            init(&config, &files, host, &setup.lock);
+        }
         std::fs::write(host.proc.join("meminfo"), "MemTotal: 64000000 kB\n").unwrap();
         let pool = "devices/system/node/node0/hugepages/hugepages-2048kB";
         let pool = host.sys.join(pool);
@@ -237,9 +257,17 @@ impl World {
             fails: None,
             loses: None,
             leaks: None,
+            shuts: None,
+            observed: UNCONTAINED,
             setup,
         }
     }
+}
+
+fn unreadable(record: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::set_permissions(record, std::fs::Permissions::from_mode(0o0)).unwrap();
 }
 
 impl World {
@@ -261,8 +289,15 @@ impl World {
         std::fs::write(self.setup.host().proc.join("meminfo"), text).unwrap();
     }
 
-    pub(crate) fn root(&self) -> &Path {
+    pub(crate) fn state(&self) -> &Path {
         &self.setup.state
+    }
+
+    fn record(&self, owner: usize) -> PathBuf {
+        self.setup
+            .state
+            .join(STORE_DIR)
+            .join(format!("shard-{}", owner + 1))
     }
 
     pub(crate) fn relocked(&self) {
@@ -334,6 +369,10 @@ pub(crate) struct Now<'n> {
 }
 
 impl Now<'_> {
+    pub(crate) fn says(&self, opening: &str) -> bool {
+        self.said.iter().any(|line| line.starts_with(opening))
+    }
+
     pub(crate) fn stops(&self, owner: usize) {
         self.words[owner].store(true, Ordering::Release);
     }
@@ -370,6 +409,7 @@ pub(crate) fn readying(
         },
         pool: Path::new("/dev/hugepages"),
         shown: Some((&*world.drive.instance, &*world.drive.boot)),
+        observed: world.observed,
         rings: Ok(()),
         gate: Ok(()),
     };
@@ -381,10 +421,17 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let host = world.setup.host();
     let lines: Mutex<Vec<String>> = Mutex::default();
     let loses = world.loses;
+    let shuts = world.shuts;
+    let shuts = shuts.map(|owner| (format!("owner {owner}: serves range "), world.record(owner)));
     let said = |line: String| {
         eprintln!("{line}");
         if loses.is_some_and(|at| line == format!("owner {at}: phase Serving")) {
             scripted_loss();
+        }
+        if let Some((opening, record)) = &shuts
+            && line.starts_with(opening)
+        {
+            unreadable(record);
         }
         lines.lock().unwrap().push(line);
     };
@@ -496,7 +543,6 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
             standing: 64,
             controller: None,
             bind: &bind,
-            frames: &frames,
             ports: &ports,
             serves: &serves,
             ranges: &ranges,
@@ -509,7 +555,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
             now_us: &mut now_us,
             park: &mut park,
         };
-        let ran = driven(&process, pace, lent.drive);
+        let ran = driven(&process, &frames, pace, lent.drive);
         let (ran, over) = ran.unwrap_or_else(|refused| panic!("the counts agree: {refused:?}"));
         held.set(Some((over, ran.held.clone())));
         (ran, over)
@@ -683,16 +729,12 @@ fn an_owner_whose_card_shows_no_reset_ends_held_and_its_neighbour_serves_on() {
 fn an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serves_on() {
     let name = "an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serves_on";
     in_a_child(name, || {
-        use std::os::unix::fs::PermissionsExt;
-
         let world = World::new(4);
-        let record = world.setup.state.join(STORE_DIR).join("shard-2");
         let shut = Cell::new(false);
         let beside = Cell::new(None);
         let seen = run(&world, |now| {
             if now.served(0) > 0 && now.served(1) > 0 && !shut.replace(true) {
-                let none = std::fs::Permissions::from_mode(0);
-                std::fs::set_permissions(&record, none).unwrap();
+                unreadable(&world.record(1));
             }
             let ended = |line: &String| line.starts_with("owner 1: ended ");
             if now.said.iter().any(ended) && beside.get().is_none() {
@@ -798,8 +840,8 @@ fn two_owners_of_one_drive_fill_one_key_and_each_reads_its_own_bytes_back_from_i
                 !wrote.is_empty() && astray.is_empty(),
                 "owner {owner} writes in its own range alone: {astray:?}"
             );
-            let own = |half: &&[u8]| **half == tag(owner).to_le_bytes();
-            let words = |bytes: &[u8]| bytes.chunks_exact(4).filter(own).count();
+            let own = |half: &&[u8; 4]| **half == tag(owner).to_le_bytes();
+            let words = |bytes: &[u8]| bytes.as_chunks().0.iter().filter(own).count();
             let (mut inside, mut outside) = (0, 0);
             for (lba, bytes) in medium.iter() {
                 match within(*lba, 1) {
@@ -816,6 +858,39 @@ fn two_owners_of_one_drive_fill_one_key_and_each_reads_its_own_bytes_back_from_i
             assert!(seen.stopped(owner, range), "{:#?}", seen.said);
         }
         assert_eq!(seen.proven(), Some(Way::Asked), "{:#?}", seen.said);
+    });
+}
+
+#[test]
+fn an_owner_starts_again_in_one_process_where_the_host_s_iommu_contains_the_devices_whatever_the_file_admits()
+ {
+    let name = "an_owner_starts_again_in_one_process_where_the_host_s_iommu_contains_the_devices_whatever_the_file_admits";
+    in_a_child(name, || {
+        let world = World {
+            observed: DmaObserved {
+                guest_iommu: Some(true),
+                vfio_no_iommu: Some(false),
+                movable: None,
+            },
+            ..World::stated(11, Some([Content::Format; 2]), true)
+        };
+        let marked = world.state().join(crate::bind::BOOT_MARK_NAME);
+        let asked = Cell::new(false);
+        let seen = run(&world, |now| {
+            assert!(!marked.exists(), "the start laid no mark of the boot");
+            if now.served(1) > 0 && !asked.replace(true) {
+                now.stops(1);
+            }
+            now.starts(1) == 2 && now.served(1) > 0 && now.served(0) > 0
+        });
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Asked)),
+            "{:#?}",
+            seen.said
+        );
+        let refused = seen.said.iter().any(|line| line.contains(" is refused"));
+        assert!(!refused, "{:#?}", seen.said);
     });
 }
 
@@ -846,6 +921,31 @@ fn each_owner_opens_the_function_of_its_own_record_and_the_shard_of_its_own_numb
                 "owner {owner} opens the shard of its own number: {statuses:?}"
             );
             assert!(seen.stopped(owner, volume), "{:#?}", seen.said);
+        }
+    });
+}
+
+#[test]
+fn a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive_wrote() {
+    let name =
+        "a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive_wrote";
+    in_a_child(name, || {
+        let world = World::stated(14, None, false);
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Asked)),
+            "{:#?}",
+            seen.said
+        );
+        for (owner, planned) in world.several.owners().iter().enumerate() {
+            let serves = format!(
+                "owner {owner}: serves range {} as shard {}",
+                planned.range,
+                owner + 1
+            );
+            assert!(seen.said.contains(&serves), "{:#?}", seen.said);
+            assert!(seen.served(owner), "owner {owner}: {:#?}", seen.said);
         }
     });
 }

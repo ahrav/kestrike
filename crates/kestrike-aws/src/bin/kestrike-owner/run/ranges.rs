@@ -8,7 +8,6 @@ use std::time::Duration;
 use kestrike::bind::supervise::POLICY;
 use kestrike::bind::{Host, Metadata, NodePages};
 use kestrike::failover::assignment::AuthenticatedAssignment;
-use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::records::VolumeId;
 use kestrike::host::config::Config;
 use kestrike::host::keys::PrincipalKeys;
@@ -16,20 +15,19 @@ use kestrike::host::lab::{LabHeldDrive, LabRangesStore, lab_clock};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::StatusCell;
 use kestrike::host::owners::Owned;
-use kestrike::host::range_process::{Finished, Pace, Process, Way, driven};
+use kestrike::host::range_process::{Finished, Pace, Process, Way, driven_on_linux};
 use kestrike::host::range_serves::{Given, RangeServes};
-use kestrike::host::several::{Linux, Several};
+use kestrike::host::several::Several;
 use kestrike::host::several_start::Readied;
 use kestrike::host::time_namespace::Source;
 use kestrike::host::turns::reading;
-use kestrike::host::{HostGate, LabQualification};
 use kestrike::native::{Asked, OwnerPorts, PortOf, bring_up_several};
 use kestrike::storage::{BootClock, EngineBudget, LinuxPlatform};
 
 use super::exits::End;
 use super::hold::{Parked, Unproven};
 use super::lines::{Lines, said};
-use super::start::bound;
+use super::start::{bound, qualified};
 
 const PARK: Duration = Duration::from_micros(200);
 
@@ -84,11 +82,8 @@ impl Composed<'_> {
         let records = ready.cards().records();
         let told = |line: String| said(err, line);
         let gates = |assignment: &AuthenticatedAssignment| {
-            let qualification = LabQualification::new(assignment);
-            (
-                HostGate::lab(&qualification),
-                StandbyGate::lab(&qualification),
-            )
+            let (_, gate, standby) = qualified(assignment);
+            (gate, standby)
         };
         let plane = |config: &Config, volume: VolumeId| Plane(Box::new(config.listing(volume)));
         let client = |owner: usize| {
@@ -151,7 +146,6 @@ impl Composed<'_> {
                             Some(err),
                             &told,
                         );
-                        let frames = unsafe { Linux::new(lent.registrations, asked) };
                         let process = Process {
                             several,
                             ready,
@@ -161,7 +155,6 @@ impl Composed<'_> {
                             standing: self.standing,
                             controller: Some(self.controller),
                             bind: &bound,
-                            frames: &frames,
                             ports: &ports,
                             serves: &serves,
                             ranges: &ranges,
@@ -174,7 +167,7 @@ impl Composed<'_> {
                             now_us: &mut now_us,
                             park: &mut || std::thread::sleep(PARK),
                         };
-                        match driven(&process, pace, lent.drive) {
+                        match driven_on_linux(&process, asked, pace, lent) {
                             Ok(ran) => ran,
                             Err(refused) => unproven
                                 .hold(&format!("the owners' loop did not start: {refused:?}")),

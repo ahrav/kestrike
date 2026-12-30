@@ -1999,8 +1999,8 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
         KernelFault::ReleaseUnread { approved } => Slip::of(
             format!(
                 "the running kernel's release in /proc/sys/kernel/osrelease could not be read, a \
-                 mount covers it, or the mount table could not be read, so it is not compared \
-                 with kernel={approved} of {whose}"
+                 mount covers it, or the mount table cannot be read or fails its check, so it is \
+                 not compared with kernel={approved} of {whose}"
             ),
             format!(
                 "run kestrike-bind in the host's own mount namespace, where \
@@ -2129,14 +2129,15 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                     format!(
                         "the manifest {path} approves {name} at srcversion {}, and \
                          /sys/module/{name}/srcversion reads none (the module is not loaded, is \
-                         loaded with none, stands under a mount, or is read beside an unreadable \
-                         mount table) or another",
+                         loaded with none, stands under a mount, or is read beside a mount table \
+                         that cannot be read or fails its check) or another",
                         line.srcversion
                     ),
                     format!(
                         "where a mount covers /sys/module/{name} or the mount table cannot be \
-                         read, run kestrike-bind in the host's own mount namespace; otherwise \
-                         load the approved {name} module from the approving deployment's file, \
+                         read or fails its check, run kestrike-bind in the host's own mount \
+                         namespace; otherwise load the approved {name} module from the approving \
+                         deployment's file, \
                          whose SHA-256 and srcversion match the line for {}; where another \
                          {name} is loaded, replace it with that file {RELEASED}",
                         line.file.display()
@@ -2161,8 +2162,8 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                     format!(
                         "{approving} for the loaded modules, which holds a module={name}: line, \
                          or, {RELEASED}, unload {name}; where {name} is not loaded and a mount \
-                         covers /sys/module/{name} or the mount table cannot be read, run \
-                         kestrike-bind in the host's own mount namespace"
+                         covers /sys/module/{name} or the mount table cannot be read or fails \
+                         its check, run kestrike-bind in the host's own mount namespace"
                     ),
                 );
             }
@@ -2177,8 +2178,9 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              or unload a VFIO module the manifest approves on no line"
         ),
         None => format!(
-            "where a mount covers /sys/module or the mount table cannot be read, run the release \
-             in the host's own mount namespace; where the record's wc.modules line names no \
+            "where a mount covers /sys/module or the mount table cannot be read or fails its \
+             check, run the release in the host's own mount namespace; where the record's \
+             wc.modules line names no \
              vfio_pci, change no module and escalate with this output to the owner of the host's \
              bindings; otherwise first have every other binding of this host released by its \
              owner, once its dataplane has stopped, and keep every bind and client start off \
@@ -2208,7 +2210,9 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
     Slip::of(
         format!(
             "{unlisted}; or {whose} approves it and it is not loaded, or \
-             /sys/module/{name}/srcversion reads another srcversion than its line's, or none"
+             /sys/module/{name}/srcversion reads another srcversion than its line's, or none \
+             (the module is loaded with none, stands under a mount, or is read beside a mount \
+             table that cannot be read or fails its check)"
         ),
         remedy,
     )
@@ -4824,6 +4828,7 @@ mod tests {
                 &[
                     "/proc/sys/kernel/osrelease",
                     "kernel=6.1.0-wc of the manifest /etc/kestrike/wc.manifest",
+                    "could not be read, a mount covers it, or the mount table cannot be read or fails its check, so it is not compared with kernel=6.1.0-wc",
                 ],
                 &[
                     "host's own mount namespace",
@@ -5052,13 +5057,13 @@ mod tests {
                          {srcversion}"
                     ),
                     &format!("/sys/module/{name}/srcversion reads none"),
-                    "is read beside an unreadable mount table) or another",
+                    "is read beside a mount table that cannot be read or fails its check) or another",
                 ],
                 &[
                     &format!(
-                        "where a mount covers /sys/module/{name} or the mount table cannot be read, run kestrike-bind in the host's own \
-                         mount namespace; otherwise load the approved {name} module from the approving deployment's file, whose SHA-256 \
-                         and srcversion match the line for {file}"
+                        "where a mount covers /sys/module/{name} or the mount table cannot be read or fails its check, run kestrike-bind in \
+                         the host's own mount namespace; otherwise load the approved {name} module from the approving deployment's file, \
+                         whose SHA-256 and srcversion match the line for {file}"
                     ),
                     &format!(
                         "where another {name} is loaded, replace it with that file once every binding of this host is released"
@@ -5080,8 +5085,8 @@ mod tests {
                     "the manifest the approving deployment wrote",
                     &format!(
                         "module={name}: line, or, once every binding of this host is released, unload {name}; where {name} is not \
-                         loaded and a mount covers /sys/module/{name} or the mount table cannot be read, run kestrike-bind in the \
-                         host's own mount namespace"
+                         loaded and a mount covers /sys/module/{name} or the mount table cannot be read or fails its check, run \
+                         kestrike-bind in the host's own mount namespace"
                     ),
                 ],
             );
@@ -5119,7 +5124,7 @@ mod tests {
                 "is not loaded",
             ],
             &[
-                "where a mount covers /sys/module or the mount table cannot be read, run the release in the host's own mount namespace",
+                "where a mount covers /sys/module or the mount table cannot be read or fails its check, run the release in the host's own mount namespace",
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
                 "otherwise first have every other binding of this host released by its owner, once its dataplane has stopped, and keep every bind and client start off this host until the modules that manifest approves stand, then load those modules from the approving deployment's files",
                 "each in place of a loaded one of another srcversion",
@@ -5140,6 +5145,161 @@ mod tests {
             at("first have every other binding") < at("then load those modules"),
             "the other bindings stand ahead of a module change: {recorded:#?}"
         );
+    }
+
+    /// A mount table fails the write-combining check in two ways: it cannot be read, or it reads
+    /// whole and fails the binder's check, as where two of its records carry one mount ID. Each row
+    /// gives a scratch host a table that fails the second way and hands the refusal that
+    /// `check_wc_loaded` gives there to the tool's lines. The control table differs from that one in
+    /// a single mount ID and passes, so each record of both parses. The lines name both ways. The
+    /// remedy of a listed module and of a release gives the run in the host's own mount namespace
+    /// as its first act, ahead of a module's load: a remedy that names an unreadable table alone
+    /// sends an operator who can read the table to its next branch, the load. The remedy of an
+    /// unlisted module names the manifest and the unload first and the namespace behind them,
+    /// under "where vfio is not loaded".
+    #[test]
+    fn a_loaded_refusal_over_a_table_that_reads_and_fails_names_both_ways_and_the_namespace_first()
+    {
+        use std::os::fd::AsRawFd as _;
+        struct Row<'a> {
+            name: &'a str,
+            /// How many lines of `lined` the row's manifest holds, from the first.
+            approved: usize,
+            arguments: &'a Arguments,
+            /// Whether the tool's lines read that manifest, as a bind's do and a release's do not.
+            given: bool,
+            /// The module the refusal names.
+            refused: &'a str,
+            cause: Option<&'a str>,
+            /// Whether the remedy starts with `remedy` or holds it at a later place.
+            starts: bool,
+            remedy: &'a str,
+        }
+        let lined = [
+            ("vfio_pci", "/lib/vfio-pci.ko", "DEF"),
+            ("vfio", "/lib/vfio.ko", "GHI"),
+            ("vfio_pci_core", "/lib/vfio-pci-core.ko", "JKL"),
+        ];
+        let (bind, release) = (bind_request(&[]), release_request(&[]));
+        let rows = [
+            Row {
+                name: "listed",
+                approved: 3,
+                arguments: &bind,
+                given: true,
+                refused: "vfio_pci",
+                cause: Some(
+                    "or is read beside a mount table that cannot be read or fails its check",
+                ),
+                starts: true,
+                remedy: "where a mount covers /sys/module/vfio_pci or the mount table cannot be read or fails its check, run kestrike-bind in the host's own mount namespace; otherwise load",
+            },
+            Row {
+                name: "unlisted",
+                approved: 1,
+                arguments: &bind,
+                given: true,
+                refused: "vfio",
+                cause: None,
+                starts: false,
+                remedy: "where vfio is not loaded and a mount covers /sys/module/vfio or the mount table cannot be read or fails its check, run kestrike-bind in the host's own mount namespace",
+            },
+            Row {
+                name: "release",
+                approved: 3,
+                arguments: &release,
+                given: false,
+                refused: "vfio_pci",
+                cause: Some(
+                    "or none (the module is loaded with none, stands under a mount, or is read beside a mount table that cannot be read or fails its check)",
+                ),
+                starts: true,
+                remedy: "where a mount covers /sys/module or the mount table cannot be read or fails its check, run the release in the host's own mount namespace; ",
+            },
+        ];
+        for row in rows {
+            let (name, refused) = (row.name, row.refused);
+            let approved = &lined[..row.approved];
+            let modules: String = (approved.iter())
+                .map(|(module, file, srcversion)| {
+                    format!("module={module}:{file}:abc:{srcversion}\n")
+                })
+                .collect();
+            let manifest = approving(&modules);
+            let root = state_scratch(&format!("table-fails-{name}"));
+            let file = |relative: &str, text: &str| {
+                let path = root.join(relative);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            // The modules the manifest approves are loaded and report their approved `srcversion`;
+            // no other module of the three stands under `sys/module`.
+            for (module, _, srcversion) in approved {
+                file(&format!("sys/module/{module}/initstate"), "live\n");
+                let reported = format!("{srcversion}\n");
+                file(&format!("sys/module/{module}/srcversion"), &reported);
+            }
+            // The cover rule shows an entry below `sys` only where the base stands on the mount the
+            // table selects there, so the `sysfs` record carries the ID of the mount that holds the
+            // scratch `sys` directory. The root's record, the parent the table omits and the
+            // control's `tmpfs` record take the next three numbers.
+            let held = std::fs::File::open(root.join("sys")).unwrap();
+            let info = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
+            let info = std::fs::read_to_string(info).unwrap();
+            let on: u64 = (info.lines())
+                .find_map(|line| line.strip_prefix("mnt_id:\t"))
+                .expect("premise: procfs reports the descriptor's mount ID")
+                .parse()
+                .unwrap();
+            let (on_root, omitted, own) = (on + 1, on + 2, on + 3);
+            // A `tmpfs` at `/mnt` covers no path the check reads. Under its own ID the table passes
+            // the binder's check; under the root record's ID the same records fail it.
+            let table = |mnt: u64| {
+                format!(
+                    "{on_root} {omitted} 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n\
+                     {on} {omitted} 0:21 / /sys rw - sysfs sysfs rw\n\
+                     {mnt} {omitted} 0:22 / /mnt rw - tmpfs tmpfs rw\n"
+                )
+            };
+            let host = Host {
+                sys: root.join("sys"),
+                proc: root.join("proc"),
+                dev: root.join("dev"),
+                root: root.clone(),
+            };
+            file("proc/thread-self/mountinfo", &table(own));
+            let control = host.check_wc_loaded(&manifest);
+            file("proc/thread-self/mountinfo", &table(on_root));
+            let checked = host.check_wc_loaded(&manifest);
+            std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(
+                control,
+                Ok(()),
+                "premise of {name}: under a table whose records each parse and carry an ID of their \
+                 own, the loaded modules pass"
+            );
+            assert_eq!(
+                checked,
+                Err(WcError::Loaded(refused.to_owned())),
+                "premise of {name}: the same records with the root record's ID on the tmpfs record \
+                 fail the table's check, and the loaded check refuses"
+            );
+            let error = BindError::Wc(checked.expect_err("the refusal the premise holds"));
+            let lines = bind_lines(&error, row.arguments, row.given.then_some(&manifest));
+            let first = format!("kestrike-bind: Wc(Loaded(\"{refused}\"))");
+            assert_slip(&lines, &first, row.cause.as_slice(), &[]);
+            let said = lines[2].strip_prefix("kestrike-bind: remedy: ");
+            let said = said.unwrap_or_else(|| panic!("{name}: {lines:#?}"));
+            let (place, stands) = match row.starts {
+                true => ("does not start with", said.starts_with(row.remedy)),
+                false => ("lacks", said.contains(row.remedy)),
+            };
+            assert!(
+                stands,
+                "{name}: the remedy {place} {:?}: {said}",
+                row.remedy
+            );
+        }
     }
 
     #[test]
@@ -5165,6 +5325,7 @@ mod tests {
             ],
         );
         let set = [
+            "one of these holds: the mount table cannot be read or fails its check; the IOMMU class /sys/class/iommu or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host has no guest IOMMU, and that parameter is not Y",
             "/sys/class/iommu",
             "enable_unsafe_noiommu_mode",
             "no guest IOMMU",
@@ -5181,7 +5342,7 @@ mod tests {
                 "kestrike-bind: Posture",
                 &set,
                 &[
-                    "where a mount covers one of those entries or the mount table cannot be read, run kestrike-bind in the host's own mount namespace; otherwise load vfio-pci where it is not loaded",
+                    "where a mount covers one of those entries or the mount table cannot be read or fails its check, run kestrike-bind in the host's own mount namespace; otherwise load vfio-pci where it is not loaded",
                     "a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits until every binding of this host is released: on a host with a guest IOMMU whose parameter reads Y, set it to N",
                     "only where the host stands on the no-IOMMU allowlist",
                 ],

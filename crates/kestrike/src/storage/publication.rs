@@ -31,6 +31,7 @@ use super::publish::{
     take_gate,
 };
 use super::recovery::delta::{Cause, Identity};
+use super::recovery::suffix::{SuffixLog, SuffixShort};
 use super::row::FillFailure;
 use super::slot::expired;
 use super::tables::Naming;
@@ -68,8 +69,11 @@ pub enum FillPublishError {
     /// The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its
     /// reserved end, not yet open or closed, or the record's entry could not be built, or the suffix's bound on the
     /// set a replay could rebuild after the publication lies past the layout's entry cap
-    /// (`SuffixLog::past_entry_cap`); nothing was recorded or published.
-    History,
+    /// (`SuffixLog::past_entry_cap`); nothing was recorded or published. A refusal by the log carries how the log
+    /// stood as `SuffixLog::shortage` reads it: `Unopened` under a required log that never opened, which the log's open
+    /// clears, and `Room` otherwise. An entry that could not be built for want of memory carries `Room` under every
+    /// state of the log: memory is no state of the log, and opening the log supplies none.
+    History(SuffixShort),
 }
 
 impl From<CompleteError> for FillPublishError {
@@ -131,7 +135,12 @@ impl From<FillReserveError> for FillPublishError {
             FillReserveError::Corrupt => Self::Corrupt,
             FillReserveError::IndexFull => Self::IndexFull,
             // The suffix log's answers to a PUT's reservation: a publication's own refusal by the log is `History`.
-            FillReserveError::HistoryUnready | FillReserveError::HistoryFull => Self::History,
+            // The revalidation that converts here yields neither, as `check` of `writable.rs` shows, which returns
+            // `Closed`, `Bootstrapping`, `BudgetExhausted`, `Corrupt` and `Superseded` alone, so this `Room` reads
+            // no log.
+            FillReserveError::HistoryUnready | FillReserveError::HistoryFull => {
+                Self::History(SuffixShort::Room)
+            }
             FillReserveError::TornDown
             | FillReserveError::Layout(_)
             | FillReserveError::ObjectSlotsFull
@@ -657,7 +666,7 @@ fn install<'s, P: Platform>(
         };
         let slots = pool.descriptor().slot_count;
         if recording && capture.suffix.past_entry_cap(rows(), slots) {
-            return Err(Some(FillPublishError::History));
+            return Err(Some(unrecorded(&capture.suffix)));
         }
         // The copies and the record's refusal end the pool hold through `release`, so its drop is a panic of either copy. That drop poisons the gate, and the walk guard the capture, also when a thread that was already unwinding took them.
         let mut access = (attempts(|| pool.try_lock_quiet(), tries, budget).0)
@@ -681,11 +690,13 @@ fn install<'s, P: Platform>(
         };
         walk.returned();
         access.release();
-        let replaced = replaced.map_err(|_| Some(FillPublishError::History))?;
+        // The copy fails for want of memory alone, which is no state of the log, so its refusal reads `Room`
+        // under every state.
+        let replaced = replaced.map_err(|_| Some(FillPublishError::History(SuffixShort::Room)))?;
         let change = match replaced {
             Some(replaced) => {
                 let frame = (pool.capture_frame(&mut capture, evicting(&replaced)))
-                    .map_err(|_| Some(FillPublishError::History))?;
+                    .map_err(|_| Some(unrecorded(&capture.suffix)))?;
                 Some((replaced, frame))
             }
             None => None,
@@ -737,7 +748,7 @@ fn install<'s, P: Platform>(
             if let Some((replaced, frame)) = change {
                 let now = sample.ok_or(FillPublishError::ClockUnavailable)?;
                 (pool.capture_record(&mut capture, now, evicting(&replaced), Some(frame)))
-                    .map_err(|_| FillPublishError::History)?;
+                    .map_err(|_| unrecorded(&capture.suffix))?;
             }
             Ok((capture, saved, recorded))
         });
@@ -832,19 +843,27 @@ fn evicting(replaced: &Option<Identity>) -> Option<(&Identity, Cause)> {
     replaced.as_ref().map(|old| (old, Cause::Evict))
 }
 
-/// The terminal a refused publication leaves its followers: none, so they report the key missing, for an expiry or a supersession, and otherwise the failure the refusal names.
+/// The refusal of a publication whose record the tenure's suffix log refused, with how `log` stands as
+/// `SuffixLog::shortage` reads it under the capture guard the refusal was decided under. A copy of the candidate's
+/// extents that found no memory is not this refusal: it reads `Room` under every state of the log, since memory is
+/// no state of the log and opening the log supplies none.
+fn unrecorded(log: &SuffixLog) -> FillPublishError {
+    FillPublishError::History(log.shortage())
+}
+
+/// The terminal a refused publication leaves its followers: none, so they report the key missing, for an expiry or a supersession, and otherwise the failure the refusal names. A record the suffix log refused while it was required and never opened names the failure a busy gate names, and every other `History` the one a full index names, so a follower reads the status the producer's upload ends with.
 fn failure(error: FillPublishError) -> Option<FillFailure> {
     match error {
         FillPublishError::Expired | FillPublishError::Superseded => None,
         FillPublishError::Closed => Some(FillFailure::Closed),
         FillPublishError::ClockUnavailable => Some(FillFailure::ClockUnavailable),
         FillPublishError::Incomplete => Some(FillFailure::DeviceError),
-        FillPublishError::IndexFull | FillPublishError::History => {
+        FillPublishError::IndexFull | FillPublishError::History(SuffixShort::Room) => {
             Some(FillFailure::ObjectPressure)
         }
-        FillPublishError::Contended | FillPublishError::BudgetExhausted => {
-            Some(FillFailure::Contended)
-        }
+        FillPublishError::Contended
+        | FillPublishError::BudgetExhausted
+        | FillPublishError::History(SuffixShort::Unopened) => Some(FillFailure::Contended),
         FillPublishError::ForeignVolume | FillPublishError::Lost | FillPublishError::Corrupt => {
             Some(FillFailure::OwnerUnavailable)
         }

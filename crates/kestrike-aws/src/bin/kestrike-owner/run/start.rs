@@ -67,13 +67,14 @@ use std::os::fd::RawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
     self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, HeldStart, Host, Mappings,
     Metadata, NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded, node_of,
 };
-use kestrike::failover::assignment::Content;
+use kestrike::failover::assignment::{AuthenticatedAssignment, Content};
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::Key;
 use kestrike::failover::poll::Holder;
@@ -458,6 +459,17 @@ pub(crate) fn guarded<T>(
     })
 }
 
+pub(crate) fn qualified(
+    assignment: &AuthenticatedAssignment,
+) -> (LabQualification, HostGate, StandbyGate) {
+    let qualification = LabQualification::new(assignment);
+    let (gate, standby) = (
+        HostGate::lab(&qualification),
+        StandbyGate::lab(&qualification),
+    );
+    (qualification, gate, standby)
+}
+
 /// The custody that a start's steps left, with its end, its line and whether its release was held.
 type Laid = Custody<((End, String), bool)>;
 
@@ -654,6 +666,10 @@ impl Start<'_> {
             let line = format!("the time namespace is refused: {refused}");
             return self.ended(End::Failed, line);
         }
+        let stop = match LabStop::install() {
+            Ok(stop) => stop,
+            Err(error) => return self.ended(End::Failed, format!("the stop signals: {error}")),
+        };
         let site = Site {
             host,
             root: state,
@@ -662,6 +678,7 @@ impl Start<'_> {
             seating,
             pool,
             shown,
+            observed: (self.posture)(),
             rings,
             gate,
         };
@@ -689,6 +706,13 @@ impl Start<'_> {
         if let Some(earlier) = ready.earlier() {
             let _ = writeln!(self.err, "kestrike-owner: run: {earlier}");
         }
+        if stop.flag().load(Ordering::Acquire) {
+            let (_, line) = given_back(
+                ready,
+                "a stop was asked ahead of the first device".to_owned(),
+            );
+            return self.ended(End::Stopped, line);
+        }
         let _seat = match self.drive_seat(&words.config, standing, &permitted) {
             Ok(seat) => seat,
             Err(why) => {
@@ -706,13 +730,6 @@ impl Start<'_> {
             Err(error) => {
                 let (end, line) = given_back(ready, format!("the output streams: {error}"));
                 return self.ended(end, line);
-            }
-        };
-        let stop = match LabStop::install() {
-            Ok(stop) => stop,
-            Err(error) => {
-                let (end, line) = given_back(ready, format!("the stop signals: {error}"));
-                return finished(end, line, lines);
             }
         };
         let composed = Composed {
@@ -985,11 +1002,7 @@ impl Start<'_> {
             if let Err(refused) = permits_format(assignment.fields().content) {
                 return short(format!("the assignment: {refused}"));
             }
-            let qualification = LabQualification::new(&assignment);
-            let (gate, standby) = (
-                HostGate::lab(&qualification),
-                StandbyGate::lab(&qualification),
-            );
+            let (qualification, gate, standby) = qualified(&assignment);
             let named = (
                 VolumeId::new(qualification.volume()),
                 InstanceId::new(qualification.instance()),

@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
+use super::agent::RESTART_GRACE_US;
 use super::config::Config;
 use super::owner_body::{Owner, body};
 use super::owners::{self, Ending, Holding, Over, Owners, Ran, WAITED_US};
@@ -26,8 +27,8 @@ use crate::bind::{
 use crate::failover::records::delta_blocks;
 use crate::failover::report::Ended;
 use crate::native::{
-    ArenaRegistration, Dataplane, DeviceStopped, RegistrationError, Retained, Returned,
-    Unregistered, Watchdog,
+    ArenaRegistration, Dataplane, DeviceStopped, DmaObserved, RegistrationError, Retained,
+    Returned, Unregistered, Watchdog,
 };
 use crate::storage::device::{Native, serves_kind};
 use crate::storage::{
@@ -209,6 +210,7 @@ impl Several {
         locks: &Path,
         seating: &Seating<'_>,
         rings: Result<(), String>,
+        observed: DmaObserved,
     ) -> Result<Admitted, Unfit> {
         rings.map_err(Unfit::Rings)?;
         let cost = self.cost()?;
@@ -226,7 +228,12 @@ impl Several {
         }
         OwnerBudgets::admits(host, locks, cost.owners, cost.budgets, &seating)
             .map_err(Unfit::Host)?;
-        Ok(Admitted { cost })
+        let first = self.owners.first().map(|planned| planned.plan.dataplane());
+        let listed = first.is_some_and(|dataplane| observed.listed(dataplane.dma));
+        Ok(Admitted {
+            cost,
+            ground: Ground::of(listed),
+        })
     }
 
     /// Lays the ranges' directories of a process whose devices can reach memory without an IOMMU. `laid` is the
@@ -240,11 +247,13 @@ impl Several {
         lock: &OwnerLock,
         pool: &Path,
         laid: Option<&BootMark>,
+        ground: Ground,
     ) -> Result<Option<HeldRanges>, String> {
-        let first = self.owners.first().map(|planned| planned.plan.dataplane());
-        let Some(first) = first.filter(|dataplane| dataplane.dma.allow_no_iommu) else {
+        if ground == Ground::Iommu {
             return Ok(None);
-        };
+        }
+        let first = self.owners.first().map(|planned| planned.plan.dataplane());
+        let first = first.ok_or("the process plans no owner")?;
         laid.ok_or("the process laid no mark of the boot ahead of its ranges' directories")?;
         let page = u64::try_from(first.arena.hugepage.bytes()).unwrap_or(u64::MAX);
         let ranges = u32::try_from(self.owners.len()).ok();
@@ -285,23 +294,23 @@ impl Several {
                 admitted: admitted.cost.owners,
             });
         }
-        bodies(owners, owner, self.ground(), said).map_err(Unstarted::Time)
-    }
-
-    pub fn ground(&self) -> Ground {
-        let first = self.owners.first().map(|planned| planned.plan.dataplane());
-        Ground::of(first.is_some_and(|dataplane| dataplane.dma.allow_no_iommu))
+        bodies(owners, owner, admitted.ground, said).map_err(Unstarted::Time)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admitted {
     cost: Cost,
+    ground: Ground,
 }
 
 impl Admitted {
     pub fn cost(&self) -> Cost {
         self.cost
+    }
+
+    pub fn ground(&self) -> Ground {
+        self.ground
     }
 }
 
@@ -384,6 +393,14 @@ pub fn unstarted(owner: usize, by: usize) -> String {
     )
 }
 
+pub fn unformatted(owner: usize) -> String {
+    format!(
+        "owner {owner} starts no more in this process: owner 0 ended for good ahead of the format of the \
+         drive's first range, which each later range waits for; the next start of the process tries the first \
+         range again"
+    )
+}
+
 pub fn unwound(owner: usize, owners: usize, lost: bool, ground: Ground) -> String {
     format!(
         "owner {owner} unwound outside its tenure: {}, and range {owner} of the drive's {owners} is out until this \
@@ -408,6 +425,22 @@ pub fn unanswered(owner: usize) -> String {
         "the drive did not answer a command of owner {owner} within {} s of the owner's stop: the drive \
          closes, since its controller's disable alone ends that command, and every owner of this process \
          stops with it",
+        DRAIN_BOUND_US / 1_000_000
+    )
+}
+
+pub fn unwritten(owner: usize) -> String {
+    format!(
+        "a write of owner {owner} did not end as written and can still land: the drive closes, since its \
+         controller's disable alone ends that write, and every owner of this process stops with it"
+    )
+}
+
+pub fn silent(owner: usize) -> String {
+    format!(
+        "owner {owner} said no status for {} s and did not end within {} s of its stop: the drive closes, and \
+         every owner of this process stops with it",
+        RESTART_GRACE_US / 1_000_000,
         DRAIN_BOUND_US / 1_000_000
     )
 }
@@ -439,6 +472,13 @@ struct Behind {
 }
 
 impl Behind {
+    fn of(owners: usize) -> Self {
+        Self {
+            lost: OnceLock::new(),
+            told: (0..owners).map(|_| AtomicBool::new(false)).collect(),
+        }
+    }
+
     fn line(&self, at: usize) -> Option<String> {
         let by = self.lost.get().filter(|by| **by != at)?;
         let first = !self.told[at].swap(true, Ordering::AcqRel);
@@ -459,13 +499,16 @@ impl<H: Holding> Holding for Watched<'_, H> {
 
     fn turn(&mut self, now_us: u64) -> Turn {
         let turned = self.holder.turn(now_us);
-        if turned != Turn::Lending
-            && !self.closing.replace(true)
-            && let Some(range) = self.holder.undrained()
-        {
-            (self.said)(unanswered(range));
+        if turned != Turn::Lending && !self.closing.replace(true) {
+            let unwritten = || self.holder.failed().map(unwritten);
+            let cause = self.holder.undrained().map(unanswered).or_else(unwritten);
+            cause.into_iter().for_each(self.said);
         }
         turned
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.holder.turn_beside(now_us)
     }
 
     fn close(&mut self, now_us: u64) {
@@ -476,6 +519,14 @@ impl<H: Holding> Holding for Watched<'_, H> {
         self.holder.undrained()
     }
 
+    fn failed(&self) -> Option<usize> {
+        self.holder.failed()
+    }
+
+    fn silent(&mut self, range: usize) {
+        (self.said)(silent(range));
+    }
+
     fn unmapped(&mut self, range: usize, waited_us: u64) {
         (self.said)(unmapped(range, waited_us / 1_000_000));
     }
@@ -484,6 +535,10 @@ impl<H: Holding> Holding for Watched<'_, H> {
         if let Some(line) = self.behind.line(range) {
             (self.said)(line);
         }
+    }
+
+    fn unformatted(&mut self, range: usize) {
+        (self.said)(unformatted(range));
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
@@ -511,10 +566,7 @@ where
         park,
     } = owners;
     let running: Vec<AtomicBool> = ranges.iter().map(|_| AtomicBool::new(false)).collect();
-    let behind = Behind {
-        lost: OnceLock::new(),
-        told: ranges.iter().map(|_| AtomicBool::new(false)).collect(),
-    };
+    let behind = Behind::of(ranges.len());
     let (closing, read) = (Cell::new(false), Cell::new(0_u64));
     let mut clock = || {
         read.set(now_us());

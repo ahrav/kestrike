@@ -293,7 +293,7 @@ fn an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect
         assert!(!attached().contains(bdf), "{bdf}");
         assert_eq!(registration.devices(), 0, "{bdf}: no controller lease");
         assert!(
-            DeviceLock::acquire(&locks, bdf).is_ok(),
+            crate::bind::fixture::device_acquired_once_free(&locks, bdf).is_ok(),
             "{bdf}: the refusal released the device lock"
         );
     }
@@ -2997,7 +2997,7 @@ fn the_driver_binds_one_disconnect_as_its_only_reset() {
     );
     assert_eq!(disk.matches("Self::start_disable(").count(), 2);
     assert!(
-        within("    fn quiesce(&mut self) -> QuiesceStatus {\n")
+        within("    pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus {\n")
             .contains("Self::start_disable(self.ctrlr)"),
         "the quiesce starts its disable"
     );

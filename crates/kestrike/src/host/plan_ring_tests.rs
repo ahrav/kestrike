@@ -583,14 +583,16 @@ fn four_regions(recorded: Option<u64>, region: u64) {
          of one part in 16 of the payload for removals that wait for their certified end: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
+    // A publication that the suffix log refuses while the log is required and not yet open reads `Contended`. A
+    // history here holds at most one such publication, so a second `Contended` would be another cause.
+    let unopened = kept.refused.get("Failed(Contended)").copied().unwrap_or(0);
     assert!(
         refused * 1_000 <= kept.published
-            && kept
-                .refused
-                .keys()
-                .all(|kind| kind == "Failed(ObjectPressure)"),
+            && unopened <= 1
+            && (kept.refused.keys())
+                .all(|kind| kind == "Failed(ObjectPressure)" || kind == "Failed(Contended)"),
         "a pass starts ahead of the capacity by the blocks it lets in, so the log refuses fewer than one PUT \
-         in a thousand: {kept:?}"
+         in a thousand, each `Failed(ObjectPressure)` or, at most once, `Failed(Contended)`: {kept:?}"
     );
     assert_eq!(
         kept.complete, kept.members,
@@ -3155,7 +3157,7 @@ const EBS_REGION: u64 = 16_387;
 #[test]
 fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_second_where_it_has_doubled()
  {
-    let _memory = super::holding_mib(410);
+    let _memory = super::holding_mib(480);
     // An age of one nanosecond seals a block a turn, and the case counts blocks.
     let filled = filled_fresh(81_920, 8, Some(1));
     assert_eq!(delta_blocks(&filled.plan.layout()), EBS_REGION, "premise");

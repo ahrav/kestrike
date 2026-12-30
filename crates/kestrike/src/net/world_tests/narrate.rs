@@ -164,6 +164,9 @@ pub(crate) fn specs(layout: &'static str) -> impl Iterator<Item = Spec> {
 /// codes are a second owner's own poll, client poll and disk service.
 const MIXED: &str = ",owner-poll,client-poll,service,deliver,script,peer-owner-poll,\
     peer-client-poll,peer-service";
+/// The cluster world's workload codes. From generator version 5 on no run
+/// writes code 5 or 6; their names, `prepare` and `supply`, are kept for
+/// bundles recorded before that version.
 const CLUSTER: &str = ",owner-poll,client-poll,service,read,prepare,supply,outcome,probe,cover,,,,,,,\
     get,put,invalidate,cancel";
 const OBLIGATIONS: &str = "none,Bytes,History,Custody,Resources,Restart,Progress,Isolation,Contain";

@@ -20,7 +20,9 @@ use crate::host::owners::{Ending, Pulse, Start};
 use crate::host::plan::tests::{configured, cpus, shared_by};
 use crate::host::plan::{Plan, Refused};
 use crate::host::recover_reach_tests::mapped;
-use crate::native::{ArenaRegistration, DeviceLease, Environment, Watchdog, registration_tests};
+use crate::native::{
+    ArenaRegistration, DeviceLease, DmaObserved, Environment, Watchdog, registration_tests,
+};
 use crate::storage::device::assume_supplies;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BufferArena, EngineBudget, HostShare, Slice, Storage};
@@ -250,6 +252,19 @@ fn unbound(_: u32) -> std::io::Result<Option<std::io::Error>> {
     Ok(None)
 }
 
+pub(crate) const UNCONTAINED: DmaObserved = DmaObserved {
+    guest_iommu: Some(false),
+    vfio_no_iommu: Some(true),
+    movable: None,
+};
+
+pub(crate) fn admitted_listed(owners: u8) -> super::Admitted {
+    super::Admitted {
+        ground: Ground::Files,
+        ..admitted(owners)
+    }
+}
+
 pub(crate) fn admitted(owners: u8) -> super::Admitted {
     let (setup, several) = (Setup::new(), ranges(owners));
     let cost = several.cost().unwrap();
@@ -265,7 +280,7 @@ pub(crate) fn admitted(owners: u8) -> super::Admitted {
         bind: &unbound,
     };
     several
-        .admitted(setup.host(), &locks, &seating, Ok(()))
+        .admitted(setup.host(), &locks, &seating, Ok(()), UNCONTAINED)
         .unwrap()
 }
 
@@ -312,7 +327,7 @@ fn a_process_whose_owners_names_exceed_an_entry_s_line_is_refused_ahead_of_the_h
         checks: 0,
         bind: &unbound,
     };
-    let long = two.admitted(setup.host(), &locks, &seating, Ok(()));
+    let long = two.admitted(setup.host(), &locks, &seating, Ok(()), UNCONTAINED);
     let long = long.map(drop).expect_err("the second owner's own entry");
     assert_eq!(
         long.to_string(),
@@ -346,14 +361,19 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         Box::leak((0..count as u32).collect::<Vec<u32>>().into_boxed_slice())
     };
     let four = seating(processors(2 * own));
-    let refused =
-        |locks: &Path, seating: &Seating<'_>| match two.admitted(host, locks, seating, Ok(())) {
-            Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
-            other => panic!(
-                "a process of two owners is refused whole: {:?}",
-                other.map(|_| ())
-            ),
-        };
+    let refused = |locks: &Path, seating: &Seating<'_>| match two.admitted(
+        host,
+        locks,
+        seating,
+        Ok(()),
+        UNCONTAINED,
+    ) {
+        Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
+        other => panic!(
+            "a process of two owners is refused whole: {:?}",
+            other.map(|_| ())
+        ),
+    };
     let locks = stated(host, memory - 1024, pages);
     let short = refused(&locks, &four);
     assert!(
@@ -390,7 +410,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
     );
     let locks = stated(host, memory, pages + 1 + heap.div_ceil(HUGEPAGE));
     let older = crate::native::unkept(false, spdk_sys::ENA_START_MARK).map_or(Ok(()), Err);
-    let lacking = match two.admitted(host, &locks, &four, older) {
+    let lacking = match two.admitted(host, &locks, &four, older, UNCONTAINED) {
         Err(unfit @ Unfit::Rings(_)) => unfit.to_string(),
         other => panic!(
             "a driver that frees a ring its card addresses starts no owner: {:?}",
@@ -409,7 +429,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
     let older = crate::native::unkept(false, spdk_sys::ENA_START_MARK).map_or(Ok(()), Err);
     assert!(
         matches!(
-            two.admitted(host, &locks, &four, older),
+            two.admitted(host, &locks, &four, older, UNCONTAINED),
             Err(Unfit::Rings(_))
         ),
         "the driver is asked ahead of the host's table"
@@ -420,7 +440,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         "the refusal wrote no entry"
     );
     let locks = stated(host, memory, pages + 1 + heap.div_ceil(HUGEPAGE));
-    let admitted = two.admitted(host, &locks, &four, Ok(())).ok();
+    let admitted = two.admitted(host, &locks, &four, Ok(()), UNCONTAINED).ok();
     assert_eq!(admitted.map(|admitted| admitted.cost()), Some(cost));
     assert_eq!(
         entries(&locks),
@@ -639,7 +659,7 @@ fn the_entries_of_an_ended_process_count_against_every_start_while_its_ranges_fi
         OwnerBudgets::enter(host, &locks, name, 1, &seating)
     };
     let refused = other().expect_err("the host's memory holds the ended process alone");
-    let next = two.admitted(host, &locks, &seating, Ok(()));
+    let next = two.admitted(host, &locks, &seating, Ok(()), UNCONTAINED);
     let next = next.expect_err("the process's next start asks the memory that its files hold");
     for said in [refused.to_string(), next.to_string()] {
         for owner in 0..2 {
@@ -649,11 +669,11 @@ fn the_entries_of_an_ended_process_count_against_every_start_while_its_ranges_fi
         }
     }
     stated(host, 2 * cost.memory(), 1_000);
-    two.admitted(host, &locks, &seating, Ok(()))
+    two.admitted(host, &locks, &seating, Ok(()), UNCONTAINED)
         .expect("the memory holds both, and no thread runs on an ended entry's processor");
     stated(host, cost.memory(), 1_000);
     held.clear_behind(true).unwrap();
-    two.admitted(host, &locks, &seating, Ok(()))
+    two.admitted(host, &locks, &seating, Ok(()), UNCONTAINED)
         .expect("no file stands, so the ended entries count nothing");
     other().expect("nor against another start");
 }
@@ -997,6 +1017,10 @@ impl crate::host::owners::Holding for Counts {
         }
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> crate::storage::Turn {
+        self.turn(now_us)
+    }
+
     fn close(&mut self, _: u64) {}
 
     fn ended_proof(&mut self, _: usize) -> Option<crate::native::DeviceStopped> {
@@ -1073,6 +1097,10 @@ impl crate::host::owners::Holding for Lends {
             true => crate::storage::Turn::Stopped,
             false => crate::storage::Turn::Lending,
         }
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> crate::storage::Turn {
+        self.turn(now_us)
     }
 
     fn close(&mut self, _: u64) {
@@ -1388,7 +1416,7 @@ fn a_held_end_and_a_contained_panic_say_first_that_the_others_serve_then_the_ran
         }
     }
     assert_eq!(
-        (ranges(2).ground(), Ground::of(true), Ground::of(false)),
+        (admitted(2).ground(), Ground::of(true), Ground::of(false)),
         (Ground::Iommu, Ground::Files, Ground::Iommu),
         "a plan that admits no host without an IOMMU stands on the IOMMU"
     );
@@ -1454,4 +1482,73 @@ fn a_serving_that_unwinds_past_the_hook_counts_against_its_owner_with_no_note() 
         let (_, end, _) = served.ran();
         assert!(!end.struck, "a whole tenure counts none: {end:?}");
     });
+}
+
+struct Closes {
+    undrained: Option<usize>,
+    failed: Option<usize>,
+}
+
+impl crate::host::owners::Holding for Closes {
+    type Seat = ();
+
+    fn lend(&mut self, _: usize) -> Option<()> {
+        None
+    }
+
+    fn turn(&mut self, _: u64) -> crate::storage::Turn {
+        crate::storage::Turn::Closing
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> crate::storage::Turn {
+        self.turn(now_us)
+    }
+
+    fn close(&mut self, _: u64) {}
+
+    fn undrained(&self) -> Option<usize> {
+        self.undrained
+    }
+
+    fn failed(&self) -> Option<usize> {
+        self.failed
+    }
+
+    fn ended_proof(&mut self, _: usize) -> Option<crate::native::DeviceStopped> {
+        None
+    }
+}
+
+#[test]
+fn a_drive_that_closes_for_one_owner_is_said_once_with_that_owner_s_index_and_its_cause() {
+    use crate::host::owners::Holding;
+
+    let (two, four) = (Some(2), Some(4));
+    for (undrained, failed, silent, expected) in [
+        (two, None, None, vec![super::unanswered(2)]),
+        (None, four, None, vec![super::unwritten(4)]),
+        (None, None, Some(1), vec![super::silent(1)]),
+        (None, None, None, vec![]),
+    ] {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let said = |line: String| lines.borrow_mut().push(line);
+        let (closing, behind) = (std::cell::Cell::new(false), super::Behind::of(8));
+        let holder = Closes { undrained, failed };
+        let mut watched = super::Watched {
+            holder,
+            closing: &closing,
+            said: &said,
+            behind: &behind,
+        };
+        silent.into_iter().for_each(|range| watched.silent(range));
+        watched.turn(1);
+        watched.turn(2);
+        assert_eq!(*lines.borrow(), expected);
+        for line in &expected {
+            assert!(
+                line.contains("the drive closes") && line.contains("every owner of this process"),
+                "{line}"
+            );
+        }
+    }
 }

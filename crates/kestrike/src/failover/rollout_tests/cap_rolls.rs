@@ -242,11 +242,17 @@ fn a_rolling_host_with_an_abandoned_action_a_slot_or_a_move_counts() {
     );
 }
 
+/// A gate at a cap of one host whose actions have no progress bound.
+fn patient() -> Gate {
+    let bounds = Bounds::new(1, 1, 10, u64::MAX, u64::MAX, 100, 0, u64::MAX).unwrap();
+    let mut gate = Gate::new(bounds);
+    gate.rebuild([], [], None, 0).unwrap();
+    gate
+}
+
 #[test]
 fn a_roll_counts_once_its_tenure_has_shown_it_past_its_longest_time() {
-    let patient = Bounds::new(1, 1, 10, u64::MAX, u64::MAX, 100, 0, u64::MAX).unwrap();
-    let (mut gate, mut world) = (Gate::new(patient), World::new());
-    gate.rebuild([], [], None, 0).unwrap();
+    let (mut gate, mut world) = (patient(), World::new());
     let commands = vec![start(A, release(1, NEW))];
     let action = gate.tick(&world.observation(), commands).admitted[0];
     let capped = Err(Reason::HostCap);
@@ -330,17 +336,21 @@ fn a_rollback_restarts_each_owner_whose_roll_outlasted_its_longest_time() {
         tick(&mut gate, &mut world, Vec::new());
         world.later(stood_us);
         let mut commands = vec![command(target)];
-        let (mut order, mut waiting) = (Vec::new(), Vec::new());
+        let (mut order, mut waiting) = (Vec::new(), Vec::<Action>::new());
         for _ in 0..8 {
             let read = tick(&mut gate, &mut world, std::mem::take(&mut commands));
             let accepted = |decision: &Decision| *decision == Decision::Accepted;
             assert!(read.decisions.iter().all(accepted), "{name}");
             assert!(gate.unreleased().count() < 2, "{name}: {order:?}");
             order.extend(admitted_pairs(&read));
-            for action in &std::mem::replace(&mut waiting, read.admitted) {
+            let view = world.observation();
+            let (taken, left): (Vec<Action>, Vec<Action>) = (waiting.into_iter())
+                .partition(|action| gate.deliverable(action.id, &view).is_ok());
+            for action in &taken {
                 world.complete(action);
                 world.hosts.get_mut(&action.host).unwrap().digest = Some(target);
             }
+            waiting = [left, read.admitted].concat();
             world.later(20);
         }
         assert_eq!(order, wanted, "{name}");
@@ -364,6 +374,131 @@ fn a_rolling_host_counts_beside_an_owner_entry_that_states_no_roll() {
     ] {
         assert_eq!(unread(states, first), wanted, "{states:?} beside {first}");
     }
+}
+
+#[test]
+fn a_rolling_host_counts_unless_each_owner_that_the_records_name_on_it_serves_or_rolls() {
+    type Row = (&'static str, fn(&mut World), (State, Option<Reason>));
+    let rows: [Row; 7] = [
+        ("each serves", |_| {}, FREE),
+        ("the other rolls", |world| roll(world, 7), FREE),
+        (
+            "left out of the report",
+            |world| world.unreported.push(shard(7)),
+            FULL,
+        ),
+        (
+            "recovering",
+            |world| world.entry(7).serving = Some(Serving::Recovering),
+            FULL,
+        ),
+        ("withheld", |world| world.entry(7).withheld = true, FULL),
+        (
+            "at an earlier tenure",
+            |world| world.records.get_mut(&shard(7)).unwrap().attempts += 1,
+            FULL,
+        ),
+        (
+            "the roll itself at an earlier tenure",
+            |world| world.records.get_mut(&shard(2)).unwrap().attempts += 1,
+            FULL,
+        ),
+    ];
+    for (name, spoil, wanted) in rows {
+        let mut world = World::new();
+        world.put(shard_record(7, 2, Some(4)));
+        world.entry(7).roll_active = Some(false);
+        roll(&mut world, 2);
+        spoil(&mut world);
+        assert_eq!(started(&mut gate(), &mut world), wanted, "{name}");
+    }
+}
+
+#[test]
+fn a_report_that_leaves_a_rolling_owner_out_gives_its_roll_no_second_time() {
+    let (mut gate, mut world) = (patient(), World::new());
+    roll(&mut world, 2);
+    let mut read = |later_us: u64, reported: bool| {
+        world.later(later_us);
+        world.unreported = (!reported).then_some(shard(2)).into_iter().collect();
+        gate.tick(&world.observation(), Vec::new());
+        gate.flight(&world.observation()).rolls
+    };
+    assert_eq!(read(20, true), [host(2)]);
+    assert_eq!(read(LONGEST_ROLL_US, false), []);
+    assert_eq!(read(1, true), [], "the same roll behind the gap");
+    let mut turn = |rolls: bool| {
+        world.entry(2).roll_active = Some(rolls);
+        world.later(20);
+        gate.tick(&world.observation(), Vec::new());
+        gate.flight(&world.observation()).rolls
+    };
+    assert_eq!(turn(false), []);
+    assert_eq!(turn(true), [host(2)], "a roll behind a read of its end");
+}
+
+/// The first color has returned under a `Rollback`, which stays the gate's newest wave.
+fn returned() -> (Gate, World) {
+    let (mut gate, mut world) = (patient(), World::new());
+    let mut commands = vec![super::handed::rollback(A, release(2, OLD))];
+    let mut last = (State::Idle, None);
+    for _ in 0..80 {
+        let read = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        last = (read.state, read.reason);
+        if last == (State::Done, None) {
+            return (gate, world);
+        }
+        for action in &read.admitted {
+            world.complete(action);
+            world.hosts.get_mut(&action.host).unwrap().digest = Some(OLD);
+        }
+        world.later(20);
+    }
+    panic!("the rollback stands {last:?}");
+}
+
+fn asked(gate: &Gate, world: &mut World, at: u32) -> (Gate, Decision) {
+    let mut gate = gate.clone();
+    let command = handoff(world, at, 7);
+    let decision = gate.tick(&world.observation(), vec![command]).decisions[0];
+    (gate, decision)
+}
+
+#[test]
+fn a_rollback_opens_an_owner_past_its_roll_to_its_own_restarts_and_to_no_handoff() {
+    let (mut gate, mut world) = returned();
+    let (mut late, admitted) = asked(&gate, &mut world, 2);
+    let Decision::Admitted(action) = admitted else {
+        panic!("{admitted:?}");
+    };
+    roll(&mut world, 2);
+    for later_us in [20, LONGEST_ROLL_US + 1] {
+        world.later(later_us);
+        late.tick(&world.observation(), Vec::new());
+        let copy = late.deliverable(action.id, &world.observation());
+        assert_eq!(copy, Err(Reason::Busy), "the copy, {later_us} on");
+        gate.tick(&world.observation(), Vec::new());
+        let (_, decision) = asked(&gate, &mut world, 2);
+        assert_eq!(
+            decision,
+            Decision::Refused(Reason::Busy),
+            "the admission, {later_us} on"
+        );
+    }
+}
+
+#[test]
+fn behind_a_rollback_a_roll_past_its_time_takes_a_place_against_a_handoff_of_another_host() {
+    let (mut gate, mut world) = returned();
+    roll(&mut world, 2);
+    world.later(20);
+    gate.tick(&world.observation(), Vec::new());
+    let (_, inside) = asked(&gate, &mut world, 1);
+    assert!(matches!(inside, Decision::Admitted(_)), "{inside:?}");
+    world.later(LONGEST_ROLL_US + 1);
+    gate.tick(&world.observation(), Vec::new());
+    let (_, past) = asked(&gate, &mut world, 1);
+    assert_eq!(past, Decision::Refused(Reason::HostCap));
 }
 
 #[test]

@@ -202,8 +202,8 @@ minor bug in the harness, and give its run count. A `cluster-swarm-`
 control's run can end with no effect with every check working, as on a
 member of one owner, so a few such runs alone show no defect. A
 `cluster-order-` control is caught only on a root whose run forms its
-premise, about one run in a hundred at depth 3 (roots 1 to 300 at
-generator version 4 and the default counts), so give its run count and
+premise, about one run in 23 at depth 3 (13 of the roots 1 to 300 at
+generator version 5 and the default counts), so give its run count and
 report none caught as a candidate minor bug in the harness only from
 about 1,000 finished runs at the default counts, a working value. Count
 the no-effect endings the supervisor lists as uncredited, leave out runs
@@ -1329,7 +1329,7 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 43 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 52 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its

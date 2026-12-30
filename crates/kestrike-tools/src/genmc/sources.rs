@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
-use crate::ownership::{ignored, status};
+use crate::ownership::{Opened, PathError, ignored, open_regular, status};
 use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
 use crate::python::{self, WORD};
@@ -135,14 +135,29 @@ pub fn read_text(path: &Path) -> io::Result<String> {
 ///
 /// # Errors
 ///
-/// `read_decoded` returns the error of opening or reading the file, and an error of kind
-/// [`io::ErrorKind::InvalidData`] for bytes that are no UTF-8.
+/// `read_decoded` propagates open and read errors. `read_decoded` returns
+/// [`io::ErrorKind::InvalidData`] for invalid UTF-8 and [`io::ErrorKind::Other`] for a FIFO, a socket or a
+/// device, which it does not wait on. A directory gives the error of a read of it.
 pub fn read_decoded(top: &Path, path: &str) -> io::Result<String> {
     let relative: PathBuf = Path::new(path)
         .components()
         .filter(|component| *component != Component::CurDir)
         .collect();
-    fs::read_to_string(top.join(relative))
+    read_regular(&top.join(relative))
+}
+
+pub(crate) fn read_regular(path: &Path) -> io::Result<String> {
+    match open_regular(path).map_err(PathError::into_error)? {
+        Opened::File(file) => io::read_to_string(file),
+        Opened::Other => Err(match fs::metadata(path) {
+            Ok(found) if found.is_dir() => io::Error::from_raw_os_error(libc::EISDIR),
+            _ => io::Error::other("the entry is no regular file"),
+        }),
+        Opened::Absent => {
+            let missing = || io::ErrorKind::NotFound.into();
+            Err(fs::metadata(path).err().unwrap_or_else(missing))
+        }
+    }
 }
 
 /// The metadata of `path` with links followed, or `None` for a path that names no file.

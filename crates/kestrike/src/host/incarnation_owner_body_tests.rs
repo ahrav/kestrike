@@ -384,6 +384,10 @@ impl<'s> Holding for Holder<'s> {
         }
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.turn(now_us)
+    }
+
     fn close(&mut self, _: u64) {
         self.0.closing.store(true, Ordering::Release);
     }

@@ -1,6 +1,7 @@
 use super::{Finished, Way};
 use crate::host::owners::Over;
 use crate::host::range_serves::tests::{DEADLINE, World, readying, run};
+use crate::host::several::{Ground, stays, unformatted};
 use crate::host::several_start::Unreadied;
 use crate::native::{Cause, Held, ReleaseReport, ReleaseStage, SeveralEnded, Stage, Stays};
 use crate::storage::device::calls;
@@ -137,9 +138,9 @@ fn owners_planned_below_one_root_are_refused_under_the_lock_of_another_ahead_of_
     in_a_child(name, || {
         let (own, same, other) = (World::new(8), World::new(8), World::new(9));
         let permitted: Vec<u32> = (0..12).collect();
-        let below = own.root().join("owner.0").display().to_string();
+        let below = own.state().join("owner.0").display().to_string();
         let entry = "the mappings record another device entry under the owner lock";
-        for (root, named) in [(same.root(), below.as_str()), (other.root(), entry)] {
+        for (root, named) in [(same.state(), below.as_str()), (other.state(), entry)] {
             let Err(Unreadied::Failed(line)) = readying(&own, root, &permitted) else {
                 panic!("{named}: the owners' directories stand below another root");
             };
@@ -150,7 +151,7 @@ fn owners_planned_below_one_root_are_refused_under_the_lock_of_another_ahead_of_
             world.relocked();
         }
         assert!(
-            readying(&own, own.root(), &permitted).is_ok(),
+            readying(&own, own.state(), &permitted).is_ok(),
             "control: the owners' own root"
         );
     });
@@ -187,5 +188,68 @@ fn an_end_whose_kept_bytes_find_no_room_in_the_host_s_table_ends_the_process_and
             "one line names the refused sum: {:#?}",
             seen.said
         );
+    });
+}
+
+#[test]
+fn a_blank_drive_whose_first_owner_ends_for_good_ahead_of_its_format_ends_the_owner_that_waits_by_a_line()
+ {
+    let name = "a_blank_drive_whose_first_owner_ends_for_good_ahead_of_its_format_ends_the_owner_that_waits_by_a_line";
+    in_a_child(name, || {
+        let mut world = World::new(12);
+        world.shuts = Some(0);
+        let ended = std::cell::Cell::new(None::<std::time::Instant>);
+        let seen = run(&world, |now| {
+            if now.says("owner 0: ended ") && ended.get().is_none() {
+                ended.set(Some(std::time::Instant::now()));
+            }
+            (ended.get()).is_some_and(|at| at.elapsed() > std::time::Duration::from_secs(8))
+        });
+        let named = unformatted(1);
+        let lines = seen.said.iter().filter(|line| **line == named).count();
+        assert_eq!(
+            (seen.over, &seen.held[..], lines),
+            (Over::Done, &[][..], 1),
+            "{:#?}",
+            seen.said
+        );
+        let Finished::Proven { way, line } = &seen.finished else {
+            panic!("no device was left: {:?}", seen.finished);
+        };
+        assert_eq!(
+            *way,
+            Way::Reset,
+            "the first owner's store read ended its cycle: {line}"
+        );
+    });
+}
+
+#[test]
+fn a_held_end_on_a_host_of_exactly_two_budgets_asks_for_no_room_and_its_neighbour_serves_on() {
+    let name =
+        "a_held_end_on_a_host_of_exactly_two_budgets_asks_for_no_room_and_its_neighbour_serves_on";
+    in_a_child(name, || {
+        let mut world = World::new(13);
+        world.deaf = Some(1);
+        world.holds_two_budgets_alone();
+        let beside = std::cell::Cell::new(None);
+        let seen = run(&world, |now| {
+            if now.served(0) > 0 && now.served(1) > 0 {
+                now.stops(1);
+            }
+            let held = stays(1, 2, true, Ground::Iommu);
+            if now.says(&held) && beside.get().is_none() {
+                beside.set(Some(now.served(0)));
+            }
+            beside.get().is_some_and(|at| now.served(0) >= at + 2)
+        });
+        assert_eq!(
+            (seen.over, &seen.held[..]),
+            (Over::Requested, &[1][..]),
+            "{:#?}",
+            seen.said
+        );
+        let full = seen.said.iter().any(|line| line.contains(NO_ROOM));
+        assert!(!full, "{:#?}", seen.said);
     });
 }

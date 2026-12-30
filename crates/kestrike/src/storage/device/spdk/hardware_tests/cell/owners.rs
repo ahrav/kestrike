@@ -444,6 +444,10 @@ impl<H: Holding> Holding for Closing<'_, H> {
         turned
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.holder.turn_beside(now_us)
+    }
+
     fn close(&mut self, now_us: u64) {
         self.holder.close(now_us);
     }

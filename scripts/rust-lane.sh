@@ -220,7 +220,7 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
 # its lab module and, behind them, the cases of its word `run` and then those of its words `supervise`,
-# `status` and `launch`.
+# `status` and `launch` and of the exercise's four words.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -254,10 +254,6 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
   run::tests::a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_lock_the_lift_and_the_table
-  run::ranges::tests::each_way_that_a_process_of_two_owners_ends_has_its_own_status_and_its_line_is_the_run_s_last
-  run::ranges::tests::a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_runs_no_exit_handler
-  run::ranges::tests::a_start_of_two_owners_holds_the_drive_on_a_processor_of_its_own_and_ends_with_status_1_at_a_refused_bring_up
-  run::ranges::tests::a_run_that_stands_on_the_processor_of_another_owner_is_refused_by_that_processor_s_number
   run::tests::a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records
   run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
   run::tests::a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock
@@ -294,6 +290,12 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end
   run::tests::an_owner_s_contained_panic_leaves_its_neighbour_s_cycle_whole
   run::tests::a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iommu_contains_its_devices
+  run::ranges::tests::each_way_that_a_process_of_two_owners_ends_has_its_own_status_and_its_line_is_the_run_s_last
+  run::ranges::tests::a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_runs_no_exit_handler
+  run::ranges::tests::a_start_of_two_owners_holds_the_drive_on_a_processor_of_its_own_and_ends_with_status_1_at_a_refused_bring_up
+  run::ranges::tests::a_run_that_stands_on_the_processor_of_another_owner_is_refused_by_that_processor_s_number
+  run::ranges::tests::a_file_that_admits_no_iommu_on_a_host_whose_iommu_contains_the_devices_lays_no_mark_and_no_directory
+  run::ranges::tests::a_stop_that_is_asked_ahead_of_the_first_device_gives_the_start_back_and_ends_with_status_0
   supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
   supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
   supervise_tests::the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it
@@ -309,7 +311,14 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::launch_prints_the_answering_image_the_newest_start_and_the_file_it_would_start_each_by_a_digest_or_unread
   supervise_tests::launch_reads_the_file_at_its_path_anew_and_keeps_the_digest_the_newest_start_recorded
   supervise_tests::launch_states_three_different_digests_in_one_answer_each_of_the_thing_its_line_names
-  supervise_tests::launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_cause_hold)
+  supervise_tests::launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_cause_hold
+  supervise_tests::a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_with_status_2_and_runs_nothing
+  supervise_tests::start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_newest_child_serves
+  supervise_tests::start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does
+  supervise_tests::stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound
+  supervise_tests::supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one
+  supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
+  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -328,16 +337,19 @@ readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
 # That process compiles a test target that holds Kestrike's whole module tree, or the tools crate's library tests.
 COMPILER_PEAK_MIB=19456
 COMPILER_REMEDY="a target that passes the bound needs the compile of Kestrike's whole module tree to shrink: about 6140 MiB of it is test support, which each target of the tree compiles again"
-# The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
-# library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
-# lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At one unit
-# the compiler of the library test target, which holds the module tree and every unit test, passed 23 GiB on an
-# aarch64 host and did not finish inside 24 GiB; at 16 it peaks near 13 GiB, as it did before the profile named a
-# count. The instrumented worker ships nowhere and builds on a runner whose step ends at 12288 MiB, so it keeps
-# the count it had before the profile named one. Each of these lanes sets CARGO_PROFILE_RELEASE_CODEGEN_UNITS at
-# this count on its build and records it: the loom and fuzz lanes as a line of pins.txt, the tag comparison in
-# its build identity.
+# The codegen units and the LTO setting of a release build of a test target that holds Kestrike's whole module
+# tree: the library test target, which the `loom` and tag comparison lanes build, and the worker's target, which
+# the fuzz lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At
+# one unit the compiler of the library test target, which holds the module tree and every unit test, passed 23
+# GiB on an aarch64 host and did not finish inside 24 GiB; at 16 the `loom` lane's build of it peaked at 19,543
+# MiB, the highest of six on an aarch64 host of 32 processors. The instrumented worker ships nowhere and builds
+# on a runner whose step ends at 12288 MiB, so it keeps the count it had before the profile named one. None of
+# these builds ships, so none is optimized across its crates at link time, whatever the profile sets for the
+# programs and the library that ship. Each of these lanes sets CARGO_PROFILE_RELEASE_CODEGEN_UNITS and
+# CARGO_PROFILE_RELEASE_LTO at these values on its build and records both: the loom and fuzz lanes as two lines
+# of pins.txt, the tag comparison in its build identity.
 LIBRARY_TEST_UNITS=16
+LIBRARY_TEST_LTO=false
 # The seconds of the longest run of the TLC lane's `scheduled` profile on `kestrike-ci-heavy`, the runner class the
 # schedule uses, whose service gives a job a four-CPU quota and a 12 GiB memory maximum: the lane's seconds from
 # its start to the end of its judgment. The lane runs `lock_check` and `commit_check` after judgment. A run that
@@ -1768,9 +1780,10 @@ loom() {
   version=$("${STABLE_CARGO[@]}" tree --locked -p "$crate" -i loom --target all --depth 0 \
     --prefix none | awk '{print $2; exit}')
   [ "$version" = "v$LOOM" ] || fail "loom $version, pinned $LOOM"
-  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS CARGO_PROFILE_RELEASE_LTO=$LIBRARY_TEST_LTO
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- loom $version" \
-    "- release codegen units $CARGO_PROFILE_RELEASE_CODEGEN_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)" > "$EVIDENCE/pins.txt"
+    "- release codegen units $CARGO_PROFILE_RELEASE_CODEGEN_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)" \
+    "- release LTO $CARGO_PROFILE_RELEASE_LTO (CARGO_PROFILE_RELEASE_LTO)" > "$EVIDENCE/pins.txt"
   export RUSTFLAGS="--cfg loom"
   unset CARGO_ENCODED_RUSTFLAGS
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p "$crate" --lib --release "$module")
@@ -3308,6 +3321,7 @@ fuzz() {
   toolchain_pins
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" \
     "- release codegen units $LIBRARY_TEST_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build" \
+    "- release LTO $LIBRARY_TEST_LTO (CARGO_PROFILE_RELEASE_LTO), the instrumented worker build" \
     > "$EVIDENCE/pins.txt"
   target_dir fuzz
   unmounted "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
@@ -3355,10 +3369,10 @@ fuzz() {
 # The worker's fuzz targets run in the simulation worker itself, built on
 # the pinned nightly with AddressSanitizer and libFuzzer's coverage. The
 # build proof comes first: it must instrument and link with the native pins
-# before any input runs. The build runs at LIBRARY_TEST_UNITS codegen units,
-# the count the lane's pins name, whatever count the step's environment
-# names. Each target's seeds then each pass once. The planted target, run
-# over the upload seed, is the wrong-byte control and must report its audit
+# before any input runs. The build runs at LIBRARY_TEST_UNITS codegen units
+# and the LTO setting LIBRARY_TEST_LTO, the values the lane's pins name,
+# whatever values the step's environment names. Each target's seeds then each
+# pass once. The planted target, run over the upload seed, is the wrong-byte control and must report its audit
 # before it aborts nonzero. A timed run per target loads its seeds, must run
 # past them and fail no input; a failure leaves its input, claim and any
 # bundle in TARGET-artifacts/.
@@ -3373,7 +3387,7 @@ campaign_fuzz() {
   mkdir -p "$EVIDENCE/campaign-control"
   code=0
   deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$LIBRARY_TEST_UNITS" \
-    cargo "+$NIGHTLY" test --locked --release -p kestrike \
+    CARGO_PROFILE_RELEASE_LTO="$LIBRARY_TEST_LTO" cargo "+$NIGHTLY" test --locked --release -p kestrike \
     --test sim_worker --no-run --target "$(uname -m)-unknown-linux-gnu" --message-format=json \
     > "$EVIDENCE/campaign-build.json" 2> "$EVIDENCE/campaign-build.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -3536,7 +3550,7 @@ tag_compare() {
     || fail "llvm-objdump-${LLVM%%.*} is missing from PATH; provision LLVM $LLVM on the runner"
   version=$("$objdump" --version 2>&1) || fail "$objdump --version failed; provision LLVM $LLVM on the runner"
   [[ "$version" == *"LLVM version $LLVM"* ]] || fail "$objdump reports '$version'; the runner requires LLVM $LLVM"
-  export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS
+  export CARGO_PROFILE_RELEASE_LTO=$LIBRARY_TEST_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$LIBRARY_TEST_UNITS
   unset CARGO_ENCODED_RUSTFLAGS
   # RUSTFLAGS replaces the flags of .cargo/config.toml, so the aarch64 lane carries its LSE flag itself.
   export RUSTFLAGS="-C symbol-mangling-version=v0"

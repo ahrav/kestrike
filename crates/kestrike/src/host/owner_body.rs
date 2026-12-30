@@ -330,7 +330,8 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
                     dropped(lock, &mut ran.end);
                 }
             }
-            if !ran.end.kept.is_none() {
+            let again = !ran.end.unproven && !ran.done && !owner.settled(at);
+            if again && !ran.end.kept.is_none() {
                 last = !owner.room(&mut place, ran.end.kept);
             }
             dropped(place, &mut ran.end);

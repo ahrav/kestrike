@@ -19,6 +19,7 @@ use crate::bind::{
 use crate::host::config::Config;
 use crate::host::plan::tests::{cpus, shared_by};
 use crate::host::recover_reach_tests::mapped;
+use crate::host::several::tests::UNCONTAINED;
 use crate::host::several::{Road, Several, road};
 
 const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
@@ -134,6 +135,7 @@ impl World {
             },
             pool: &self.pool,
             shown: Some((&self.record.instance, &self.record.boot)),
+            observed: UNCONTAINED,
             rings: Ok(()),
             gate: Ok(()),
         };

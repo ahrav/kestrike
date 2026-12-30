@@ -676,7 +676,7 @@ where
             (&gate, StandbyGate::qualified()),
             composition,
             now,
-            (vetting(drive == Drive::Unvetted), lane, told),
+            (vetting(drive == Drive::Unvetted), lane, told, |_| false),
             hook,
             stopped,
             park,

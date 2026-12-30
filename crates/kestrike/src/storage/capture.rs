@@ -498,15 +498,14 @@ fn history(verdict: Result<(), SuffixRefusal>) -> Result<(), FillReserveError> {
 
 /// The journal's room for the records of `puts` PUTs as `log` stands
 /// ([`SuffixLog::admits_puts`](super::recovery::suffix::SuffixLog::admits_puts)): short as `Unopened` under a
-/// required log that never opened, which holds no layout, and as `Room` otherwise.
+/// required log that never opened, which holds no layout, and as `Room` otherwise
+/// ([`SuffixLog::shortage`](super::recovery::suffix::SuffixLog::shortage)).
 /// [`Storage::suffix_admits`] and [`Storage::admits_prepare`] give this one answer.
 fn room(log: &mut super::recovery::suffix::SuffixLog, puts: u32) -> Result<(), SuffixShort> {
     if log.admits_puts(u64::from(puts)) {
         Ok(())
-    } else if log.required() && log.layout().is_none() {
-        Err(SuffixShort::Unopened)
     } else {
-        Err(SuffixShort::Room)
+        Err(log.shortage())
     }
 }
 

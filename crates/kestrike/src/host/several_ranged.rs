@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::{Places, Ported, Ports, Serial, Serialized, Several, ported};
+use super::{Ground, Places, Ported, Ports, Serial, Serialized, Several, ported};
 use crate::bind::{HeldRanges, HeldStart, OwnerLock, Seating};
 use crate::failover::report::Ended;
 use crate::host::config::Config;
@@ -119,6 +119,7 @@ pub struct Parts<'a, F, Q, S> {
     pub controller: Option<&'a str>,
     pub bind: &'a (dyn Fn(u32) -> io::Result<Option<io::Error>> + Sync),
     pub frames: &'a F,
+    pub ground: Ground,
     pub held: Option<&'a HeldRanges>,
     pub ports: &'a Q,
     pub serves: &'a S,
@@ -396,9 +397,9 @@ where
     fn arena(&self, owner: usize) -> Result<BufferArena<F::Platform>, String> {
         let plan = self.plan(owner)?;
         let dataplane = plan.dataplane();
-        let held = match dataplane.dma.allow_no_iommu {
-            true => Some(self.range(owner)?),
-            false => None,
+        let held = match self.parts.ground {
+            Ground::Files => Some(self.range(owner)?),
+            Ground::Iommu => None,
         };
         let config = dataplane.arena.validate();
         let config = config.map_err(|error| format!("arena config: {error:?}"))?;
@@ -587,9 +588,13 @@ impl<H: Holding> Holding for Guarded<'_, H> {
                 self.named = true;
                 (self.said)(passed(self.serial.holder(), since / 1_000_000));
             }
-            self.last = self.holder.turn(now_us);
+            self.last = self.holder.turn_beside(now_us);
         }
         self.last
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.holder.turn_beside(now_us)
     }
 
     fn close(&mut self, now_us: u64) {
@@ -598,6 +603,10 @@ impl<H: Holding> Holding for Guarded<'_, H> {
 
     fn undrained(&self) -> Option<usize> {
         self.holder.undrained()
+    }
+
+    fn failed(&self) -> Option<usize> {
+        self.holder.failed()
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {

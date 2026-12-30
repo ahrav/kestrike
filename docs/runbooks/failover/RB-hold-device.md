@@ -1177,7 +1177,7 @@ memory run one owner behind another, and the drive's controller stops behind the
 | --- | --- | --- |
 | Each owner's drain, side by side | 30 s | `PATIENCE_US` of `host/range_serves.rs` |
 | The end of each owner's store lane, side by side | no bound: the owner waits for the store call that runs | `Lane` and its `end` |
-| The proof that each range's commands ended, side by side | 120 s | `STOP_BOUND_US` of `host/several.rs` |
+| The proof that each range's commands ended, side by side | 120 s | `STOP_BOUND_US` of `host/several_ranged.rs` |
 | The reset of each owner's network function, one behind another | no bound in the process; about 8 s each by the reset's own waits | `reset_shown`, and `PENDING_READS` of the function's configuration space |
 | The holder's proof for each range that gave none, side by side | 150 s | `patience` of the trait `Owner` |
 | The undo of each owner's memory, one behind another | 60 s for each owner | the teardown of `Plan::dataplane` in `host/plan.rs` |

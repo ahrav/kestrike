@@ -1249,8 +1249,12 @@ fn spawn<'scope, T: Send + 'scope>(
 ) -> Option<std::thread::ScopedJoinHandle<'scope, T>> {
     #[cfg(all(test, loom))]
     let _ = cpus;
+    #[cfg(not(all(test, loom)))]
+    let adopted = crate::host::panic_note::owner();
     std::thread::Builder::new()
         .spawn_scoped(scope, move || {
+            #[cfg(not(all(test, loom)))]
+            crate::host::panic_note::adopt(adopted);
             #[cfg(not(all(test, loom)))]
             // SAFETY: `pthread_self` names the calling thread, which stays live for the call.
             let _ = unsafe { cpus.apply(libc::pthread_self()) };
@@ -1268,7 +1272,7 @@ fn spawn<'scope, T: Send + 'scope>(
     clippy::disallowed_methods,
     reason = "a warm load with a busy share attempts a scoped worker; whether thread scheduling affects a simulated result is unverified"
 )]
-fn spread<I: Send, T: Send>(
+pub(super) fn spread<I: Send, T: Send>(
     inputs: Vec<I>,
     busy: impl Fn(usize) -> bool,
     cpus: &super::CpuSet,

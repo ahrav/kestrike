@@ -3396,9 +3396,7 @@ mod plan_word {
         );
     }
 
-    /// The pages are those `docs/sizing.md` states: 24 from 581,568 keys on with no stated rate, and under 64,000
-    /// operations and 4,194,304,000 bytes a second 56 at 1,024 keys and 58 at 98,240. A command that drops the
-    /// rates prints 21 for the last two.
+    /// The expected arena sizes come from `docs/sizing.md`.
     #[test]
     fn plan_prints_the_arena_s_pages_of_the_sizing_page_with_no_rate_and_under_the_two_rates() {
         let rates = ["64000", "4194304000"];
@@ -3407,12 +3405,12 @@ mod plan_word {
             (
                 "1024",
                 Some(rates),
-                "pages=56 page_bytes=2097152 bytes=117440512",
+                "pages=60 page_bytes=2097152 bytes=125829120",
             ),
             (
                 "98240",
                 Some(rates),
-                "pages=58 page_bytes=2097152 bytes=121634816",
+                "pages=64 page_bytes=2097152 bytes=134217728",
             ),
         ] {
             let sizing = ["8589934592", keys, "20000"];

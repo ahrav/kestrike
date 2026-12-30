@@ -1713,4 +1713,4 @@ impl LabProvision {
 
 #[cfg(test)]
 #[path = "provision_tests.rs"]
-mod tests;
+pub(crate) mod tests;
