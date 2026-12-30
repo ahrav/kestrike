@@ -2779,7 +2779,7 @@ fn descriptor(word: &str) -> u32 {
 }
 
 /// `handed` returns the words of the device, the output and the job file that the stand-in recorded
-/// in a run on one device, the names of three descriptors.
+/// in a run with `--device`, the names of three descriptors.
 fn handed(dir: &Path, name: &str) -> [String; 3] {
     let args = String::from_utf8(read(&dir.join(format!("{name}.json.args")))).expect("UTF-8");
     let words: Vec<&str> = args.split_terminator('\0').collect();
