@@ -418,3 +418,11 @@ fn a_sweep_takes_one_road_or_both() {
         assert_eq!(asked.spdk.map(|spdk| spdk.alone), Some(alone));
     }
 }
+
+#[test]
+fn the_usage_of_each_word_that_binds_a_drive_asks_for_a_platform_reset() {
+    let asks = "reboot the host ahead of the next bind, by a platform reset and no kexec.";
+    for word in [Word::Sweep, Word::Point] {
+        assert_eq!(usage(word).matches(asks).count(), 1, "{word:?}");
+    }
+}

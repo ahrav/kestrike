@@ -122,6 +122,9 @@ else
 fi
 "##;
 
+const REBOOT_ASKED: &str =
+    "reboot the host ahead of the next bind, by a platform reset and no kexec";
+
 const PLUGIN: &str = "an engine of SPDK v25.05.1 git sha1 44b23be: [%s, %u] kept: CC.EN or CSTS.RDY \
                       reads set behind a failed initialization";
 
@@ -1141,7 +1144,7 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
     assert_eq!(lines(&cell, "signals"), ["INT"]);
     let expected = format!(
         "the command reached its 24 s, and SIGINT did not end fio in 500ms; fio may run as process \
-         {id} on its bound drives: reboot the host ahead of the next bind"
+         {id} on its bound drives: {REBOOT_ASKED}"
     );
     assert_eq!(refusal, expected);
     ended_within(begun, 24, 40);
@@ -1195,7 +1198,7 @@ fn an_fio_with_no_seen_stop_keeps_later_commands_off_the_host_until_its_next_boo
         let order = lines(&cell, "order");
         let expected = format!(
             "{mark:?} holds this boot's ID: fio of an earlier run was not seen to stop, so a drive \
-             can still write to this host's memory: reboot the host ahead of the next bind"
+             can still write to this host's memory: {REBOOT_ASKED}"
         );
         assert!(!cell.at("dev/drive0").exists(), "the bound drive");
         let sweep = format!("{} --limit-s 600 --condition fresh", named(0));
@@ -1232,7 +1235,7 @@ fn a_mark_that_is_not_written_is_said_in_the_record_and_in_the_exit_s_text() {
         Path::new(state).join(MARK)
     );
     assert_eq!(*of(&record, "spdk.mark_unwritten"), text(&unwritten));
-    let told = format!("reboot the host ahead of the next bind; {unwritten}");
+    let told = format!("{REBOOT_ASKED}; {unwritten}");
     assert!(refusal.ends_with(&told), "{refusal}");
 }
 
@@ -1601,8 +1604,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         let begun = Instant::now();
         let refusal = patient(&cell, Word::Point, "spdk", &asked).expect_err(&line);
         let expected = format!(
-            "{cause}; its standard error reads {line:?}, so its drives stay bound: reboot the host \
-             ahead of the next bind"
+            "{cause}; its standard error reads {line:?}, so its drives stay bound: {REBOOT_ASKED}"
         );
         assert_eq!(refusal, expected);
         if cut {
@@ -1736,10 +1738,8 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let begun = Instant::now();
         let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err("a killed fio");
-        let expected = format!(
-            "{cause} with signal: 9 (SIGKILL), so its drives stay bound: reboot the host ahead of \
-             the next bind"
-        );
+        let expected =
+            format!("{cause} with signal: 9 (SIGKILL), so its drives stay bound: {REBOOT_ASKED}");
         assert!(refusal.starts_with(&expected), "{refusal}");
         if behavior == within {
             ended_within(begun, 24, 40);
@@ -2212,18 +2212,13 @@ fn a_signal_or_a_bound_that_came_ahead_of_fio_s_end_refuses_the_run() {
     let drive = cell.at("drive0").display().to_string();
     let (minute, poll) = (Duration::from_secs(60), crate::process::POLL);
     let ahead = |cause: &str| Err(format!("{cause} by the time that fio's end was read"));
-    let killed = "fio ended with signal: 9 (SIGKILL), so its drives stay bound: reboot the host \
-                  ahead of the next bind";
+    let killed =
+        format!("fio ended with signal: 9 (SIGKILL), so its drives stay bound: {REBOOT_ASKED}");
     for (script, signal, left, expected) in [
         ("exit 0", Some(15), minute, ahead("signal 15 arrived")),
         ("exit 0", None, Duration::ZERO, ahead("the bound")),
         ("exit 0", None, minute, Ok(ExitStatus::default())),
-        (
-            "kill -KILL $$",
-            Some(15),
-            Duration::ZERO,
-            Err(killed.to_owned()),
-        ),
+        ("kill -KILL $$", Some(15), Duration::ZERO, Err(killed)),
     ] {
         let drives = [
             Drive::marked(&cell.host, &drive, "SERIAL0", (end, "the limit")).expect("the drive"),
@@ -2330,7 +2325,7 @@ fn an_fio_that_ignores_sigint_is_waited_for_as_long_as_the_wait_behind_it_and_no
     let took = begun.elapsed();
     let expected = format!(
         "the bound, and SIGINT did not end fio in 500ms; fio may run as process {id} on its bound \
-         drives: reboot the host ahead of the next bind"
+         drives: {REBOOT_ASKED}"
     );
     assert_eq!(watched, Err(expected));
     let waits = bound + spdk.grace;

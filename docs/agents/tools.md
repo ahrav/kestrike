@@ -5120,9 +5120,9 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   its first write, and names the mark: the drive that was not seen to stop can still write to the huge
   pages that another fio would take. `kestrike-bind` refuses a bind and a release in that directory for
   the same mark. `/run` is empty behind a reboot, and a mark that outlives it holds another boot's ID and
-  refuses nothing. `spdk.mark_unwritten` of the record and `refusal` say where a mark could not be
-  written: then keep other commands off this road by hand until the reboot. A SIGKILL of the command
-  leaves no mark.
+  refuses nothing. A kexec clears the mark too, and it resets no device. `spdk.mark_unwritten` of the
+  record and `refusal` say where a mark could not be written: then keep other commands off this road by
+  hand until the reboot. A SIGKILL of the command leaves no mark.
 - A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
   them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return. A stop that
   arrives during the last release changes the exit on this road: the command keeps its finished rungs and
@@ -5182,11 +5182,13 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   that polls: it reads near 100 whatever the requests need, and compares with no figure of the kernel's
   road.
 - Look at `refusal` and `spdk` first where the command exits 1. Where `refusal` asks for a reboot, make
-  no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
-  that may still drive the disk, `fio_killed_by` the signal that ended fio, or `fio_unstopped` the first
-  line of fio's standard error by which its exit does not show that the drive stopped, up to 512
-  characters of it. SPDK's lines name the drive by its PCI address, which tells the drives of a point
-  apart. A capture whose last line has no end was cut by a write that failed, and counts as such a line.
+  no release and reboot the host ahead of the next bind, by a platform reset and no kexec: a kexec
+  starts a kernel under a new boot id and resets no device, so nothing would have shown the drive quiet.
+  `overstayed_fio` holds the process ID of an fio that may still drive the disk, `fio_killed_by` the
+  signal that ended fio, or `fio_unstopped` the first line of fio's standard error by which its exit does
+  not show that the drive stopped, up to 512 characters of it. SPDK's lines name the drive by its PCI
+  address, which tells the drives of a point apart. A capture whose last line has no end was cut by a
+  write that failed, and counts as such a line.
   A `fio_unstopped` of null is no proof of a stop: it says that none of the known lines stood there. It
   is null also where `overstayed_fio` or `fio_killed_by` was recorded first.
 - `drives[].spdk` holds the volume and the state directory of the bind. `stands` reads `bound` where
@@ -5206,7 +5208,8 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
   with `kestrike-measure-raw-`. A process that is gone does not show how it ended, and fio's standard
   error is gone with the command. Release the drive by hand only once both are gone and fio is known
-  never to have started; else reboot the host in place of the release.
+  never to have started; else reboot the host in place of the release, by a platform reset and
+  no kexec.
 
 ## The busy time of the measuring owner
 

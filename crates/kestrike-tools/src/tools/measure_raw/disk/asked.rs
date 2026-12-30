@@ -371,18 +371,20 @@ still hold the bind, whatever driver the drive is on, or unheld where no bind is
 fio is not killed on this road, since a killed process on a host with no IOMMU leaves the drive able
 to write to memory that it no longer owns. No fio starts where --limit-s leaves it less than its 12 s.
 At the run's own bound, at --limit-s and at a signal fio gets one SIGINT and 60 s. If it still runs,
-the command leaves the drives bound, records the process as overstayed_fio and exits 1: reboot the
-host ahead of the next bind. It does the same where a signal ended fio, and fio_killed_by holds that
-signal. An fio that exits by itself can leave the drive's queues open too. Where its standard error
-says that a job failed to start, that the drive confirmed no shutdown, that a drive is still attached
-or that a controller reads enabled or ready behind a failed initialization, or where it does not read
-or its last line was cut, the drives stay bound in the same way and fio_unstopped holds the first
-such line, or its first 512 characters. No such line is no proof that a drive stopped.
+the command leaves the drives bound, records the process as overstayed_fio and exits 1:
+", reboot!(), ".
+It does the same where a signal ended fio, and fio_killed_by holds that signal. An fio that exits by
+itself can leave the drive's queues open too. Where its standard error says that a job failed to
+start, that the drive confirmed no shutdown, that a drive is still attached or that a controller reads
+enabled or ready behind a failed initialization, or where it does not read or its last line was cut,
+the drives stay bound in the same way and fio_unstopped holds the first such line, or its first 512
+characters. No such line is no proof that a drive stopped.
 Behind each of these three ends the command writes a mark, the file cell-unstopped with the boot's ID,
 into the state directory of each drive. While a mark of the running boot stands there, or one that does
 not read, each later command refuses this road ahead of its first write and names the mark, and
-kestrike-bind refuses that directory. A reboot clears it. Where a mark is not written, mark_unwritten
-and refusal hold the cause, and a later command does not know of that end.
+kestrike-bind refuses that directory. The reboot clears it. A kexec clears it too, and it resets no
+device. Where a mark is not written, mark_unwritten and refusal hold the cause, and a later command
+does not know of that end.
 FILE of --plugin is refused where it does not hold the version text of the SPDK that the repository
 pins, since those lines are that version's. It is refused too where it does not hold the line that
 the repository's patches of SPDK print for a controller kept behind a failed initialization: such a
