@@ -1234,6 +1234,17 @@ pub(crate) fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Ch
     if tests::planted(tests::Plant::NoPreflight) {
         return Ok(());
     }
+    record_fits(shard, layout)
+}
+
+/// `layout` holds the checkpoint `shard` names ([`layout_holds`]) and the record's page cap holds an empty coverage
+/// page (`Fencing::page_bytes`). Both checks read the record and the layout alone.
+///
+/// # Errors
+///
+/// `record_fits` returns [`Check::Named`] if `layout` lacks the checkpoint named by `shard`. Otherwise, it returns
+/// [`Check::Coverage`] if the page cap cannot hold an empty coverage page.
+pub(crate) fn record_fits(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     if !layout_holds(shard, layout) {
         return Err(Check::Named);
     }

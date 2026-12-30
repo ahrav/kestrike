@@ -42,7 +42,9 @@ no run of this owner takes one. Where the words of the run stand in the environm
 rules of the measure and refuses a wrong one ahead of its first write.
 
 Pools of 2 MiB pages back two arenas, the command's own and the owner's. `arena_bytes` in the record states the
-second. The load holds the bodies twice in ordinary memory, some 4 GiB.
+second. `HUGEPAGES=<n>` is the run's share of the host's pages: the input check refuses a share or a node that holds
+fewer than both arenas take, ahead of the bind. The native library takes pages beside them, which no check counts. The
+load holds the bodies twice in ordinary memory, some 4 GiB.
 
 ## 3. Measure
 
@@ -78,7 +80,7 @@ name and its rule, and the device stays with its driver.
 | an attachment listing that takes its time | `LISTING_MS=<ms>`, 0 to 1000 |
 | the owner's check of a body that lay in its buffers | `CHANGED_BYTE=1`: one fill of each paced phase carries one changed byte. `changed_byte` states how the owner dropped it, and no phase of the run is a row |
 | 2 to 8 owners of one local drive in one process | `OWNERS=<n>` with `OWNERS_STATE`, `OWNERS_SEATS` and `OWNERS_RECORD`. Each owner's life ends in its `cell-shipped`, and the line `cell-owners` states the process |
-| several owners in step, a process each | `KESTRIKE_CELL_STEP`, one pair of pipes an owner, and `KESTRIKE_CELL_TURN_CPU`, the processor of each owner's turn |
+| several owners in step, a process each, as on several volumes of one host | `KESTRIKE_CELL_STEP`, one pair of pipes an owner, and `KESTRIKE_CELL_TURN_CPU`, the processor of each owner's turn. Start them one behind the other, each up to its first word: a bind refuses while the table of the host's processes moves |
 
 A run with no tape has two lives. The first opens fresh and lays the keys, runs the phases and stops. The second opens
 warm and sends hits, so its record shows that the stop and the warm start stand.
@@ -107,7 +109,8 @@ Read these first:
 - `phases[i].commands`, `passes`, `drain` and `turned_away`: the device's commands with their times, the journal's
   passes, the time from the last answer of the phase before, and the refusals as the client and the owner count them;
 - `volume_full` and `phases[i].set_read`: whether the owner evicted at all, and whether the set was read as it was laid;
-- `held_back` on `ebs` and `hdd`: how long the volume held commands back and how many it ended, for each second;
+- `held_back` on `ebs` and `hdd`: how long the volume held commands back and how many it ended, for each second between
+  two pages of the owner's own asks. The rest of a phase ahead of its first page and behind its last one is not stated;
 - `build`: the executable, its commit and both switches. A row counts from `release` alone.
 
 ### What a phase that fails says

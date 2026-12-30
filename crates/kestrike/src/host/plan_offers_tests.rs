@@ -90,8 +90,8 @@ fn offered(each: usize, rest_us: u64, seconds: u64) -> Offered {
 
 #[test]
 fn an_owner_whose_large_places_are_held_publishes_1_000_a_second_beside_offers_repeated_at_once() {
-    let _memory = super::holding_mib(830);
-    for each in [32, 64, 132] {
+    super::on_threads([32, 64, 132], |each| {
+        let _memory = super::holding_mib(830);
         let seen = offered(each, 0, 1);
         assert!(
             seen.published.iter().all(|published| *published >= 1_000),
@@ -99,7 +99,7 @@ fn an_owner_whose_large_places_are_held_publishes_1_000_a_second_beside_offers_r
             seen.published,
             seen.refused
         );
-    }
+    });
 }
 
 /// One client holds its 16 large places with uploads of the largest body and offers a 17th with `deadline_us`

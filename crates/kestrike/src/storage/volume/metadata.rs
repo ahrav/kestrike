@@ -275,6 +275,8 @@ pub(super) struct Metadata<'a> {
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue. The count
     /// is a `u64`, so it holds `retries + 1` for every `u32` value of `retries`.
     pub(super) delta_retry: (u64, u64),
+    /// The clock sample of this tick's wake test, until the delta writer takes it.
+    pub(super) delta_sampled: Cell<Option<u64>>,
     pub(super) unit_price: Option<(u64, u64)>,
 }
 
@@ -727,6 +729,7 @@ impl<'a> Metadata<'a> {
             delta: None,
             delta_shut: false,
             delta_retry: (0, 0),
+            delta_sampled: Cell::new(None),
             unit_price: None,
         }
     }

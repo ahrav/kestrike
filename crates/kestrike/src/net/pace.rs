@@ -52,6 +52,21 @@ impl Pacer {
         self.tokens -= SCALE;
     }
 
+    /// The datagrams whose tokens are available at `now_us`, as many as the caller may [`spend_all`](Self::spend_all) at the same instant.
+    #[inline]
+    pub(super) fn credit(&mut self, now_us: u64) -> u64 {
+        self.refill(now_us);
+        self.tokens / SCALE
+    }
+
+    /// Spends the tokens of `datagrams`, at most the [`credit`](Self::credit) reported at the same instant.
+    #[inline]
+    pub(super) fn spend_all(&mut self, datagrams: u32) {
+        let spent = u64::from(datagrams) * SCALE;
+        debug_assert!(self.tokens >= spent, "spend_all follows a credit check");
+        self.tokens -= spent;
+    }
+
     /// Takes one datagram's token at `now_us`, or returns false and takes nothing.
     #[inline]
     pub fn take(&mut self, now_us: u64) -> bool {

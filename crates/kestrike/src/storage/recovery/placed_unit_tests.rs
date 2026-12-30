@@ -4,6 +4,7 @@ use super::capture::{CaptureEntry, Captured};
 use super::checkpoint::{Cut, UNIT_LEN, Units, encode_counted, placed_rows_decode};
 use super::checkpoint_tests::{Fed, SESSION, canon, canonical, checkpoint, entries, limits};
 use super::compact_unit_tests::logical;
+use super::delta::identity_of;
 use super::read_mark_tests::third;
 use crate::storage::device::BlockWrite;
 use crate::storage::ledger::EngineBudget;
@@ -61,7 +62,7 @@ fn each_unit_of_a_cut_with_places_states_form_2_and_gives_every_entry_its_place_
         let expected = super::GuardedLoad::Warm(whole);
         assert_eq!(canon(load.load()), expected, "{write:?}");
         for (entry, place) in &members {
-            let read = places.of(entry.allocation, entry.session);
+            let read = places.of(&identity_of(entry));
             assert_eq!(read, *place, "{write:?}: slot {}", entry.slot());
         }
     }
