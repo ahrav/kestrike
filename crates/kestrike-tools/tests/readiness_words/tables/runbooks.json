@@ -1901,7 +1901,7 @@
    "in": ["self.roll_due |= due.handoff || (due.publication && self.capture.is_none());",
           "roll_due: false,\n            sampled: false,",
           "if self.open != Open::Opened || self.lane.outstanding() > 0 {",
-          "if early && !self.needed() {"]},
+          "if early && !self.sample_lost && !self.needed() {"]},
   {"case": "a_committed_deploy_guide_reads_roll_due_as_a_bound_that_only_capturing_and_rolling_duties_end",
    "document": "crates/kestrike/src/host/duties_roll.rs",
    "region": [],

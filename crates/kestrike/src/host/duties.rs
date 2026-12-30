@@ -1892,6 +1892,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         submitted
     }
 
+    /// Whether a refused suffix reservation settles the open with the log closed: duties with a capture policy, whose
+    /// Publish can raise the floor.
+    fn reopens(&self) -> bool {
+        #[cfg(test)]
+        if roll_tests::stopped_open() {
+            return false;
+        }
+        self.capture.is_some()
+    }
+
     /// Owes the log the ends that `record`, a committed read of the shard record, holds for the tenure's suffix:
     /// each replaces a lower owed end, so a higher end supersedes the one owed before it. A record whose last
     /// suffix is of another session owes nothing.
@@ -1949,16 +1959,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if matches!(stands, Ok(true) | Err(CaptureError::Poisoned)) {
             self.owed_ends = None;
         }
-    }
-
-    /// Whether a refused suffix reservation settles the open with the log closed: duties with a capture policy, whose
-    /// Publish can raise the floor.
-    fn reopens(&self) -> bool {
-        #[cfg(test)]
-        if roll_tests::stopped_open() {
-            return false;
-        }
-        self.capture.is_some()
     }
 
     #[inline(never)]
