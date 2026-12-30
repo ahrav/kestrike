@@ -1,14 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::capture::CaptureEntry;
 use super::checkpoint::{Reread, SlotDecode, SlotLoad, encode, run};
 use super::checkpoint_tests::{canonical, checkpoint, loaded, no_suffix, routing};
 use super::delta::*;
-use super::delta_replay::{Fate, PLANT, Plant, Seek};
+use super::delta_replay::{Fate, Fold, PLANT, Plant, Seek};
 use super::delta_replay_oracle::{Report, bytes, judged, oracle_patch};
 use super::delta_tests::{SESSION, block, packed_at, packed_in, remove, wide};
-use super::held::Bound;
+use super::held::{Bound, Placed, Table};
 use super::load_guard::LoadLimits;
+use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::checkpoint::READ_LEN;
 use crate::storage::device::BlockWrite;
@@ -75,7 +76,7 @@ impl Writer {
             allocation: (slot as u64) << 32 | u64::from(self.serial),
             session,
             version: u64::from(self.serial),
-            deadline_ns: if paired { 9_000_000_000 } else { 0 },
+            deadline_ns: if paired { 9_000_000_001 } else { 0 },
             lifetime_ms: if paired { 9_000 } else { 0 },
             ..wide(slot, start, extents)
         }
@@ -606,4 +607,389 @@ fn an_identity_inserted_again_behind_its_remove_stands_again_unless_the_remove_n
             assert_eq!(found, fate, "{what}");
         }
     }
+}
+
+const JOURNAL: SuffixLimits = SuffixLimits {
+    flush_ns: 100_000_000,
+    queue_blocks: 4,
+    oldest_ns: 1_000_000_000,
+    uncertified: 1 << 40,
+    rest_ns: 50_000_000,
+};
+const SPARE: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Insert,
+    Remove,
+    Replace,
+}
+
+/// What an owner makes of its journal: `levels` tenures share `blocks` blocks, and each writes its changes in the
+/// order of `acts` until its suffix is full.
+#[derive(Debug, Clone, Copy)]
+struct Mix {
+    blocks: u64,
+    levels: u64,
+    slots: usize,
+    extents: usize,
+    checkpoint: usize,
+    live_only: u64,
+    scattered: bool,
+    acts: [Act; 4],
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Member {
+    identity: Identity,
+    live_only: bool,
+    logged: bool,
+}
+
+/// The tenures of one pool, whose records the log's own appender writes. A member leaves through a REMOVE or a
+/// REPLACE alone, its slot is filled again behind the durable block of that record, and a start leaves out the
+/// live-only members with no record.
+struct Owner {
+    mix: Mix,
+    rng: SplitMix64,
+    serial: u32,
+    members: Vec<Option<Member>>,
+    oldest: VecDeque<(usize, u64)>,
+    free: VecDeque<(usize, u64)>,
+    standing: Vec<u8>,
+    removed: u64,
+}
+
+impl Owner {
+    fn new(mix: Mix, seed: u64) -> Self {
+        let mut owner = Self {
+            mix,
+            rng: SplitMix64::new(seed),
+            serial: 0,
+            members: vec![None; mix.slots],
+            oldest: VecDeque::new(),
+            free: (0..mix.slots).map(|slot| (slot, 0)).collect(),
+            standing: vec![0; mix.slots],
+            removed: 0,
+        };
+        for slot in 0..mix.checkpoint {
+            let entry = owner.entry(slot, SESSION - 1);
+            owner.joins(&entry, false);
+            owner.free.pop_front();
+        }
+        owner
+    }
+
+    fn entry(&mut self, slot: usize, session: u64) -> CaptureEntry {
+        self.serial += 1;
+        let live_only = self.rng.below(100) < self.mix.live_only;
+        CaptureEntry {
+            key: wide(self.serial as usize, 0, 1).key,
+            allocation: (slot as u64) << 32 | u64::from(self.serial),
+            session,
+            version: u64::from(self.serial),
+            deadline_ns: if live_only { 0 } else { 1 << 50 },
+            lifetime_ms: if live_only { 0 } else { 9_000 },
+            ..wide(slot, (slot * self.mix.extents) as u64, self.mix.extents)
+        }
+    }
+
+    fn joins(&mut self, entry: &CaptureEntry, logged: bool) {
+        let slot = entry.slot();
+        self.members[slot] = Some(Member {
+            identity: identity_of(entry),
+            live_only: entry.lifetime_ms == 0,
+            logged,
+        });
+        self.oldest.push_back((slot, entry.version));
+        self.standing[slot] += u8::from(logged);
+    }
+
+    fn leaves(&mut self, slot: usize, lsn: u64) {
+        let member = self.members[slot].take().expect("a member leaves once");
+        self.standing[slot] -= u8::from(member.logged);
+        self.free.push_back((slot, lsn));
+        self.removed += 1;
+    }
+
+    fn starts(&mut self) {
+        for (slot, member) in self.members.iter_mut().enumerate() {
+            if member.take_if(|member| member.live_only).is_some() {
+                self.free.push_back((slot, 0));
+            }
+        }
+        self.free.iter_mut().for_each(|free| free.1 = 0);
+    }
+
+    fn victim(&mut self) -> Option<usize> {
+        if self.mix.scattered {
+            let slot = self.rng.below(self.mix.slots as u64) as usize;
+            if self.members[slot].is_some() {
+                return Some(slot);
+            }
+        }
+        while let Some(&(slot, version)) = self.oldest.front() {
+            if self.members[slot].is_some_and(|member| member.identity.version == version) {
+                return Some(slot);
+            }
+            self.oldest.pop_front();
+        }
+        None
+    }
+
+    fn chooses(&mut self, act: Act, durable: u64) -> (Option<usize>, Option<usize>) {
+        let ready = self.free.front().filter(|free| free.1 <= durable);
+        let ready = ready.map(|free| free.0);
+        let victim = match (act, ready) {
+            (Act::Insert, Some(_)) => None,
+            _ => self.victim(),
+        };
+        let slot = ready.filter(|_| act != Act::Remove || victim.is_none());
+        (victim, slot)
+    }
+
+    fn record(&mut self, (victim, slot): (Option<usize>, Option<usize>), session: u64) -> Record {
+        let old = victim.and_then(|slot| self.members[slot]);
+        let new = slot.map(|slot| self.entry(slot, session));
+        let cause = Cause::Evict;
+        match (old.map(|old| old.identity), new) {
+            (Some(old), Some(new)) => Record::Replace { old, cause, new },
+            (Some(identity), None) => Record::Remove { identity, cause },
+            (None, Some(new)) => Record::Insert(new),
+            (None, None) => unreachable!("a slot is a member's or free"),
+        }
+    }
+
+    fn fills(&mut self, level: Suffix, layout: &Layout, replay: &mut Replay) {
+        let mut log = SuffixLog::default();
+        let (shard, crc) = (block(0).shard, Crc32c::detect());
+        let own = Suffix {
+            certified: level.start,
+            ..level
+        };
+        assert!(log.open((crc, shard), (JOURNAL, layout), own, level.start));
+        for turn in 0.. {
+            let acts = self.mix.acts;
+            let chosen = self.chooses(acts[turn % acts.len()], log.durable());
+            if chosen == (None, None) {
+                log.seal();
+                replay.drains(&mut log);
+                continue;
+            }
+            let record = self.record(chosen, level.session);
+            match log.append(0, &record) {
+                Ok(_) => replay.takes(&record),
+                Err(SuffixRefusal::Reserved | SuffixRefusal::Exhausted) => break,
+                Err(refusal) => panic!("{refusal:?}: {:?}", self.mix),
+            }
+            if let Some(slot) = chosen.0 {
+                self.leaves(slot, log.head() + 1);
+            }
+            if let Record::Insert(new) | Record::Replace { new, .. } = &record {
+                self.free.pop_front();
+                self.joins(new, true);
+            }
+            replay.drains(&mut log);
+        }
+        log.seal();
+        replay.drains(&mut log);
+        assert_eq!(log.durable(), level.end, "{:?}", self.mix);
+    }
+}
+
+type Short = (&'static str, fn(Bound) -> Bound);
+
+struct Replay {
+    fold: Fold,
+    short: Vec<(&'static str, Option<Table>)>,
+    unit: Box<[u8; UNIT_LEN]>,
+}
+
+impl Replay {
+    fn takes(&mut self, record: &Record) {
+        let (kind, body) = record.body().expect("the owner's record is well formed");
+        let (removed, inserted) = halves(kind, &body).expect("the body decodes");
+        for (_, short) in &mut self.short {
+            let fits = short.as_mut().is_none_or(|table| {
+                removed.is_none_or(|(gone, _)| table.exclude(&gone, &mut 0))
+                    && inserted.is_none_or(|new| table.insert(&new) != Placed::Past)
+            });
+            if !fits {
+                *short = None;
+            }
+        }
+    }
+
+    fn drains(&mut self, log: &mut SuffixLog) {
+        while let Some(lsn) = log.take(&mut self.unit) {
+            self.fold.take(lsn, 1, &mut self.unit[..]);
+            log.written(lsn);
+        }
+    }
+}
+
+const NO_LIVE: Short = ("the standing inserts", |bound| Bound { slots: 0, ..bound });
+const NO_LATER: Short = ("the earlier suffixes", |bound| Bound { levels: 1, ..bound });
+const NO_GONE: Short = ("the exclusions", |bound| Bound {
+    entries: 0,
+    ..bound
+});
+const ONE_EXTENT: Short = ("the extents", |bound| Bound {
+    extents: 1,
+    ..bound
+});
+
+/// Replays the log of `mix`, asserts that its table stays below the bound, and returns the names of the bounds of
+/// `short` that the same records pass.
+fn crowded(mix: Mix, seed: u64, short: &[Short]) -> Vec<&'static str> {
+    let limits = LoadLimits {
+        payload_end: (mix.slots * mix.extents) as u64 + 1,
+        slot_count: mix.slots,
+        n_max: mix.slots,
+        extents: mix.extents,
+        ..limits()
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + mix.blocks,
+        ..no_suffix()
+    };
+    let ancestry: Vec<Suffix> = (0..mix.levels)
+        .map(|level| {
+            let at = |level: u64| level * mix.blocks / mix.levels;
+            Suffix {
+                session: SESSION + 2 * level,
+                start: at(level),
+                certified: at(level + 1),
+                end: at(level + 1),
+            }
+        })
+        .collect();
+    let bound = Bound::of(&ancestry, 0, &layout, &limits).expect("the bound fits");
+    let fold = Fold::new(
+        (Crc32c::detect(), BlockWrite::Atomic),
+        (block(0).shard, READER),
+        (&layout, &limits),
+        (0, &ancestry),
+    );
+    let mut replay = Replay {
+        fold: fold.expect("the limits are valid"),
+        short: (short.iter())
+            .map(|(name, cut)| (*name, Table::new(&cut(bound))))
+            .collect(),
+        unit: Box::new([0; UNIT_LEN]),
+    };
+    let mut owner = Owner::new(mix, seed);
+    for (at, level) in ancestry.iter().enumerate() {
+        if at > 0 {
+            owner.starts();
+        }
+        owner.fills(*level, &layout, &mut replay);
+    }
+    let (live, report, ..) = replay.fold.finish();
+    let what = format!("{mix:?}, seed {seed}");
+    assert_eq!(report.crowded, None, "{what}");
+    assert!(report.installable(), "{what}: {report:?}");
+    let standing: u64 = owner.standing.iter().map(|&count| u64::from(count)).sum();
+    let slots = owner.standing.iter().filter(|&&count| count > 0).count();
+    assert_eq!(
+        (
+            live.len(),
+            report.superseded,
+            report.withheld,
+            report.excluded
+        ),
+        (slots, standing - slots as u64, 0, owner.removed),
+        "{what}"
+    );
+    let crowds = replay.short.iter().filter(|short| short.1.is_none());
+    crowds.map(|short| short.0).collect()
+}
+
+const FILL: Mix = Mix {
+    blocks: 16_384,
+    levels: 1,
+    slots: 700_000,
+    extents: 1,
+    checkpoint: 0,
+    live_only: 0,
+    scattered: false,
+    acts: [Act::Insert; 4],
+};
+
+const fn replaced(slots: usize) -> Mix {
+    Mix {
+        slots,
+        checkpoint: slots - SPARE,
+        acts: [Act::Replace; 4],
+        ..FILL
+    }
+}
+
+const DEAREST: [(Mix, &[Short]); 6] = [
+    (FILL, &[NO_LIVE]),
+    (replaced(400_000), &[NO_LIVE, NO_GONE]),
+    (replaced(120_000), &[NO_LIVE, NO_GONE]),
+    (
+        Mix {
+            acts: [Act::Remove, Act::Remove, Act::Insert, Act::Insert],
+            ..replaced(120_000)
+        },
+        &[NO_LIVE, NO_GONE],
+    ),
+    (
+        Mix {
+            levels: 4,
+            live_only: 100,
+            acts: [Act::Insert; 4],
+            ..replaced(94_000)
+        },
+        &[NO_LIVE, NO_LATER, NO_GONE],
+    ),
+    (
+        Mix {
+            slots: 580_000,
+            extents: 3,
+            ..FILL
+        },
+        &[NO_LIVE, ONE_EXTENT],
+    ),
+];
+
+#[test]
+fn the_dearest_logs_an_owner_can_write_stay_below_the_bound_and_pass_one_that_is_short_by_a_kind() {
+    for (mix, short) in DEAREST {
+        let names: Vec<&str> = short.iter().map(|short| short.0).collect();
+        assert_eq!(crowded(mix, 0x695, short), names, "{mix:?}");
+    }
+}
+
+fn mixed(seed: u64) -> Mix {
+    let mut rng = SplitMix64::new(seed);
+    let (levels, blocks) = (1 + rng.below(4), 8_192 + rng.below(16_384));
+    let extents = 1 + rng.below(3);
+    let full = blocks * 3_970 / (73 + levels * (88 + 8 * extents));
+    let slots = (full * (4 + rng.below(9)) / 8) as usize;
+    Mix {
+        blocks,
+        levels,
+        slots,
+        extents: extents as usize,
+        checkpoint: (slots - SPARE) / (1 + rng.below(3) as usize),
+        live_only: [0, 50, 100][rng.below(3) as usize],
+        scattered: rng.below(2) == 0,
+        acts: [(); 4]
+            .map(|()| [Act::Insert, Act::Insert, Act::Replace, Act::Remove][rng.below(4) as usize]),
+    }
+}
+
+#[test]
+fn random_logs_of_an_owner_stay_below_the_bound_and_some_pass_one_that_is_short_by_a_kind() {
+    let short = [NO_LIVE, NO_LATER, NO_GONE, ONE_EXTENT];
+    let mut passed = BTreeMap::new();
+    for seed in 10..22 {
+        for name in crowded(mixed(seed), seed, &short) {
+            *passed.entry(name).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(passed.len(), short.len(), "{passed:?}");
 }
