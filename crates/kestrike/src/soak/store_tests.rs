@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::bind::configfs_pin_tests::in_a_copy_by;
 use crate::bind::fixture::{Live, run_body};
-use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
-use crate::failover::records::Record;
+use crate::bind::record_step::{RecordStep, SCRIPT, Scripted, scripted_run};
+use crate::failover::records::{Record, VolumeRecord, VolumeState};
 use crate::storage::store::Tracked;
 
 #[path = "store_aside_tests.rs"]
@@ -6478,6 +6478,214 @@ fn an_absent_shard_whose_mark_the_shared_log_holds_is_refused_beside_a_standing_
         format!("soak store: shard 2 is absent while the watermark holds its mark; {RESTORE}");
     assert_eq!(refused, Err(line));
     assert_eq!(other, Ok(()), "control: the standing shard alone opens");
+}
+
+const RANGES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
+const INSTANCE: &str = "i-0123456789abcdef0";
+
+fn first_records(lock: &OwnerLock) -> Result<(), String> {
+    let layout = crate::failover::sim::layout();
+    let store = RangesStore::open(lock, 2)?;
+    store.first_records(&RANGES.map(|range| (range, layout)), INSTANCE)
+}
+
+fn stored(state: &Path) -> Vec<(String, Vec<u8>)> {
+    let store = state.join(STORE_DIR);
+    let read = |name: String| {
+        let bytes = fs::read(store.join(&name)).unwrap();
+        (name, bytes)
+    };
+    names(&store).into_iter().map(read).collect()
+}
+
+fn records(state: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut stored = stored(state);
+    stored.retain(|(name, _)| name != "watermark");
+    stored
+}
+
+#[test]
+fn the_first_start_of_a_split_drive_makes_each_range_s_records_and_a_later_one_writes_none() {
+    let state = state("ranges-first");
+    let held = lock(&state);
+    let made = first_records(&held);
+    let first = stored(&state);
+    let again = first_records(&held);
+    let second = stored(&state);
+    drop(held);
+    remove(&state);
+    assert_eq!((made, again), (Ok(()), Ok(())));
+    let names: Vec<&str> = first.iter().map(|(name, _)| name.as_str()).collect();
+    let volumes = RANGES.map(|range| format!("volume-{range}"));
+    assert_eq!(
+        names,
+        [
+            "page-1-0",
+            "page-2-0",
+            "shard-1",
+            "shard-2",
+            &volumes[0],
+            &volumes[1],
+            "watermark"
+        ]
+    );
+    assert_eq!(second, first, "the later start writes no record");
+}
+
+#[test]
+fn a_start_that_ended_at_any_step_of_the_first_records_is_finished_by_the_next() {
+    let whole = {
+        let state = state("ranges-whole");
+        let held = lock(&state);
+        let (made, reached) = scripted_run(&[], |_| {}, || first_records(&held));
+        let whole = (made, records(&state), reached.len());
+        drop(held);
+        remove(&state);
+        whole
+    };
+    let (made, records_made, steps) = whole;
+    assert_eq!((made, records_made.len()), (Ok(()), 6));
+    let (mut between, mut inside) = (0, 0);
+    for cut in 0..steps {
+        let state = state(&format!("ranges-cut-{cut}"));
+        let held = lock(&state);
+        let step = std::cell::Cell::new(0);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let observe = move |_| {
+                assert_ne!(step.replace(step.get() + 1), cut, "the start ends here");
+            };
+            scripted_run(&[], observe, || first_records(&held))
+        }));
+        SCRIPT.with(|script| script.borrow_mut().take());
+        let left = records(&state);
+        let stands = |name: &str| left.iter().any(|(left, _)| left == name);
+        between += usize::from(stands("shard-1") && left.len() == 3);
+        inside += usize::from(!stands("shard-1") && !left.is_empty());
+        let finished = first_records(&held);
+        let behind = records(&state);
+        drop(held);
+        remove(&state);
+        assert!(ended.is_err(), "step {cut} is reached");
+        assert_eq!((finished, &behind), (Ok(()), &records_made), "step {cut}");
+    }
+    assert!(
+        between > 0 && inside > 0,
+        "premise: a start ended between two ranges ({between}) and inside one ({inside})"
+    );
+}
+
+#[test]
+fn a_record_of_another_split_refuses_its_range_by_name_and_the_start_writes_nothing() {
+    let layout = crate::failover::sim::layout();
+    let whole = state("ranges-other");
+    let held = lock(&whole);
+    let store = RangesStore::open(&held, 2).unwrap();
+    let old = ["vol-0123456789abcd30", "vol-0123456789abcd31"];
+    let made = store.first_records(&old.map(|range| (range, layout)), INSTANCE);
+    drop(store);
+    let first = stored(&whole);
+    let refused = first_records(&held);
+    let behind = stored(&whole);
+    drop(held);
+    remove(&whole);
+    assert_eq!(made, Ok(()));
+    let line = format!(
+        "soak store: shard 1 names vol-0123456789abcd30, not vol-0123456789abcd20; {RESTORE}"
+    );
+    assert_eq!(refused, Err(line));
+    assert_eq!(behind, first);
+}
+
+#[test]
+fn a_later_range_s_record_of_another_volume_host_or_reach_keeps_the_first_range_from_its_records() {
+    let own = {
+        let state = state("ranges-own");
+        let held = lock(&state);
+        first_records(&held).unwrap();
+        let store = RangesStore::open(&held, 2).unwrap();
+        let (mut client, (shard, ..)) = store.client(1).unwrap();
+        let own = *client
+            .read::<ShardRecord>(Key::Shard(shard))
+            .unwrap()
+            .value();
+        drop((client, store));
+        drop(held);
+        remove(&state);
+        own
+    };
+    let volume = ShardRecord {
+        active: VolumeId::new("vol-0a").unwrap(),
+        ..own
+    };
+    let host = ShardRecord {
+        owner: Host::new(2).unwrap(),
+        ..own
+    };
+    let reach = ShardRecord {
+        reach: Reach::Attached,
+        ..own
+    };
+    for (row, record, names) in [
+        ("volume", volume, "names vol-0a, not vol-0123456789abcd21; "),
+        ("host", host, "names host 2 as owner, not host 1; "),
+        (
+            "reach",
+            reach,
+            "states Attached reach over a device of Instance reach, ",
+        ),
+    ] {
+        let state = state(&format!("ranges-later-{row}"));
+        let held = lock(&state);
+        let store = RangesStore::open(&held, 2).unwrap();
+        created_for(&store, 1, &record);
+        drop(store);
+        let first = stored(&state);
+        let refused = first_records(&held).expect_err(row);
+        let behind = stored(&state);
+        drop(held);
+        remove(&state);
+        let line = format!("soak store: shard 2 {names}");
+        assert!(refused.starts_with(&line), "{row}: {refused}");
+        assert_eq!(behind, first, "{row}: no record of the first range stands");
+    }
+}
+
+#[test]
+fn a_range_whose_volume_has_served_without_a_shard_record_is_refused_and_gets_none() {
+    let state = state("ranges-served");
+    let held = lock(&state);
+    first_records(&held).unwrap();
+    let volume = Key::Volume(VolumeId::new(RANGES[1]).unwrap());
+    let store = RangesStore::open(&held, 2).unwrap();
+    let (mut client, _) = store.client(1).unwrap();
+    let read = client.read::<VolumeRecord>(volume).unwrap();
+    let served = VolumeRecord {
+        state: VolumeState::Active,
+        ..read.value().clone()
+    };
+    client.replace(&read, served).unwrap();
+    drop((client, store));
+    let stored_dir = state.join(STORE_DIR);
+    let kept = fs::read(stored_dir.join("watermark")).unwrap();
+    fs::remove_file(stored_dir.join("shard-2")).unwrap();
+    let marked = first_records(&held);
+    assert_eq!(fs::read(stored_dir.join("watermark")).unwrap(), kept);
+    for name in ["shard-1", "watermark"] {
+        fs::remove_file(stored_dir.join(name)).unwrap();
+    }
+    let unmarked = first_records(&held);
+    let left = names(&stored_dir);
+    drop(held);
+    remove(&state);
+    let line =
+        format!("soak store: shard 2 is absent while the watermark holds its mark; {RESTORE}");
+    assert_eq!(marked, Err(line));
+    let line = format!(
+        "soak store: shard 2 is absent and {} has a record that no first start of its range left; {RESTORE}",
+        RANGES[1]
+    );
+    assert_eq!(unmarked, Err(line));
+    assert!(!left.contains(&"shard-2".to_owned()), "{left:?}");
 }
 
 #[test]

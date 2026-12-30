@@ -95,6 +95,7 @@ impl Composed<'_> {
         let first = planned.first().ok_or("the process plans no owner")?;
         let count = u8::try_from(planned.len()).map_err(|error| error.to_string())?;
         let store = LabRangesStore::open(ready.lock(), count)?;
+        store.first_records(&several.ranges(), &ready.drive().instance)?;
         let cells: Vec<StatusCell> = planned.iter().map(|_| StatusCell::default()).collect();
         let relays = self.relays(&cells)?;
         let words: Vec<AtomicBool> = planned.iter().map(|_| AtomicBool::new(false)).collect();

@@ -232,7 +232,6 @@ impl World {
         std::fs::create_dir_all(&pool).unwrap();
         std::fs::write(pool.join("free_hugepages"), "1000").unwrap();
         let locks = host.under_root(Path::new(DEVICE_LOCKS));
-        provisioned(&several, &RangesStore::open(&setup.lock, OWNERS).unwrap());
         let aside = setup.state.with_file_name("aside");
         made(&aside);
         setup.lock = OwnerLock::acquire(&aside).unwrap();
@@ -278,37 +277,16 @@ impl World {
             .join(format!("shard-{}", owner + 1))
     }
 
+    fn cut_behind_the_first_range(&self) {
+        let lock = OwnerLock::acquire(&self.setup.state).unwrap();
+        let store = RangesStore::open(&lock, 1).unwrap();
+        let first = &self.several.ranges()[..1];
+        store.first_records(first, &self.drive.instance).unwrap();
+    }
+
     pub(crate) fn relocked(&self) {
         let free = OwnerLock::acquire(&self.setup.state);
         free.expect("the ended start gave the drive's lock back");
-    }
-}
-
-fn provisioned(several: &Several, store: &RangesStore<'_>) {
-    for (owner, planned) in (0..OWNERS).zip(several.owners()) {
-        let (client, (shard, host, namespace)) = store.client(owner).unwrap();
-        let page_cap = u32::try_from(page_len(INTERVALS)).unwrap();
-        let record = ShardRecord {
-            shard,
-            generation: ShardGeneration::new(1).unwrap(),
-            active: VolumeId::new(&planned.range).unwrap(),
-            owner: host,
-            attempts: 0,
-            spare: None,
-            checkpoint: None,
-            cut: 0,
-            pages: NonZeroU16::MIN,
-            page_cap: NonZeroU32::new(page_cap).unwrap(),
-            namespace,
-            ancestry: Ancestry::default(),
-            standby: None,
-            reach: Reach::Instance,
-            label: None,
-            binding: None,
-        };
-        let (layout, instance) = (planned.plan.layout(), InstanceId::new(&sample().instance));
-        let created = Reconciler::new(client).create_first(record, layout, ERA, instance);
-        created.unwrap_or_else(|_| panic!("the first records of range {owner}"));
     }
 }
 
@@ -415,6 +393,8 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
     let ready = readying(world, &world.setup.state, &permitted);
     let ready = ready.unwrap_or_else(|refused| panic!("the start is readied: {refused:?}"));
     let store = RangesStore::open(ready.lock(), OWNERS).unwrap();
+    let made = store.first_records(&several.ranges(), &ready.drive().instance);
+    made.unwrap_or_else(|refused| panic!("the first records: {refused}"));
     let first = &several.owners()[0].plan;
     let cells: Vec<StatusCell> = (0..OWNERS).map(|_| StatusCell::default()).collect();
     let words: Vec<AtomicBool> = (0..OWNERS).map(|_| AtomicBool::new(false)).collect();
@@ -808,6 +788,7 @@ fn a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive
         "a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive_wrote";
     in_a_child(name, || {
         let world = World::stated(14, None, false);
+        assert!(!world.record(0).exists() && !world.record(1).exists());
         let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
         assert_eq!(
             (seen.over, &seen.held[..], seen.proven()),
@@ -828,10 +809,29 @@ fn a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive
 }
 
 #[test]
+fn a_start_behind_one_that_was_cut_between_the_first_records_of_two_ranges_serves_both() {
+    let name =
+        "a_start_behind_one_that_was_cut_between_the_first_records_of_two_ranges_serves_both";
+    in_a_child(name, || {
+        let world = World::stated(15, None, false);
+        world.cut_behind_the_first_range();
+        assert!(world.record(0).exists() && !world.record(1).exists());
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Asked)),
+            "{:#?}",
+            seen.said
+        );
+        assert!(seen.served(0) && seen.served(1), "{:#?}", seen.said);
+    });
+}
+
+#[test]
 fn two_owners_behind_the_process_s_word_state_it_and_the_next_start_of_one_states_its_own_end() {
     let name = "two_owners_behind_the_process_s_word_state_it_and_the_next_start_of_one_states_its_own_end";
     in_a_child(name, || {
-        let world = World::new(15);
+        let world = World::new(16);
         let asked = Cell::new(false);
         let seen = run_behind(&world, Some(Ended::Fault), |now| {
             if now.served(0) > 0 && now.served(1) > 0 && !asked.replace(true) {
