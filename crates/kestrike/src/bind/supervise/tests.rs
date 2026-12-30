@@ -5377,7 +5377,9 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// entries are equal but for that count, so no assertion tells which start's status a report carries. The
 /// catalog's test evaluator, given each report's contract view under the catalog's own row, fires once over
 /// every report read: on the third report that carries a refusal, whichever of the three counts the timers
-/// give that report. A later report carries the count 3. The refusal is a bump that the client did not send:
+/// give that report. More than three reports carry a refusal, so a report stands behind that firing, and
+/// the last report read carries the count 3: both reports behind the third end were sealed behind the
+/// agent's take of the third refusal. The refusal is a bump that the client did not send:
 /// a store request the class refused ends no cycle, so an owner's process behind it exits as the rerun the
 /// stub exits with. The seal is a test build's, under the crate-test gate; outside the tests a lab build
 /// alone seals, and no build of a deployment does.
@@ -5424,6 +5426,8 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
             }
             counts.dedup();
             assert_eq!(counts, [Some(1), Some(2), Some(3)], "{}", shown(reports));
+            let last = run.last().and_then(refusal_count);
+            assert!(run.len() > 3 && last == Some(3), "{}", shown(reports));
             assert_eq!(
                 fired_once("fresh-refused", reports),
                 Ok(run[2].sequence),
