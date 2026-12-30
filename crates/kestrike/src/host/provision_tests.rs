@@ -15,6 +15,7 @@ use super::{
     lab_key, line, placed, standing, user,
 };
 use crate::bind::authority_tests::Setup;
+use crate::bind::fixture::{acquired_once_free, once_free};
 use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
@@ -2631,6 +2632,12 @@ fn drive(volume: &str) -> NvmeBinding {
     }
 }
 
+/// Whether a provision or a reset ended at a lock that is held.
+fn held<T>(ended: &Result<T, String>) -> bool {
+    let refused = ended.as_ref().err();
+    refused.is_some_and(|line| line.contains("the state directory's lock is held"))
+}
+
 fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
@@ -2676,19 +2683,32 @@ impl Rig {
         all
     }
 
-    /// One provision of the root and of each owner, with the line of its end.
-    fn each(
+    /// One provision of the root and of each owner, with the line of its end. It runs again while a lock reads as held:
+    /// a child that another case of this process forks holds a copy of each open lock until its exec.
+    fn each<E>(&self, entropy: fn() -> E) -> Result<String, String>
+    where
+        E: FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    {
+        once_free(|| self.each_once(entropy()), held)
+    }
+
+    fn each_once(
         &self,
         entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<String, String> {
-        let lock = self.lock();
+        let lock = self.free("");
         self.provision().0.each(&lock, HOST, entropy).0
+    }
+
+    /// The lock of the root or of the directory `below` it, once no copy of an earlier one stands.
+    fn free(&self, below: &str) -> OwnerLock {
+        acquired_once_free(&self.state.path(below)).expect("the directory's lock")
     }
 
     /// What the start of the range `volume` reads in the directory of `owner`: the volume that its binding names.
     fn read(&self, owner: usize, volume: &str) -> Result<String, AdmissionError> {
         let setup = Setup::new();
-        let lock = OwnerLock::acquire(&self.owner(owner, "")).expect("the owner's lock");
+        let lock = self.free(&format!("owner.{owner}"));
         lock.lend_entry(drive(volume))
             .expect("the lock takes the range's entry");
         let admitted = lock.admitted_binding(setup.host(), &Metadata);
@@ -2717,7 +2737,7 @@ fn a_root_of_two_owners_gets_an_assignment_for_each_range_and_a_second_run_chang
     let rig = Rig::shared(2);
     let [first, second] = [rig.named(0), rig.named(1)];
     assert_eq!(
-        rig.each(draws()),
+        rig.each(draws),
         Ok(format!(
             "the principal key file written, the host key written, the assignment written; \
              {first}: the host key written, the assignment written; \
@@ -2726,7 +2746,7 @@ fn a_root_of_two_owners_gets_an_assignment_for_each_range_and_a_second_run_chang
     );
     for (owner, range) in RANGES.iter().enumerate() {
         assert_eq!(rig.read(owner, range).as_deref(), Ok(*range));
-        let lock = OwnerLock::acquire(&rig.owner(owner, "")).unwrap();
+        let lock = rig.free(&format!("owner.{owner}"));
         let assignment = lock.verified_assignment().unwrap();
         let fields = assignment.fields();
         let shard = ["shard-1", "shard-2"][owner];
@@ -2739,11 +2759,11 @@ fn a_root_of_two_owners_gets_an_assignment_for_each_range_and_a_second_run_chang
         let key = fs::read(rig.owner(owner, "host.key")).unwrap();
         assert_eq!(key, [[1; 16], [2; 16]].concat(), "the host's one key");
     }
-    let root = rig.lock().verified_assignment().unwrap();
+    let root = rig.free("").verified_assignment().unwrap();
     assert_eq!(&*root.fields().volume, DRIVE);
     let before = rig.all();
     assert_eq!(
-        rig.each(no_draw),
+        rig.each(|| no_draw),
         Ok(format!(
             "the principal key file kept, the host key kept, the assignment kept; \
              {first}: the host key kept, the assignment kept; \
@@ -2757,7 +2777,7 @@ fn a_root_of_two_owners_gets_an_assignment_for_each_range_and_a_second_run_chang
 #[test]
 fn the_start_of_a_range_refuses_the_assignment_of_its_neighbour() {
     let rig = Rig::shared(2);
-    rig.each(draws()).unwrap();
+    rig.each(draws).unwrap();
     fs::copy(rig.owner(0, "assignment"), rig.owner(1, "assignment")).unwrap();
     assert_eq!(rig.read(1, RANGES[1]), Err(AdmissionError::Volume));
     assert_eq!(rig.read(0, RANGES[0]).as_deref(), Ok(RANGES[0]));
@@ -2809,7 +2829,7 @@ fn a_provision_that_ends_between_two_owners_leaves_no_wrong_assignment_and_the_n
         assert_eq!(rig.read(0, RANGES[0]).as_deref(), Ok(RANGES[0]), "{at}");
         assert!(!rig.owner(1, "assignment").exists(), "{at}");
         let stood = fs::read(rig.owner(0, "assignment")).unwrap();
-        let again = rig.each(no_draw).expect("the next provision finishes");
+        let again = rig.each(|| no_draw).expect("the next provision finishes");
         let ends = format!(
             "; {}: {second}; no shipped build starts several owners",
             rig.named(1)
@@ -2827,7 +2847,7 @@ fn a_failed_write_of_one_owner_says_which_owners_assignments_stand() {
     let creates = [Scripted::Pass; 5].map(|pass| (RecordStep::Create, pass));
     let denied = (RecordStep::Create, Scripted::Errno(libc::EACCES));
     let outcomes = [&creates[..], &[denied]].concat();
-    let (ended, _) = scripted_run(&outcomes, |_| {}, || rig.each(draws()));
+    let (ended, _) = scripted_run(&outcomes, |_| {}, || rig.each(draws));
     let error = io::Error::from_raw_os_error(libc::EACCES);
     assert_eq!(
         ended,
@@ -2837,7 +2857,7 @@ fn a_failed_write_of_one_owner_says_which_owners_assignments_stand() {
             rig.named(1)
         ))
     );
-    rig.each(no_draw).expect("a second provision finishes");
+    rig.each(|| no_draw).expect("a second provision finishes");
     assert_eq!(rig.read(1, RANGES[1]).as_deref(), Ok(RANGES[1]));
 }
 
@@ -2883,14 +2903,14 @@ fn an_owner_s_file_of_another_host_drive_or_count_is_refused_by_name_and_nothing
                   owners with none: 0";
     let refused = |plant: &dyn Fn(&Rig), why: &str| {
         let rig = Rig::shared(2);
-        rig.each(draws()).unwrap();
+        rig.each(draws).unwrap();
         for name in ["host.key", "assignment"] {
             fs::remove_file(rig.owner(0, name)).unwrap();
         }
         plant(&rig);
         let before = rig.all();
         let line = format!("{}: {why}; {behind}", rig.named(1));
-        assert_eq!(rig.each(no_draw), Err(line));
+        assert_eq!(rig.each(|| no_draw), Err(line));
         assert_eq!(rig.all(), before, "{why}");
     };
     for (assignment, whose) in rows {
@@ -2919,7 +2939,11 @@ fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
         let rig = Rig::shared(owners);
         let held = plant(&rig);
         let before = rig.all();
-        let ended = rig.each(draws()).unwrap_err();
+        let ended = match held {
+            Some(_) => rig.each_once(draws()),
+            None => rig.each(draws),
+        };
+        let ended = ended.unwrap_err();
         assert!(
             ended.starts_with(&why.replace("@", &rig.named(1))),
             "{ended}"
@@ -2942,7 +2966,7 @@ fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
         &moved,
         "@: the mappings cannot be read, are a file another user owns",
     );
-    let taken = |rig: &Rig| Some(OwnerLock::acquire(&rig.owner(1, "")).unwrap());
+    let taken = |rig: &Rig| Some(rig.free("owner.1"));
     refused(2, &taken, "@: the state directory's lock is held; ");
     let whole = |rig: &Rig| {
         let own = Mappings {
@@ -2972,7 +2996,7 @@ fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
     refused(2, &shared, most);
 
     let rig = Rig::shared(4);
-    let ended = rig.each(draws()).unwrap_err();
+    let ended = rig.each(draws).unwrap_err();
     let absent = format!(
         "owner 2 of vol-0123456789abcd42 in {}: the state directory's lock: ",
         rig.state.path("owner.2").display()
@@ -2990,7 +3014,7 @@ fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
 #[test]
 fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing() {
     let rig = Rig::shared(2);
-    rig.each(draws()).unwrap();
+    rig.each(draws).unwrap();
     let identities = rig.all();
     let retained = "authority-refused-0a1b";
     let records = [
@@ -3003,16 +3027,17 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
         fs::write(record, b"a local record").unwrap();
     }
     let before = rig.all();
-    let held = OwnerLock::acquire(&rig.owner(1, "")).unwrap();
+    let holder = rig.free("owner.1");
     let dir = rig.state.path("owner.1");
     let refused = format!(
         "owner 1 in {}: the state directory's lock is held; nothing is removed",
         dir.display()
     );
-    assert_eq!(rig.provision().0.reset(&mut rig.lock()), Err(refused));
+    let reset = || rig.provision().0.reset(&mut rig.free(""));
+    assert_eq!(reset(), Err(refused));
     assert_eq!(rig.all(), before);
-    drop(held);
-    assert_eq!(rig.provision().0.reset(&mut rig.lock()), Ok(records.len()));
+    drop(holder);
+    assert_eq!(once_free(reset, held), Ok(records.len()));
     fs::remove_dir(rig.state.path("soak-store")).unwrap();
     assert_eq!(rig.all(), identities);
 }
