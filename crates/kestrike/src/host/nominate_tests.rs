@@ -160,17 +160,19 @@ impl<S: Store> Store for Behind<'_, S> {
 }
 
 /// What a nomination did beside its store: the witnesses it wrote, the clock's reading at each listing
-/// it asked for, and how often it waited.
+/// it asked for, how often it waited, and how often it looked for the service.
 #[derive(Debug, Default)]
 struct Beheld {
     witnesses: Vec<Revalidated>,
     listed_us: Vec<u64>,
     waits: usize,
+    looks: usize,
 }
 
 /// One nomination of D over `over`, a store that reaches `store`, with a standby that enrolls at the
-/// nomination's first wait, through `traced` where one is given, and whose record shows service once the
-/// volume's record holds the owner's mark. The listing it states names D's instance alone, as a lab
+/// nomination's first wait, through `traced` where one is given, and whose record shows no service at
+/// the nomination's first look for it and service at each later one. The listing it states names D's
+/// instance alone, as a lab
 /// standby's configuration does. `at` runs at each point the nomination hands control back: each wait,
 /// the enrollment behind the first, each witness and each listing.
 fn nominated<S: Store>(
@@ -226,7 +228,11 @@ fn nominated<S: Store>(
                 (*at.borrow_mut())("witness");
                 Ok(())
             },
-            serves: &mut || Ok(volume_now(store).deposed(owner_host()).is_some()),
+            serves: &mut || {
+                let mut beheld = beheld.borrow_mut();
+                beheld.looks += 1;
+                Ok(beheld.looks > 1)
+            },
         },
     );
     (ended, beheld.into_inner())
@@ -284,10 +290,12 @@ fn witness(attempts: u32) -> Revalidated {
 /// The times of the fence, on a clock that steps one second a wait and stands seven seconds later behind
 /// the end's write than ahead of it. The nomination asks for four listings: the end's, as the witness
 /// expires; the first of the mark's, 300 s behind the reading behind the end's return; the second, 300 s
-/// behind the first; and the mark's newest, at that reading. It waits 605 times: once for the pair, four
-/// times for the witness's expiry and 600 times behind the end. A nomination that waited a settle time
-/// of 201 s, one that read the clock ahead of the end's return, and one that stated a listing once and
-/// used it again each fail the four readings.
+/// behind the first; and the mark's newest, at that reading. It waits 606 times: once for the pair, four
+/// times for the witness's expiry, 600 times behind the end, and once between its two looks for the
+/// service, the first of which finds none; it writes nothing in that wait. A nomination that waited a
+/// settle time of 201 s, one that read the clock ahead of the end's return, and one that stated a listing
+/// once and used it again each fail the four readings, and one that returned behind its mark with no
+/// look for the service fails the looks.
 #[test]
 fn a_nomination_makes_the_six_gated_writes_in_their_order_with_the_witness_ahead_of_the_fence() {
     let store = served();
@@ -299,8 +307,9 @@ fn a_nomination_makes_the_six_gated_writes_in_their_order_with_the_witness_ahead
     let listed = [5_001_000, 312_001_000, 612_001_000, 612_001_000];
     assert_eq!(
         (beheld.listed_us.as_slice(), beheld.waits),
-        (&listed[..], 605)
+        (&listed[..], 606)
     );
+    assert_eq!(beheld.looks, 2, "one look with no service and one with it");
     assert_eq!(writes(&traced), ordered());
     let named = Entry {
         target: target(ATTEMPTS),
@@ -750,7 +759,8 @@ fn the_writes_beside_an_owner_at_serving_are_the_same_and_it_withdraws_with_no_r
     assert_eq!(beheld.witnesses, [witness(ATTEMPTS)], "{ended:?}");
     // The first wait stands behind the attach record and ahead of the enrollment, which the fixture's
     // standby writes inside it; the four waits behind the witness reach its expiry; the listing of the
-    // end stands ahead of the end's write; every later point stands behind it.
+    // end stands ahead of the end's write; every later point stands behind it, the wait between the two
+    // looks for the service among them.
     let waits = |count: usize| (0..count).map(|_| ("wait", Verdict::Withdraw));
     let listings = |count: usize| (0..count).map(|_| ("listing", Verdict::Withdraw));
     let mut read = vec![
@@ -761,7 +771,7 @@ fn the_writes_beside_an_owner_at_serving_are_the_same_and_it_withdraws_with_no_r
     read.extend((0..4).map(|_| ("wait", Verdict::Continue)));
     read.push(("listing", Verdict::Continue));
     read.extend(waits(300).chain(listings(1)));
-    read.extend(waits(300).chain(listings(2)));
+    read.extend(waits(300).chain(listings(2)).chain(waits(1)));
     assert_eq!(polled.into_inner(), read);
     assert_eq!(writes(&traced), ordered());
     assert_eq!(
