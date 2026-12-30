@@ -63,7 +63,8 @@ const BYTES: &str = "BYTES";
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, of the endings
-/// record and of a takeover's form, which the start hands its owner's unit.
+/// record and of a takeover's form, which the start hands its owner's unit. Every other call it hands to the
+/// binder it wraps, the read of a hold among them.
 pub(crate) struct Cased<B = Binder>(pub(crate) B, pub(crate) Given);
 
 pub(crate) trait Cast: Owner {
@@ -361,6 +362,10 @@ impl<B: Cast> Owner for Cased<B> {
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         Owner::recorded_serial(&self.0)
+    }
+
+    fn hold(&self, at: (&Path, &Base, u64)) -> Result<Hold<&'static str>, String> {
+        Owner::hold(&self.0, at)
     }
 
     fn release_within(

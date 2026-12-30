@@ -1608,6 +1608,146 @@ fn a_fixture_start_s_owner_reads_the_hold_that_the_owner_it_wraps_arms() {
     assert_eq!(wrapped.hold(at), standing, "the wrapper of a fixture start");
 }
 
+/// An owner that reads its hold as standing at `activation-write`, for a wrapper to hand that read on to. A
+/// case asks it for nothing else.
+struct Standing;
+
+impl super::super::super::cell::measure::Reads for Standing {
+    fn host(&self) -> &Host {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn held(
+        &self,
+        _: &super::super::super::cell::binding::OwnerLock,
+        _: (&str, &str),
+    ) -> Result<Option<(super::super::super::cell::binding::Recorded, bool)>, String> {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn resolved(&self, _: &str) -> Result<super::super::super::cell::binding::Resolved, String> {
+        unreachable!("the case reads the hold alone")
+    }
+}
+
+impl super::super::super::cell::measure::Steps for Standing {
+    fn attached(&self, _: &str) -> Result<(), String> {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn state_dir(&self) -> &Path {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn bind(
+        &self,
+        _: &str,
+        _: &super::super::super::cell::binding::Manifest,
+        _: bool,
+    ) -> Result<
+        Option<super::super::super::cell::binding::Recorded>,
+        super::super::super::cell::binding::Unbound,
+    > {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn bound(
+        &self,
+        _: &Path,
+        _: &super::super::super::cell::binding::Recorded,
+        _: &str,
+        _: Option<super::super::super::cell::owner::Cpus>,
+    ) -> Result<
+        (
+            super::super::super::cell::binding::OwnerLock,
+            crate::native::Environment,
+        ),
+        super::super::super::cell::measure::Untenured,
+    > {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn release(
+        &self,
+        _: &str,
+        _: Option<&super::super::super::cell::binding::Recorded>,
+        _: super::super::super::cell::measure::Left<'_>,
+    ) -> Result<super::super::super::cell::binding::Recorded, String> {
+        unreachable!("the case reads the hold alone")
+    }
+}
+
+impl Owner for Standing {
+    fn admitted(
+        &self,
+        _: &super::super::super::cell::binding::OwnerLock,
+        _: (&str, &str),
+        _: &str,
+        _: Option<&super::super::super::cell::binding::Recorded>,
+    ) -> Result<
+        super::super::super::cell::binding::Recorded,
+        super::super::super::cell::owner::Refused,
+    > {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn case(&self) -> &'static str {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn passed(&self) -> Vec<(String, String)> {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn read_names(&self) -> Vec<String> {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn recorded_serial(&self) -> Result<Option<String>, String> {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn hold(&self, _: (&Path, &Base, u64)) -> Result<Hold<&'static str>, String> {
+        Ok(Hold::Standing("activation-write"))
+    }
+
+    fn release_within(
+        &self,
+        _: super::super::super::cell::binding::OwnerLock,
+        _: &str,
+        _: Option<&super::super::super::cell::binding::Recorded>,
+        _: super::super::super::cell::measure::Left<'_>,
+        _: super::super::super::cell::measure::Ahead<'_>,
+    ) -> Result<super::super::super::cell::binding::Recorded, String> {
+        unreachable!("the case reads the hold alone")
+    }
+
+    fn waits_behind_its_bind(&self) -> bool {
+        unreachable!("the case reads the hold alone")
+    }
+}
+
+impl super::super::commands::Cast for Standing {
+    const OWNER: &'static str = super::super::commands::OWNER_CASE;
+}
+
+/// The binder of the gated cases hands the read of a hold on to the owner it wraps: over an inner owner that
+/// reads a hold as standing, `Cased` reads that hold too. A wrapper that kept the trait's own answer would read
+/// no hold there, and a start over it would wait for an open record that a parked owner never writes. Neither
+/// owner that the cell casts arms a hold, so the case brings an inner owner of its own.
+#[test]
+fn the_gated_cases_binder_reads_the_hold_that_the_owner_it_wraps_arms() {
+    let cycle = Cycle::new();
+    let at = (cycle.dir(), cycle.base(), 1);
+    let standing: Result<_, String> = Ok(Hold::Standing("activation-write"));
+    assert_eq!(Standing.hold(at), standing, "premise: the wrapped owner");
+    assert_eq!(
+        Cased(Standing, Given::default()).hold(at),
+        standing,
+        "the wrapper of the gated cases"
+    );
+}
+
 /// Records that leave open what the last start armed refuse the fill with exit 2, ahead of its connection and with
 /// no line: a writes record with no header, one whose arming line names another state than its header, one with no
 /// whole arming line, and one whose start record is another than the one that stands. The records as the tenure left
