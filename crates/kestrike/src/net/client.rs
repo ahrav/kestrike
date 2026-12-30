@@ -593,7 +593,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         ) == Sent::Taken
     }
 
-    /// Starts a GET for `key` under the active session, accepting at most `metadata_cap` and `body_cap` bytes and ending by `now_us + wait_us`. Each GET frame carries the time left to that end as a count of milliseconds in the wire's 32-bit wait field, rounded up, from 1 to `u32::MAX`, about 49.7 days. A wait past that range still ends the request here at `now_us + wait_us`, while its frames name `u32::MAX` milliseconds; the owner bounds its own wait for the request by the time a frame names and by its longest wait.
+    /// Starts a GET for `key` under the active session, accepting at most `metadata_cap` and `body_cap` bytes and ending by `now_us + wait_us`. Each GET frame carries the time left to that deadline when it is sent, as a count of milliseconds in the wire's 32-bit wait field, rounded up and held to the field's range, 1 to `u32::MAX`, about 49.7 days: a frame sent while more than that is left names `u32::MAX` milliseconds, and a later frame names what is left then. The field's range shortens no deadline here: the deadline is `now_us + wait_us`, saturating, and a poll at or past it ends a request that is still undecided, while an answer, an ERROR, a cancel, the session's end or a spent retry count can end it sooner. The owner bounds its own wait for the request by the time a frame names and by its longest wait.
     ///
     /// # Errors
     ///
