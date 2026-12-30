@@ -36,9 +36,10 @@ starts the build's shell and starts the binary that shell names. The build's she
 level from the launcher's file, with every link to the file or to a directory above it resolved, so the
 launcher runs from any directory and leaves the caller's working directory as it is. Where that top level holds
 no regular file `.github/workflows/agent-checks.yml`, the usual state of a copy of the launcher that stands
-outside a checkout, the call ends with status 127 and the line of the workflow path's row under
-[Failures](#failures), and a caller outside a checkout carries that limit, since the build's shell reads no top
-level from the caller's work tree. It reads its standard
+alone outside a checkout, a call that reaches the check of that file ends as the workflow path's row under
+[Failures](#failures) states, with status 127, and a caller that starts such a copy carries that limit
+wherever its own work tree stands, since the build's shell reads no top level from the caller's work tree. It
+reads its standard
 input from `/dev/null`, and the tool the launcher starts last reads the caller's standard input. It runs each rustup and Cargo call in the
 top level. Before the first, it makes a relative `RUSTUP_HOME` or `CARGO_HOME` absolute against the caller's
 physical directory, since rustup and Cargo read a relative value against their own working directory, and
