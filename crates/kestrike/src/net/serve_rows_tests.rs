@@ -221,12 +221,15 @@ fn live_answers(core: &Core<Chunk>) -> Vec<Vec<(u64, u64, [u8; 32])>> {
         .collect()
 }
 
-/// One poll at `now_us` under a batch of 64 frames, each of which the send takes: the kind, the session and the wire request of each frame. The poll returns the count of frames its send took. Behind the poll no ring queues two live answers for one session, wire request and key.
-fn polled(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u64, u64)> {
+/// One poll at `now_us` under a batch of 64 frames, each of which the send takes: the kind, the session, the wire request and the key of each frame. The poll returns the count of frames its send took. Behind the poll no ring queues two live answers for one session, wire request and key.
+fn polled(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u64, u64, [u8; 32])> {
     let mut sent = Vec::new();
     let taken = core.poll(now_us, 64, |frames| {
         frames
-            .map(|out| sent.push((out.header.kind, out.epoch, out.header.request)))
+            .map(|out| {
+                let header = out.header;
+                sent.push((header.kind, out.epoch, header.request, header.key));
+            })
             .count()
     });
     assert_eq!(
@@ -493,12 +496,12 @@ fn a_wake_and_an_end_empty_their_requests_answer_behind_an_earlier_one() {
         let ended = if wakes {
             vec![]
         } else {
-            vec![(Kind::Error, 5, request.request)]
+            vec![(Kind::Error, 5, request.request, key)]
         };
         assert_eq!(
             (answers, others),
-            (vec![(Kind::Parked, earlier.0, earlier.1)], ended),
-            "{row}: the PARKED frames that leave, by session and wire request, and the other frames"
+            (vec![(Kind::Parked, earlier.0, earlier.1, key)], ended),
+            "{row}: the PARKED frames that leave, by session, wire request and key, and the other frames"
         );
     }
 }
@@ -546,7 +549,7 @@ fn a_ring_queues_one_live_answer_for_a_request_behind_every_poll() {
         sent.extend(
             frames
                 .into_iter()
-                .map(|(kind, _, request)| (poll, kind, request)),
+                .map(|(kind, _, request, _)| (poll, kind, request)),
         );
     }
     assert!(
