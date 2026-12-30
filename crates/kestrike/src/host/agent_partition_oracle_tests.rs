@@ -936,10 +936,12 @@ fn an_owner_that_two_hosts_hear_is_named_by_nobody_where_each_agent_started_at_i
 
 #[test]
 fn a_lost_host_is_named_at_the_same_turn_with_the_asks_and_with_every_ask_lost() {
-    for (sizes, seed) in [[2; 4], [3; 4], [4; 4]]
+    let rows: Vec<([u64; 4], u64)> = [[2; 4], [3; 4], [4; 4]]
         .into_iter()
         .flat_map(|sizes| (1..=8).map(move |seed| (sizes, seed)))
-    {
+        .collect();
+    crate::failover::sim::on_threads(rows.len(), |at| {
+        let (sizes, seed) = rows[at];
         let version = Version::even(&sizes);
         let down = Event::Down {
             host: 1,
@@ -961,5 +963,5 @@ fn a_lost_host_is_named_at_the_same_turn_with_the_asks_and_with_every_ask_lost()
             assert_eq!(asked.len(), standbys, "{said}: {asked:?}");
             assert_eq!(asked, firsts(&play(&unasked(drawn))), "{said}");
         }
-    }
+    });
 }
