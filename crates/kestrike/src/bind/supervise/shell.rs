@@ -552,6 +552,7 @@ impl Shell<'_> {
                     "incarnation {} did not start, and no child stands: {error}",
                     incarnation.get()
                 ));
+                self.cell.start_ended_unsent();
                 let now_us = self.now_us();
                 Ok(self.end(incarnation, now_us, (ended, false), None))
             }
@@ -709,6 +710,7 @@ impl Shell<'_> {
                     let versioned = refused == LinkError::Version;
                     if versioned {
                         self.cell.count_other_version();
+                        self.cell.start_sent();
                         if std::mem::replace(&mut child.versioned, true) {
                             continue;
                         }
@@ -728,6 +730,7 @@ impl Shell<'_> {
             };
             // The cell takes the status ahead of the record's line, so a reader that finds the line knows
             // the publication was tried.
+            self.cell.start_sent();
             let taken = self.cell.publish(*status);
             let withdrawal = status.entry.as_ref().and_then(|entry| entry.withdrawal);
             // A later retirement trigger replaces a withdrawn tenure's cause while its phase stays
@@ -780,6 +783,9 @@ impl Shell<'_> {
     /// and its phase ends an incarnation's publications; a death by signal names no label and leaves no
     /// status (HAND-OVER-BY-THE-KEEPER). What the next start's words show is UNPLANNED-END-SHOWS-FAULT's.
     fn ended(&mut self, mut child: Child, status: ExitStatus, now_us: u64) -> Option<Output> {
+        if child.phase.is_none() && !child.versioned {
+            self.cell.start_ended_unsent();
+        }
         let (waited, ended, unpublished) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
@@ -789,6 +795,7 @@ impl Shell<'_> {
                 self.faulted = unplanned || self.faulted && kept == Some(Ended::Fault);
                 if exited.last {
                     self.last = Some(code);
+                    self.cell.starts_rest();
                 }
                 let left = child.unpublished.take();
                 let handed = left.filter(|left| ends_publications(left.phase));

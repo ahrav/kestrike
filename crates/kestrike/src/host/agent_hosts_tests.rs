@@ -433,6 +433,7 @@ impl Hosts {
         let inputs = Inputs {
             statuses: &statuses,
             other_version_statuses: 0,
+            unstarted_owners: None,
             heartbeats: &beats,
             probes: &probes,
             sync,

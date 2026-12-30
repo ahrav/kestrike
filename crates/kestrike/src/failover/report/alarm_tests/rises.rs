@@ -79,11 +79,12 @@ fn fires_at(
     ids
 }
 
-pub(crate) fn rising(catalog: &Value) -> Vec<&str> {
+pub(crate) fn rising<'c>(catalog: &'c Value, source: &str) -> Vec<&'c str> {
     let rows = catalog["rows"].as_array().unwrap();
     let rising =
         |row: &&Value| row["condition"]["op"] == "positive" && row[AGAIN] == json!({"reports": 0});
-    let mut stated: Vec<&str> = (rows.iter().filter(rising))
+    let mut stated: Vec<&str> = (rows.iter().filter(|row| row["source"] == source))
+        .filter(rising)
         .map(|row| row["id"].as_str().unwrap())
         .collect();
     stated.sort_unstable();
@@ -92,7 +93,8 @@ pub(crate) fn rising(catalog: &Value) -> Vec<&str> {
 
 #[test]
 fn the_rows_that_hear_a_rise_of_a_standing_count_are_the_listed_ones() {
-    assert_eq!(rising(&catalog()), RISING.map(|(id, _)| id));
+    assert_eq!(rising(&catalog(), "status"), RISING.map(|(id, _)| id));
+    assert_eq!(rising(&catalog(), "report"), ["owner-unstarted"]);
 }
 
 #[test]

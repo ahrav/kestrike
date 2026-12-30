@@ -262,6 +262,7 @@ impl Walk {
             let inputs = Inputs {
                 statuses: &statuses[at],
                 other_version_statuses: 0,
+                unstarted_owners: None,
                 heartbeats: &slices(&beats),
                 probes: &slices(&probes),
                 sync: Some(Synced {

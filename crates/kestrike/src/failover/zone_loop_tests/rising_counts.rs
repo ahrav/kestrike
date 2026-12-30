@@ -180,7 +180,7 @@ impl Zone {
 fn a_second_alarm_ten_ticks_behind_the_first_pages_beside_it() {
     let mut driven = ALARMS.map(Alarm::row);
     driven.sort_unstable();
-    assert_eq!(rises::rising(&catalog()), driven);
+    assert_eq!(rises::rising(&catalog(), "status"), driven);
     for alarm in ALARMS {
         let mut zone = Zone::of(alarm);
         zone.tick();
