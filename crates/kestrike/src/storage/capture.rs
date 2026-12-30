@@ -388,6 +388,7 @@ impl Pool {
             Some(framed) => framed.frame,
             None => suffix.frame(change)?,
         };
+        let before = suffix.published_state();
         let position = suffix.record(now, change, frame)?;
         if removed.is_some() {
             // The caller's capture guard serializes every writer of the word, so a load and a store raise it as
@@ -395,7 +396,14 @@ impl Pool {
             let tail = self.suffix_tail.load(Ordering::Relaxed).max(position + 1);
             self.suffix_tail.store(tail, Ordering::Release);
         }
-        self.suffix_wake(suffix);
+        if suffix.published_state() != before {
+            self.suffix_wake(suffix);
+        } else {
+            debug_assert!(
+                self.suffix_stands(suffix),
+                "a record that changes a published word publishes it"
+            );
+        }
         Ok(())
     }
     pub(super) fn record_pending(
