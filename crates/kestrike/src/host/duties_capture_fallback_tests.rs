@@ -176,8 +176,8 @@ fn a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_un
 /// serving tenure loads. The entry of the test's fill of object 9 lands in that tenure's suffix, and the tenure
 /// publishes nothing, so no checkpoint holds it. A warm restart hits both. One byte of the checkpoint's data unit
 /// then changes on the media. The next load is refused, and its settlement clears the record's checkpoint, cut and
-/// ancestry. The byte is set back, and the media then holds every byte that it held ahead of the change, so the clear
-/// alone is left. The restart behind it installs nothing and misses both.
+/// ancestry. The byte is set back, and the media then holds every byte that the serving tenure left, so neither restart
+/// changed it and the clear alone is left. The restart behind it installs nothing and misses both.
 #[test]
 fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held()
  {
@@ -194,6 +194,7 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
         "the fill lands in the suffix, and the tenure publishes no checkpoint"
     );
     let (store, media) = filled.volume;
+    let whole = media.borrow().clone();
     let restarted = || {
         let volume = (store.clone(), media.clone());
         let registry = filled.registry.clone();
@@ -229,7 +230,6 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
         "the record names the loaded checkpoint, of a header and one data unit, and two suffixes"
     );
 
-    let whole = media.borrow().clone();
     let flip = || media.borrow_mut()[row_unit(named, 0) as usize * IO_UNIT + IO_UNIT / 2] ^= 0xff;
     flip();
     let link = Link::default();

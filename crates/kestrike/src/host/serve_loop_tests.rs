@@ -626,7 +626,7 @@ pub(crate) struct Shorted<'w, D: crate::storage::Disk = Reserving> {
 impl<'w, D: crate::storage::Disk> Shorted<'w, D> {
     /// Hands the bring-up to [`settle`](crate::host::incarnation::settle) under a qualified gate, with a client of
     /// `store` of its own and the checkpoint that the load was given. It panics where the settlement holds anything but the
-    /// driver.
+    /// driver, and where the bound of rounds was spent.
     pub(crate) fn settled(
         self,
         link: &crate::host::link::Link,
