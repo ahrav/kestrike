@@ -3221,9 +3221,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ) -> Option<crate::failover::report::VolumeEntry> {
         use crate::failover::records::MAX_ATTACHED;
         use crate::failover::report::{
-            Backlog, Coverage, ExitTracker, Gauge, Hold, Holdings, Metadata, Pressure, Recovery,
-            RecoveryIo, RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry, Watermark,
-            Withdrawal,
+            Backlog, Coverage, ExitTracker, Gauge, Hold, Holdings, Metadata, Pressure, PutRefusals,
+            Recovery, RecoveryIo, RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry,
+            Watermark, Withdrawal,
         };
         let recorded = self.ownership_view.recorded()?;
         let recovery = self.volume.recovery_record();
@@ -3232,6 +3232,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let late = self.volume.authority_report_counts().given_up;
         let metadata = self.volume.metadata_outcome();
         let census = self.coverage.as_ref().and_then(Fencing::census);
+        let puts = self.put.report();
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
         let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
         let attach = self.volume.tenure().target();
@@ -3348,9 +3349,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             holdings: (self.volume.storage().domain_report())
                 .map_or(Holdings::UNAVAILABLE, |domain| Holdings::of(&domain)),
             connect_us: observed.recovery.and_then(|status| status.connect_us()),
-            put_refusals: crate::failover::report::PutRefusals::UNAVAILABLE,
-            fills_waiting: None,
-            store_silent: None,
+            put_refusals: PutRefusals::of(&puts),
+            fills_waiting: Some(puts.run_waiters.saturating_add(puts.record_waiters)),
+            store_silent: observed
+                .store_silent
+                .map(crate::failover::report::wide_count),
             exceeded: None,
             grown_bytes: None,
         })

@@ -2063,6 +2063,16 @@ fn fields_and_fixtures() {
                 free_units: known(127, 128),
                 slots_floor: Some(false),
             },
+            put_refusals: PutRefusals {
+                journal: Some(0),
+                class: Some(0),
+                slots: Some(0),
+                runs: Some(0),
+                retired: Some(0),
+                client: Some(0),
+                other: Some(0),
+            },
+            fills_waiting: Some(0),
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(
@@ -3345,6 +3355,7 @@ fn report_grants_no_authority() {
             enumeration: Enumeration::Matches,
             alarm: Some(crate::storage::store::Alarm::Clear),
             store: Some(crate::storage::store::Tally::default()),
+            store_silent: Some(0),
             recovery: Some(RecoveryStatus::NO_ATTEMPT),
             captures: Captures {
                 refused: Some(0),

@@ -10,8 +10,8 @@ use crate::failover::attachments::Mismatch;
 use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::tests::known;
 use crate::failover::report::{
-    Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, Recovery, RecoveryKind,
-    RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
+    Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, PutRefusals, Recovery,
+    RecoveryKind, RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
 };
 use crate::failover::serving::{Cause, Event};
 use crate::sim::round::Actor;
@@ -47,6 +47,13 @@ pub(super) fn entry(scene: &Scene<'_, '_>, now: u64, observed: &Observed) -> Vol
         "the entry encodes and decodes to itself"
     );
     entry
+}
+
+pub(super) fn uploads(scene: &mut Scene<'_, '_>) -> (PutRefusals, Option<u32>) {
+    let exhid = token(scene).exhid;
+    observe(scene, None, None, exhid);
+    let entry = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
+    (entry.put_refusals, entry.fills_waiting)
 }
 
 fn tallied() -> Client<Shared, MemLog> {
@@ -90,6 +97,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             enumeration: Enumeration::from(&Err(Mismatch::Foreign("i-0f".into()))),
             alarm: Some(reader.alarm()),
             store: Some(reader.outcomes()),
+            store_silent: Some(7),
             recovery: Some(status),
             captures: Captures {
                 refused: Some(2),
@@ -103,7 +111,10 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             spent: true,
         };
         let full = entry(&scene, now, &observed);
-        assert_eq!(full.connect_us, Some(118_000));
+        assert_eq!(
+            (full.connect_us, full.store_silent),
+            (Some(118_000), Some(7))
+        );
         let parts = |entry: &VolumeEntry| {
             (
                 entry.enumeration,
@@ -139,7 +150,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             )
         );
         let empty = entry(&scene, now, &Observed::UNAVAILABLE);
-        assert_eq!(empty.connect_us, None);
+        assert_eq!((empty.connect_us, empty.store_silent), (None, None));
         let unavailable = Captures {
             refused: None,
             abandoned: None,
@@ -1201,5 +1212,41 @@ fn a_checkpoint_named_past_the_rows_number_gives_the_checkpoint_stale_row_and_at
         let bare = entry(&scene, read_at + 2 * number, &Observed::UNAVAILABLE);
         assert_eq!((bare.checkpoint, bare.checkpoint_age_us), (None, None));
         assert_eq!(fired_on_entries("checkpoint-stale", &[bare]), 0);
+    });
+}
+
+#[test]
+fn an_entry_counts_a_begin_refused_at_the_client_s_share_at_client_and_at_no_other_cause() {
+    let none = PutRefusals {
+        journal: Some(0),
+        class: Some(0),
+        slots: Some(0),
+        runs: Some(0),
+        retired: Some(0),
+        client: Some(0),
+        other: Some(0),
+    };
+    super::put_tests::scene_with(OWNER, &super::owner_tests::PRINCIPALS, |mut scene| {
+        assert_eq!(uploads(&mut scene), (none, Some(0)));
+        let mut begin = |at: u16, name: u8| {
+            let frame = scene.frame(
+                1,
+                Kind::PutBegin,
+                super::put_tests::request(at, 1),
+                name,
+                |_| {},
+            );
+            scene.one(1, &frame).kind
+        };
+        assert_eq!(
+            (begin(1, 5), begin(0, 6)),
+            (Kind::PutAuthority, Kind::PutError)
+        );
+        assert_eq!(scene.owner.put_report().refused_peer_share, 1);
+        let refused = PutRefusals {
+            client: Some(1),
+            ..none
+        };
+        assert_eq!(uploads(&mut scene), (refused, Some(0)));
     });
 }

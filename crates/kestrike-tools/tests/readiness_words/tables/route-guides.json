@@ -2451,7 +2451,7 @@
   {"case": "the_committed_recovery_guide_pages_a_capture_start_refused_while_a_publication_is_owed",
    "document": "crates/kestrike/src/host/duties.rs",
    "region": [],
-   "in": ["self.baseline = Some(self.lane.tally());"]},
+   "in": ["self.baseline = Some(self.lane.standing());"]},
   {"case": "the_committed_recovery_guide_pages_a_capture_start_refused_while_a_publication_is_owed",
    "document": "crates/kestrike/src/failover/report/status/build.rs",
    "region": [],

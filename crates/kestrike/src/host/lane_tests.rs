@@ -1145,7 +1145,7 @@ fn a_threaded_lane_reads_the_monitors_its_adopted_completion_carried() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(lane.monitors(), None, "the sent copy is not yet adopted");
-        assert_eq!(lane.tally(), started);
+        assert_eq!(lane.standing().outcomes, started);
         assert!(matches!(
             lane.poll(),
             Some(Done::View {
@@ -1160,7 +1160,7 @@ fn a_threaded_lane_reads_the_monitors_its_adopted_completion_carried() {
             started.total(Tallied::Unavailable) + 1,
             "the copy counts the View's unavailable read"
         );
-        assert_eq!(lane.tally(), monitors.outcomes);
+        assert_eq!(lane.standing(), monitors);
         let client = lane.end();
         assert_eq!(
             monitors,
