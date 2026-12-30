@@ -30,6 +30,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
+use crate::host::config::ENGINE_BYTES;
 use crate::host::duties::Passes;
 use crate::host::duties::capture_tests::waiting_for_its_write;
 use crate::host::fencer::Kept;
@@ -48,7 +49,7 @@ const SIZES: Sizes = Sizes {
     volume_bytes: 1 << 30,
     keys_max: 1024,
     object_bytes: 253_888,
-    engine_bytes: crate::host::config::ENGINE_BYTES,
+    engine_bytes: Some(ENGINE_BYTES),
     rates: None,
 };
 
@@ -157,6 +158,66 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
     fn stop(&mut self, disk: Capped<SimDisk>) -> Result<(), Cut> {
         self.sim.stop_driver(disk)
     }
+}
+
+/// A file of the cell's own sizes that omits `engine_bytes`, as an owner's start loads it.
+fn loaded(kind: DeviceKind, sizes: &Sizes) -> crate::host::plan::Plan {
+    let scratch = Scratch::new();
+    let file = scratch.path().join("owner.conf");
+    let text = format!(
+        "format=1\nstate={}\nkeys={}\nendpoint=0\nport=4000\nclient.0=1@10.0.0.2:4100\nclient.1=2@10.0.0.3:4100\n\
+         put=1;2\nhugepages=/dev/hugepages\nno_iommu=0\nregistrant_max=8\nretry_max=3\nwindow_us=10000000\n\
+         report_deadline_us=100000\nreport_period_us=90000\nclock_error_us=1000\npreempt_deadline_us=200000\n\
+         view_us=150000\nlisting_us=1000000\nstore_deadline_us=5000\nlisting_deadline_us=5000\nvolume_bytes={}\n\
+         keys_max={}\nobject_bytes={}\nattachment=i-0123456789abcdef0\n",
+        scratch.path().display(),
+        scratch.path().join("owner.keys").display(),
+        sizes.volume_bytes,
+        sizes.keys_max,
+        sizes.object_bytes
+    );
+    std::fs::write(&file, text).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&file, mode).unwrap();
+    let config = crate::host::config::Config::load(&file).expect("the file loads");
+    assert!(config.engine_absent, "premise: the file omits the key");
+    let plan = crate::host::plan::Plan::starting(&config, CpuSet::empty(), Some(&entry(kind)));
+    plan.expect("the file plans")
+}
+
+#[test]
+fn a_run_that_states_no_engine_bytes_plans_as_an_owner_whose_file_omits_the_key() {
+    let scratch = Scratch::new();
+    let planned = |kind, engine_bytes| {
+        let sizes = Sizes {
+            volume_bytes: 1 << 40,
+            keys_max: 900_000,
+            object_bytes: 4_096,
+            engine_bytes,
+            rates: None,
+        };
+        let instance = InstanceId::new("i-0123456789abcdef0").expect("an instance");
+        let placed = (scratch.path(), instance);
+        let plan = Plan::of(&sizes, &entry(kind), placed, Seats::unplaced(), 0);
+        (sizes, plan.expect("the cell plans the sizes"))
+    };
+    let figures = |plan: &crate::host::plan::Plan| {
+        let tables = (plan.shares_tails(), plan.tails_lack());
+        (plan.layout(), plan.kept_tails(), tables, plan.engine_budget())
+    };
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd, DeviceKind::Ebs] {
+        let (sizes, cell) = planned(kind, None);
+        let own = figures(&loaded(kind, &sizes));
+        assert_eq!(figures(cell.product()), own, "{kind}");
+        let word = kind.name();
+        let checked = super::counted::unstated_budget(word, (1 << 40, 900_000, 4_096));
+        assert_eq!(checked as u64, own.3, "{kind}: the input check's budget");
+    }
+    let (_, stated) = planned(DeviceKind::Nvme, Some(ENGINE_BYTES));
+    let (_, unstated) = planned(DeviceKind::Nvme, None);
+    let kept = |plan: &Plan| plan.product().kept_tails().map(|(kept, _)| kept);
+    assert_eq!(stated.product().engine_budget(), ENGINE_BYTES);
+    assert_eq!([kept(&stated), kept(&unstated)], [Some(234_862), Some(715_088)]);
 }
 
 struct Ground {
