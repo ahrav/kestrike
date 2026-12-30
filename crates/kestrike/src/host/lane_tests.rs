@@ -734,8 +734,9 @@ fn store_jobs_complete_while_a_listing_s_call_runs_on_the_lister_s_thread() {
             "one listing is outstanding at a time"
         );
         assert_eq!((lane.outstanding(), lane.is_idle()), (0, false));
+        let confirm = confirm(&store);
         lane.submit(view()).unwrap();
-        lane.submit(confirm(&store)).unwrap();
+        lane.submit(confirm).unwrap();
         for wanted in ["view", "confirm"] {
             let done = lane.wait().expect("a completion beside the listing");
             assert_eq!(named(&done), wanted);
