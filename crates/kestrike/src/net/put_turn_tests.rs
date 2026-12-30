@@ -1315,6 +1315,7 @@ fn turn_at(scene: &mut Scene<'_, '_>, now_us: u64) {
     }
     scene.control.tick(64);
     scene.owner.poll(now_us);
+    scene.owner.assert_writes_counted();
     scene.turn += 1;
 }
 
