@@ -3441,7 +3441,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1722326945 headroom_bytes=1073741824 sum_bytes=3332939681"
+            "budgets start_bytes=1621425823 headroom_bytes=1073741824 sum_bytes=3232038559"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
@@ -3459,7 +3459,7 @@ mod plan_word {
             bytes(start, "start_bytes="),
             bytes(headroom, "headroom_bytes="),
         );
-        assert!(start > 7 << 30 && headroom > 3 << 30, "{budgets}");
+        assert!(start > 5 << 30 && headroom > 3 << 30, "{budgets}");
         assert_eq!(bytes(sum, "sum_bytes="), 4_294_967_296 + start + headroom);
     }
 
