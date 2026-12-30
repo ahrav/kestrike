@@ -334,10 +334,10 @@ fn a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_s
     }
 }
 
-/// A read-back is compared with its key's content also where the driver holds that content from
-/// the hit it compared last. The client answers the first two GETs of one loaded key as misses,
+/// A read-back is compared with its key's content also where the hit the driver compared last
+/// was of that key. The client answers the first two GETs of one loaded key as misses,
 /// ahead of the tape's first new key, so the key is filled twice and its two read-backs follow
-/// each other: the driver compares the second with the content it holds from the first. That
+/// each other. That
 /// second read-back comes back with one wrong byte, and the run stops there with the failed
 /// line of the read-back. A driver that takes a read-back of the key it compared last as
 /// compared closes the file.

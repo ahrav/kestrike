@@ -24,8 +24,8 @@ const _: () = assert!(BLOCK_BYTES.is_multiple_of(8));
 /// The words are written into an array a block of 32 at a time and handed to the buffer block by
 /// block, the last block cut at the last word the bytes reach: the buffer's length moves once a
 /// block, and no capacity is checked between a block's words. The driver generates a fill's
-/// content, and the content of a hit that its comparison buffer does not hold already, between
-/// two client turns, so this loop stands inside every request in flight across it.
+/// content between two client turns, so this loop stands inside every request in flight across
+/// it.
 ///
 /// # Panics
 ///
@@ -52,21 +52,90 @@ pub(super) fn fill(out: &mut Vec<u8>, key: u64, bytes: usize) {
     out.truncate(bytes);
 }
 
-/// The first offset at which `metadata` followed by `body` differs from `content`, the stream's
-/// bytes with the metadata's ending at `split`. A missing and a surplus byte of either part are a
-/// difference at the end of the shorter of the two, and a body is compared only behind a metadata
-/// of the content's bytes and length.
+/// The words whose differences [`unlike`] gathers between two tests: 64 bytes of a returned
+/// object.
+const GROUP_WORDS: usize = 8;
+
+/// The first offset at which `metadata` followed by `body` differs from the content of `key`:
+/// the first `split` bytes of the key's stream as its metadata and the `rest` bytes behind them
+/// as its body. A missing and a surplus byte of either part are a difference at the end of the
+/// shorter of the two, and a body is compared only behind a metadata of the content's bytes and
+/// length.
+///
+/// The returned bytes are compared with the stream's words as the generator gives them, so the
+/// content stands in no buffer and a returned object is read once. The driver compares a hit
+/// between two client turns, so this pass stands inside every request in flight across it.
 pub(super) fn difference(
-    content: &[u8],
+    key: u64,
     split: usize,
+    rest: usize,
     metadata: &[u8],
     body: &[u8],
 ) -> Option<u64> {
-    let part = |content: &[u8], returned: &[u8]| {
-        let same = || content.iter().zip(returned).take_while(|(a, b)| a == b);
-        (content != returned).then(|| same().count())
+    let first = splitmix(key);
+    // The part of `len` bytes that begins at byte `from` of the stream, against what came back
+    // for it.
+    let part = |from: usize, len: usize, returned: &[u8]| {
+        let shared = len.min(returned.len());
+        let at = unlike(first, from, &returned[..shared]);
+        at.or_else(|| (returned.len() != len).then_some(shared))
     };
-    let (head, tail) = content.split_at(split);
-    let at = part(head, metadata).or_else(|| part(tail, body).map(|at| split + at));
+    let at = part(0, split, metadata).or_else(|| part(split, rest, body).map(|at| split + at));
     at.map(|at| at as u64)
+}
+
+/// The first index at which `returned` differs from the bytes that begin at byte `from` of the
+/// stream whose word `j` is `splitmix(first + j)`.
+///
+/// The bytes ahead of the stream's next whole word are compared with the last bytes of the word
+/// they stand in. The whole words behind them are compared in groups of [`GROUP_WORDS`]: the
+/// differences of a group's words are gathered into one word, so a group that is the content's
+/// takes one test, and no word of it waits for another. From the first group that differs, and
+/// behind the last whole group, [`one_by_one`] names the byte.
+fn unlike(first: u64, from: usize, returned: &[u8]) -> Option<usize> {
+    let word = |index: usize| splitmix(first.wrapping_add(index as u64));
+    let (index, inside) = (from / 8, from % 8);
+    let ahead = ((8 - inside) % 8).min(returned.len());
+    let (head, whole) = returned.split_at(ahead);
+    if let Some(at) = first_unlike(head, &word(index).to_le_bytes()[inside..]) {
+        return Some(at);
+    }
+    let index = index + usize::from(inside != 0);
+    let (groups, _) = whole.as_chunks::<8>().0.as_chunks::<GROUP_WORDS>();
+    let mut same = 0;
+    for group in groups {
+        let mut gathered = 0;
+        for (place, returned) in group.iter().enumerate() {
+            gathered |= word(index + same + place) ^ u64::from_le_bytes(*returned);
+        }
+        if gathered != 0 {
+            break;
+        }
+        same += GROUP_WORDS;
+    }
+    let at = one_by_one(first, index + same, &whole[same * 8..]);
+    at.map(|at| ahead + same * 8 + at)
+}
+
+/// The first index at which `returned` differs from the bytes that begin at word `index` of the
+/// stream of `first`, one word at a time. A word's lowest byte that differs is the first of its
+/// bytes in little endian, and the bytes behind the last whole word are the next word's first.
+fn one_by_one(first: u64, index: usize, returned: &[u8]) -> Option<usize> {
+    let word = |place: usize| splitmix(first.wrapping_add((index + place) as u64));
+    let (words, rest) = returned.as_chunks::<8>();
+    for (place, returned) in words.iter().enumerate() {
+        let differs = word(place) ^ u64::from_le_bytes(*returned);
+        if differs != 0 {
+            return Some(place * 8 + differs.trailing_zeros() as usize / 8);
+        }
+    }
+    let at = first_unlike(rest, &word(words.len()).to_le_bytes());
+    at.map(|at| words.len() * 8 + at)
+}
+
+/// The first index at which `returned` differs from the byte of `content` at that index, among
+/// the indexes both hold.
+fn first_unlike(returned: &[u8], content: &[u8]) -> Option<usize> {
+    let differs = |(returned, content): (&u8, &u8)| returned != content;
+    returned.iter().zip(content).position(differs)
 }

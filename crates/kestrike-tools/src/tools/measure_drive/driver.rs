@@ -25,7 +25,8 @@
 //! driver holds the content of every fill that waits for admission, at the most one object of the
 //! largest class for each miss of the steady phase, and one spare buffer beside them, which it
 //! releases behind the steady phase. A hit is
-//! compared in the run's one comparison buffer, which holds no fill's content. The rows of a
+//! compared with its key's content as the generator gives it, word by word, in no buffer, so
+//! a hit the driver takes leaves the content of every fill that waits as it is. The rows of a
 //! phase are written when it closes, in the tape's order. A phase's begin is read ahead of its
 //! first turn and its end where the decisions of its last turn have been taken, the comparison of
 //! that turn's hits among them; every line of the phase is written behind that, and so is every
@@ -245,7 +246,7 @@ impl Load {
 
 /// What the phases of one run share: the client, the samples file, the sample clock's zero, the
 /// next token, the count of the client's turns, the buffer of a turn's decisions, the
-/// buffers of content and the count of the load's fills.
+/// spare buffer of a fill's content and the count of the load's fills.
 pub(super) struct Run<'a, C, W> {
     client: &'a mut C,
     samples: Samples<W>,
@@ -254,11 +255,6 @@ pub(super) struct Run<'a, C, W> {
     /// The calls of [`Client::poll`] the run has made.
     turns: u64,
     decided: Vec<Decided>,
-    /// The content the last hit was compared with, and its key and length: a comparison that
-    /// names them generates nothing. No fill's content stands here, so a hit the driver takes
-    /// leaves the content of every fill that waits for admission as it is.
-    compared: Vec<u8>,
-    held: Option<(u64, usize)>,
     /// The buffer of the fill the client admitted last, for the content of the next fill. The
     /// run keeps this one buffer beside the fills that wait for admission, and none behind the
     /// steady phase, the last that generates a fill.
@@ -386,14 +382,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         let failed = |cause| Stop::Failed { phase, key, cause };
         let (outcome, compared) = match (flight.op, decided.decision) {
             (Op::Get, Decision::Hit { metadata, body }) => {
-                let named = (key, request.metadata() + request.body());
-                if self.held != Some(named) {
-                    content::fill(&mut self.compared, named.0, named.1);
-                    self.held = Some(named);
-                }
-                let split = request.metadata();
-                match content::difference(&self.compared, split, &metadata, &body) {
-                    None => (Outcome::Hit, Some(self.compared.len() as u64)),
+                let (split, rest) = (request.metadata(), request.body());
+                match content::difference(key, split, rest, &metadata, &body) {
+                    None => (Outcome::Hit, Some((split + rest) as u64)),
                     Some(offset) => return Err(failed(Cause::Differs(offset))),
                 }
             }
@@ -631,8 +622,6 @@ pub(super) fn drive_within<C: Client, W: Write>(
         tokens: 0,
         turns: 0,
         decided: Vec::new(),
-        compared: Vec::new(),
-        held: None,
         spare: Vec::new(),
         load,
     };

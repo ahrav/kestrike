@@ -11,7 +11,7 @@ mod content {
     pub(super) use super::super::content::fill;
 
     /// The planted break: no returned byte differs from a key's content.
-    pub(super) fn difference(_: &[u8], _: usize, _: &[u8], _: &[u8]) -> Option<u64> {
+    pub(super) fn difference(_: u64, _: usize, _: usize, _: &[u8], _: &[u8]) -> Option<u64> {
         None
     }
 }
