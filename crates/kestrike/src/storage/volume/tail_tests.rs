@@ -1446,6 +1446,11 @@ fn failed_page(kept: usize) {
         .get(ids[0].slot_index())
         .unwrap();
     dev.control.clear_capture();
+    let ended = |dev: &Device<'_, '_>| {
+        let report = dev.volume.report();
+        (report.writes_done, report.writes_failed)
+    };
+    let (done, failed) = ended(&dev);
     dev.volume.page_waits(false);
     dev.volume.flush_writes();
     fault(
@@ -1457,6 +1462,11 @@ fn failed_page(kept: usize) {
     for _ in 0..3 {
         poll(&mut dev);
     }
+    assert_eq!(
+        ended(&dev),
+        (done, failed + 1),
+        "one write command, which failed"
+    );
     assert_eq!([1, 2].map(|n| found(&storage, n)), [None, None]);
     assert_eq!(records(&storage), before, "neither object is recorded");
     assert!(!dev.volume.pages_stand());
@@ -1761,6 +1771,40 @@ fn an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound()
 }
 
 #[test]
+fn a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (sharing(4 * UNIT as u32), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let turn = |dev: &mut Device<'_, '_>, now: u64| {
+        let mut out = Vec::with_capacity(8);
+        dev.volume.begin_write_turn(8, now);
+        dev.volume.poll_terminals(now, &out);
+        let _ = dev.volume.poll_storage_prepared(now, &mut out);
+    };
+    dev.control.clear_capture();
+    turn(&mut dev, 1_000);
+    let mut fills = Vec::new();
+    for n in 1..=5 {
+        fills.push(sent(&storage, &mut dev, n));
+        dev.volume.flush_writes();
+        turn(&mut dev, 1_000 + u64::from(n));
+    }
+    let page = page_byte(&storage, place(&storage, &fills[0]));
+    let left = |dev: &Device<'_, '_>| (writes(&dev.control).iter()).any(|write| write.1 == page);
+    let early = writes(&dev.control).len();
+    assert!(early < 5, "premise: a run waits for a write's end: {early}");
+    assert!(!left(&dev), "premise: the page gathers");
+    turn(&mut dev, 1_252);
+    assert!(left(&dev), "250 us behind its first row");
+    dev.volume.page_waits(false);
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    for fill in fills {
+        assert_eq!(publish(&mut dev, fill), Ok(()));
+    }
+}
+
+#[test]
 fn a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let (storage, arena) = (answering(64), buffers());
@@ -1955,6 +1999,7 @@ mod sealed {
         each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back,
         an_insert_that_meets_a_busy_mutex_is_tried_again,
         an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound,
+        a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end,
         a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit,
         a_fill_whose_page_ends_ahead_of_its_publication_follows_the_page,
         a_kill_behind_each_step_of_two_pending_versions_brings_no_older_version_back,

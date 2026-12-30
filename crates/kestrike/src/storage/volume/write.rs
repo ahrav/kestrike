@@ -1396,7 +1396,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write, `adjoining` must be true, and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). With `pages_out` set, more than `pages_out` run records must be in use, or more than `pages_part` while the run holds fewer than [`HOLD_PAGES`] pages and the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`.
     fn held_run(&self, page: Option<u32>) -> Option<u32> {
         let mut newest = self.open_runs.iter().copied().rev();
-        let index = newest.find(|&index| page != Some(index))?;
+        let apart = |index: u32| self.page_wait_us > 0 && self.runs[index as usize].page.is_some();
+        let index = newest.find(|&index| page != Some(index) && !apart(index))?;
         let run = &self.runs[index as usize];
         let waits = matches!(
             (self.turn_us, self.run_opened_us),
@@ -1540,6 +1541,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             None
         };
+        if let (Some(index), None) = (held, page) {
+            self.stand_last(index);
+        }
         if by_place {
             self.sort_by_place();
         } else {
@@ -1804,9 +1808,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// `end_run` releases the write share and returns `index` to `idle_runs` even for a stale member. It returns `true` exactly when every `end_member` call returns `Some(true)`.
+    /// `end_run` releases the write share and returns `index` to `idle_runs` even for a stale member. It returns `true` exactly when `ending` is `Written` and every `end_member` call returns `Some(true)`.
     fn end_run(&mut self, index: u32, ending: Ending) -> bool {
-        let mut all = true;
+        let mut all = ending == Ending::Written;
         let page = self.runs[index as usize].page.take();
         for at in 0..self.runs[index as usize].members.len() {
             let member = self.runs[index as usize].members[at];
