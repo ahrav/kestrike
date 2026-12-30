@@ -1983,6 +1983,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.consume(read, &next)
     }
 
+    /// If all [`SETTLE_ROUNDS`] fail, the range stays closed, and the caller ends the process as it does after an
+    /// unsettled first bump.
     pub fn follow_from_read(
         &mut self,
         own: &Fenced,
