@@ -99,7 +99,9 @@ module suffix {
   var replaced: int
   var durable: int
   var certified: int
-  /// The suffixes of earlier tenures that end above the cut, oldest first.
+  /// Earlier tenures' suffixes, oldest first, ending at or above the cut. A publication drops chain entries ending at
+  /// or below its cut. Warm replay appends the predecessor's suffix if `start < reserved`, even when `reserved` still
+  /// equals the published cut.
   var chain: List[Suffix]
   /// The end the tenure's warm load established for the chain's last suffix, until the store records it; 0 for none.
   var owed: int
@@ -148,6 +150,10 @@ module suffix {
   /// Ghost: the record's cut, checkpoint and chain, and whether it names a checkpoint, at the last stop of all
   /// mutations; the initial record's before any.
   var sealedRecord: (int, Set[Mutation], List[Suffix], bool)
+  /// Ghost: the phase, the cut, the head and the certified end at the host loss that ended a drain phase, `noLoss`
+  /// where none did. Each action that starts in `serving` clears it, so a later loss of the tenure that opened behind
+  /// that loss is not judged as the drain's.
+  var drainLoss: { phase: str, cut: int, head: int, certified: int }
   /// The state an action starts from, for `RefusalChangesNothing`.
   var prior: (Set[Mutation], Set[int], List[Mutation], int, int)
   var phase: str
@@ -162,6 +168,7 @@ module suffix {
 
   pure val none = { lsn: -1, session: 0, recs: [], damaged: false, command: -1 }
   pure val noRec = { kind: "", key: 0, unit: 0, id: 0, old: 0, oldUnit: 0, split: false }
+  pure val noLoss = { phase: "", cut: 0, head: 0, certified: 0 }
 
   action init = all {
     session' = 2, live' = Set(), ever' = Set(), nextId' = 1, lsnHead' = 0, open' = [], reserved' = RESERVE, capacity' = J,
@@ -171,7 +178,7 @@ module suffix {
     damage' = false, conflict' = false, excludedIds' = Set(), supersededIds' = Set(), droppedIds' = Set(),
     removedIds' = Set(), tombAt' = Map(), insAt' = Map(), damagedLsns' = Set(), drainPublished' = false,
     missed' = Set(), gone' = Set(),
-    dropFloor' = 0, sealedRecord' = (0, Set(), [], true), prior' = (Set(), Set(), [], 0, 0), turn' = 0,
+    dropFloor' = 0, sealedRecord' = (0, Set(), [], true), drainLoss' = noLoss, prior' = (Set(), Set(), [], 0, 0), turn' = 0,
     origin' = 0, ring' = "once", seenFloor' = 0, stray' = Set(), hidden' = Set(),
     askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
     ev' = "init",
@@ -180,6 +187,8 @@ module suffix {
     turn < BOUND, phase != "refused", turn' = turn + 1, ev' = act, prior' = (live, held, open, lsnHead, reserved),
     dropFloor' = if (act == "fallBack") nextId else dropFloor,
     sealedRecord' = if (act == "stopMutations") (cut, base, chain, named) else sealedRecord,
+    drainLoss' = if (phase == "serving") noLoss
+      else if (act == "lose" and tenureOpen) { phase: phase, cut: cut, head: lsnHead, certified: certified } else drainLoss,
     damagedRead' = if (Set("recover", "load", "handoffRecover").contains(act) and damaged) (cut, suffixes) else damagedRead,
   }
   action sameLog = all { lsnHead' = lsnHead, open' = open, reserved' = reserved, capacity' = capacity, start' = start }
@@ -747,9 +756,9 @@ module suffix {
   /// whole tombstone or superseded by a later level's owner of its unit.
   val ReplayReflectsCut = recovering implies (recovered.forall(r => ever.contains(r))
     and base.forall(r => recovered.contains(r) or excludedIds.contains(r.id) or supersededIds.contains(r.id)))
-  /// The newest tombstone of `id` that no closed end hides lies in the record's last suffix behind a block that is
-  /// not valid, `faulted` one that a fault damaged, and the last load reported no damage: it took that hole for the
-  /// tail and cut the tombstone with it.
+  /// The last load reported no damage, and the tracked tombstone of `id` starts in `last(chain)` after an invalid LSN
+  /// at or above both the cut and that suffix's start. If `faulted`, an invalid LSN in that range must be in
+  /// `damagedLsns`; it need not be the first hole the load found.
   def cutBehind(id: int, faulted: bool): bool = not(damage) and chain.length() > 0 and tombAt.keys().contains(id) and {
     val sfx = last(chain)
     val at = tombAt.get(id)._1
@@ -759,10 +768,9 @@ module suffix {
   /// FRONTIER: no recovered entry has a whole tombstone on the medium that no closed end hides, unless the tombstone
   /// stands behind the first hole of the record's last suffix and the load took that hole for the tail.
   val NoResurrection = recovering implies recovered.forall(r => not(tombstoned(r.id)) or cutBehind(r.id, false))
-  /// A recovered entry's unit holds its own payload, unless a block of one of its own tombstones was damaged, the
-  /// fault that resurrected it, or a fault damaged a block ahead of its tombstone that the load took for the tail,
-  /// which cut a tombstone whose unit its completion had released; its checked bytes then fail the hit's identity
-  /// check.
+  /// At recovery, each recovered entry's unit holds its own payload unless a fault damaged the first or last block of
+  /// its tracked tombstone, or this load reported no damage and that tombstone starts in the last suffix read, after
+  /// an LSN in that suffix's replay range that is invalid and in `damagedLsns`.
   val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id)
     or cutBehind(r.id, true))
   /// An entry that a load did not install returns at no later load once a store write has closed the suffix it stood
@@ -840,6 +848,20 @@ module suffix {
   /// This holds of the schedules of `drainStep`: `landAsked`, which it leaves out, writes the record in `sealed` where
   /// a Publish stands asked and not landed at that stop.
   val TransferKeepsRecord = Set("sealed", "transferred").contains(phase) implies (cut, base, chain, named) == sealedRecord
+  /// What a host loss inside the drain costs, judged until the tenure that opens behind it acts in `serving`. Behind a
+  /// loss in `sealed` with the certified end at the head, a warm load that is not refused recovers exactly the live
+  /// set at the loss, which `prior` holds as in `HandoffCutIsExact`. Behind a loss in any drain phase, a warm load
+  /// ends in `refused` exactly when it reports damage, and a fallback, which drops the whole record, has a fault on a
+  /// block from the cut at the loss up to, and not including, the head that the loss left.
+  val DrainLossAccountsDamage = drainLoss != noLoss implies {
+    val loads = Set("recover", "load").contains(ev)
+    val certifiedSeal = drainLoss.phase == "sealed" and drainLoss.certified == drainLoss.head
+    and {
+      (loads and certifiedSeal and phase != "refused") implies recovered == prior._1,
+      loads implies (damage iff phase == "refused"),
+      ev == "fallBack" implies damagedLsns.exists(l => l >= drainLoss.cut and l < drainLoss.head),
+    }
+  }
   /// The dropped set never returns: a recovery behind a fallback, the cold open first, loads no entry acknowledged
   /// before the fallback, and the cold open loads none at all.
   val DroppedNeverReturns = recovering implies recovered.forall(r => r.id >= dropFloor)
@@ -852,7 +874,7 @@ module suffix {
     and HistoryNotReused and InTenureCapacity and RefusalChangesNothing and UncertifiedBounded and HandoffCutIsExact
     and TransferAtCertifiedHead and TransferFollowsPublish and DroppedNeverReturns and UnnamedHoldsNothing
     and ColdOpenIsEmpty and ClosedEndExact and TransferNamesOwnCheckpoint and AttemptsApart and NoLateReturn
-    and DamageFromFault and LostBlockReported and LandingsWithinRun and TransferKeepsRecord
+    and DamageFromFault and LostBlockReported and LandingsWithinRun and TransferKeepsRecord and DrainLossAccountsDamage
 
   val witnessRecovered = ev == "recover" and recovered.size() >= 1
   val witnessDamage = ev == "recover" and damage
@@ -888,6 +910,8 @@ module suffix {
   val witnessHandoffInsertLoaded = ev == "handoffRecover" and not(damage) and recovered == prior._1
     and recovered.exists(r => not(base.contains(r)))
   val witnessHandoffInsertAndRemoval = witnessHandoffInsertLoaded and base.exists(r => excludedIds.contains(r.id))
+  /// A successor falls back behind a host loss that ended a drain phase.
+  val witnessDrainLostDamaged = ev == "fallBack" and drainLoss != noLoss
 }
 
 /// The suffix model's free scheduler with a close of the tenure's admission, which is one-way: no action of the tenure
@@ -975,6 +999,7 @@ module suffixClosed {
     S::before' = S::before, S::removedIds' = S::removedIds, S::tombAt' = S::tombAt, S::insAt' = S::insAt,
     S::damagedLsns' = S::damagedLsns, S::missed' = S::missed, S::gone' = S::gone,
     S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor, S::sealedRecord' = S::sealedRecord,
+    S::drainLoss' = S::drainLoss,
     S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
     S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
   }

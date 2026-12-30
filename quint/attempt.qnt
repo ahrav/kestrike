@@ -83,7 +83,7 @@ module suffixAttempt {
     S::held' = S::held, S::payload' = S::payload, S::liveAt' = S::liveAt, S::durableLive' = S::durableLive,
     S::before' = S::before, S::removedIds' = S::removedIds, S::tombAt' = S::tombAt, S::insAt' = S::insAt,
     S::damagedLsns' = S::damagedLsns, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
-    S::sealedRecord' = S::sealedRecord,
+    S::sealedRecord' = S::sealedRecord, S::drainLoss' = S::drainLoss,
     S::missed' = S::missed, S::gone' = S::gone,
     S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
     S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,

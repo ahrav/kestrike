@@ -94,13 +94,23 @@ int32_t kestrike_start(const kestrike_config *config,
 		_exit(SCRIPTED_UNGUARDED);
 	if (scripted("KESTRIKE_SCRIPT_START", "panicked"))
 		return KESTRIKE_PANICKED;
+	if (scripted("KESTRIKE_SCRIPT_START", "contained")) {
+		/* A contained start: two stages held, and no token. */
+		memset(result, 0, sizeof *result);
+		result->held_present = KESTRIKE_PRESENT;
+		result->held_count = 2;
+		result->held[0] = KESTRIKE_START_STAGE_ARENA;
+		result->held[1] = KESTRIKE_START_STAGE_ENVIRONMENT;
+		return KESTRIKE_START_CONTAINED;
+	}
 	if (scripted("KESTRIKE_SCRIPT_START", "refused"))
 		return KESTRIKE_START_CONFIG_MAPPINGS;
 	for (stage = 0; stage < sizeof stages / sizeof stages[0]; stage++)
 		if (scripted("KESTRIKE_SCRIPT_START", stages[stage].word))
 			return stages[stage].number;
-	result->runtime.slot = 0;
+	memset(result, 0, sizeof *result);
 	result->runtime.generation = 1;
+	result->held_present = KESTRIKE_ABSENT;
 	return KESTRIKE_OK;
 }
 
@@ -163,12 +173,13 @@ int32_t kestrike_completion_release(kestrike_handle_token handle,
 }
 
 /*
- * A stop with nothing held and its outcome present, but under two scripts,
- * each a report that a stop which returns can give: `held`, the header pool
- * held beside the contained outcome, a release held ahead of the
- * registration's undo, where the stop contained the runtime; and
+ * A stop with nothing held and its outcome present, but under three
+ * scripts, each a report that a stop which returns can give: `held`, the
+ * header pool held beside the contained outcome, a release held ahead of
+ * the registration's undo, where the stop contained the runtime;
  * `held-stopped`, the port's close held beside the stopped outcome, behind a
- * proven stop.
+ * proven stop; and `noticed`, a stop that returned on a containment's
+ * notice, with no release read and one stage of the start named.
  */
 int32_t kestrike_stop(kestrike_runtime_token runtime,
 		      kestrike_stop_report *report)
@@ -182,8 +193,15 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 		return KESTRIKE_REFUSED;
 	memset(report, 0, sizeof *report);
 	report->held_present = KESTRIKE_ABSENT;
+	report->stages_present = KESTRIKE_ABSENT;
 	report->outcome_present = KESTRIKE_PRESENT;
 	report->outcome = KESTRIKE_OUTCOME_STOPPED;
+	if (scripted("KESTRIKE_SCRIPT_STOP", "noticed")) {
+		report->stages_present = KESTRIKE_PRESENT;
+		report->stages_count = 1;
+		report->stages[0] = KESTRIKE_START_STAGE_ARENA;
+		report->outcome = KESTRIKE_OUTCOME_CONTAINED;
+	}
 	if (held || scripted("KESTRIKE_SCRIPT_STOP", "held-stopped")) {
 		report->held_present = KESTRIKE_PRESENT;
 		report->held = KESTRIKE_RELEASE_PORT_CLOSE;
