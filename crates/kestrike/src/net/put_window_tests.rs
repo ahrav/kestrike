@@ -15,7 +15,7 @@ use super::put_tests::{
     Scene, error, fenced_coverage, lending_storage, prepare, request, scene_roomy_over, scene_with,
     versions,
 };
-use super::put_turn_tests::{THREE, Upload, piece};
+use super::put_turn_tests::{THREE, Upload, piece, ready};
 
 const PEER: usize = 1;
 const NAME: u8 = 5;
@@ -216,6 +216,82 @@ fn waiting(scene: &mut Scene<'_, '_>, object: &[u8]) -> (Window, u64, u32) {
         "premise: the PREPARE waits for a write command: {replies:?}"
     );
     (sent, replies[0].allocation, room)
+}
+
+fn taken_behind_its_prepare(named: bool) -> Vec<(u32, u32)> {
+    const FIRST: usize = 8_072;
+    let config = OwnerConfig {
+        batch: 16,
+        put: PutConfig {
+            copy_bytes: 17 * FRAGMENT_LEN as usize,
+            ..windowed(2).put
+        },
+        ..windowed(2)
+    };
+    let mut order = Vec::new();
+    lending(config, |mut scene| {
+        let (long, object) = (payload(45_000, 91), payload(12_000, 92));
+        let (upload, count) = ready(&mut scene, PEER, request(0, 1), NAME + 1, &long);
+        let at = request(1, 1);
+        let serial = scene.begin(PEER, at, NAME);
+        let sent = window(&mut scene, (PEER, at, NAME), &object, (FIRST, 2));
+        assert_eq!(sent.data.len(), 2, "premise");
+        let under = |header: &Header| match named {
+            true => Header {
+                flags: 0,
+                allocation: serial,
+                ..*header
+            },
+            false => *header,
+        };
+        let long_fragment = |scene: &mut Scene<'_, '_>, index| {
+            let (header, body) = piece(scene, upload, &long, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+        };
+        let dropped = scene.owner.report().dropped;
+        scene.owner.track_put_validation();
+        long_fragment(&mut scene, 0);
+        long_fragment(&mut scene, 1);
+        scene.inject(PEER, &under(&sent.lengths));
+        long_fragment(&mut scene, 2);
+        for (data, body) in &sent.data {
+            scene.inject_edited(PEER, &under(data), body, |_| {});
+        }
+        scene.polls(4);
+        assert_eq!(scene.owner.report().dropped, dropped, "named {named}");
+        let replies = scene.replies(PEER);
+        let ready = replies
+            .iter()
+            .find(|it| it.request == at && it.kind == Kind::PutReady);
+        let ready = ready.expect("the upload's READY");
+        assert_eq!((ready.flags, ready.grant), (PUT_AHEAD, 2), "named {named}");
+        let (validated, overflow) = scene.owner.put_validated();
+        assert!(!overflow);
+        let own = validated.iter().filter(|it| it.serial == serial);
+        order = own.map(|it| (it.index, it.base)).collect();
+        for index in 3..count {
+            long_fragment(&mut scene, index);
+            scene.turns(2);
+        }
+        scene.turns(12);
+        assert_eq!(scene.owner.report().dropped, dropped, "named {named}");
+        assert_eq!(counts(&scene), (0, 0, 0), "named {named}");
+        assert_eq!(scene.owner.put_report().published, 2, "named {named}");
+        assert_eq!(scene.fetch(NAME), object);
+        scene.reopen(PEER);
+        assert_eq!(scene.fetch(NAME + 1), long);
+    });
+    order
+}
+
+#[test]
+fn two_fragments_that_name_their_serial_stay_behind_their_prepare_in_the_order_of_two_flagged_ones()
+{
+    let [flagged, named] = [false, true].map(taken_behind_its_prepare);
+    let mut indexes: Vec<u32> = flagged.iter().map(|(index, _)| *index).collect();
+    indexes.sort_unstable();
+    assert_eq!(indexes, [0, 1], "premise: each fragment is taken once");
+    assert_eq!(named, flagged);
 }
 
 #[test]

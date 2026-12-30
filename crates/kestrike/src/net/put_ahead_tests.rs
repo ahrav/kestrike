@@ -168,8 +168,7 @@ fn a_prepare_that_comes_again_behind_a_fragment_taken_ahead_draws_ready_and_then
     });
 }
 
-#[test]
-fn three_uploads_whose_three_frames_stand_behind_a_long_fragment_in_one_batch_drop_no_frame() {
+fn three_uploads_behind_a_long_fragment(named: [bool; 2]) {
     let config = OwnerConfig {
         batch: 16,
         put: PutConfig {
@@ -183,23 +182,40 @@ fn three_uploads_whose_three_frames_stand_behind_a_long_fragment_in_one_batch_dr
     scene_roomy_over(storage, config, &PRINCIPALS, |mut scene| {
         let long = payload(45_000, 4320);
         let (upload, count) = ready(&mut scene, 0, request(0, 1), 5, &long);
+        let uploads = [(0, 1, 6), (1, 0, 7), (1, 1, 8)];
+        let serials = uploads.map(|(peer, slot, name)| match named[0] {
+            true => scene.begin(peer, request(slot, 1), name),
+            false => 0,
+        });
         let dropped = scene.owner.report().dropped;
         let long_fragment = |scene: &mut Scene<'_, '_>, index| {
             let (header, body) = piece(scene, upload, &long, index);
             scene.inject_edited(0, &header, &body, |_| {});
         };
         long_fragment(&mut scene, 0);
-        let uploads = [(0, 1, 6), (1, 0, 7), (1, 1, 8)];
         let object = |name: u8| payload(1000, u64::from(name));
-        for (peer, slot, name) in uploads {
+        for ((peer, slot, name), serial) in uploads.into_iter().zip(serials) {
             let at = request(slot, 1);
             let (begin, lengths, data, body) = set_of(&mut scene, (peer, name), at, &object(name));
-            scene.inject(peer, &begin);
+            let [lengths, data] = [(lengths, named[0]), (data, named[1])].map(|(header, named)| {
+                let (flags, allocation) = if named { (0, serial) } else { (PUT_AHEAD, 0) };
+                Header {
+                    flags,
+                    allocation,
+                    ..header
+                }
+            });
+            if !named[0] {
+                scene.inject(peer, &begin);
+            }
             scene.inject(peer, &lengths);
+            if peer == 0 {
+                long_fragment(&mut scene, 1);
+            }
             scene.inject_edited(peer, &data, &body, |_| {});
         }
         scene.turns(4);
-        for index in 1..count {
+        for index in 2..count {
             long_fragment(&mut scene, index);
             scene.turns(2);
         }
@@ -213,6 +229,21 @@ fn three_uploads_whose_three_frames_stand_behind_a_long_fragment_in_one_batch_dr
             assert_eq!(scene.fetch(name), object(name));
         }
     });
+}
+
+#[test]
+fn three_uploads_whose_three_frames_stand_behind_a_long_fragment_in_one_batch_drop_no_frame() {
+    three_uploads_behind_a_long_fragment([false, false]);
+}
+
+#[test]
+fn three_uploads_whose_prepare_and_fragment_name_the_serial_between_long_fragments_drop_no_frame() {
+    three_uploads_behind_a_long_fragment([true, true]);
+}
+
+#[test]
+fn three_uploads_whose_prepare_names_the_serial_ahead_of_a_flagged_fragment_drop_no_frame() {
+    three_uploads_behind_a_long_fragment([true, false]);
 }
 
 #[test]
