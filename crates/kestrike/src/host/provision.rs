@@ -281,7 +281,9 @@ impl fmt::Display for Unplaced {
 /// or an entry that a removal of the mark set aside. The three record files of the supervisor stand under the
 /// names the supervisor's shell gives them (`bind::supervise`), and a reset empties them in place; the kill
 /// file stands under the name the lab exercise's kill replaces it by, and a reset leaves it, as it leaves
-/// the witness file and a nomination's log, which the next nomination replaces. A record's
+/// the witness file and a nomination's log, which the next nomination replaces: until then the first look
+/// of a waiting owner delivers the witness file a reset left, and its wait judges that witness as any
+/// other (NO-AUTHORITY in `bind::supervise::witness`). A record's
 /// staging name is refused ahead of this, wherever its file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();

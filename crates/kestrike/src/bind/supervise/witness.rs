@@ -4,10 +4,12 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - CODEC-BYTES: the file holds one `Nominate` message of the link codec at the link's version, its
-//!   [`NOMINATE_LEN`] bytes and no other byte. [`witnessed`] writes what `link::encode` gives, and
-//!   [`delivered`] takes what `link::decode` reads as a nomination: a file of another length, version or
-//!   kind, one a field of which lies outside its type among them, is refused and stays.
+//! - CODEC-BYTES: the file holds one `Nominate` message of the link codec, its [`NOMINATE_LEN`] bytes and
+//!   no other byte. [`witnessed`] writes what `link::encode` gives, at the link's version, and
+//!   [`delivered`] takes what `link::decode` reads as a nomination, at any version the link reads, whose
+//!   nomination has one layout: a file of another length or kind, of a version outside those the link
+//!   reads, or one a field of which lies outside its type, is refused and stays. No build wrote a
+//!   witness at an earlier version than the link's own.
 //! - WHOLE-OR-EARLIER: [`witnessed`] replaces the file through the staged rename that the open file's one
 //!   writer uses, so a reader finds the earlier witness or the new one, whole. It takes no lock, the owner
 //!   lock least of all, which the standby's owner holds for its whole run: its caller runs one nomination at
@@ -27,8 +29,11 @@
 //! - NO-AUTHORITY: a witness starts a takeover sequence and decides nothing of it. The standby's wait takes
 //!   a witness only while the records name its host the enrolled standby, holds its target to the shard's
 //!   record and its expiry to the host's boot clock, and the sequence's first step and compare-and-swap
-//!   decide. So a witness of an earlier run that a state directory still holds starts nothing by itself: it
-//!   waits for the designation that the next nomination writes, and that nomination replaces it.
+//!   decide. A reset of the store keeps the file, so the first look of the next waiting owner delivers
+//!   a witness of an earlier run. The wait judges it as any other, by those conditions: a new seed's
+//!   record can hold its target again, and a later boot's clock may not have reached its expiry. A
+//!   witness that the wait so takes as live starts an attempt, which is refused with no write and no
+//!   device command while the fence's mark is missing, and the next nomination replaces the file.
 //!
 //! An empty file is no witness and stays: [`delivered`] answers as for a state directory with no file.
 

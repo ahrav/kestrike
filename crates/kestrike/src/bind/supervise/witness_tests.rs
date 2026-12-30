@@ -103,10 +103,12 @@ fn a_witness_the_inbox_refuses_stays_for_the_next_look() {
 }
 
 /// A file that holds no nomination of the link codec is refused and stays, and nothing reaches the inbox:
-/// one byte short, one byte long, another link version, another kind's bytes under the nomination's
+/// one byte short, one byte long, a link version below those the link reads, another kind's bytes under
+/// the nomination's
 /// length, a shard of zero, and a whole message of another kind. An empty file is no witness and no
-/// refusal, and it stays as well. A take that delivered whatever decoded, or that read a prefix of a
-/// longer file, fails at its row.
+/// refusal, and it stays as well. A nomination at version 13, which the link reads, is delivered as the
+/// one at the link's own version is. A take that delivered whatever decoded, or that read a prefix of a
+/// longer file, fails at its row, and one that took the link's own version alone refuses the last.
 #[test]
 fn a_file_that_holds_no_nomination_is_refused_and_stays() {
     let short = BYTES[..34].to_vec();
@@ -122,7 +124,7 @@ fn a_file_that_holds_no_nomination_is_refused_and_stays() {
     let rows = [
         ("one byte short", short),
         ("one byte long", long),
-        ("another link version", edited(1, 9)),
+        ("a version the link does not read", edited(1, 9)),
         ("another kind's byte", edited(2, 3)),
         ("a shard of zero", edited(6, 0)),
         ("a peer's read time", peer),
@@ -135,6 +137,13 @@ fn a_file_that_holds_no_nomination_is_refused_and_stays() {
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{row}");
         assert_eq!(fs::read(state.path(WITNESS_NAME)).unwrap(), bytes, "{row}");
         assert!(inbox.hold().is_empty(), "{row}");
+    }
+    {
+        let state = Scratch::new("witness-earlier");
+        state.file(WITNESS_NAME, &edited(1, 13), 0o600);
+        let (lock, inbox) = (lock(&state), Inbox::default());
+        assert!(delivered(&lock, &inbox).unwrap());
+        assert_eq!(inbox.nomination(), Some(witness(0x0102_0304_0506_0708)));
     }
     let state = Scratch::new("witness-empty");
     state.file(WITNESS_NAME, &[], 0o600);
