@@ -58,7 +58,7 @@
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
@@ -153,6 +153,7 @@ impl<P: Platform> Storage<P> {
         // An expired incumbent can never be served: no replacement check.
         let refuse_replacing = false;
         let mut next = None;
+        let mut led = None;
         let step = (refuse_replacing, report.sampled);
         let framed = self.framed_step(live, step, budget, |tables, budget| {
             let mut most = usize::MAX;
@@ -180,19 +181,21 @@ impl<P: Platform> Storage<P> {
                 true => self.by_place(tables, live, sample, visits, &mut report),
             };
             let looked = report.visited;
-            let chosen = by_place.or_else(|| {
-                sweep(
-                    tables,
-                    live,
-                    sample,
-                    visits - looked,
-                    &mut report,
-                    &mut next,
-                )
-            });
+            let (chosen, hand) = match by_place {
+                Some((victim, hand)) => (Some(victim), hand),
+                None => {
+                    let left = match ordered && owed == 0 {
+                        true => (visits - looked).min(WALK),
+                        false => visits - looked,
+                    };
+                    (
+                        sweep(tables, live, sample, left, &mut report, &mut next),
+                        None,
+                    )
+                }
+            };
             if ordered && let Some(victim) = &chosen {
-                let behind = hand_behind(live, victim);
-                self.maintain.expiry_hand.store(behind, Ordering::Relaxed);
+                led = Some(self.maintain.expiry_hands.led(live, victim, hand));
             }
             pay_visits(budget, report.visited);
             if owed != 0 {
@@ -206,6 +209,11 @@ impl<P: Platform> Storage<P> {
             self.prefetch_bucket(fingerprint, true);
         }
         report.commit = framed.commit;
+        if let Some((at, member, behind)) = led {
+            let again = matches!(framed.commit, Some(Commit::History | Commit::Contended));
+            let member = if again { member } else { behind };
+            self.maintain.expiry_hands.rest(at, (member, 0));
+        }
         // A committed removal returned an index entry and ends the owed
         // pass. The fill's next `IndexFull` refusal asks for a new one.
         if owed != 0 && matches!(framed.commit, Some(Commit::Evicted { .. })) {
@@ -341,17 +349,66 @@ pub(super) fn sweep(
     candidate
 }
 
-/// Members the scan from the hand reads in one step.
-const HAND_REACH: usize = 8;
+/// A scan from one hand visits at most `HAND_REACH` queue members.
+const HAND_REACH: usize = 128;
+
+/// Lifetimes the sweep follows at once.
+const HANDS: usize = 8;
+
+const WALK: usize = 16;
+
+const NEAR: u64 = 1_000_000_000;
 
 /// The hand that names no member.
-pub(super) const NO_HAND: u64 = u64::MAX;
+const NO_HAND: u64 = u64::MAX;
+
+pub(super) struct Hands {
+    members: [AtomicU64; HANDS],
+    due_s: [AtomicU32; HANDS],
+}
+
+impl Hands {
+    pub(super) const fn none() -> Self {
+        Self {
+            members: [const { AtomicU64::new(NO_HAND) }; HANDS],
+            due_s: [const { AtomicU32::new(u32::MAX) }; HANDS],
+        }
+    }
+
+    fn names(&self, member: u64) -> Option<usize> {
+        (0..HANDS).find(|&at| self.members[at].load(Ordering::Relaxed) == member)
+    }
+
+    fn rest(&self, at: usize, (member, due_s): (u64, u32)) {
+        let taken = self.names(member).is_some_and(|other| other != at);
+        let (member, due_s) = match taken || member == NO_HAND {
+            true => (NO_HAND, u32::MAX),
+            false => (member, due_s),
+        };
+        self.members[at].store(member, Ordering::Relaxed);
+        self.due_s[at].store(due_s, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn keep_one(&self) {
+        (1..HANDS).for_each(|at| self.rest(at, (NO_HAND, u32::MAX)));
+    }
+
+    fn led(&self, live: &Pool, victim: &Victim, hand: Option<usize>) -> (usize, u64, u64) {
+        let member = name(victim.id.slot().0, victim.id.incarnation());
+        let due = |at: &usize| self.due_s[*at].load(Ordering::Relaxed);
+        let last = || (0..HANDS).max_by_key(due).unwrap_or(0);
+        let at = hand.or_else(|| self.names(member)).unwrap_or_else(last);
+        (at, member, behind(live, victim))
+    }
+}
+
+fn name(slot: usize, incarnation: u32) -> u64 {
+    (slot as u64) << 32 | u64::from(incarnation)
+}
 
 impl<P: Platform> Storage<P> {
-    /// The step's candidate in queue order: the first scan starts at the
-    /// queue's oldest member and ends at the first member `retention` does
-    /// not keep; the second starts at the hand, reads at most
-    /// [`HAND_REACH`] members and passes living members.
+    /// `by_place` returns the candidate, if any, paired with an optional hand.
     fn by_place(
         &self,
         tables: &mut Tables<'_>,
@@ -359,15 +416,26 @@ impl<P: Platform> Storage<P> {
         sample: u64,
         visits: usize,
         report: &mut ExpiryReport,
-    ) -> Option<Victim> {
+    ) -> Option<(Victim, Option<usize>)> {
         let tail = tables.queue().tail();
-        if let Some(victim) = scan(tables, live, sample, (tail, visits, false), report) {
-            return Some(victim);
+        if let Ok(victim) = scan(tables, live, sample, (tail, visits, false), report) {
+            return Some((victim, None));
         }
-        let hand = self.maintain.expiry_hand.load(Ordering::Relaxed);
-        let from = hand_member(tables, live, hand)?;
-        let reach = (visits - report.visited).min(HAND_REACH);
-        scan(tables, live, sample, (from, reach, true), report)
+        let hands = &self.maintain.expiry_hands;
+        for at in 0..HANDS {
+            let due_s = hands.due_s[at].load(Ordering::Relaxed);
+            let reach = (visits - report.visited).min(HAND_REACH);
+            if !expired(sample, due_s) || reach == 0 {
+                continue;
+            }
+            let member = hands.members[at].load(Ordering::Relaxed);
+            let from = hand_member(tables, live, member).unwrap_or(POLICY_NONE);
+            match scan(tables, live, sample, (from, reach, true), report) {
+                Ok(victim) => return Some((victim, Some(at))),
+                Err(soonest) => hands.rest(at, soonest),
+            }
+        }
+        None
     }
 }
 
@@ -382,15 +450,13 @@ fn hand_member(tables: &mut Tables<'_>, live: &Pool, hand: u64) -> Option<u32> {
     stands.then_some(slot as u32)
 }
 
-/// The hand behind `victim`: its head-side neighbour's slot and incarnation,
-/// or [`NO_HAND`] when `victim` is the queue's newest member.
-fn hand_behind(live: &Pool, victim: &Victim) -> u64 {
+fn behind(live: &Pool, victim: &Victim) -> u64 {
     let records = live.records();
     match records[victim.id.slot().0].prev() {
         POLICY_NONE => NO_HAND,
         newer => {
             let current = records[newer as usize].ident.load(Ordering::Relaxed);
-            u64::from(newer) << 32 | u64::from(word::incarnation(current))
+            name(newer as usize, word::incarnation(current))
         }
     }
 }
@@ -409,10 +475,11 @@ fn scan(
     sample: u64,
     (from, visits, past_living): (u32, usize, bool),
     report: &mut ExpiryReport,
-) -> Option<Victim> {
+) -> Result<Victim, (u64, u32)> {
     let records = live.records();
     let mut member = from;
     let mut left = visits;
+    let mut soonest = (NO_HAND, u32::MAX);
     while member != POLICY_NONE && left > 0 {
         left -= 1;
         report.visited += 1;
@@ -429,14 +496,22 @@ fn scan(
             Some(Kept::Retain(Retained::Unpublished)) => report.unpublished += 1,
             None if expired(sample, record.expires_at_s()) => {
                 prefetch_after_choice(tables, live, slot);
-                return Some(Victim::read(live, slot, word::incarnation(current)));
+                return Ok(Victim::read(live, slot, word::incarnation(current)));
             }
-            None if past_living => {}
-            None => return None,
+            None if past_living => {
+                let due_s = record.expires_at_s();
+                if due_s < soonest.1 {
+                    soonest = (name(slot, word::incarnation(current)), due_s);
+                }
+                if expired(sample.saturating_add(NEAR), due_s) {
+                    break;
+                }
+            }
+            None => break,
         }
         member = newer;
     }
-    None
+    Err(soonest)
 }
 
 /// Asks the cache for the lines the removal of `slot` touches after the

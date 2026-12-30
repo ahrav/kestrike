@@ -140,7 +140,7 @@ use super::evict::{
     Admit, AllowanceRound, BESIDE, Commit, EvictError, EvictReport, HAND_PASS, SELECT_MIN,
     SweepWords,
 };
-use super::expire::NO_HAND;
+use super::expire::Hands;
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -260,9 +260,7 @@ pub(super) struct MaintainCursor {
     pub(super) oldest_refused: AtomicU64,
     pub(super) refused: AtomicU64,
     pub(super) hand_backs: AtomicU64,
-    /// The expiry sweep's hand: the slot, in the high half, and the incarnation of the member that stood behind
-    /// the sweep's last victim, or [`NO_HAND`].
-    pub(super) expiry_hand: AtomicU64,
+    pub(super) expiry_hands: Hands,
     pub(super) runs: RunWords,
     window: std::sync::Mutex<Window>,
     /// The inputs as the last open call left them; [`Storage::maintain_due`] compares them.
@@ -299,7 +297,7 @@ impl MaintainCursor {
             oldest_refused: AtomicU64::new(super::evict::NO_HAND_BACK),
             refused: AtomicU64::new(0),
             hand_backs: AtomicU64::new(0),
-            expiry_hand: AtomicU64::new(NO_HAND),
+            expiry_hands: Hands::none(),
             runs: RunWords::none(),
             window: std::sync::Mutex::new(Window::idle()),
             seen: Seen::none(),
@@ -941,6 +939,9 @@ impl<P: Platform> Storage<P> {
             }
             stage = stage.next();
             cursor.stage.store(stage as usize, Ordering::Relaxed);
+        }
+        if stage == MaintainStage::Headroom && report.headroom.ran {
+            (cursor.stage).store(MaintainStage::Expiry as usize, Ordering::Relaxed);
         }
         // A clean call adds the tables its Fills run covered, one for a
         // storage without an index, and done needs the run to cover every
