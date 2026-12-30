@@ -504,6 +504,10 @@ fn a_refused_manifest_is_refused_ahead_of_the_campaign() {
         (packages.exit, packages.out.as_str(), packages.err),
         (2, "", refused(PACKAGES_REFUSED))
     );
+    // A row that gives the command a manifest of its own holds that manifest as a fixture. Later changes of
+    // the committed manifest were carried into it, so it is no byte-for-byte copy of the manifest its row was
+    // recorded over. The comparison below is of the package check's output for the two paths, the explicit
+    // one and the default, and not of the manifests' bytes.
     let control = held("check_manifest_given");
     assert_eq!(
         (control.exit, control.out),

@@ -209,11 +209,11 @@ fn next_attempt_flips(stage: Stage, fault: Fault, silence: usize, flip: usize) {
         fault: Fault::None,
         ..script
     });
-    assert_eq!(twin.flips[&2], 69, "{script:?}");
+    assert_eq!(twin.flips[&2], 70, "{script:?}");
     let road = Road::run(script);
     assert_eq!(road.abandons(), [road.staged + silence], "{script:?}");
     assert_eq!(road.alarms(), Vec::<usize>::new(), "{script:?}");
-    let flips = BTreeMap::from([(1, flip), (2, 69)]);
+    let flips = BTreeMap::from([(1, flip), (2, 70)]);
     assert_eq!(road.flips, flips, "{script:?}");
     let (now, held) = (road.cell.shard(1), receipt(&road.cell, 1).unwrap());
     assert_eq!((held.attempt, held.phase), (2, Phase::Created(now.active)));
@@ -236,14 +236,14 @@ fn next_attempt_flips(stage: Stage, fault: Fault, silence: usize, flip: usize) {
 
 #[test]
 fn a_replacement_whose_attach_host_ends_behind_its_attach_record_flips_its_next_attempt() {
-    for (stage, flip) in STAGES.into_iter().zip([78, 79, 106, 79, 79, 80]) {
+    for (stage, flip) in STAGES.into_iter().zip([79, 80, 107, 80, 80, 81]) {
         next_attempt_flips(stage, Fault::Ends, 6, flip);
     }
 }
 
 #[test]
 fn a_replacement_whose_attach_host_the_directory_lists_retired_flips_its_next_attempt() {
-    for (stage, flip) in STAGES.into_iter().zip([75, 75, 100, 75, 75, 75]) {
+    for (stage, flip) in STAGES.into_iter().zip([76, 76, 101, 76, 76, 76]) {
         next_attempt_flips(stage, Fault::Retired, 0, flip);
     }
 }
@@ -261,7 +261,7 @@ fn an_attach_that_lands_on_the_abandoned_volume_changes_nothing_for_the_shard() 
     };
     let quiet = run(None);
     let abandoned = quiet.abandons()[0] - quiet.staged;
-    assert_eq!(quiet.flips, BTreeMap::from([(1, 79)]));
+    assert_eq!(quiet.flips, BTreeMap::from([(1, 80)]));
     assert!(attachments(&quiet.cell, quiet.first).is_empty());
     for behind in [20, 100] {
         let landed = run(Some(abandoned + behind));

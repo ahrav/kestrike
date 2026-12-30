@@ -25,8 +25,9 @@
 //! history that applies such an effect to a member serves the member first.
 //! An entry that leaves the set only through a cancelled or timed-out
 //! publication, replacement or invalidation, which may or may not have
-//! landed, is an unknown exclusion, since the history records no
-//! evidence that the entry left. So is an entry outside the set that is
+//! landed, is an unknown exclusion where no fact row settles it, since the
+//! history records no evidence that the entry left. So is an entry outside
+//! the set that is
 //! live-only once candidates and removals are read without those rows, except
 //! the publications and
 //! replacements of a captured key and label, and not in the whole history:

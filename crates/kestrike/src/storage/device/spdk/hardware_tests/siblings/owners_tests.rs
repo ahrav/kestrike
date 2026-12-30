@@ -136,7 +136,7 @@ impl Bench {
 
     pub(super) fn range(&self, at: usize) -> Range {
         Range {
-            name: format!("vol-0123456789abcde{}{at}", self.dirs.len()),
+            name: format!("vol-0123456789abcd{}{at}", self.dirs.len()),
             base: at as u64 * GIB,
             length: GIB,
         }

@@ -6,7 +6,8 @@
 //! definitions. A case with a recipe gains the action `recipe`, which advances `turn` and takes, at each turn,
 //! the one branch whose turn set holds that turn; its verify command steps under `recipe`. Dispatch requires a
 //! nonempty invariant name for `Command::Tlc`. The replay binds the committed traces under
-//! `crates/kestrike/src/bind/replay_fixtures` to the recipes of [`fixture_recipes`].
+//! `crates/kestrike/src/bind/replay_fixtures` to the recipes of [`fixture_recipes`]. The campaign takes each
+//! action of [`ACTIONS`] and none of [`BOOT_ACTIONS`].
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -94,6 +95,14 @@ const OUTCOMES: [&str; 14] = [
     "live-owner-refused",
 ];
 
+/// The actions of a boot's change, in the model's order behind [`ACTIONS`]: the rollback's write of the earlier
+/// record's mark, the reboot, and a function that leaves its address.
+const BOOT_ACTIONS: [&str; 3] = ["republish", "reboot", "depart"];
+
+/// The outcomes of a release behind a boot's change: the clear of an earlier record, refused and done, and a
+/// release that passed a device whose function left its address.
+const BOOT_OUTCOMES: [&str; 3] = ["clear-refused", "earlier-cleared", "left-passed"];
+
 type Edit = (&'static str, &'static str);
 
 type Setting = (&'static str, &'static str);
@@ -137,6 +146,76 @@ const BROKEN: [Broken; 4] = [
             "requests: st.requests.replaceAt(a, st.records.nth(a))",
             "requests: st.requests.replaceAt(a, DEVICES)",
         )],
+    ),
+];
+
+/// The mutants of the steps that a boot's change brings: the consultation's judgment of an earlier record and of a
+/// record of this boot, the write over the binder's earlier record, the rollback's write of that record's mark
+/// again, and the release's pass of a device.
+const BOOT_BROKEN: [Broken; 5] = [
+    (
+        "consult-passes-earlier-record",
+        "OneLiveRecordPerVfioDevice",
+        &[],
+        &[(
+            "if (st.earlier.nth(b)) names(b, d)",
+            "if (st.earlier.nth(b)) false",
+        )],
+    ),
+    (
+        "consult-by-serial-alone",
+        "WritesUnderOwnRecordOnly",
+        &[],
+        &[(
+            "else st.present.nth(b) and st.records.nth(b).contains(d)))",
+            "else names(b, d)))",
+        )],
+    ),
+    (
+        "bind-over-keeps-earlier-mark",
+        "RecordBeforeDriverExit",
+        &[],
+        &[(
+            "earlier: st.earlier.replaceAt(a, false),",
+            "earlier: st.earlier,",
+        )],
+    ),
+    (
+        "rollback-removes-earlier-record",
+        "RollbackKeepsEarlierRecord",
+        &[],
+        &[("st.pc.nth(a) == 49 implies not(st.over.nth(a)),", "true,")],
+    ),
+    (
+        "release-passes-standing-device",
+        "RecordBeforeDriverExit",
+        &[],
+        &[(
+            "filter(d => st.earlier.nth(a) or not(left(a, d)))",
+            "filter(d => st.earlier.nth(a))",
+        )],
+    ),
+];
+
+/// The witnesses of the three steps that pass a record of an earlier boot: each names its case behind
+/// `binder-reach-`, the invariant whose violation is the witness, and the state it reaches.
+const BESIDE: [(&str, &str, &str); 3] = [
+    (
+        "bind-beside-an-earlier-record",
+        "neverBindsBesideAnEarlierRecord",
+        "st.pc.nth(a) == 14 and b != a and st.earlier.nth(b) and\n      \
+         st.requests.nth(a).exists(d => st.records.nth(b).contains(d))",
+    ),
+    (
+        "bind-over-an-earlier-record",
+        "neverBindsOverAnEarlierRecord",
+        "st.pc.nth(a) == 14 and b == a and st.over.nth(a)",
+    ),
+    (
+        "release-beside-an-earlier-record",
+        "neverReleasesBesideAnEarlierRecord",
+        "st.pc.nth(a) == 35 and b != a and not(st.earlier.nth(a)) and st.earlier.nth(b) and\n      \
+         st.requests.nth(a).exists(d => st.records.nth(b).contains(d))",
     ),
 ];
 
@@ -558,18 +637,29 @@ fn cases() -> Result<Vec<Case>, Refusal> {
             .iter()
             .map(|outcome| unreached("st.outcome", outcome)),
     );
-    for (name, invariant, settings, mutations) in BROKEN {
+    let broken = |(name, invariant, settings, mutations): Broken| {
         let mut f = checked(format!("mutant-{name}"), invariant, Expected::Violation, "");
         for &(k, v) in settings {
             f.settings.insert(k.into(), v.into());
         }
         edits(&mut f, mutations);
-        fields.push(f);
-    }
+        f
+    };
+    fields.extend(BROKEN.map(broken));
     for (name, invariant, expected, extra, mutations) in STATED {
         let mut f = checked(name.into(), invariant, expected, extra);
         edits(&mut f, mutations);
         fields.push(f);
+    }
+    fields.extend(BOOT_ACTIONS.iter().map(|a| unreached("last.act", a)));
+    fields.extend(BOOT_OUTCOMES.iter().map(|o| unreached("st.outcome", o)));
+    fields.extend(BOOT_BROKEN.map(broken));
+    for (name, invariant, reached) in BESIDE {
+        let extra = format!(
+            "  val {invariant} = ACTORS.forall(a => ACTORS.forall(b => not(\n    {reached})))\n"
+        );
+        let reach = format!("reach-{name}");
+        fields.push(checked(reach, invariant, Expected::Violation, &extra));
     }
     let mut cases = vec![forms::typecheck("binder")?, forms::safety("binder")?];
     for f in fields {

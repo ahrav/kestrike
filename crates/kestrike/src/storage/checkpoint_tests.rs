@@ -1069,6 +1069,33 @@ pub(crate) fn slot_reader(
     .unwrap()
 }
 
+/// The entries of the checkpoint `named` as the slot reader loads them from `image`, the bytes of a volume from its
+/// first, with no suffix behind them; `None` where the slot does not decode whole, the reader withholds an entry for
+/// its session or the load's guard refuses them. The reader is [`slot_reader`]'s: session [`SESSION`] of [`shard`] over
+/// blocks written `Atomic`, so a whole checkpoint of a later session, another shard or sealed blocks gives `None` as
+/// well. `checkpoint_entries` of the warm load's simulation tests decodes the units with no slot reader, under a
+/// storage's geometry and as the capturing session.
+pub(crate) fn whole_entries(
+    layout: &Layout,
+    named: NamedCheckpoint,
+    limits: LoadLimits,
+    image: &[u8],
+) -> Option<Vec<CaptureEntry>> {
+    let mut reader = slot_reader(layout, named, limits, 1);
+    while let Some(range) = reader.next_read() {
+        let start = range.start() as usize;
+        reader.complete(range, &image[start..start + range.byte_len() as usize]);
+    }
+    let load = reader.load();
+    if load.damage.is_some() || load.slot_withheld != 0 {
+        return None;
+    }
+    match load.load() {
+        GuardedLoad::Warm(entries) => Some(entries),
+        GuardedLoad::Cold { .. } => None,
+    }
+}
+
 /// The load of `entries`, torn in the last unit when `tear`, through a reader over one, four or sixteen destinations
 /// whose reads complete and jobs run in random orders.
 fn streamed(
@@ -1235,6 +1262,28 @@ fn streamed_guard_equals_batch_guard() {
         all_or_nothing,
         "control: a reader that loads nothing from a damaged slot loses entries no damaged unit holds"
     );
+}
+
+#[test]
+fn a_pass_s_hold_and_its_proof_each_publish_that_the_log_awaits_its_open() {
+    use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
+    for proved in [false, true] {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        let bound = crate::storage::volume_fixture::prefix_layout(&s);
+        s.set_attached_layout(bound).unwrap();
+        (s.set_block_write(crate::storage::device::BlockWrite::Atomic)).unwrap();
+        let (bound, _) = observed_completed(&s, key(1));
+        bound.publish(TRIES, &mut budget()).unwrap();
+        let counter = s.start_capture(4, true, 4).unwrap();
+        assert!(!s.awaits_open(), "premise: the tenure requires no log yet");
+        if proved {
+            drain(&s);
+            s.cut_intact((shard(), SESSION), counter).unwrap();
+        } else {
+            s.hold_capture(counter).unwrap();
+        }
+        assert!(s.awaits_open(), "proved {proved}");
+    }
 }
 
 /// A member of an in-progress capture is removed after `t0` and its unit is reused by another key while the cut

@@ -24,6 +24,7 @@ struct Tenure {
     published: u32,
     refused: Vec<FillPublishError>,
     exit: Exit,
+    paused_us: Option<u64>,
 }
 
 fn own(record: &ShardRecord, session: u64) -> Suffix {
@@ -38,12 +39,27 @@ fn tenure(most: usize, script: impl FnMut(&Asking, &[Job]) -> bool) -> Tenure {
 fn tenure_under(
     policy: Option<CapturePolicy>,
     most: usize,
+    script: impl FnMut(&Asking, &[Job]) -> bool,
+) -> Tenure {
+    tenure_viewed(
+        crate::host::duties::tests::TEST_VIEW_US,
+        policy,
+        most,
+        script,
+    )
+}
+
+fn tenure_viewed(
+    view_us: u64,
+    policy: Option<CapturePolicy>,
+    most: usize,
     mut script: impl FnMut(&Asking, &[Job]) -> bool,
 ) -> Tenure {
     let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let asking = Asking::over(&stage.store).clocked();
         let mut duties = step_duties_on(&stage, asking.clone(), policy, STEP_US);
+        duties.periods.view_us = view_us;
         let (storage, shared) = (stage.storage, stage.store.clone());
         let mut churn = Churn::new();
         let mut jobs = Vec::<Job>::new();
@@ -96,6 +112,7 @@ fn tenure_under(
             published: churn.published,
             refused: churn.refused,
             exit: served.exit,
+            paused_us: asking.clock.get(),
         }
     })
 }
@@ -390,6 +407,36 @@ fn a_step_whose_write_is_answered_throttled_once_commits_in_its_own_job() {
             "a version rose that no acknowledged step wrote: {tenure:?}"
         );
     }
+}
+
+#[test]
+fn a_step_throttled_at_every_ask_ends_unknown_behind_its_seventh_and_the_next_step_commits() {
+    const VIEW: u64 = 2_500_000;
+    const PAUSES: [u64; 6] = [10_000, 20_000, 40_000, 80_000, 160_000, 312_500];
+    let arms = &[Arm::Throttled { commit: false }; 7];
+    let tenure = tenure_viewed(VIEW, None, 12, armed_once(arms, 2));
+    assert_eq!(tenure.exit, Exit::Stopped, "{tenure:?}");
+    let at = throttled(&tenure);
+    let (before, job) = (&tenure.jobs[at - 1], &tenure.jobs[at]);
+    let mut asks = [(Ask::Rest, Pace::Slow); 7];
+    asks[0].0 = Ask::Short;
+    assert_eq!(
+        (job.refusal, &job.asks[..]),
+        (Some(UNKNOWN), &asks[..]),
+        "{tenure:?}"
+    );
+    assert_eq!(
+        tenure.paused_us,
+        Some(PAUSES.iter().sum()),
+        "the lane pauses {PAUSES:?} us between the asks of one step"
+    );
+    assert_eq!((job.log, job.stored), (before.log, before.stored));
+    let next = &tenure.jobs[at + 1];
+    assert_eq!(
+        (next.refusal, next.asks.len(), next.stored.0),
+        (None, 1, before.stored.0.next().unwrap()),
+        "the job behind the seventh ask commits: {tenure:?}"
+    );
 }
 
 #[test]

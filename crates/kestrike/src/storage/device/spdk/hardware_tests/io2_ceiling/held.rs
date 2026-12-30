@@ -69,7 +69,7 @@ pub(super) fn guarded_lock_beside(
 const NAMED_ELSEWHERE: &str =
     "KESTRIKE_CELL_STATE: the path leads to another directory than the run's guard";
 
-/// `probe` behind a read of the cell's mark of an unproven stop in the locked directory. A mark that the cell's `marked` refuses, one of this boot among them, ends the run with the device unread, and so do a mark that cannot be read and an entry at its name that is no regular file, which is not opened. `host` gives the boot's id, and a host that gives none is refused.
+/// `probe` behind a read of the cell's mark of an unproven stop in the locked directory. A mark that the cell's `marked` refuses, one of this boot among them, ends the run with the device unread, and so do a mark that cannot be read and an entry at its name that is no regular file, which is not opened by this read, the admission's only one. The cell's own reads of the mark in the run open it for data behind a read of its type on a pin in this tree, and by its name ahead of that read in the start tree. `host` gives the boot's id, and a host that gives none is refused.
 pub(super) fn unmarked<'p>(
     host: &'p Host,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p,
@@ -77,10 +77,12 @@ pub(super) fn unmarked<'p>(
     move |lock| {
         let (_, boot) = host.instance_and_boot().ok_or("the host's identity")?;
         let held = binding::held_state(lock);
-        // An open for data runs a device's driver, so the mark's type is read by its name ahead of the cell's read of it.
-        let mark = std::fs::symlink_metadata(held.join("cell-unstopped"));
-        if mark.is_ok_and(|mark| !mark.is_file()) {
-            return Err("cell-unstopped: an entry that is no regular file".to_owned());
+        // An open for data runs a device's driver. This tree's cell reads the mark's type on a pin ahead of such an open. The start tree's cell opens the name for data and reads the type on the opened descriptor, so there this read of the type by its name is the only one ahead of that open.
+        match std::fs::symlink_metadata(held.join("cell-unstopped")) {
+            Ok(mark) if mark.is_file() => {}
+            Ok(_) => return Err("cell-unstopped: an entry that is no regular file".to_owned()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cell-unstopped: {:?}", error.kind())),
         }
         marked(&held, &boot)?;
         probe(lock)

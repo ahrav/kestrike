@@ -10,8 +10,6 @@
 //!   While it has dropped none it holds every such run; an offer to a full index keeps the larger key of the offered run and the smallest entry, and a dropped run stays free in the bitmap.
 //! - Fit rule at zero places and one part: a reservation of `n` units takes the smallest indexed key at least `(n, 0)`, the exact best fit among indexed runs shorter than `2^24 - 1` units and the lowest start among indexed runs of at least `2^24 - 1` units, and keeps the run's low `n` units.
 //!   When the index holds no fitting run, address-ordered first fit through the summaries places it; a root whose longest run is below `n` refuses after one read.
-//! - Fit rule at several parts: for `n < 256` units the lookup reads the first leaf of the lowest nonempty exact tree for lengths at least `n`. With none, or for `n >= 256`, it reads the tree of longer runs: where the volume holds runs of at least `2^24 - 1` units, whose keys hold no length, they take turns by part, and the lookup takes the lowest such run at or after the first unit of the turn's part; otherwise, and with no such run there, it reads that tree's last leaf, which holds its greatest `(len.min(2^24 - 1), start)` keys. Among a leaf's runs that hold `n` units the reservation takes the run whose part has the fewest records out, then the run whose half of the 2 GiB period of device addresses has the fewest records out, then the lowest start in an exact tree and, in the tree of longer runs, the most counted units and then the greatest key, and takes its lowest `n` units. A run counts its length; the run that ends at the payload's end counts the units from its start to the last part's even end, one stride past that part's first unit. The turn's part is the first with the fewest records out at or after the part that the free units name, one part on for each full-extent charge of units placed. A record is out while its slot is filling: from the placement of its units until its completion, the retirement of the filling slot, or the return of its reserved units; the storage counts the records of one extent. A count moves by one at each such event and stops at 255 and at zero, so past 255 records out in a part it can read low until that part's records have ended. The count orders the runs and decides nothing else, and it orders them only in a reservation whose limit is at least the bound of the span asked for, which funds the take of any run the lookup reads; under a smaller limit the reservation takes the greatest key of the last leaf, or the first key of the exact tree.
-//!   An index miss refuses while the index has dropped no run. After a drop, an index miss reads the bitmap's stretches of `n` free units in address order and takes the lowest run of `n` units that lies inside one part. A stretch that holds none lies across a part's edge, so the search passes at most one stretch an edge, and it refuses where its visits reach the share of the work bound that the searches have. All `n` units of a successful reservation lie in one part.
 //! - Bounded work: a reservation or a return counts every bitmap word and summary node its searches and its held check read, the reads a full recomputation of the summaries over its marked units makes, and every index node its lookups, insertions and removals read or rebalance, and [`work_bound`] bounds that count from the volume, the slot count and the largest extent.
 //!   A reservation preflights the limit its caller passes, refuses `NoFit` before any change when its search's visits exceed the limit, and debits its visits capped at the limit; a return counts its visits and debits nothing; a release or a service call charges the count to its caller's budget, and a reservation rollback returns uncharged within the bound the reservation preflighted.
 //! - Placeable count: the root holds the full-extent charge `c`, fixed at initialization and kept by a restore, and the sum over the maximal free runs of the parts of each run's largest multiple of `c`, at most the free units.
@@ -25,44 +23,44 @@ mod allocator;
 #[cfg(test)]
 mod allocator_tests;
 #[cfg(test)]
-mod best_fit_tests;
+test_module! { mod best_fit_tests; }
 mod bitmap;
 #[cfg(test)]
 mod bitmap_tests;
 #[cfg(test)]
-mod chunk_split_tests;
+test_module! { mod chunk_split_tests; }
 #[cfg(test)]
 mod free_runs;
 mod index;
 #[cfg(test)]
-mod index_drop_tests;
+test_module! { mod index_drop_tests; }
 #[cfg(test)]
 mod index_tests;
 mod locator;
 #[cfg(test)]
-mod ordered_tests;
+test_module! { mod ordered_tests; }
 mod partition;
 #[cfg(test)]
 mod partition_tests;
 mod parts;
 #[cfg(test)]
-mod parts_tests;
+test_module! { mod parts_tests; }
 #[cfg(test)]
-mod placeable_join_tests;
+test_module! { mod placeable_join_tests; }
 mod plan;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
-mod return_refusal_tests;
+test_module! { mod return_refusal_tests; }
 #[cfg(test)]
-mod saturated_key_tests;
+test_module! { mod saturated_key_tests; }
 mod summary;
 #[cfg(test)]
 mod summary_tests;
 #[cfg(test)]
-mod unfunded_reserve_tests;
+test_module! { mod unfunded_reserve_tests; }
 #[cfg(test)]
-mod work_limit_tests;
+test_module! { mod work_limit_tests; }
 
 pub(crate) use allocator::{
     ExtentAllocator, ExtentRefusal, ExtentRoot, HOLD_LIMIT, HoldFloor, empty_placeable,

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eviction-hand-keeps-the-newest-members-behind-a-warm-load",
+  "kind": "contract-change",
+  "changed": "The invariant of the record eviction-hand-keeps-the-newest-members, with its transition and its tests, on what holds behind a warm load. The horizon named no member for a sixteenth of a round behind any start. Behind a warm load it now begins at the oldest restored member, the hits on newer ones raise it, and the rate of the hits is read at the ends of a 256th of a round until it has sufficed once. A cold start stays as it was. The case of a load's last step under leases gives way to one of the newest tenth of 200 members, since the member of the last step now stands at the head.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eviction-hand-keeps-the-newest-members",
+    "reason": "With the members in the order of their ages and the horizon silent for a sixteenth of a round, the hand takes the newest members, whose marks no reader has set again. A list of 95 in 100 of 963,000 objects then misses 0.4 of 100 GETs in the first half round and three in 100 from the third round on. With this start it misses 0.006 and then none. Counts on a simulated device, one run a cell."
+  }
+}
