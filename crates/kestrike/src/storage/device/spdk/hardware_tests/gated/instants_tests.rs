@@ -22,6 +22,7 @@ use super::instants::{
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, rig, shape, tenured_by};
+use super::pass::{Order, Removal, Stage as PassStage};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
@@ -37,11 +38,22 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_eight_words_an_empty_word_is_none_and_another_word_is_refused() {
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
         ("suffix-write-outstanding", Instant::SuffixWrite),
         ("streaming", Instant::Streaming),
+        ("walk-done", Instant::Pass(PassStage::WalkDone)),
+        ("unit-written", Instant::Pass(PassStage::UnitWritten)),
+        ("units-verified", Instant::Pass(PassStage::UnitsVerified)),
+        (
+            "publish-submitted",
+            Instant::Pass(PassStage::PublishSubmitted),
+        ),
+        (
+            "publish-committed",
+            Instant::Pass(PassStage::PublishCommitted),
+        ),
     ];
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
@@ -59,15 +71,79 @@ fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_re
         ("STREAM_PACE_MS", ""),
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
-    for word in ["Streaming", "payload", "suffix-write-outstanding ", ASKED] {
+    for word in [
+        "Streaming",
+        "payload",
+        "suffix-write-outstanding ",
+        "idle",
+        ASKED,
+    ] {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
-        let words = "payload-write-outstanding, suffix-write-outstanding, streaming";
+        let words = words.map(|(word, _)| word).join(", ");
         assert_eq!(
             refused,
             format!("KESTRIKE_CELL_INSTANT: it admits one of {words}"),
             "{word:?}"
         );
     }
+}
+
+#[test]
+fn the_leave_word_is_mutation_and_no_start_hands_it_to_its_unit() {
+    let left = |word: Option<&str>| {
+        Given::default().leaving(&|name| {
+            assert_eq!(name, "KESTRIKE_CELL_LEAVE");
+            word.map(std::ffi::OsString::from)
+        })
+    };
+    for unset in [None, Some("")] {
+        assert_eq!(left(unset), Ok(Given::default()), "{unset:?}");
+    }
+    let leaving = left(Some("mutation")).unwrap();
+    assert!(leaving.leaves && leaving.passed().is_empty());
+    let refused = left(Some("mutations")).unwrap_err();
+    assert_eq!(refused, "KESTRIKE_CELL_LEAVE: it admits mutation");
+    let streaming = given(&[("INSTANT", "streaming")]).unwrap();
+    assert_eq!(
+        streaming.leaving(&|_| Some("mutation".into())),
+        Err("KESTRIKE_CELL_LEAVE: it admits no word beside streaming".to_owned())
+    );
+    // The command reads the host, so its source holds that it takes the word.
+    let source = include_str!("crash.rs");
+    let body = &source[source.find("\npub(crate) fn fill_command(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    assert_eq!(body.matches("Given::read(var)?.leaving(var)?").count(), 1);
+}
+
+/// A pass that left `idle` and came back to it ended, whether or not it published.
+#[test]
+fn an_ordered_pass_that_ends_short_of_its_instant_is_the_last_of_its_tenure() {
+    use crate::failover::records::NamedCheckpoint;
+    use crate::host::lane::{PASS_HOOK, Point};
+    let first = Some(NamedCheckpoint {
+        slot: 1,
+        session: 7,
+        capture: 1,
+        units: 2,
+    });
+    let pass = super::pass::Pass::new(PassStage::UnitsVerified);
+    pass.plant();
+    let hook = PASS_HOOK.get().unwrap();
+    let idle = Some(Point::Idle);
+    assert!(!hook(idle, None), "no checkpoint of the tenure is named");
+    assert!(!pass.ordered(Order::Start), "the order stands");
+    assert!(!hook(None, first), "a pass that runs goes on");
+    assert!(hook(idle, first), "no pass starts without an order");
+    assert!(pass.ordered(Order::Start));
+    assert!(!hook(idle, first), "the order lets a pass start");
+    assert!(!hook(idle, first), "no pass started yet");
+    assert!(!hook(Some(Point::WalkDone), first));
+    assert!(!hook(None, None));
+    assert!(hook(idle, first), "the pass ended abandoned");
+    assert!(pass.ordered(Order::Start));
+    assert!(hook(idle, first), "a tenure takes one order");
+    assert_eq!(pass.unrecorded(), None);
+    super::pass::Pass::uproot();
 }
 
 #[test]
@@ -1557,6 +1633,7 @@ impl Handed<'_> {
             capture_lost: (LostTries::default(), 0),
             storage: self.storage,
             session: self.of.1,
+            held_invalidations: 0,
             ending: false,
             stopped: &|| false,
             dir: self.dir,
@@ -1829,6 +1906,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             capture_lost: (LostTries::default(), 0),
             storage: &storage,
             session: (7 << 32) + 1,
+            held_invalidations: 0,
             ending: false,
             stopped: &stopped,
             dir: &dir,
@@ -1949,6 +2027,75 @@ fn opened(log: &mut crate::storage::recovery::suffix::SuffixLog) -> bool {
     };
     let identity = (crate::storage::record::Crc32c::detect(), shard());
     log.open(identity, (limits, &layout), suffix, 0)
+}
+
+/// The owner took the invalidation where its count of held INVALIDATEs rose over the flight. The removal's record is
+/// then in the journal, and it is persisted once the prefix reaches the journal's end at that turn.
+#[test]
+fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_took_it() {
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    let storage = crate::storage::owner_fixture::storage(8);
+    let logged = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        log.seal_cut();
+        log.append(1, &Change::Insert(wide(1, 1, 1))).unwrap();
+        (opened, log.head())
+    });
+    assert_eq!(
+        logged.ok(),
+        Some((true, 1)),
+        "a sealed block and an open one"
+    );
+    let mut pass = super::pass::Pass::new(PassStage::PublishSubmitted);
+    let mut turned = |flight: Option<Op>, acked: u64, held_invalidations: usize| {
+        pass.note_removal(&Turn {
+            now_us: 0,
+            acts: Counts {
+                taken: 1,
+                acked,
+                flight: flight.map(|op| Request {
+                    op,
+                    key: 3,
+                    version: 1,
+                    class: 0,
+                }),
+            },
+            report: VolumeReport::default(),
+            table_commands: 0,
+            capture_lost: (LostTries::default(), 0),
+            storage: &storage,
+            session: (7 << 32) + 1,
+            held_invalidations,
+            ending: false,
+            stopped: &|| false,
+            dir: Path::new("/"),
+            publish: &|_, _| unreachable!("a turn of the pass publishes nothing"),
+        });
+        [0, 1, 2].map(|persisted| pass.stated(persisted).removal)
+    };
+    let (fills, removes) = (Some(Op::Fill), Some(Op::Invalidate));
+    let taken = [false, false, true].map(|persisted| {
+        Some(Removal {
+            key: 3,
+            version: 1,
+            persisted,
+        })
+    });
+    let rows = [
+        (fills, 0, 0, [None; 3], "a fill removes nothing"),
+        (removes, 1, 1, [None; 3], "another one is held"),
+        (removes, 1, 2, taken, "the open block stands past the head"),
+        (None, 1, 2, taken, "the wire's flight ended unanswered"),
+        (fills, 1, 2, taken, "another act flies"),
+        (None, 2, 2, taken, "that act's acknowledgment"),
+        (removes, 2, 2, taken, "the act is sent again"),
+        (None, 3, 1, [None; 3], "its own acknowledgment"),
+    ];
+    for (flight, acked, held, removal, what) in rows {
+        assert_eq!(turned(flight, acked, held), removal, "{what}");
+    }
 }
 
 #[test]
@@ -2357,6 +2504,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             capture_lost: (LostTries::default(), 0),
             storage: &storage,
             session: (7 << 32) + 1,
+            held_invalidations: 0,
             ending: false,
             stopped: &|| false,
             dir: &dir,
@@ -2471,6 +2619,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         capture_lost: (lane, 7),
         storage: &storage,
         session: (7 << 32) + 1,
+        held_invalidations: 0,
         ending: false,
         stopped: &|| false,
         dir: &dir,

@@ -111,7 +111,7 @@ use super::super::cell::commands::{
 };
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
-    Exercise, USAGE, accepted_opens, clean, end_status, in_host_time, last_start,
+    Exercise, USAGE, accepted_opens, acted, clean, end_status, in_host_time, last_start,
     opening as opened, ordinals, record_name, reserved, unbound,
 };
 use super::super::cell::inputs::{Base, Reader};
@@ -654,7 +654,8 @@ pub(super) fn settled(
 
 pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
-    let read = stated_as(var, caller).and_then(|exercise| Ok((exercise, Given::read(var)?)));
+    let read =
+        stated_as(var, caller).and_then(|exercise| Ok((exercise, Given::read(var)?.leaving(var)?)));
     match read {
         Ok((exercise, given)) => {
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
@@ -662,6 +663,32 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
         }
         Err(why) => usage(&why),
     }
+}
+
+/// `left` sends the pattern as the standing fill does, up to the fill of its last key, and leaves that fill and
+/// every act behind it unsent. The pattern that a fill sends is one round, also behind a former owner's or a
+/// generation change's rows, so the first fill of that key is the round's.
+///
+/// # Errors
+///
+/// As the standing fill: the failure of an act, and of the line `FILLED`, which counts the acts sent.
+fn left(
+    call: &mut dyn Call,
+    book: &mut Book,
+    session: u64,
+    pattern: &Pattern,
+) -> Result<(), String> {
+    let mut sent = 0_u64;
+    for act in pattern.steps() {
+        if (act.op, act.key + 1) == (Op::Fill, pattern.keys) {
+            break;
+        }
+        acted(call, book, session, pattern, act)?;
+        sent += 1;
+    }
+    let line = json!({"acts": sent, "session": session}).to_string();
+    tagged(&mut Printed, "FILLED", &line)
+        .map_err(|error| format!("standard output: {:?}", error.kind()))
 }
 
 /// `filling` sends the cycle's pattern through the standing fill and goes on as `given`'s instant says, under
@@ -672,7 +699,10 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// sends nothing more, and its wait ends with the channel or at the limit. Beside `streaming` the fill asks for
 /// the record behind the acknowledgment of half of the first fills, relays it once it stands and streams behind
 /// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
-/// owed. The watcher and the settlement take a record only under the session of the last start's open record.
+/// owed. It does the same beside an instant of the pass, which it relays none of: the pass starts behind the fill,
+/// on another command's order. Where `given` leaves the pattern's end, it sends the acts that [`left`] does and
+/// waits for those. The watcher and the settlement take a record only under the session of the last start's open
+/// record.
 /// Behind a pattern or a stream that it sent whole, a fill at a held instant or behind its published ask waits
 /// for the relay to its limit; a streaming fill whose ask could not be published waits for no relay and sends
 /// no stream, and a stream begins no refill and no pause behind a read that finds the watcher ended with an
@@ -834,7 +864,9 @@ pub(super) fn filling_with<C: Call>(
     let limit = &Mutex::new(None);
     let unrelayed = &noted.lost;
     let half = asks_behind(exercise.keys);
-    let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));
+    // The instant that the fill itself serves: at an instant of the pass it serves none.
+    let instant = given.instant.filter(|instant| instant.pass().is_none());
+    let ask = (instant == Some(Instant::Streaming)).then_some((at, half, asking));
     let any_launch = Base {
         launch: None,
         ..base.clone()
@@ -912,7 +944,7 @@ pub(super) fn filling_with<C: Call>(
         // closed the word, also where the scope unwinds, so no watcher takes the word behind a failure that is told.
         let held = Deferred::begin();
         let ended = Ended(done, word);
-        let watcher = (given.instant).map(|instant| {
+        let watcher = instant.map(|instant| {
             let (asks, ends) = ((asking, sent), (done, word));
             Box::new(move || {
                 let of = (instant, session, exercise.keys);
@@ -930,8 +962,13 @@ pub(super) fn filling_with<C: Call>(
                 return (0, Ok(()), Err(unstarted));
             }
         };
-        let standing = commands::filled(exercise, noting);
-        let behind = match (standing, given.instant) {
+        let standing = match given.leaves {
+            false => commands::filled(exercise, noting),
+            true => commands::filled_by(exercise, noting, |call, book, (.., session), acts| {
+                left(call, book, session, acts)
+            }),
+        };
+        let behind = match (standing, instant) {
             (0, None) => noted.session().and_then(|session| {
                 let counted = (noted.acked.get(), session);
                 settled(at, counted, (&mut *clock, &mut *pause))
@@ -967,7 +1004,7 @@ pub(super) fn filling_with<C: Call>(
     // The watcher relays only where it took the word, and a call's error closes the word where it is open: beside
     // a relayed instant each error of a call found the word taken.
     let cut = (noted.failed.into_inner()).filter(|(why, _)| unanswered(why));
-    match (given.instant, standing, behind) {
+    match (instant, standing, behind) {
         (None, 0, Err(why)) => failed(&why),
         (None, exit, _) => exit,
         (Some(_), 0, Ok(())) if relayed => 0,
@@ -1169,6 +1206,8 @@ impl Interrupted {
     }
 
     /// `halved` holds the start's record to [`halfway`] of `keys` keys where it is a hold's record or names a range.
+    /// The record of a hold of the pass is none of these: a command orders that hold, whatever the count of the
+    /// acknowledged acts.
     /// `reuse` and `check` call it with their exercise's count of keys, which the owner's command hands its watch,
     /// for each interrupted start whose record they read. The watcher of a fill holds a hold's record to the same
     /// count ahead of its relay.
@@ -1177,7 +1216,10 @@ impl Interrupted {
     ///
     /// `halved` returns the error of [`halfway`] for such a record.
     fn halved(&self, keys: u64) -> Result<(), String> {
-        let claims = |record: &&Record| record.ask.is_none() || !record.ranges.is_empty();
+        let claims = |record: &&Record| {
+            let parked = record.ask.is_none() && record.pass.is_none();
+            parked || !record.ranges.is_empty()
+        };
         let claim = self.record.as_ref().filter(claims);
         claim.map_or(Ok(()), |record| halfway(record, self.ordinal, keys))
     }
@@ -1778,7 +1820,9 @@ pub(super) struct Stream {
 /// an ask's number, a number that is not held to the fill's own ask; the reuse
 /// record covers fewer ranges than the record names and names no hit with other bytes, at which
 /// a reuse ends; or the instant is `streaming` and the interrupted session's rows behind the stream's `acts`
-/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill.
+/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill. A cycle behind a start
+/// that was armed at an instant of the pass is no result either: the rules here read a parked owner, and an owner
+/// that holds its pass serves on behind its record.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -1789,6 +1833,12 @@ pub(super) fn unreached(
         .instant()
         .filter(|instant| instant.point().is_none())?;
     let (start, word) = (interrupted.ordinal, instant.word());
+    if instant.pass().is_some() {
+        return Some(format!(
+            "start {start} was armed with {word}, an instant of the capture pass, and no rule of this check \
+             judges a cycle behind one"
+        ));
+    }
     let Some(record) = &interrupted.record else {
         return Some(format!(
             "start {start} was armed with {word} and its owner left no record"
