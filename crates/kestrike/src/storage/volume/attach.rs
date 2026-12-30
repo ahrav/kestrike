@@ -480,6 +480,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) segment_end: u64,
     pub(super) sent_end: u64,
     pub(super) adjoining: bool,
+    pub(super) company: super::write::Company,
     pub(super) runs: Box<[super::write::Run<'a>]>,
     pub(super) open_runs: std::collections::VecDeque<u32>,
     pub(super) idle_runs: Vec<u32>,
@@ -846,6 +847,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             segment_end: 0,
             sent_end: 0,
             adjoining: false,
+            company: super::write::Company::Comes,
             runs: (0..run_records(storage.write_join, depth))
                 .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
                 .collect(),
