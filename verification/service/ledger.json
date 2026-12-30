@@ -75,7 +75,7 @@
         "path": "crates/kestrike/src/bind/binder.rs",
         "old": "let ahead = inputs([set_mtu, link]",
         "new": "let ahead = inputs([link, set_mtu]",
-        "expect": "networkBatch"
+        "expect": "network command 0 is ip link set dev if6 up"
       },
       "oracle": "The model's recorded state after each action, from traces the model wrote.",
       "depends_on": [
