@@ -480,6 +480,9 @@ const PRESSURE: Shape = Shape {
 /// `narrate::rules`), which also judges the pressure profile's runs: a
 /// complete GET's bytes are exactly one upload of its key at its uploaded
 /// length.
+///
+/// At `same_time = 400`, 259 of the roots 1 to 500 end inconclusive. At
+/// `same_time = 800`, all 500 pass.
 const EXTENT: Shape = Shape {
     name: "cluster-extent",
     sizes: &[EXTENT_PAYLOAD as u32],
