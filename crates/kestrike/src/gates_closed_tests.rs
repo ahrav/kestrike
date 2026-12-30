@@ -3109,8 +3109,8 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             NOMINATE,
-            "#[cfg(kestrike_lab)]\npub fn lab_nominate<S: Store>(",
-            "#[cfg(any(test, kestrike_lab))]\npub fn lab_nominate<S: Store>(",
+            "#[cfg(kestrike_lab)]\npub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(",
+            "#[cfg(any(test, kestrike_lab))]\npub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(",
             "clause 7: crates/kestrike/src/host/nominate.rs: a build without kestrike_lab compiles lab_nominate",
         ),
         (

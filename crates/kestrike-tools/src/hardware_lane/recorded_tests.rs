@@ -50,7 +50,7 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// recorded rows read neither text, name no role of an added profile, sum a role's seconds
 /// from no input of a case and from no disposition, and write every field of that envelope
 /// themselves where they read the row as supported, so they replay over these bytes.
-pub(crate) const REPLAYED: &str = "99693208f2d9e033d4699ef55e4897be45e6abf6";
+pub(crate) const REPLAYED: &str = "36d031950367ed47ded2b2e329e0b55ae797c366";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =
