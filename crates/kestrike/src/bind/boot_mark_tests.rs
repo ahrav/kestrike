@@ -1515,6 +1515,15 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
     assert_eq!(state.entries(), [], "no entry is left");
 }
 
+/// Binds the file `probe` of `root`, which it makes, over itself: a copy's first act behind its namespaces,
+/// ahead of every lock, lay, admission and removal of its case, which asks the kernel for a mount and calls
+/// nothing the case tests. Its refusal alone is the case's not-run path.
+fn probed(root: &Path) -> Result<(), i32> {
+    let probe = root.join("probe");
+    fs::write(&probe, "").map_err(|_| NO_PLACE)?;
+    mount_code(&probe, &probe, c"", libc::MS_BIND)
+}
+
 /// The name the case of a covered lay moves the laid entry to: no name of the form a removal sets the mark
 /// aside to, so no admission lists it.
 const LAID: &str = "laid";
@@ -1525,7 +1534,8 @@ const LAID: &str = "laid";
 /// file `cover` of the case's root, which holds another boot's id, over the laid entry, which stays.
 const LAYS: [(&str, bool); 2] = [("bound", true), ("covered", false)];
 
-/// Runs in a copy, in a user namespace and a mount namespace of its own. For each state directory of
+/// Runs in a copy, in a user namespace and a mount namespace of its own, behind the copy's probe
+/// ([`probed`]). For each state directory of
 /// [`LAYS`] it takes the directory's owner lock, so that the lock's descriptor is opened in the namespace
 /// that holds the mount, and lays a mark there; at the lay's directory sync, behind its link and ahead of its
 /// look, a hook makes the directory's bind. Returns five rows for each directory: the premise of what the
@@ -1534,6 +1544,7 @@ const LAYS: [(&str, bool); 2] = [("bound", true), ("covered", false)];
 /// directory's entries as the hook left them ahead of the bind.
 fn laid_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
     own_user_namespace(libc::CLONE_NEWNS)?;
+    probed(root)?;
     let cover = root.join("cover");
     let place = |path: &Path| {
         let meta = fs::metadata(path).map_err(|_| NO_PLACE)?;
@@ -1556,7 +1567,10 @@ fn laid_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
             *stands.borrow_mut() = match replaced {
                 Ok(()) => {
                     let entries = entries_of(&at);
-                    mount_code(&from, &over, c"", libc::MS_BIND).map(|()| entries)
+                    // The copy's probe made a bind ahead of this one, inside no lay: a refusal here is
+                    // no host that mounts nothing.
+                    let bound = mount_code(&from, &over, c"", libc::MS_BIND);
+                    bound.map(|()| entries).map_err(|_| NOT_COVERED)
                 }
                 Err(_) => Err(NO_PLACE),
             };
@@ -1606,8 +1620,10 @@ fn laid_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
 /// of a removal behind that look. Read outside that namespace, where no mount covers them, each directory's
 /// entries stand as the writer left them, by their inodes and their bytes, and so does the covering file of
 /// the second. The case mounts in a user namespace and a mount namespace of a copy's own: where its host
-/// refuses the user namespace, the wait for the copy fails with that refusal, and where it refuses the
-/// mount, the case is not run. A lay that looks by device and inode fails it: in the first directory it
+/// refuses the user namespace, the wait for the copy fails with that refusal. Where the host refuses the
+/// copy's first bind, of a scratch file over itself and ahead of every lock and lay, the case is not run,
+/// and a later bind that is refused fails it. A lay that looks by device and inode fails it: in the first
+/// directory it
 /// answers that the mark stands, and in the second it refuses as `Displaced`. So does a look that compares
 /// device and inode ahead of the mount, by the second directory's answer, and a lay that runs a removal
 /// under the cover, by the rows of the steps.
@@ -2091,15 +2107,6 @@ fn apart_from(over: &Path) -> Result<fs::File, i32> {
         libc::unshare(libc::CLONE_NEWNS) == 0 && libc::umount2(over.as_ptr(), libc::MNT_DETACH) == 0
     };
     moved.then_some(left).ok_or(NO_NAMESPACE)
-}
-
-/// Binds the file `probe` of `root`, which it makes, over itself: a copy's first act behind its namespaces,
-/// ahead of every lock, lay, admission and removal of its case, which asks the kernel for a mount and calls
-/// nothing the case tests. Its refusal alone is the case's not-run path.
-fn probed(root: &Path) -> Result<(), i32> {
-    let probe = root.join("probe");
-    fs::write(&probe, "").map_err(|_| NO_PLACE)?;
-    mount_code(&probe, &probe, c"", libc::MS_BIND)
 }
 
 /// Plays the other writer of the case of a removal under a mount in the state directory `dir`, at one step
