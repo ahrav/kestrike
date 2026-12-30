@@ -127,24 +127,26 @@ impl Made {
             "\"refusal\": \"1 climbs read unsettled and hold no ceiling\", \"exit\": 1",
         );
         let digest = sha256::hex(sizes.as_bytes());
-        let rung = |depth: u64, queues: u64, rate: u64| {
+        let rung = |(load, size): (&str, &str), depth: u64, queues: u64, rate: u64| {
             format!(
-                "{{\"road\": \"spdk\", \"serial\": \"DRIVE{drive}\", \"load_ahead_s\": 20, \
+                "{{\"road\": \"spdk\", \"serial\": \"DRIVE{drive}\", \"nsid\": 1, \
+                 \"load\": \"{load}\", \"size\": {size}, \"load_ahead_s\": 20, \
                  \"depth\": {depth}, \"queues\": {queues}, \
                  \"payload_bytes_per_s\": {rate}}}"
             )
         };
+        let own = (self.pattern(), "\"workload\"");
         let rungs = [
-            rung(16, 1, 4_000_000_000),
-            rung(32, 1, 4_500_000_000),
-            rung(32, 2, CEILING),
+            rung(own, 16, 1, 4_000_000_000),
+            rung(own, 32, 1, 4_500_000_000),
+            rung(own, 32, 2, CEILING),
         ];
         let other = |load: &str, size: &str, bound: &str| {
             format!(
                 "{{\"load\": \"{load}\", \"size\": {size}, \"bound\": \"{bound}\", \"ceiling\": \
                  {{\"payload_bytes_per_s\": 1000}}, \"held_rung\": 0, \"least_in_flight\": 9000, \
                  \"rungs\": [{}]}}",
-                rung(256, 1, 1000)
+                rung((load, size), 256, 1, 1000)
             )
         };
         let mut climbs = vec![other(self.pattern(), "8192", "unsettled")];
@@ -1843,14 +1845,14 @@ fn a_phase_under_another_name_or_without_an_owner_and_a_rung_of_another_drive_ar
     let climbed: Edit = |name, text| match name {
         "sweep-0" => swapped(
             text,
-            "\"DRIVE0\", \"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2,",
-            "\"DRIVE9\", \"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2,",
+            "\"road\": \"spdk\", \"serial\": \"DRIVE0\"",
+            "\"road\": \"spdk\", \"serial\": \"DRIVE9\"",
         ),
         _ => text,
     };
     refused(
         "unread",
-        &["sweep-0 has a rung of no drive it names"],
+        &["sweep-0: climbs.3.rungs.2.serial is of no drive it names"],
         &edited("hit", "half", climbed),
     );
 }
@@ -3452,7 +3454,9 @@ fn swept_on_both_roads(text: String, road: &str, map: &str) -> String {
     let own = format!("{held}\"road\": \"{road}\", \"processor_queues\": {map}, ");
     let ceilings = format!(
         "\"ceilings\": [{{\"load\": \"random-read\", \"size\": \"workload\", \
-         \"road\": \"{road}\", \"ceiling\": {{\"payload_bytes_per_s\": {CEILING}}}}}], \"climbs\": ["
+         \"road\": \"{road}\", \"ceiling\": {{\"payload_bytes_per_s\": {CEILING}}}, \
+         \"roads\": [{{\"road\": \"{road}\", \"bound\": \"drive\", \"bytes_per_s\": {CEILING}, \
+         \"p99_ns\": 1}}]}}], \"climbs\": ["
     );
     swapped(swapped(text, held, &own), "\"climbs\": [", &ceilings)
 }

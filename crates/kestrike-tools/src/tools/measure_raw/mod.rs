@@ -67,7 +67,7 @@ pub use run::run;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub(super) use {
-    disk::{divided, local_volume, offered, processors},
+    disk::{Bound, Reached, better, divided, local_volume, offered, processors},
     inputs::{LIMIT_MAX_S, number},
 };
 

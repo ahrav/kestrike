@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use super::NAME;
 use super::figure::Figures;
 use super::record;
-use super::share;
 use super::unit::{self, Host};
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
@@ -218,21 +217,17 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     if let Err(error) = catch_file_size_signal() {
         return said(&format!("SIGXFSZ cannot be caught: {error}"), 2);
     }
-    match args.split_first() {
-        Some((word, rest)) if word == "share" => return share::run(rest),
-        #[cfg(all(
-            target_pointer_width = "64",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        Some((word, rest)) if word == "start" || word == "run" => {
-            let run = word == "run";
-            return if run {
-                super::run::run(top, rest)
-            } else {
-                super::start::run(rest)
-            };
+    #[cfg(all(
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if let Some((word, rest)) = args.split_first() {
+        match word.to_str() {
+            Some("share") => return super::share::run(rest),
+            Some("start") => return super::start::run(rest),
+            Some("run") => return super::run::run(top, rest),
+            _ => {}
         }
-        _ => {}
     }
     judged(args, true)
 }

@@ -3087,7 +3087,8 @@ fn share_reads_ten_records_that_judge_wrote_of_a_shape_that_states_best_fit_and_
     let split = sha256::hex(sizes.as_bytes());
     let split = format!("\"split\": {{\"workload_sha256\": \"{split}\"}}");
     let rung = format!(
-        "\"road\": \"spdk\", \"serial\": \"{FIRST}\", \"depth\": 32, \"queues\": 2, \
+        "\"road\": \"spdk\", \"serial\": \"{FIRST}\", \"nsid\": 1, \
+         \"load\": \"sequential-write\", \"size\": \"workload\", \"depth\": 32, \"queues\": 2, \
          \"payload_bytes_per_s\": 419430"
     );
     let sweep = format!(
@@ -3119,8 +3120,7 @@ fn share_reads_ten_records_that_judge_wrote_of_a_shape_that_states_best_fit_and_
             "{{{}, \"condition\": {{\"name\": \"as-found\"}}, {split}, \"fio_start_us\": {}, \
              \"length\": {{\"bytes\": 6299648}}, \"settled\": {{\"burst_s\": null, \
              \"burst_bytes\": 2097150, \"begin_us\": 25000000, \"payload_bytes_per_s\": 419430, \
-             \"bytes_per_s\": 419430}}, \"rungs\": [{{{rung}, \"nsid\": 1, \"load\": \
-             \"sequential-write\", \"pacing\": null, \"requests_per_s\": 1, \
+             \"bytes_per_s\": 419430}}, \"rungs\": [{{{rung}, \"pacing\": null, \"requests_per_s\": 1, \
              \"bytes_per_s\": 419430}}]}}",
             machine("point"),
             start(raw_slot) + 60_000_900

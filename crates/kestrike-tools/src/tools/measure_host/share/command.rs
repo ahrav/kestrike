@@ -72,8 +72,9 @@ side. No verdict stands under ten whole pairs, behind two pairs in which the cac
 as cache says of each void in the record, where a pair holds no request of the figure, and where the raw
 sides' mean is outside 0.97 to 1.05 of the ceiling at saturation.
 A refusal prints one word and the reason, for unlike with both sides' settings:
-  unread     a file or member that is absent, not read, of another digest or of no known form, or a cache side
-             whose settled bytes, rate, begin or burst its other members do not give
+  unread     a file or member that is absent, not read, of another digest or of no known form, a sweep that
+             measure-raw did not write so, or a cache side whose settled bytes, rate, begin or burst its
+             other members do not give
   unlike     sides, ceiling, series or builds of different settings, two metrics in one call, or a raw side
              of half or ninety that left out a burst of its own, by its settled or its load_ahead_s
   ceiling    a ceiling that is unsettled, absent or not of the series' drives, one of a load with a climb

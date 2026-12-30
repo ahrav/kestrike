@@ -15,13 +15,13 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
     let path = scratch.0.join("ceiling");
     let sizes = sha256::hex(b"sizes");
     let whole = format!(
-        "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \"write_cache\": \"write through\", \
+        "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \"nsid\": 1, \"write_cache\": \"write through\", \
          \"processor_queues\": [[4, 0]], \
          \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \
          \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \"sequential-write\", \
          \"size\": \"workload\", \"bound\": \"drive\", \"held_rung\": 0, \"least_in_flight\": 8, \
          \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"rungs\": [{{\"road\": \"kernel\", \
-         \"serial\": \"A\", \
+         \"serial\": \"A\", \"nsid\": 1, \"load\": \"sequential-write\", \"size\": \"workload\", \
          \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 50, \"payload_bytes_per_s\": 5}}]}}]}}"
     );
     let read = |text: &str| {
@@ -235,32 +235,42 @@ fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
     let climb = |road: &str, load: &str, bound: &str, per_s: u64| {
         format!(
             "{{\"road\": \"{road}\", \"load\": \"{load}\", \"size\": \"workload\", \
-             \"bound\": \"{bound}\", \"held_rung\": 0, \"least_in_flight\": 8, \
+             \"bound\": \"{bound}\", \"ran_out\": \"queues\", \"held_rung\": 0, \"least_in_flight\": 8, \
              \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}, \"rungs\": [{{\"road\": \"{road}\", \
-             \"serial\": \"A\", \
+             \"serial\": \"A\", \"nsid\": 1, \"load\": \"{load}\", \"size\": \"workload\", \
              \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 38, \"payload_bytes_per_s\": {per_s}}}]}}"
         )
     };
     let read = |road: &str, kernel: &str, stands: &str| {
-        let ceiling = |load: &str, road: &str, per_s: u64| {
+        let ceiling = |load: &str, road: &str, per_s: u64, roads: [(&str, u64); 2]| {
+            let [kernel, spdk] = roads.map(|(bound, rate)| {
+                format!("\"bound\": \"{bound}\", \"bytes_per_s\": {rate}, \"p99_ns\": 9")
+            });
             format!(
                 "{{\"load\": \"{load}\", \"size\": \"workload\", \"road\": {road}, \
-                 \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}}}"
+                 \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}, \"roads\": \
+                 [{{\"road\": \"kernel\", {kernel}}}, {{\"road\": \"spdk\", {spdk}}}]}}"
             )
         };
+        let through = if road == "null" { 7 } else { 4 };
         let record = format!(
-            "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \
+            "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \"nsid\": 1, \
              \"spdk\": {{\"stands\": \"{stands}\"}}, \"write_cache\": \"write through\", \"processor_queues\": [[4, 0]], \
              \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \
              \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
              \"refusal\": \"the drive came back changed\", \
              \"ceilings\": [{}, {}], \"climbs\": [{}, {}, {}, {}]}}",
-            ceiling("random-read", "\"spdk\"", 4),
-            ceiling("sequential-write", road, 5),
+            ceiling("random-read", "\"spdk\"", 4, [("drive", 3), ("drive", 4)]),
+            ceiling(
+                "sequential-write",
+                road,
+                5,
+                [(kernel, 5), ("unsettled", through)]
+            ),
             climb("kernel", "random-read", "drive", 3),
             climb("spdk", "random-read", "drive", 4),
             climb("kernel", "sequential-write", kernel, 5),
-            climb("spdk", "sequential-write", "unsettled", 7),
+            climb("spdk", "sequential-write", "unsettled", through),
         );
         fs::write(&path, record).expect("the ceiling");
         swept(&path, "A", Metric::Fill, &sizes).map(|own| (own.per_s, own.ahead_s))
@@ -292,7 +302,7 @@ fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
         (
             "\"spdk\"",
             "drive",
-            "its sequential-write climb reads unsettled",
+            "ceilings.1.road reads spdk, and its roads give kernel",
         ),
         ("7", "drive", "holds no text at ceilings.1.road"),
     ] {
@@ -307,65 +317,161 @@ fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
 }
 
 #[test]
-fn ceilings_that_do_not_agree_with_one_climb_of_the_load_are_unread() {
-    let entry = "{\"load\": \"sequential-write\", \"size\": \"workload\", \"road\": \"kernel\", \
-                 \"ceiling\": {\"payload_bytes_per_s\": 5}}";
-    let kernel = "{\"road\": \"kernel\", \"load\": \"sequential-write\", \"size\": \"workload\", \
-                  \"bound\": \"drive\", \"held_rung\": 0, \"ceiling\": {\"payload_bytes_per_s\": 5}, \
-                  \"rungs\": [{\"road\": \"kernel\", \"payload_bytes_per_s\": 5}]}";
-    let spdk = "{\"road\": \"spdk\", \"load\": \"sequential-write\", \"size\": \"workload\", \
-                \"bound\": \"drive\", \"held_rung\": 0, \"ceiling\": {\"payload_bytes_per_s\": 4}, \
-                \"rungs\": [{\"road\": \"spdk\", \"payload_bytes_per_s\": 4}]}";
-    let whole = format!(
-        "{{\"drives\": [{{\"spdk\": {{\"stands\": \"kernel\"}}}}], \"ceilings\": [{entry}], \
-         \"climbs\": [{kernel}, {spdk}]}}"
+fn a_sweep_record_that_no_sweep_wrote_is_unread_by_the_member_that_tells() {
+    let climb_of = |road: &str, per_s: u64, bound: &str| {
+        format!(
+            "{{\"road\": \"{road}\", \"load\": \"sequential-write\", \"size\": \"workload\", \
+             \"bound\": \"{bound}\", \"held_rung\": 0, \"ceiling\": {{\"payload_bytes_per_s\": \
+             {per_s}}}, \"rungs\": [{{\"load\": \"sequential-write\", \"size\": \"workload\", \
+             \"road\": \"{road}\", \"serial\": \"A\", \"nsid\": 1, \
+             \"payload_bytes_per_s\": {per_s}}}]}}"
+        )
+    };
+    let road_of = |road: &str, bound: &str, rate: u64, p99: u64| {
+        format!(
+            "{{\"road\": \"{road}\", \"bound\": \"{bound}\", \"bytes_per_s\": {rate}, \
+             \"p99_ns\": {p99}}}"
+        )
+    };
+    let (kernel, spdk) = (climb_of("kernel", 5, "drive"), climb_of("spdk", 4, "drive"));
+    let roads =
+        [("kernel", 500), ("spdk", 400)].map(|(road, rate)| road_of(road, "drive", rate, 9));
+    let entry = format!(
+        "{{\"load\": \"sequential-write\", \"size\": \"workload\", \"road\": \"kernel\", \
+         \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"roads\": [{}, {}]}}",
+        roads[0], roads[1]
     );
+    let drive =
+        "\"drives\": [{\"serial\": \"A\", \"nsid\": 1, \"spdk\": {\"stands\": \"kernel\"}}]";
+    let whole = format!("{{{drive}, \"ceilings\": [{entry}], \"climbs\": [{kernel}, {spdk}]}}");
     let read = |text: &str| {
         let sweep = Doc::read("sweep".to_owned(), text.as_bytes()).expect("one JSON value");
         climb(Metric::Fill, &sweep).map(|own| (own.path, own.payload_per_s))
     };
-    let own = read(&whole).map_err(|refusal| refusal.why);
-    assert_eq!(own, Ok(("climbs.0".to_owned(), 5.0)));
+    let taken = |text: &str| read(text).map_err(|refusal| refusal.why);
+    let first = Ok(("climbs.0".to_owned(), 5.0));
+    assert_eq!(taken(&whole), first);
+    let roadless = kernel.replacen("\"road\": \"kernel\", ", "", 1);
+    let alone = format!("{{{drive}, \"climbs\": [{roadless}]}}");
+    assert_eq!(taken(&alone), first, "one climb and no ceilings");
+    let none = whole
+        .replace(&format!(", {spdk}"), "")
+        .replace(&roads[1], "{\"road\": \"spdk\", \"bound\": \"none\"}");
+    assert_eq!(taken(&none), first, "a drive that the binder refused");
+
+    let open = spdk.replace(
+        "\"bound\": \"drive\"",
+        "\"bound\": \"unsettled\", \"ran_out\": \"queues\"",
+    );
+    let limited = whole
+        .replace(&spdk, &open)
+        .replace(&roads[1], &road_of("spdk", "unsettled", 400, 9));
+    assert_eq!(taken(&limited), first, "a road at a limit of the drive");
+    let paged = limited.replace("\"queues\"", "\"memory\"");
     let other = entry.replace("sequential-write", "random-read");
     let slower = entry.replace("\"payload_bytes_per_s\": 5", "\"payload_bytes_per_s\": 4");
-    for (from, to, reason) in [
+    let named = whole.replace(
+        "\"road\": \"kernel\", \"ceiling\"",
+        "\"road\": \"spdk\", \"ceiling\"",
+    );
+    let nulled = whole.replace(
+        "\"road\": \"kernel\", \"ceiling\"",
+        "\"road\": null, \"ceiling\"",
+    );
+    let held = |from: &str, to: &str| {
+        let (climb, rung) = kernel.split_once("\"rungs\"").expect("its rungs");
+        whole.replace(
+            &kernel,
+            &format!("{climb}\"rungs\"{}", rung.replace(from, to)),
+        )
+    };
+    let tied = [("kernel", 500, 90), ("spdk", 495, 9)];
+    let tied = tied.map(|(road, rate, p99)| road_of(road, "drive", rate, p99));
+    for (text, reason) in [
         (
-            entry,
-            other.as_str(),
+            whole.replace(&format!("\"ceilings\": [{entry}], "), ""),
+            "lacks the member ceilings",
+        ),
+        (
+            named.replace(&format!(", {spdk}"), ""),
+            "ceilings.0.road names spdk, which has no climb",
+        ),
+        (
+            named,
+            "ceilings.0.road reads spdk, and its roads give kernel",
+        ),
+        (
+            nulled,
+            "ceilings.0.road reads null, and its roads give kernel",
+        ),
+        (
+            paged,
+            "ceilings.0.road reads kernel, and its roads give null",
+        ),
+        (
+            whole
+                .replace(&roads[0], &tied[0])
+                .replace(&roads[1], &tied[1]),
+            "ceilings.0.road reads kernel, and its roads give spdk",
+        ),
+        (
+            whole.replace(&roads[1], "{\"road\": \"spdk\", \"bound\": \"none\"}"),
+            "ceilings.0.roads.1.bound reads none, and no climb of its road gives that",
+        ),
+        (
+            whole.replace(&spdk, &spdk.replacen("\"road\": \"spdk\", ", "", 1)),
+            "lacks the member climbs.1.road",
+        ),
+        (
+            held("\"sequential-write\"", "\"random-read\""),
+            "climbs.0.rungs.0.load is not climbs.0.load",
+        ),
+        (
+            held("\"workload\"", "4096"),
+            "climbs.0.rungs.0.size is not climbs.0.size",
+        ),
+        (
+            held("\"kernel\"", "\"spdk\""),
+            "climbs.0.rungs.0.road is not climbs.0.road",
+        ),
+        (
+            held("\"A\"", "\"B\""),
+            "climbs.0.rungs.0.serial is of no drive it names",
+        ),
+        (
+            held("\"nsid\": 1", "\"nsid\": 2"),
+            "climbs.0.rungs.0.nsid is of no drive it names",
+        ),
+        (
+            held("\"load\": \"sequential-write\", ", ""),
+            "lacks the member climbs.0.rungs.0.load",
+        ),
+        (
+            whole.replace(&entry, &other),
             "its ceilings hold no entry of sequential-write",
         ),
         (
-            "\"ceilings\": [",
-            "\"ceilings\": 7, \"rest\": [",
+            whole.replace("\"ceilings\": [", "\"ceilings\": 7, \"rest\": ["),
             "where the road of its sequential-write ceiling stands",
         ),
         (
-            entry,
-            &format!("{entry}, {entry}"),
+            whole.replace(&entry, &format!("{entry}, {entry}")),
             "its ceilings hold 2 entries of sequential-write",
         ),
         (
-            kernel,
-            &format!("{kernel}, {kernel}"),
+            whole.replace(&kernel, &format!("{kernel}, {kernel}")),
             "two of its climbs are of one road, of sequential-write",
         ),
         (
-            entry,
-            slower.as_str(),
+            whole.replace(&entry, &slower),
             "its ceilings state 4 payload bytes a second for sequential-write",
         ),
         (
-            "\"rungs\": [{\"road\": \"kernel\"",
-            "\"rungs\": [{\"road\": \"spdk\"",
-            "the held rung of its sequential-write climb is of another road",
-        ),
-        (
-            "\"stands\"",
-            "\"stood\"",
+            whole.replace("\"stands\"", "\"stood\""),
             "lacks the member drives.0.spdk.stands",
         ),
     ] {
-        let refusal = read(&whole.replacen(from, to, 1)).expect_err(reason);
+        let refusal = read(&text).expect_err(reason);
         assert_eq!(refusal.word, "unread", "{reason}: {}", refusal.why);
         assert!(refusal.why.contains(reason), "{reason}: {}", refusal.why);
     }
@@ -392,6 +498,7 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
                      \"held_rung\": 0, \"least_in_flight\": 64, \
                      \"ceiling\": {{\"payload_bytes_per_s\": 6825550000}}, \
                      \"rungs\": [{{\"road\": \"kernel\", \"serial\": \"{serial}\", \
+                     \"nsid\": 1, \"load\": \"{load}\", \"size\": \"workload\", \
                      \"depth\": 32, \"queues\": 2, \
                      \"payload_bytes_per_s\": 6825550000, \
                      \"load_ahead_s\": 50}}]}}"
@@ -400,7 +507,7 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
             let ceiling = format!(
                 "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \
                  \"split\": {{\"workload_sha256\": \"{}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
-                 \"drives\": [{{\"serial\": \"{serial}\", \"write_cache\": \"write through\", \
+                 \"drives\": [{{\"serial\": \"{serial}\", \"nsid\": 1, \"write_cache\": \"write through\", \
                  \"processor_queues\": [[4, 0], [5, 1], [6, 2], [7, 3]], \
                  \"span_bytes\": 274877906944, \"bytes\": 274877911040}}], \
                  \"climbs\": [{}, {}]}}",

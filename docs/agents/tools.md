@@ -5587,10 +5587,13 @@ without words prints the rows, the states, the words of a void pair and of a ref
   road at its return alone, so a drive that did not come back, or came back changed, is not shown to be the one that
   the climb read. A refusal by the word `ceiling` prints the record's own `refusal` behind its reason. Of a sweep on both
   roads it is the climb on the road that `ceilings` names, and a load without such a road is refused. A record that
-  holds `ceilings` and no entry of the load over the workload's sizes is refused as `unread`, and only a record with no
-  `ceilings` gives the first climb of the load. `unread` too are a record with two such entries or with two such
-  climbs of one road, one whose entry states another payload rate than the climb that it names, and one whose held
-  rung is of another road than its climb. Without a raw
+  holds `ceilings` and no entry of the load over the workload's sizes is refused as `unread`, and only a record of one
+  climb of the load gives it with no `ceilings`. `unread` too are a record with two such entries or with two such
+  climbs of one road, one whose entry states another payload rate than the climb that it names, one whose entry names
+  a road with no climb or another road than `measure-raw sweep` picks from the entry's `roads`, one with a climb that
+  states no `road` beside another climb of the load, and one whose held rung states another load, size, road or drive
+  than its climb and its record. The reason names the member. A record of an earlier `sweep` whose climb through SPDK
+  ran out of `memory` names the kernel's road where the rule now gives none: sweep again. Without a raw
   point its held rung stands `burst_s` seconds or more into the load, as `load_ahead_s` counts them over separate runs.
 - `write_cache` is the kernel's reading of the drive's queue. It proves no state of the drive's own cache, so leave it
   as the driver set it: `volatile` refuses what the kernel reports, and no more.

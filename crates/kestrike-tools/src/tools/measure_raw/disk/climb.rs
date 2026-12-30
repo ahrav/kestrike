@@ -8,7 +8,7 @@ const PLATEAU_PERCENT: u128 = 98;
 const REPEATS_MAX: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Bound {
+pub(in crate::tools) enum Bound {
     /// The last rate that `climbed` read is the ceiling.
     Drive,
     Unsettled(&'static str),
@@ -17,7 +17,7 @@ pub(super) enum Bound {
 
 impl Bound {
     /// The free 2 MiB pages ran out below a plateau, so the climb's rate is a lower bound of its road.
-    pub(super) const PAGES: Bound = Bound::Unsettled("memory");
+    pub(in crate::tools) const PAGES: Bound = Bound::Unsettled("memory");
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -135,17 +135,17 @@ pub(super) fn reaches(ceiling: u64, rate: u64) -> bool {
 
 /// `p99_ns` is `None` for a p99 in fio's last latency bin, which holds every longer request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Reached {
-    pub(super) bound: Bound,
-    pub(super) bytes_per_s: u64,
-    pub(super) p99_ns: Option<u64>,
+pub(in crate::tools) struct Reached {
+    pub(in crate::tools) bound: Bound,
+    pub(in crate::tools) bytes_per_s: u64,
+    pub(in crate::tools) p99_ns: Option<u64>,
 }
 
 /// Among `Bound::Drive` roads within 2 percent of the highest `bytes_per_s` across all roads,
 /// `better` treats a `p99_ns` of `None` as `u64::MAX` and returns the first index with the lowest
 /// resulting value. It returns `None` if the candidate set is empty or any road has `Bound::Cut` or
 /// `Bound::PAGES`: the rate of such a road can stand below the drive's and below the road's own.
-pub(super) fn better(roads: &[Reached]) -> Option<usize> {
+pub(in crate::tools) fn better(roads: &[Reached]) -> Option<usize> {
     let short = [Bound::Cut, Bound::PAGES];
     if roads.iter().any(|road| short.contains(&road.bound)) {
         return None;

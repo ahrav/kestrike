@@ -6,6 +6,7 @@ use super::series::{Doc, Load, Metric, Series, Side};
 use super::settings::{self, Settings};
 use crate::measure::reader::Value;
 use crate::measure::workload::Workload;
+use crate::tools::measure_raw::{Bound, Reached, better};
 
 const REST_US: u64 = 60_000_000;
 const LATE_US: u64 = 1_000_000;
@@ -109,6 +110,94 @@ pub(in super::super) struct Climbed {
     pub(in super::super) payload_per_s: f64,
 }
 
+/// `as_written` refuses, by the member that tells, a record that no `measure-raw sweep` wrote: `entry`
+/// is a load's entry of `ceilings` and `climbs` its climbs, and `better` picks the road as the sweep does.
+fn as_written(sweep: &Doc, entry: Option<&str>, climbs: &[String]) -> Result<(), String> {
+    let name = &sweep.name;
+    let road = |of: &String| sweep.text(&format!("{of}.road"));
+    if climbs.len() > 1 {
+        sweep.at("ceilings")?;
+        climbs.iter().try_for_each(|climb| road(climb).map(drop))?;
+    }
+    for climb in climbs {
+        let Ok(Value::Integer(held)) = sweep.at(&format!("{climb}.held_rung")) else {
+            continue;
+        };
+        let rung = format!("{climb}.rungs.{held}");
+        let same = |member: &str, of: &str| -> Result<bool, String> {
+            let own = sweep.at(&format!("{rung}.{member}"))?;
+            Ok(sweep.at(&format!("{of}.{member}")) == Ok(own))
+        };
+        for member in ["load", "size", "road"] {
+            let unstated = member == "road" && road(climb).is_err();
+            if !unstated && !same(member, climb)? {
+                return Err(format!("{name}: {rung}.{member} is not {climb}.{member}"));
+            }
+        }
+        for member in ["serial", "nsid"] {
+            let mut drives = (0..sweep.count("drives")?).map(|at| format!("drives.{at}"));
+            if !drives.any(|drive| same(member, &drive) == Ok(true)) {
+                return Err(format!("{name}: {rung}.{member} is of no drive it names"));
+            }
+        }
+    }
+    let Some(entry) = entry else {
+        return Ok(());
+    };
+    let climbed = |own: &str| climbs.iter().find(|climb| road(climb) == Ok(own));
+    let stated = match sweep.at(&format!("{entry}.road"))? {
+        Value::Null => None,
+        _ => Some(sweep.text(&format!("{entry}.road"))?),
+    };
+    if let Some(own) = stated.filter(|own| climbed(own).is_none()) {
+        return Err(format!(
+            "{name}: {entry}.road names {own}, which has no climb"
+        ));
+    }
+    let mut roads = Vec::new();
+    for at in 0..sweep.count(&format!("{entry}.roads"))? {
+        let of = format!("{entry}.roads.{at}");
+        let own = road(&of)?;
+        let figure = |member: &str| match sweep.at(&format!("{of}.{member}"))? {
+            Value::Null => Ok(None),
+            _ => sweep.number(&format!("{of}.{member}")).map(Some),
+        };
+        let bound = match (sweep.text(&format!("{of}.bound"))?, climbed(own)) {
+            ("none", None) => continue,
+            ("cut", _) => Bound::Cut,
+            ("drive", Some(_)) => Bound::Drive,
+            ("unsettled", Some(climb)) => match sweep.text(&format!("{climb}.ran_out"))? {
+                "memory" => Bound::PAGES,
+                _ => Bound::Unsettled("another limit"),
+            },
+            (other, _) => {
+                return Err(format!(
+                    "{name}: {of}.bound reads {other}, and no climb of its road gives that"
+                ));
+            }
+        };
+        let (bytes_per_s, p99_ns) = (figure("bytes_per_s")?, figure("p99_ns")?);
+        let reached = bytes_per_s.map(|bytes_per_s| Reached {
+            bound,
+            bytes_per_s,
+            p99_ns,
+        });
+        roads.push((own, reached));
+    }
+    let reached: Option<Vec<_>> = roads.iter().map(|(_, reached)| *reached).collect();
+    let picked = reached.and_then(|reached| better(&reached));
+    let picked = picked.map(|at| roads[at].0);
+    match picked == stated {
+        true => Ok(()),
+        false => {
+            let [stated, picked] = [stated, picked].map(|road| road.unwrap_or("null"));
+            Err(format!(
+                "{name}: {entry}.road reads {stated}, and its roads give {picked}"
+            ))
+        }
+    }
+}
+
 pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Refusal> {
     let load = settings::pattern(metric);
     let told = |why: String| unread(format!("{}: {why}", sweep.name));
@@ -157,6 +246,7 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Re
             "two of its climbs are of one road, of {load} and of the workload's sizes"
         )));
     }
+    as_written(sweep, named.as_deref(), &climbs).map_err(unread)?;
     let refused = |why: String| {
         let own = sweep.text("refusal");
         let own = own.map(|own| format!("; the sweep was refused: {own}"));
@@ -206,13 +296,6 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Re
                  that they name {stated}"
             )));
         }
-    }
-    if let Ok(own) = sweep.at(&format!("{path}.road"))
-        && sweep.at(&format!("{rung}.road")) != Ok(own)
-    {
-        return Err(told(format!(
-            "the held rung of its {load} climb is of another road than the climb"
-        )));
     }
     let held = sweep.figure(&format!("{path}.ceiling.payload_bytes_per_s"));
     Ok(Climbed {

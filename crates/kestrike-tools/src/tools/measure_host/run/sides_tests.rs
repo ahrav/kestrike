@@ -497,7 +497,7 @@ fn sweep(serial: &str, load: &str, sizes: &[u8], (span, per_s): (u64, u64)) -> S
          \"climbs\": [{{\"load\": \"{load}\", \"size\": \"workload\", \"bound\": \"drive\", \
          \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}, \"held_rung\": 0, \
          \"least_in_flight\": 64, \"rungs\": [{{\"road\": \"kernel\", \"serial\": \"{serial}\", \
-         \"load_ahead_s\": 50, \"depth\": 32, \
+         \"nsid\": 1, \"load\": \"{load}\", \"size\": \"workload\", \"load_ahead_s\": 50, \"depth\": 32, \
          \"queues\": 2, \"payload_bytes_per_s\": {per_s}}}]}}]}}",
         machine("sweep", &[serial.to_owned()], span),
         sha256::hex(sizes)
