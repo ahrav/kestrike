@@ -13,6 +13,21 @@
 //! none. The read-back opens no phase of rows: its opening and its closing line stand next to
 //! each other and hold the same members.
 //!
+//! Around the saturation's two lines a file may hold two readings of the volume's statistics
+//! page, each as the lines the driver's client gave for it: the open's directly ahead of the
+//! phase's opening line and the close's directly behind its closing line, so no such line
+//! stands between a phase's opening line and its rows. A reading is the three lines of a page
+//! or the one line of a reading that gave none, in the forms the raw volume case writes. The
+//! writer writes each line as given and holds it to no form and no bound. The driver holds an
+//! answer to one, two or three lines with no line feed inside one and reads none of them, so
+//! the form of the lines is the client's to keep: a client that answers gives lines that the
+//! reader of a driver's file takes, a whole group in the raw volume case's forms with each
+//! line, ahead of its line feed, inside that reader's bound of 65,536 bytes, and for an answer
+//! it cannot give in that form the one line of a reading that gave none. A file whose group
+//! that reader refuses gives no line and no record for any phase. A client that has no
+//! volume gives no reading, and its file holds no such line; the form's number is the same
+//! with those lines and without.
+//!
 //! The header and a phase's opening and closing line hold the client's names, the members of
 //! the one and the counters of the other. The writer holds each of them, the whole line ahead
 //! of its line feed, to [`NAMED_LINE_MAX_BYTES`], the most the reader of a driver's file takes
@@ -475,6 +490,14 @@ impl<W: Write> Samples<W> {
             "{{\"phase\":\"{phase}\",\"end_us\":{end_us},{counted}}}"
         ))?;
         self.named(format_args!("the closing line of {phase}"), &line)
+    }
+
+    /// Writes the lines of one reading of the volume's statistics page as the client gave
+    /// them, each with its line feed. The writer reads no line and holds none to a bound.
+    pub(super) fn page(&mut self, lines: &[String]) -> io::Result<()> {
+        lines
+            .iter()
+            .try_for_each(|line| writeln!(self.out, "{line}"))
     }
 
     /// Writes the last line of a run that closed and flushes the file.

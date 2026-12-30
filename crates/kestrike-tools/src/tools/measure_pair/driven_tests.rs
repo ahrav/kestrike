@@ -155,6 +155,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
                 vec![row([2000, 2000, 2000, 2050], false, 0, Outcome::Hit, 5)],
             ),
         ],
+        pages: [None, None],
         closing: Closing {
             hits: 2,
             compared_bytes: 16480,
