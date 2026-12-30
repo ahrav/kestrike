@@ -569,7 +569,7 @@ fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case
             _ => 18,
         };
         let opening = format!(
-            "module suffixCase {{\n  import suffixAttempt(BOUND = {bound}).* from \"./attempt\"\n"
+            "module suffixCase {{\n  import attempt(BOUND = {bound}).* from \"./attempt\"\n"
         );
         assert!(frame.starts_with(&opening), "{name}: {frame}");
         assert_eq!(
