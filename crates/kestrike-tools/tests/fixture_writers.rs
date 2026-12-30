@@ -781,7 +781,7 @@ const WRITERS: [Writer; 32] = [
     Writer {
         tool: "prefix_fixtures",
         style: Style::Record,
-        count: 10,
+        count: 11,
         recipes: &[
             "slotsExhausted",
             "entriesAboveCap",
@@ -793,6 +793,7 @@ const WRITERS: [Writer; 32] = [
             "unknownLands",
             "reusedBehindSuccess",
             "strayedKeepsTheQuarantine",
+            "successUnderAStage",
         ],
         model: "prefix",
         fixtures: "crates/kestrike/src/storage/prefix_replay_fixtures",

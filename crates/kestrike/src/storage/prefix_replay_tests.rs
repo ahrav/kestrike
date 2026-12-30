@@ -13,6 +13,9 @@
 //! | `drain` | the tenure's set built again by `PossiblyNamed::drained`, ahead of its first write |
 //! | `placed(n,false)` | the calls of an accepted `capture(n)` |
 //! | `placed(n,true)` | the same, with `PossiblyNamed::stray` behind the stage and ahead of its `publish` |
+//! | `place(n)` | `StagedCheckpoint::new`, which reserves the stage's slot in the set |
+//! | `writeUnits(s)` | each unit of that stage landed in the image and read back, and `PossiblyNamed::stray` where `s` |
+//! | `publish` | `publish` of that stage |
 //! | `confirm` | `confirm` over the read the host holds |
 //! | `apply` | the double's application inside that `publish` or `confirm`, or of one write [`Parking`] kept |
 //! | `succeed` | the call's acknowledged reply, which the host adopts |
@@ -22,7 +25,7 @@
 //!
 //! # What is compared
 //!
-//! After each step, and at the initial state, every variable of the model but the six of [`LEFT`], and but `possible`
+//! After each step, and at the initial state, every variable of the model but the seven of [`LEFT`], and but `possible`
 //! and `quar` inside an open call:
 //!
 //! - `named`, `namedId` and `ver`: the stored record's slot, capture and version. `committed`: the writes the store
@@ -92,12 +95,12 @@ use crate::failover::records::{
 use crate::failover::retire::Target;
 use crate::replay_trace::{Trace, edited, fixtures, opened};
 
-const FIXTURES: [(&str, &str); 10] = fixtures![
+const FIXTURES: [(&str, &str); 11] = fixtures![
     "prefix_replay_fixtures";
     "slotsExhausted", "entriesAboveCap", "cxA2", "cxA2f", "confirmExact", "ceWarm", "ceE4", "unknownLands",
-    "reusedBehindSuccess", "strayedKeepsTheQuarantine",
+    "reusedBehindSuccess", "strayedKeepsTheQuarantine", "successUnderAStage",
 ];
-const RECIPES: [&str; 10] = [
+const RECIPES: [&str; 11] = [
     "capture(1) capture(1) capture(1)",
     "capture(2) capture(3)",
     "capture(1) unresolvedId(1) read confirm applyId(2) succeedId(2) applyId(1)",
@@ -120,16 +123,20 @@ const RECIPES: [&str; 10] = [
         "drain placed(1,true) applyId(1) succeedId(1) placed(1,false) applyId(2) succeedId(2) ",
         "placed(1,false) applyId(3) succeedId(3) recover"
     ),
+    "place(1) writeUnits(true) confirm applyId(1) succeedId(1) publish applyId(2) succeedId(2)",
 ];
 /// The steps of the committed traces that take each action of the model.
-const TAKEN: [(&str, usize); 9] = [
+const TAKEN: [(&str, usize); 12] = [
     ("drain", 2),
     ("capture", 24),
-    ("apply", 20),
-    ("succeed", 16),
+    ("place", 1),
+    ("writeUnits", 1),
+    ("publish", 1),
+    ("apply", 22),
+    ("succeed", 18),
     ("unresolved", 3),
     ("read", 4),
-    ("confirm", 4),
+    ("confirm", 5),
     ("stale", 0),
     ("recover", 5),
 ];
@@ -150,12 +157,13 @@ const HELPERS: [&str; 12] = [
     "step",
 ];
 /// The variables of the model that the replay compares at no state.
-const LEFT: [&str; 6] = [
+const LEFT: [&str; 7] = [
     "loose",
     "nextId",
     "pending",
     "prior",
     "priorSubmits",
+    "stage",
     "turn",
 ];
 const MODEL: &[u8] = include_bytes!("../../../../quint/prefix.qnt");
@@ -299,6 +307,10 @@ enum Step {
     Capture(u64),
     /// A capture whose unit command ended in another way than a posted success where the flag is set.
     Placed(u64, bool),
+    /// The three steps of a capture taken apart: its placement, its unit writes and its Publish.
+    Place(u64),
+    WriteUnits(bool),
+    Publish,
     Apply(i64),
     Succeed(i64),
     Unresolved(i64),
@@ -321,6 +333,9 @@ impl Step {
                 let (entries, strays) = arguments.split_once(',')?;
                 Self::Placed(entries.parse().ok()?, strays.parse().ok()?)
             }
+            ("place", Some(entries)) => Self::Place(entries.parse().ok()?),
+            ("writeUnits", Some(strays)) => Self::WriteUnits(strays.parse().ok()?),
+            ("publish", None) => Self::Publish,
             ("applyId", Some(id)) => Self::Apply(id.parse().ok()?),
             ("succeedId", Some(id)) => Self::Succeed(id.parse().ok()?),
             ("unresolvedId", Some(id)) => Self::Unresolved(id.parse().ok()?),
@@ -337,6 +352,9 @@ impl Step {
         match self {
             Self::Drain => "drain",
             Self::Capture(_) | Self::Placed(..) => "capture",
+            Self::Place(_) => "place",
+            Self::WriteUnits(_) => "writeUnits",
+            Self::Publish => "publish",
             Self::Apply(_) => "apply",
             Self::Succeed(_) => "succeed",
             Self::Unresolved(_) => "unresolved",
@@ -543,6 +561,8 @@ struct Driver {
     next: i64,
     /// The setup's stage, then each capture's.
     stages: Vec<Staged>,
+    /// The stage of a capture taken apart, from its placement to its Publish, with its capture and its entries.
+    placed: Option<(StagedCheckpoint, i64, u64)>,
     /// The call from its submission to its `succeed`. It holds its reply from its `apply` on.
     open: Option<Call>,
     /// The writes answered unknown that no `unresolved` took.
@@ -564,6 +584,7 @@ impl Driver {
             held,
             next: 1,
             stages: Vec::new(),
+            placed: None,
             open: None,
             unknown: BTreeSet::new(),
             committed: BTreeSet::new(),
@@ -588,18 +609,27 @@ impl Driver {
         driver
     }
 
-    /// Stages capture `id` of `entries` entries, keeps the stage, then writes each of its units into the image and reads
-    /// it back.
-    fn stage(
+    /// Stages capture `id` of `entries` entries, which reserves its slot in the set.
+    fn place(
         &mut self,
         world: &mut World,
         id: i64,
         entries: u64,
     ) -> Result<StagedCheckpoint, StageRefusal> {
-        let mut stage = match self.fault {
+        match self.fault {
             Fault::RowsSwapped => world.stage(id, &rows(id + 1, entries)),
             _ => world.stage(id, &rows(id, entries)),
-        }?;
+        }
+    }
+
+    /// Keeps `stage`, capture `id` of `entries` entries, then writes each of its units into the image and reads it
+    /// back.
+    fn write(
+        &mut self,
+        world: &mut World,
+        (id, entries): (i64, u64),
+        stage: &mut StagedCheckpoint,
+    ) {
         let units = stage.units().iter().flat_map(|unit| unit.iter());
         self.stages.push(Staged {
             slot: stage.slot(),
@@ -610,8 +640,20 @@ impl Driver {
         // The setup's stage lands under every fault, since a Publish refuses a unit that was not read back.
         if id == 0 || self.fault != Fault::LandingDropped {
             let layout = *world.possible.layout();
-            land(&layout, &mut stage, &mut world.image);
+            land(&layout, stage, &mut world.image);
         }
+    }
+
+    /// Stages capture `id` of `entries` entries, keeps the stage, then writes each of its units into the image and reads
+    /// it back.
+    fn stage(
+        &mut self,
+        world: &mut World,
+        id: i64,
+        entries: u64,
+    ) -> Result<StagedCheckpoint, StageRefusal> {
+        let mut stage = self.place(world, id, entries)?;
+        self.write(world, (id, entries), &mut stage);
         Ok(stage)
     }
 
@@ -644,6 +686,24 @@ impl Driver {
                     }
                     Err(refusal) => self.ev = refused(refusal)?,
                 }
+            }
+            Step::Place(entries) => {
+                let stage = self.place(world, self.next, entries);
+                let stage = stage.map_err(|refusal| format!("place: {refusal:?}"))?;
+                self.placed = Some((stage, self.next, entries));
+            }
+            Step::WriteUnits(strays) => {
+                let placed = self.placed.take().ok_or("writeUnits with no stage")?;
+                let (mut stage, id, entries) = placed;
+                self.write(world, (id, entries), &mut stage);
+                if strays {
+                    world.possible.stray();
+                }
+                self.placed = Some((stage, id, entries));
+            }
+            Step::Publish => {
+                let (stage, ..) = self.placed.take().ok_or("publish with no stage")?;
+                self.submit(world, Some(stage), following)?;
             }
             Step::Confirm => self.submit(world, None, following)?,
             Step::Apply(id) => self.apply(world, id)?,
@@ -952,7 +1012,7 @@ fn committed_prefix_traces_replay() {
     let outside = states.iter().flatten().count();
     assert_eq!(
         (actions.len(), states.len(), outside),
-        (78, 88, 56),
+        (86, 97, 61),
         "steps, states, and the states outside a call"
     );
     let declared = std::str::from_utf8(MODEL).unwrap().lines();

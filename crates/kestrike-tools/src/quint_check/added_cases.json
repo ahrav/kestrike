@@ -323,7 +323,7 @@
 {"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates"},
 {"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
 {"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"},
-{"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-timeout-frees-slot"},
+{"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-stage-numbered-at-placement"},
 {"family": "identity", "name": "identity-reach-witnessSuperseded", "after": "identity-reach-witnessWrongOperationRow"},
 {"family": "identity", "name": "identity-reach-witnessBusyOnPut", "after": "identity-reach-witnessSuperseded"},
 {"family": "identity", "name": "identity-run-superseded", "after": "identity-run-replacement-reached"},
@@ -434,6 +434,9 @@
 {"family": "suffix", "name": "suffix-run-twoLateBlocksLand-reached", "after": "suffix-run-twoLateBlocksLand"},
 {"family": "suffix", "name": "suffix-run-failedRunLandsInPart", "after": "suffix-run-completedRunLosesItsFirstBlock-reached"},
 {"family": "suffix", "name": "suffix-run-failedRunLandsInPart-reached", "after": "suffix-run-failedRunLandsInPart"},
-{"family": "suffix", "name": "suffix-mutant-failed-run-keeps-the-ring", "after": "suffix-mutant-terminal-counts-an-uncarried-block"}
+{"family": "suffix", "name": "suffix-mutant-failed-run-keeps-the-ring", "after": "suffix-mutant-terminal-counts-an-uncarried-block"},
+{"family": "prefix", "name": "prefix-reach-witnessSettledUnderAStage", "after": "prefix-reach-witnessStrayed"},
+{"family": "prefix", "name": "prefix-run-successUnderAStage", "after": "prefix-run-strayedKeepsTheQuarantine"},
+{"family": "prefix", "name": "prefix-mutant-stage-numbered-at-placement", "after": "prefix-mutant-timeout-frees-slot"}
 ]
 }

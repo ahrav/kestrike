@@ -3247,17 +3247,20 @@ named capture's units.
 
 The scheduler's `step` takes captures, applications, replies, reads, Confirms
 and stale unit attempts; the recovery read runs only in the directed recipes
-that name it. One `capture` step runs from placement to
-the Publish's submission, so the
-properties carry to an implementation that processes no other placement and
-no success between a capture's placement and its Publish's submission. The
-model has no state between those two events, so it checks no schedule that
-interleaves a success or a second placement there. The Rust reservation, which
-holds a capture's slot from placement to its Publish, is checked by the tests
-of `storage::checkpoint`. The code's pass does interleave: a suffix step's
-success lands between two unit writes of one pass. The saturation model holds
-the slot half of that (`StepKeepsReservation`, `WriteMissesNamed`,
-`SecondUseIsSettled`), and no model joins it to what the slot holds.
+that name it. A capture is three steps: `place` reserves its slot
+(`PossiblyNamed::reserve_stage`), `writeUnits` puts its units there, and
+`publish` submits its Publish, which takes the next own write's number and
+enters the slot into the set (`PossiblyNamed::submit`). Every other step is
+free between them, so the success of an own write can settle the set while a
+stage's units stand in its slot, as the success of a suffix step does between
+two unit writes of a pass. One stage stands at a time, as a set holds one
+reservation. `capture` is the three with no step between them: `step` offers
+it beside them, and every recipe and replayed trace but `successUnderAStage`
+takes it. The split leaves out a stage that
+ends unpublished with its slot's quarantine (`release_stage`), a placement
+refused for a standing reservation, and the copy of the set that a unit
+command reads while a suffix step holds the set, which the saturation model
+holds (`StepKeepsReservation`, `WriteMissesNamed`, `SecondUseIsSettled`).
 
 | Property | Guarantee |
 |---|---|
@@ -3269,10 +3272,11 @@ the slot half of that (`StepKeepsReservation`, `WriteMissesNamed`,
 
 [The prefix family](../crates/kestrike-tools/src/quint_check/prefix.rs) declares the cases: the first four
 properties and their conjunction at `BOUND = 8` steps, with `SLOTS = 3`,
-`NMAX = 2` and at most `CAPTURES = 4` captures, 503,550 distinct states
-each; six reachability witnesses, a capture into a quarantined slot
-(`witnessReused`) and a capture with a unit command that ended badly
-(`witnessStrayed`) among them, each checked as the inverted invariant
+`NMAX = 2` and at most `CAPTURES = 4` captures, 843,096 distinct states
+each; seven reachability witnesses, a capture into a quarantined slot
+(`witnessReused`), a capture with a unit command that ended badly
+(`witnessStrayed`) and a success that settles the set under a stage's
+written units (`witnessSettledUnderAStage`) among them, each checked as the inverted invariant
 `not(witness)`; runs, each a recipe
 checked with `BOUND` set to its length: `slotsExhausted` (two captures fill
 the slots outside the named one, and a third is refused with two units
@@ -3298,7 +3302,11 @@ the third goes into slot 1, which the second capture's success quarantined,
 and recovery starts warm) and `strayedKeepsTheQuarantine` (the same tenure
 with a unit command of its first capture ended badly: the third capture
 leaves slot 1 alone and takes slot 2), the last four checked with
-`NoStaleLoad` as well; and twelve mutations
+`NoStaleLoad` as well, and `successUnderAStage` (a capture in three steps: a
+Confirm commits and its success settles the set to slot 0 between the unit
+writes and the Publish, which then enters slot 1 into the set, commits and
+settles the set to it);
+and thirteen mutations
 that must each break one property: a shrink that frees the slots it drops
 whatever the flag reads reuses slot 1 on a schedule of three published
 captures, and the attempt of the first capture's failed unit command landing
@@ -3316,7 +3324,11 @@ unit, an entries refusal that writes a unit and a slot refusal that resubmits
 a unit already written each break `RefusalSubmitsNothing`, and an unresolved
 Publish that frees its slot, a shrink while a later own write is unresolved
 and a shrink on a late success of an older write each break
-`NamedIsPossible`. These are finite checks at the stated bounds.
+`NamedIsPossible`, and so does a stage that enters the set and takes its
+write's number at its placement: a Confirm's success between the unit writes
+and the Publish settles the set past the stage and quarantines its slot, and
+the Publish then commits and names that slot (`stage-numbered-at-placement`).
+These are finite checks at the stated bounds.
 
 The model's shrink compares a success's version with the newest version the
 host knows, read or acknowledged; `PossiblyNamed` compares it with the version
@@ -3329,11 +3341,11 @@ checked by the Rust tests of `storage::checkpoint`, outside the model.
 
 ### Replay against the checkpoint
 
-`crates/kestrike/src/storage/prefix_replay_fixtures` holds ten directed
-traces, 78 steps and 88 states in all: `slotsExhausted` (3 steps),
+`crates/kestrike/src/storage/prefix_replay_fixtures` holds eleven directed
+traces, 86 steps and 97 states in all: `slotsExhausted` (3 steps),
 `entriesAboveCap` (2), `cxA2` (7), `cxA2f` (8), `confirmExact` (10), `ceWarm`
-(4), `ceE4` (11), `unknownLands` (11), `reusedBehindSuccess` (11) and
-`strayedKeepsTheQuarantine` (11). `cxA2field` and `confirmField` run the recipes of `cxA2f`
+(4), `ceE4` (11), `unknownLands` (11), `reusedBehindSuccess` (11),
+`strayedKeepsTheQuarantine` (11) and `successUnderAStage` (8). `cxA2field` and `confirmField` run the recipes of `cxA2f`
 and `confirmExact` under the field-scoped condition, so neither is a trace of
 the unchanged model. Each trace carries its recipe, its step count and the
 model's SHA-256. `prefix_fixtures` writes them.
@@ -3368,7 +3380,7 @@ their count; and `ev`, which tells a staged capture from each refusal. At
 `recover` the slot reader's load must be warm with no damage, withhold nothing,
 read as installable by the reader's own report, and hold the rows the named
 capture staged. The replay installs no load. The set's slots and its
-quarantine are compared at the 56 states outside a `publish` or `confirm`
+quarantine are compared at the 61 states outside a `publish` or `confirm`
 call. A mismatch names the state and the variable.
 
 The successes, the count of stages and each stage's capture number are the
@@ -3384,8 +3396,9 @@ setup's, and the model's cap of two entries is the layout's cap of 82 rows.
 The write of a call not yet made is compared as the slot, the capture and the
 version the driver is about to hand it. The stored record's chain is empty at
 every state, so the reader replays no suffix block. The model's `nextId`,
-`prior`, `priorSubmits`, `turn`, `pending` and `loose` are compared nowhere.
-`reuses` is compared with `PossiblyNamed::reuses` at every state. Eight traces
+`prior`, `priorSubmits`, `turn`, `pending`, `loose` and `stage` are compared nowhere:
+the set gives no reading of its reservation beside the slot of its stage's units.
+`reuses` is compared with `PossiblyNamed::reuses` at every state. Nine traces
 take no `drain`: the replay builds their set without `drained`, `reuses` is
 down in each of their states, they state a tenure that uses each slot once,
 and `loose` holds each unit they write. `reusedBehindSuccess` and
@@ -3394,6 +3407,13 @@ set again by `drained`. In the first the constructor places the third stage
 into slot 1, which the second capture's success quarantined. In the second
 the driver calls `PossiblyNamed::stray` behind the first stage, as the owner
 does behind a unit command's bad end, and the third stage goes into slot 2.
+`successUnderAStage` takes a capture in its three steps: `place` is
+`StagedCheckpoint::new`, which reserves the slot, `writeUnits` lands the
+stage's units, and `publish` is its `publish`. Between the unit writes and the
+`publish` the driver makes a `confirm`, whose success settles the set to slot
+0 with the stage's slot reserved outside it; the `publish` then enters slot 1,
+and its success settles the set to slot 1 with slot 0 free. The code agreed
+with the model's states at the first run.
 
 The difference that is ruled reads: "The model's `pending` holds the own
 writes whose reply the host awaits and drops a write at `unresolved`;
@@ -3406,7 +3426,7 @@ invariant of the model reads `pending`." That
 comparison is made at each state outside a `publish` or `confirm` call: a call
 borrows the set until it returns, and the driver makes it whole at the
 `apply`, so the set has not taken the write at the submission and has settled
-at the `apply`. At 32 of the 88 states the submission or its `apply` is inside
+at the `apply`. At 36 of the 97 states the submission or its `apply` is inside
 such a call. At state 2 of `cxA2`
 the model counts no pending write and the set one, and at state 10 of
 `confirmExact` the model two and the set one, which one case holds. For the
