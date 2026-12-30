@@ -489,6 +489,7 @@ const MODELS: [(&str, &[&str]); 57] = [
             "HitReturnsItsOwnBytes",
             "HitWaitsForOneRewrite",
             "ListedObjectLiesWhole",
+            "NoCommandIsLeftBehind",
             "NoHitWaitsForASlot",
             "NoReadStartsBehindTheDecision",
             "OpenPlaceGoesToNobody",
