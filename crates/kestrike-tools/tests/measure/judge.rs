@@ -3091,18 +3091,26 @@ fn a_file_moved_onto_the_device_s_name_behind_the_check_takes_no_byte_of_fio_s()
 
 const PLANTED: &str = "a file of the directory that took the name\n";
 
-/// `replaced` runs `fio-run` with the job file, the output and the receipt in the directories `job`,
-/// `output` and `receipt` of `scratch`. Ahead of its first open the stand-in moves the directory
-/// `name` to `held` and puts at its name another directory, which holds `planted` where one is given.
-/// `replaced` returns the run and the refusal that names `name`.
-fn replaced(scratch: &Bench, name: &str, planted: Option<&str>) -> (Output, String) {
+/// `Taker` is what takes a directory's name behind its open: nothing, or another directory, which is
+/// empty or holds a file of the name given.
+enum Taker<'n> {
+    Nothing,
+    Empty,
+    With(&'n str),
+}
+
+/// `replaced` runs `fio-run` with the job file, the output and the receipt each at the name `r.json`
+/// in the directories `job`, `output` and `receipt` of `scratch`. Ahead of its first open the
+/// stand-in moves the directory `name` to `held` and puts `taker` at its name. `replaced` returns the
+/// run and the refusal that names `name`.
+fn replaced(scratch: &Bench, name: &str, taker: &Taker<'_>) -> (Output, String) {
     use std::os::unix::fs::MetadataExt;
     let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     for made in ["job", "output", "receipt", "other"] {
         fs::create_dir(dir.join(made)).expect("the directory is made");
     }
-    if let Some(planted) = planted {
+    if let Taker::With(planted) = taker {
         scratch.file(&format!("other/{planted}"), PLANTED.as_bytes());
     }
     let [named, other, held] = [name, "other", "held"].map(|name| scratch_path(&dir, name));
@@ -3111,27 +3119,35 @@ fn replaced(scratch: &Bench, name: &str, planted: Option<&str>) -> (Output, Stri
         let (dev, ino) = (stat.dev(), stat.ino());
         format!("DirectoryIdentity {{ dev: {dev}, ino: {ino} }}")
     });
-    let refusal = format!(
-        "measure-judge: fio-run: {named:?} names another file behind fio's exit: {} ahead of it, \
-         {} behind it\n",
-        identities[0], identities[1]
-    );
+    let moved = format!("{named} {held}\n");
+    let (refusal, renames) = match taker {
+        Taker::Nothing => (
+            format!("{named:?}: No such file or directory (os error 2)"),
+            moved,
+        ),
+        Taker::Empty | Taker::With(_) => (
+            format!(
+                "{named:?} names another file behind fio's exit: {} ahead of it, {} behind it",
+                identities[0], identities[1]
+            ),
+            format!("{moved}{other} {named}\n"),
+        ),
+    };
     let device = scratch.file("a.img", b"");
     scratch.file("r.json.report", named_output(&device).as_bytes());
-    let renames = format!("{named} {held}\n{other} {named}\n");
     scratch.file("r.json.renames", renames.as_bytes());
     let run = judge(
         &RunArgs {
             workload: &path("workload.json"),
             device: &device,
             fio: &fio,
-            job: &scratch_path(&dir, "job/r.fio"),
+            job: &scratch_path(&dir, "job/r.json"),
             output: &scratch_path(&dir, "output/r.json"),
-            receipt: &scratch_path(&dir, "receipt/r.receipt"),
+            receipt: &scratch_path(&dir, "receipt/r.json"),
         }
         .args(),
     );
-    (run, refusal)
+    (run, format!("measure-judge: fio-run: {refusal}\n"))
 }
 
 /// `entries` returns the names in the directory `name` of `dir`, in order.
@@ -3149,14 +3165,14 @@ fn entries(dir: &Path, name: &str) -> Vec<String> {
 fn a_job_directory_replaced_behind_its_open_gives_fio_no_other_job_text() {
     let scratch = Bench::new();
     let dir = scratch.path().to_path_buf();
-    let (run, refusal) = replaced(&scratch, "job", Some("r.fio"));
+    let (run, refusal) = replaced(&scratch, "job", &Taker::With("r.json"));
     assert_eq!(
         text_at(dir.join("r.json.job")),
         text_at(golden("job.fio")),
         "fio read the job text that fio-run wrote"
     );
     assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
-    assert_eq!(text_at(dir.join("job/r.fio")), PLANTED);
+    assert_eq!(text_at(dir.join("job/r.json")), PLANTED);
     assert_eq!(entries(&dir, "receipt"), Vec::<String>::new());
 }
 
@@ -3164,7 +3180,7 @@ fn a_job_directory_replaced_behind_its_open_gives_fio_no_other_job_text() {
 fn an_output_directory_replaced_behind_its_open_has_no_file_written_or_truncated() {
     let scratch = Bench::new();
     let dir = scratch.path().to_path_buf();
-    let (run, refusal) = replaced(&scratch, "output", Some("r.json"));
+    let (run, refusal) = replaced(&scratch, "output", &Taker::With("r.json"));
     assert_eq!(
         text_at(dir.join("output/r.json")),
         PLANTED,
@@ -3184,7 +3200,7 @@ fn an_output_directory_replaced_behind_its_open_has_no_file_written_or_truncated
 fn a_receipt_directory_replaced_behind_its_open_gains_no_entry_and_the_held_one_keeps_no_stage() {
     let scratch = Bench::new();
     let dir = scratch.path().to_path_buf();
-    let (run, refusal) = replaced(&scratch, "receipt", None);
+    let (run, refusal) = replaced(&scratch, "receipt", &Taker::Empty);
     assert_eq!(
         entries(&dir, "held"),
         Vec::<String>::new(),
@@ -3192,6 +3208,21 @@ fn a_receipt_directory_replaced_behind_its_open_gains_no_entry_and_the_held_one_
     );
     assert_eq!(entries(&dir, "receipt"), Vec::<String>::new());
     assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
+}
+
+#[test]
+fn a_receipt_directory_moved_away_behind_its_open_refuses_the_run_and_keeps_no_stage() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let (run, refusal) = replaced(&scratch, "receipt", &Taker::Nothing);
+    assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
+    assert_eq!(
+        entries(&dir, "held"),
+        Vec::<String>::new(),
+        "the held directory keeps no .part name and no receipt"
+    );
+    let gone = lookup_error(&dir.join("receipt"));
+    assert_eq!(gone, Some(std::io::ErrorKind::NotFound));
 }
 
 #[test]
