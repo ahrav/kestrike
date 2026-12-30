@@ -2752,12 +2752,12 @@ pub(crate) struct ByteBound<'p> {
 }
 
 impl ByteBound<'_> {
-    /// The allocation the read's right is counted on: the object a lookup found under the key, or the version a follower's fill published. Equal identities name one allocation, the slot and the incarnation the slot had when it was issued, and so one published version.
+    /// The allocation the read's right is counted on: the object a lookup found under the key, or the version a follower's fill published. Two identities compare inside one storage alone: there, equal identities name one allocation, the slot and the incarnation the slot had when it was issued, and so one published version, and an identity of another storage that reads equal names another object.
     pub(crate) fn id(&self) -> AllocationId {
         self.id
     }
 
-    /// Each sequence extent contributes [`EXTENT_PAYLOAD`] to the byte bound by default; a direct extent uses `locator.record_end()`. When `look` is true and [`Pool::payload_hint`] returns the last record's payload length, a direct extent uses that length, and the final sequence extent contributes the lesser of that length and [`EXTENT_PAYLOAD`].
+    /// Each sequence extent contributes [`EXTENT_PAYLOAD`] to the byte bound by default; a direct extent uses `locator.record_end()`. When `look` is true and [`Pool::payload_hint`] returns the last record's payload length, a direct extent uses that length, and the final sequence extent contributes the lesser of that length and [`EXTENT_PAYLOAD`]. A record whose last bytes stand apart from its extent's whole units is charged `locator.record_end()` and [`KEPT_MAX`], the most bytes a record keeps apart, whether or not `look` is true.
     #[inline]
     pub(crate) fn bytes(&self, look: bool) -> u64 {
         if self.apart {
