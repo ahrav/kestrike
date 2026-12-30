@@ -762,6 +762,7 @@
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Stopped","sites":[["storage/volume/next_start.rs","Volume::admit_loading","eager"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Unwound","sites":[["host/duties_roll.rs","Duties::admits","path"],["host/duties_roll.rs","Duties::admits","eager"],["storage/volume/next_start.rs","Volume::admit_loading","path"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"File","sites":[["host/duties_roll.rs","Duties::start_words","compare"],["host/duties_roll.rs","Duties::admits","path"]],"state":"unmeasured"},
+{"enum":"storage::volume::next_start::StartRefusal","variant":"Replay","sites":[["host/duties_roll.rs","Duties::outlasts","path"]],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"Identity","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"Driver","sites":[["host/recover.rs","finish","call"]],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"Attach","sites":[["host/serve.rs","start_up_with_nonce","call"]],"state":"unmeasured"},

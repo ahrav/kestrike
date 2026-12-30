@@ -4538,26 +4538,26 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "its 5,624 reads ended behind 2.9 s at 1 ms a command and 28.2 s at 10 ms. Those are times of the reads alone, \
          one run each, and no device ran. It held 1,215,786,238 bytes at the most of its allowance of 4,725,653,552.",
     );
-    page.states(
-        "A second restart can find more than half of the region, and at the worst all of it.",
-    );
+    page.states("A second restart can find more than that, and at the worst all of the region.");
     let sent = |blocks: u64| (blocks * unit).div_ceil(long);
     let longest = 262_147;
+    let left = longest / 2 * 2 - longest / 4;
     assert_eq!(
-        [longest, longest / 2, 1_048_579].map(|blocks| [1, 10].map(|ms| two_ms(sent(blocks), ms))),
-        [[2_048, 20_485], [1_024, 10_245], [8_192, 81_925]]
+        [longest, left, 1_048_579].map(|blocks| [1, 10].map(|ms| two_ms(sent(blocks), ms))),
+        [[2_048, 20_485], [1_536, 15_365], [8_192, 81_925]]
     );
     page.states(&format!(
         "Of {} blocks that is {} bytes in {} commands of {} bytes: 2.0 s where the device answers a command in 1 \
-         ms and 20.5 s where it takes 10 ms, two at a time. A planned restart leaves at most half of the region \
-         behind the record's cut, {} blocks in {} commands, 1.0 s and 10.2 s. A region of {} blocks stands in no \
+         ms and 20.5 s where it takes 10 ms, two at a time. A planned restart leaves the region less the \
+         blocks that one pass lets in, or less a quarter where a pass lets in more: {} blocks in {} commands then, 1.5 s \
+         and 15.4 s. A region of {} blocks stands in no \
          rule: at 10 ms a command a start would read it in 81.9 s, past the 60 seconds",
         grouped(longest),
         grouped(longest * unit),
         grouped(sent(longest)),
         grouped(long),
-        grouped(longest / 2),
-        grouped(sent(longest / 2)),
+        grouped(left),
+        grouped(sent(left)),
         grouped(1_048_576)
     ));
     assert_eq!(
@@ -4884,6 +4884,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
          had 11,656 fills refused over this region. The two had none refused, on either of two drives, with 11,192 \
          blocks free at the least",
     );
+    let region = 65_539_u64;
+    page.states(&format!(
+        "One run a row on simulated parts whose store answers at once, each with a region of {} blocks: an `hdd` owner \
+         of 4,000,000 objects under 14,000 fills a second, an `nvme` one of 8,000,000 under 160,000, and an `ebs` one \
+         of 4,000,000 whose load rose to 95,000 beside a pass.",
+        grouped(region)
+    ));
+    let read = 48_540_u64;
+    page.states(&format!(
+        "The next start read {} blocks at the most, {} s at 64 MiB a second by arithmetic,",
+        grouped(read),
+        tenths(read * 4_096, 64 << 20)
+    ));
+    let half = region / 2;
+    page.states(&format!(
+        "On that `ebs` owner 100,000 fills a second from a warm start's open let 50,064 blocks into the first pass, \
+         past the {} of the reach.",
+        grouped(2 * half - half / 2)
+    ));
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();

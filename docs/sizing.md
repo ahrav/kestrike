@@ -595,7 +595,13 @@ seconds counts from the request's receipt (`Duties::roll_start` and
 
 - **No pass.** Asked while no pass runs, over a checkpoint of the tenure
   whose cut lies at most half the delta region under the log's head, the
-  exit runs no pass and ends behind one certify of the store.
+  exit runs no pass and ends behind one certify of the store. A restart
+  takes such a checkpoint past the half as well, while the log leaves the
+  blocks that one pass lets in, or a quarter of the region
+  (`Duties::reach_of`). The next start is planned for a replay of the whole
+  region ([the start's allowance](#a-larger-owner)), and what a restart leaves
+  of it is the room of that start's first pass. On the turn behind a pass's end
+  the count is what that pass let in.
 - **The pass under way.** Asked inside a pass whose Publish is unsent, over
   such a checkpoint, the exit drops that pass and runs none: the pass ends
   on its next turn with no command of it at the device, and the exit starts
@@ -612,10 +618,17 @@ seconds counts from the request's receipt (`Duties::roll_start` and
   the pass has more than the cap left. Fills go on while a
   dropped pass ends and the start is admitted, so the head can pass the half
   meanwhile. The exit takes the checkpoint within that same reach.
-- **A pass of its own.** Where the log's head stands more than half the
-  region above the cut and the exit dropped no pass, or past that quarter
-  where it did, the exit stops fills and runs a pass. A pass that
+- **A pass of its own.** Past that reach, which is the half for a roll and a
+  transfer that dropped no pass, the exit stops fills and runs a pass. A pass that
   has not published at the cap resumes the tenure in place and runs on.
+- **No room and no time.** A restart past that reach over a checkpoint of its
+  tenure, whose last pass took longer than the request has left, stops no
+  fill. It ends `resumed-deadline` on that turn, and the next pass starts. The
+  owner prints a line that names the stage `replay`, the two counts of blocks
+  and the seconds of the last pass
+  ([RB-blocker](runbooks/failover/RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition)).
+  Sent again behind the next pass, the restart ends planned where that pass let in
+  less than three quarters of the region.
 
 So a request ends inside its cap where the units that the pass under way
 has left, and the units of one pass more behind a cut outside that reach,
@@ -653,6 +666,22 @@ region, and a restart asked at the middle of the walk or at the first unit ended
 2,000,000 objects and 20,000 fills a second one asked at the start of a later
 pass did. The third restart in a row that is asked inside the first pass of its
 tenure meets a record of four suffixes, and it waits for that pass at each load.
+
+A restart that starts between two passes, more than half of the region above
+the cut, stops fills for its certify alone. One run a row on simulated parts
+whose store answers at once, each with a region of 65,539 blocks: an `hdd`
+owner of 4,000,000 objects under 14,000 fills a second, an `nvme` one of
+8,000,000 under 160,000, and an `ebs` one of 4,000,000 whose load rose to
+95,000 beside a pass. Fills stood still for less than a millisecond in each,
+where a pass of the restart's own held them for 10.0, 6.2 and 5.1 s. The next
+start read 48,540 blocks at the most, 3.0 s at 64 MiB a second by arithmetic,
+and a start answers nothing meanwhile. No device ran these rows.
+
+On that `ebs` owner 100,000 fills a second from a warm start's open let 50,064
+blocks into the first pass, past the 49,154 of the reach. A restart that
+waited for the pass was refused at its end with no fill stopped. Each pass
+under such a load lets in as much, so a restart ends planned there once the
+load falls.
 
 A restart request that the owner receives inside 60 seconds of a restart's
 `resumed-deadline` reads a wider reach (`Duties::stands_apart` in
@@ -1925,10 +1954,10 @@ A start opens a standing volume of 262,144 blocks, 262,147 with the three, on
 every kind.
 
 Two bounds hold the greater limit on `ebs`. It takes at most a 64th of the
-volume, so 65,536 blocks ask 16 GiB. And the volume carries half of it in 3 s,
-which a planned restart reads at the most: at the stated bytes, and at
-83,886,080 a second on `ebs` where none are stated. So 65,536 blocks ask
-44,739,243 stated bytes a second. On a volume of 64 GiB:
+volume, so 65,536 blocks ask 16 GiB. And the volume carries the whole of it in
+6 s, which is more than a planned restart leaves its next start to read: at the
+stated bytes, and at 83,886,080 a second on `ebs` where none are stated. So
+65,536 blocks ask 44,739,243 stated bytes a second. On a volume of 64 GiB:
 
 | A new volume | Blocks a second | 65,536 blocks from |
 | --- | --- | --- |
@@ -1982,18 +2011,17 @@ one, so it takes longer there.
 A start behind a crash reads at most the whole region. Of 262,147 blocks that
 is 1,073,754,112 bytes in 4,097 commands of 262,144 bytes: 2.0 s where the
 device answers a command in 1 ms and 20.5 s where it takes 10 ms, two at a
-time. A planned restart leaves at most half of the region behind the
-record's cut, 131,073 blocks in 2,049 commands, 1.0 s and 10.2 s. A region of
-1,048,576 blocks stands in no rule: at 10 ms a command a start would read it
-in 81.9 s, past the 60 seconds that the agent gives a restart.
+time. A planned restart leaves the region less the blocks that one pass lets
+in, or less a quarter where a pass lets in more: 196,610 blocks in 3,073
+commands then, 1.5 s and 15.4 s. A region of 1,048,576 blocks stands in no
+rule: at 10 ms a command a start would read it in 81.9 s, past the 60 seconds
+that the agent gives a restart.
 
-A second restart can find more than half of the region, and at the worst all
-of it. A checkpoint pass is what shortens the blocks a start reads. An owner
+A second restart can find more than that, and at the worst all of the
+region. A checkpoint pass is what shortens the blocks a start reads. An owner
 that ends by a fault ahead of its first pass leaves the blocks that its own
-start found and those it has written since. And a planned restart that ran out
-of time and is asked again within 60 seconds gives up the pass under way: it
-leaves up to the region less the blocks that a pass lets in. So allow a second
-restart the time of the whole region.
+start found and those it has written since. So allow a second restart the time
+of the whole region.
 
 In a simulation, a start behind a full region of 262,147 blocks and a
 checkpoint of 4,000,000 objects opened warm with each of them: its 5,624 reads
