@@ -539,8 +539,8 @@ fn a_third_host_s_entry_that_no_fence_closed_ends_the_nomination_ahead_of_its_fi
     third_attaches(&store);
     rewrite_volume(&store, |record| {
         let (seq, _) = record.latest(c_host()).expect("C's entry");
-        let entries = record.events.iter_mut();
-        let entry = entries.filter(|entry| entry.seq == seq).next_back();
+        let mut entries = record.events.iter_mut();
+        let entry = entries.rfind(|entry| entry.seq == seq);
         entry.expect("C's entry").kind = EventKind::Ended;
     });
     let traced = Recorder::new(&store);

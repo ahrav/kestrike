@@ -2244,7 +2244,8 @@ fn a_wait_halts_the_handle_it_takes_ahead_of_its_first_sleep_and_looks_no_more_b
     assert_eq!((looks.get(), kept.take().len()), (false, 0));
 
     let unproven = "the controller's stop stayed unproven";
-    (parking.set(Parking::Unstopped), place.set(Some("second")));
+    parking.set(Parking::Unstopped);
+    place.set(Some("second"));
     halts.set(Err(unproven.to_owned()));
     assert!(!call());
     assert_eq!(did.take(), ["second", "sleep"]);

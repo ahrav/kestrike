@@ -1312,14 +1312,9 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
 /// and fails the second, and one that preempted with no registration of its own fails the second row.
 #[test]
 fn a_takeover_whose_connect_finds_no_handle_reruns_and_the_next_start_preempts_the_former_owner() {
-    let alone = || shared_table(vec![registrant(own(), 1, true)]);
-    let rows: [(fn() -> Control, &[&str]); 2] = [
-        (own_holds, &["report", "lineage", "report"]),
-        (alone, &["report", "register", "lineage", "report"]),
-    ];
-    for (table, sent) in rows {
-        takes_over_with_no_handle(table(), sent);
-    }
+    let alone = shared_table(vec![registrant(own(), 1, true)]);
+    takes_over_with_no_handle(own_holds(), &["report", "lineage", "report"]);
+    takes_over_with_no_handle(alone, &["report", "register", "lineage", "report"]);
 }
 
 /// One row of the case above over `registry`: the takeover with no handle, and the restart behind it,
