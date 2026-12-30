@@ -12,6 +12,7 @@ use super::owner::{
 };
 use super::owner_hit_checks_tests::wrongly_tagged;
 use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload};
+use super::packet::PacketUse;
 use super::put::{
     GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
 };
@@ -2346,19 +2347,46 @@ fn a_run_claims_no_fragment_past_the_grant_the_owner_stated() {
             first: 8192 - ready.offset as usize,
         };
         let held = Held::hold();
-        inject(&mut scene, upload, &object, 0..16);
+        inject(&mut scene, upload, &object, 0..12);
         scene.turns(1);
         let before = scene.owner.report();
-        inject(&mut scene, upload, &object, 16..20);
+        inject(&mut scene, upload, &object, 12..20);
         scene.turns(1);
         let after = scene.owner.report();
         let declined = after.dropped_by[DropReason::Declined as usize];
         let past = declined - before.dropped_by[DropReason::Declined as usize];
         let handled = after.handled - before.handled;
-        assert_eq!((handled, past), (0, 4), "the grant waits for the verdicts");
+        assert_eq!((handled, past), (4, 4), "the grant waits for the verdicts");
         drop(held);
         scene.turns(6);
         inject(&mut scene, upload, &object, 16..32);
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert!(scene.fetch(5) == object);
+    });
+}
+
+#[test]
+fn a_run_ends_where_the_pool_has_no_more_room_for_data() {
+    scene_of_sixteen(|mut scene| {
+        let object = payload(82_000, 4_342);
+        let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        assert_eq!(count, 11, "premise");
+        let pool = scene.owner.receive_pool();
+        let room = pool.report().data_cap - pool.report().data;
+        let held: Vec<_> = (2..room)
+            .map(|_| pool.acquire(PacketUse::Data).unwrap())
+            .collect();
+        let before = scene.owner.report();
+        inject(&mut scene, upload, &object, 0..4);
+        scene.turns(1);
+        let after = scene.owner.report();
+        let declined = after.dropped_by[DropReason::Declined as usize];
+        let refused = declined - before.dropped_by[DropReason::Declined as usize];
+        assert_eq!((after.handled - before.handled, refused), (2, 2));
+        drop(held);
+        inject(&mut scene, upload, &object, 2..11);
         scene.turns(10);
         assert_eq!(scene.owner.put_report().published, 1);
         scene.reopen(OTHER);
