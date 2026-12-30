@@ -5,6 +5,8 @@ use crate::json::{self, Value};
 
 pub(crate) const RECORD: &str = "cell-record";
 
+pub(crate) const CLOCK: &str = "scripted";
+
 const FORM: u64 = 1;
 
 /// What a program launched, which the run's record has to state.
@@ -40,6 +42,7 @@ impl Record {
             ),
             ("shape", shape.and_then(Value::text), &launched.shape_sha256),
             ("compare", word("compare"), launched.compare),
+            ("clock", word("clock"), CLOCK),
             (
                 "executable",
                 word("executable_sha256"),

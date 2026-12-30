@@ -13,7 +13,7 @@ use std::time::Duration;
 use crate::building::{MEASURE_NAME, OUT, TOOLS_NAME};
 use crate::custody::{self, Lock};
 use crate::inputs::{self, Kind, SHAPE, WORKLOAD};
-use crate::record::{Launched, RECORD as CELL_RECORD, Record};
+use crate::record::{CLOCK, Launched, RECORD as CELL_RECORD, Record};
 use crate::samples::{self, Saturation};
 use crate::{json, sha256, system, tree};
 
@@ -22,9 +22,6 @@ use crate::{json, sha256, system, tree};
 pub(crate) const UNKNOWN: u8 = 128;
 
 pub(crate) const CACHE: &str = "vol-0";
-
-/// The measure takes the shipped clock provider where this word is unset, and that provider needs a daemon on the host.
-pub(crate) const CLOCK: &str = "scripted";
 
 pub(crate) const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",
@@ -316,6 +313,12 @@ pub(crate) fn hold(run: &str, counted: &Saturation) {
     assert!(
         counted.hits > 0,
         "the measure run {run}: the saturation's {} get rows hold no hit",
+        counted.gets
+    );
+    assert!(
+        counted.hits == counted.gets,
+        "the measure run {run}: {} of the saturation's {} get rows read refused or miss",
+        counted.gets - counted.hits,
         counted.gets
     );
 }
