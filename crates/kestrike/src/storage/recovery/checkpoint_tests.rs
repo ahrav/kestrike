@@ -2827,16 +2827,64 @@ fn a_decode_refuses_the_replay_of_another_decode() {
         cause: super::delta::Cause::Evict,
     };
     let mut other = Fed::with_suffix(units.len(), std::slice::from_ref(&removal), limits());
-    let foreign = run(other.decode.work().expect("the other decode's replay"));
-    assert!(matches!(foreign, Done::Replay(_)));
+    let folded = run(other.decode.work().expect("the other decode's replay"));
+    other.decode.landed(folded);
+    let halves: Vec<Done> = std::iter::from_fn(|| other.decode.work())
+        .map(run)
+        .collect();
+    assert!(matches!(halves[..], [Done::Lists(_), Done::Replay(_)]));
     let mut fed = Fed::new(units.len(), 4);
     let own = fed.decode.work().expect("this decode's replay");
     fed.decode.landed(run(own));
-    fed.decode.landed(foreign);
+    halves.into_iter().for_each(|half| fed.decode.landed(half));
     for (at, unit) in units.iter().enumerate() {
         fed.land(at, &unit[..]);
     }
     assert_eq!(fed.finish().load(), super::GuardedLoad::Warm(entries(60)));
+}
+
+#[test]
+fn every_read_of_a_replay_job_is_released_once_its_replay_landed_with_a_record_or_none() {
+    const READS: u64 = 40;
+    let removal = super::delta::Record::Remove {
+        identity: super::delta::identity_of(&entries(60)[5]),
+        cause: super::delta::Cause::Evict,
+    };
+    for records in [&[][..], &[removal]] {
+        let written = super::delta_tests::packed(0, records);
+        let ancestry = [crate::failover::records::Suffix {
+            session: SESSION,
+            start: 0,
+            certified: written.len() as u64,
+            end: READS,
+        }];
+        let prefix = crate::failover::records::Layout {
+            units: crate::failover::records::FIRST_SLOT_UNIT + READS,
+            ..no_suffix()
+        };
+        let mut decode = SlotDecode::new(
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            checkpoint(5),
+            2,
+            SESSION,
+            limits(),
+            routing(4),
+            (prefix, 0, &ancestry),
+        )
+        .unwrap();
+        for lsn in 0..READS {
+            let block = written.get(lsn as usize);
+            decode.blocks(
+                lsn,
+                1,
+                block.map_or(vec![0; UNIT_LEN], |block| block.to_vec()),
+            );
+        }
+        settle(&mut decode, None);
+        let case = format!("{} records", records.len());
+        assert_eq!(decode.released(), READS as usize, "{case}");
+        assert!(decode.pending_reread().is_some(), "premise: {case}, a tail");
+    }
 }
 
 /// A second encoding's unit marks the slot as a stale write when its first row breaks the previous unit's open entry.

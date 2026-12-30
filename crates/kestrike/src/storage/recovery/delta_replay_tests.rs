@@ -1830,7 +1830,7 @@ fn a_seek_over_entries_in_any_slot_order_gives_each_its_own_fate() {
 
 fn over_slots(slots: Vec<u64>) -> Patch {
     let keys = Bucketed::new(0, std::iter::empty(), |key| key);
-    Patch::new(Exclusions::default(), keys, slots, Vec::new())
+    Patch::new((Exclusions::default(), keys), slots, Vec::new())
 }
 
 fn on_slot(patch: &Patch, seek: &mut Seek, slot: u64) -> bool {
