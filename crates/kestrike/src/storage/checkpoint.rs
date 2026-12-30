@@ -2141,7 +2141,8 @@ impl SlotReader {
 
     pub(in crate::storage) fn turn_of(&self, range: DeviceRange) -> bool {
         let (held, first) = (self.held(), self.ahead.front() == Some(&range));
-        held < self.windows && (first || held + self.ahead.len() <= self.windows)
+        self.decode.done()
+            || held < self.windows && (first || held + self.ahead.len() <= self.windows)
     }
 
     pub(in crate::storage) fn reads_again(&self) -> bool {
