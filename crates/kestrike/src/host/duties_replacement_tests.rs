@@ -220,7 +220,7 @@ fn entering<'w>(
                 *fills += 1;
                 "acknowledged".to_owned()
             }
-            Some(Err(FillPublishError::History)) => {
+            Some(Err(FillPublishError::History(_))) => {
                 payload = None;
                 return false;
             }
@@ -301,7 +301,7 @@ fn acknowledging(
                     None if filling.is_some() => return None,
                     None => Some("its reservation".to_owned()),
                     Some(Ok(())) => None,
-                    Some(Err(FillPublishError::History)) => {
+                    Some(Err(FillPublishError::History(_))) => {
                         payload = None;
                         return None;
                     }

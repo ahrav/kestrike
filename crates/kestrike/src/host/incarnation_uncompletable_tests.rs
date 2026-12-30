@@ -1024,3 +1024,101 @@ fn a_served_tenure_ended_with_either_refusal_parks_on_its_ending_status_and_take
         "how each park ended, and what each of its calls found in the cell"
     );
 }
+
+/// The wake on a repaired record belongs to the park of a restart that ended on one of the two checks of a record
+/// no host can complete on, and to no restart that read such a record and ended on another check. The warm
+/// volume's record holds a page cap below the empty coverage page, and the host-local record retains a refusal:
+/// the restart reads that marker ahead of the two checks, so it ends with a request to retire at the
+/// `(g, owner, E)` its role read returned, with no bump and no reservation command, and not on the page cap. The
+/// incarnation hands the request to the caller's intake once, behind the stop: the refusal's check `local`, no
+/// store class, the next step `flip` and the label `retire`; the intake refuses, so the same value comes back
+/// unreceived. The caller's stop mends the page cap, so the park's first role read returns the restart role over
+/// a record both checks pass, the read that ends a park of the page cap's refusal. This park began on no status
+/// of that refusal and takes no wake of it: its first call takes the run's `Starting` status, its second finds
+/// the cell empty, and it stays to its stop. The control is the same record with no retained refusal: its restart
+/// refuses on the page cap, its intake is never called, and its park ends at the read of the mended record.
+#[test]
+fn a_restart_that_asks_to_retire_over_such_a_record_takes_no_wake_of_its_repair() {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    for retained in [true, false] {
+        let (world, link) = (uncompletable(Ground::PageCap), Rc::new(Link::default()));
+        let before = shard_now(&world.store);
+        let read = Target::of(&before);
+        let mut local = world.local();
+        local.refused = retained;
+        let taken = Rc::new(RefCell::new(Vec::new()));
+        let (handed, mends) = (Rc::clone(&taken), world.store.clone());
+        let found = RefCell::new(Vec::new());
+        let mut take = || found.borrow_mut().push(link.status.take());
+        let drive = Drive {
+            records: Some(local),
+            stopping: Box::new(move || Ground::PageCap.repair(&mends)),
+            intake: Box::new(move |retiring| {
+                handed.borrow_mut().push(retiring);
+                false
+            }),
+            park: &mut take,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let after = shard_now(&world.store);
+        assert_eq!(
+            (Target::of(&after), after.page_cap),
+            (read, sound(&world.store).page_cap),
+            "retained {retained}: the record's (g, owner, E) as the role read returned it, and the cap as the \
+             stop mended it"
+        );
+        assert!(
+            commands(&world.registry).is_empty(),
+            "retained {retained}: no reservation command"
+        );
+        if !retained {
+            assert_eq!(
+                (ending.exit, ending.left),
+                (
+                    Ground::PageCap.exit(),
+                    Some(Exit::Rerun(Rerun::RoleChanged))
+                ),
+                "the control: a restart refused on the page cap parks on that refusal and ends at the repair"
+            );
+            assert_eq!(
+                (taken.borrow().len(), ending.unreceived, found.take()),
+                (0, None, vec![]),
+                "the control: no request is handed over, and the park passes no period"
+            );
+            continue;
+        }
+        let retiring = Retiring {
+            host: holder.host,
+            volume: holder.volume,
+            shard,
+            run: run(2),
+            target: read,
+            observed: read,
+            check: Some(RecoveryCheck::Local),
+            store: None,
+            next: Some(RecoveryNext::Flip),
+            ended: Label::Retire,
+        };
+        assert_eq!(
+            ending.exit,
+            Exit::Retire(read),
+            "the restart ends on its retained refusal, at the tenure it read"
+        );
+        assert_eq!(
+            (&taken.borrow()[..], ending.unreceived.as_deref()),
+            (&[retiring][..], Some(&retiring)),
+            "the one request the intake was handed, and the request it refused"
+        );
+        assert_eq!(
+            (found.take(), ending.left),
+            (vec![Some(starting()), None], Some(Exit::Stopped)),
+            "what each call of the park took of the cell, and how the park ended: on no read of the mended record"
+        );
+        assert!(
+            ending.unpublished.is_none(),
+            "no status comes back unpublished"
+        );
+    }
+}

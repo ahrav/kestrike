@@ -1,7 +1,7 @@
 //! Retiring more slots than the pool holds requires slot reuse.
 
 use super::*;
-use crate::storage::SlotPartition;
+use crate::storage::{SlotPartition, SuffixShort};
 
 const POOL_SLOTS: u32 = 64;
 
@@ -85,7 +85,8 @@ fn churned() -> Churned {
             },
         );
         assert!(
-            (churn.refused.iter()).all(|refused| *refused == FillPublishError::History),
+            (churn.refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
             "{:?}",
             churn.refused
         );
