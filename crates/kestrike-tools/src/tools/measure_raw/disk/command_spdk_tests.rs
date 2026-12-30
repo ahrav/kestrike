@@ -884,6 +884,9 @@ fn each_drive_that_came_back_has_its_new_queue_map_and_each_other_has_none() {
 
 #[test]
 fn a_drive_that_comes_back_with_another_count_of_queues_is_refused_as_changed() {
+    if !alone("a_drive_that_comes_back_with_another_count_of_queues_is_refused_as_changed") {
+        return;
+    }
     let cell = seated("measure-raw-requeued");
     let fewer = "returning='echo 5 > \"$dir/bound$minor/device/queue_count\"'\n";
     cell.write("binder-behavior", fewer);
