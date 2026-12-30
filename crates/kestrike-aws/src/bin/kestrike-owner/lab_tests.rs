@@ -2676,7 +2676,14 @@ impl Write for Closing {
 /// with no nomination started: no read and no write reaches the table it opened, and the state directory
 /// holds no watermark log of a nomination. The host is one a seed named owner, on which a nomination that
 /// starts reads the shard's record and ends with its refusal. A word that dropped the stream's error goes
-/// on to that read and records that log in both rows.
+/// on to that read and records that log in each row.
+///
+/// The third row's stream is the one the process's own invocation builds ([`super::nominate::checked`]),
+/// over a descriptor that is open for reading alone, whose write the kernel refuses; over one that is
+/// open for writing the same stream takes a line. A stream that answered the first descriptor with
+/// success, as the process's own handles do, would start the nomination in that row. The row shows the
+/// stream, and not that the invocation hands it on: no plain case reaches the three lines through the
+/// process's own entry, whose table's open stands ahead of them.
 #[test]
 fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_lines() {
     let _locks = locking();
@@ -2691,10 +2698,19 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
         assert_eq!(status, Some(DONE), "{word:?}");
     }
     let words = ["nominate", "--config", config].map(OsString::from);
-    for (row, mut err) in [
-        ("the write", Closing(0, false)),
-        ("the flush", Closing(1, true)),
-    ] {
+    let null = |writing: bool| {
+        let mut options = std::fs::OpenOptions::new();
+        let opened = options.read(!writing).write(writing).open("/dev/null");
+        opened.expect("the null device")
+    };
+    let (mut write, mut flush) = (Closing(0, false), Closing(1, true));
+    let mut unwritable = super::nominate::checked(&null(false));
+    let rows: [(&str, &mut dyn Write); 3] = [
+        ("the write", &mut write),
+        ("the flush", &mut flush),
+        ("a descriptor open for reading alone", &mut unwritable),
+    ];
+    for (row, err) in rows {
         let (opens, calls, mut out) = (table.opens(), table.calls(), Vec::new());
         let status = Nominate {
             store: &opened,
@@ -2702,7 +2718,7 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
             running: &|_| false,
             pause: &|_| panic!("a nomination that was not started waits for nothing"),
             out: &mut out,
-            err: &mut err,
+            err,
         }
         .invoked(&words);
         assert_eq!((status, out.as_slice()), (Some(FAILED), &[][..]), "{row}");
@@ -2710,6 +2726,9 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
         let log = state.join("nominate-watermark");
         assert!(!log.exists(), "{row}: {}", log.display());
     }
+    let mut writable = super::nominate::checked(&null(true));
+    let taken = writable.write_all(b"a line\n");
+    assert!(taken.and_then(|()| writable.flush()).is_ok());
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
