@@ -8045,6 +8045,12 @@ write `#[test]`. The root macros of the `kestrike` crate write
 `#[::core::prelude::v1::test]` ahead of `$($test)*`, the case they are given
 with its own attributes. The scan reads a function at its `fn` and name, and
 that line holds none, so a root macro that loses the attribute is no finding.
+The case
+`rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
+of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses such a root, and
+one whose arm is emptied to `{}`. It runs in the tools' suite, in the
+`workspace` lane and in the full suite of a landing, and not in the pre-push
+hook, so such a change is refused ahead of a landing and not at the push.
 A case that changes to another attribute, such as `#[tokio::test]` or the
 attribute's full path, is reported although it may still run, and a reason
 clears it. A case that a target with its own harness lists in a table, and a
