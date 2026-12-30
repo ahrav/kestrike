@@ -444,6 +444,16 @@ macro_rules! forward_single_reach {
 }
 pub(crate) use forward_single_reach;
 
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_reaping_pick!`.
+macro_rules! forward_reaping_pick {
+    () => {
+        fn pick_arrived(&mut self, sink: &mut crate::storage::CompletionSink<'_>) -> usize {
+            self.disk.pick_arrived(sink)
+        }
+    };
+}
+pub(crate) use forward_reaping_pick;
+
 #[cfg(test)]
 mod forward_tests;
 
