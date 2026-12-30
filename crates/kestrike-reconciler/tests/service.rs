@@ -310,6 +310,34 @@ fn refusing() -> [(&'static str, fs::File, String); 3] {
     ]
 }
 
+/// Sets the standard output of `command` to a stream that takes no byte more, a socket whose buffer the helper
+/// filled, and returns the socket's other end. A program that writes to its standard output waits in that
+/// write, so it stays alive until [`released`] reads the stream. The caller drops `command` behind its spawn,
+/// since the command holds the stream's writing end.
+fn at_a_full_stream(command: &mut Command) -> std::os::unix::net::UnixStream {
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+    writer.set_nonblocking(true).unwrap();
+    for piece in [&[b'.'; 4096][..], b"."] {
+        while writer.write(piece).is_ok() {}
+    }
+    writer.set_nonblocking(false).unwrap();
+    command.stdout(Stdio::from(OwnedFd::from(writer)));
+    reader
+}
+
+/// Lets a `child` that waits at the stream of [`at_a_full_stream`] end: reads the stream's other end, `reader`,
+/// to its end on a thread while the child's output is collected, and returns that output with the bytes the
+/// stream held, the helper's filler first.
+fn released(child: Child, mut reader: std::os::unix::net::UnixStream) -> (Output, Vec<u8>) {
+    use std::io::Read;
+    let mut held = Vec::new();
+    let drained = std::thread::spawn(move || reader.read_to_end(&mut held).map(|_| held));
+    let output = child.wait_with_output().unwrap();
+    (output, drained.join().unwrap().unwrap())
+}
+
 /// Every call the child's fakes received, in order: `GetItem <key>` and `PutItem <key>` for the table, and the
 /// describe action each listing call stands for.
 type Log = Rc<RefCell<Vec<String>>>;
@@ -589,6 +617,7 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "long_ticks::child",
         "unread_shards::child",
         "listed_disks::child",
+        "running_file::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -1344,13 +1373,10 @@ mod init {
         }
     }
 
-    /// The full stdout socket blocks the child's `--help` output, keeping the child alive while the test reads
+    /// The full stream holds the child's `--help` output back, keeping the child alive while the test reads
     /// its limits.
     #[test]
     fn the_program_bounds_its_core_at_one_byte_at_its_entry_under_a_soft_limit_of_zero() {
-        use std::io::{Read, Write};
-        use std::os::fd::OwnedFd;
-        use std::os::unix::net::UnixStream;
         let hard = hard_core_limit();
         if hard == 0 {
             println!(
@@ -1359,17 +1385,9 @@ mod init {
             return;
         }
         let bound = "1".to_owned();
-        let (mut reader, mut writer) = UnixStream::pair().unwrap();
-        writer.set_nonblocking(true).unwrap();
-        for piece in [&[b'.'; 4096][..], b"."] {
-            while writer.write(piece).is_ok() {}
-        }
-        writer.set_nonblocking(false).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
-        command
-            .arg("--help")
-            .stdout(Stdio::from(OwnedFd::from(writer)))
-            .stderr(Stdio::piped());
+        command.arg("--help").stderr(Stdio::piped());
+        let reader = at_a_full_stream(&mut command);
         core_limit_child(&mut command, 0, hard);
         let mut child = command.spawn().unwrap();
         drop(command);
@@ -1380,10 +1398,7 @@ mod init {
             read = core_limit(child.id());
         }
         let waits = child.try_wait().unwrap().is_none();
-        let mut filler = Vec::new();
-        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
-        let output = child.wait_with_output().unwrap();
-        let printed = drained.join().unwrap().unwrap();
+        let (output, printed) = released(child, reader);
         assert_eq!(
             (read, waits, output.status.code()),
             (Some((bound.clone(), bound)), true, Some(0)),

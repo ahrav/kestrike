@@ -50,7 +50,7 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n       kestrike-reconciler running-file [--kept <file>]...\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -136,6 +136,12 @@ pub enum Command {
     Report {
         config: PathBuf,
         file: PathBuf,
+    },
+    /// Prints which file the unit's process executes and the SHA-256 of each executable the deployment can
+    /// start: the file at the unit's path and each file of `kept`, in the command line's order
+    /// (`running_file`). It starts no file that it names and writes nothing.
+    RunningFile {
+        kept: Vec<PathBuf>,
     },
 }
 
@@ -281,6 +287,29 @@ fn sealed(args: &[String]) -> Result<Command, String> {
     })
 }
 
+/// The `running-file` command of `args`, the arguments behind the word: `--kept <file>` any number of times.
+/// Each path is held to an absolute one that no earlier `--kept` names, two spellings that are equal as paths
+/// among them, here, ahead of any read.
+fn running_file(mut args: &[String]) -> Result<Command, String> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    while let [flag, path, rest @ ..] = args {
+        let path = PathBuf::from(path);
+        if flag != "--kept" || !path.is_absolute() || kept.contains(&path) {
+            break;
+        }
+        kept.push(path);
+        args = rest;
+    }
+    match args {
+        [] => Ok(Command::RunningFile { kept }),
+        _ => Err(
+            "expected `--kept <file>` any number of times after running-file, each path absolute and \
+             none given twice"
+                .to_owned(),
+        ),
+    }
+}
+
 /// The command `args`, the arguments after the program name, name.
 ///
 /// # Errors
@@ -288,7 +317,8 @@ fn sealed(args: &[String]) -> Result<Command, String> {
 /// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `format-set` takes
 /// no argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
 /// `--config <file>`. It forwards errors from `check`. For `sealed` it reports the expected words or a `--field`
-/// name that names no field, and for `report` the expected `--config <file> <report file>`.
+/// name that names no field, for `report` the expected `--config <file> <report file>`, and for `running-file`
+/// the expected `--kept <file>` words.
 /// If any argument contains a control character, `parse` returns the fixed error
 /// `an argument holds a control character`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -334,6 +364,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 _ => Err("expected `--config <file> <report file>` after report".to_owned()),
             };
         }
+        "running-file" => return running_file(&args[1..]),
         other => return Err(format!("unknown command {other:?}")),
     };
     match &args[1..] {
