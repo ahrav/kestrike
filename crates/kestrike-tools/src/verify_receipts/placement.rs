@@ -142,7 +142,7 @@ const LISTED_LANES: [&str; 2] = ["loom", "asan"];
 
 /// The lane whose entry names one crate and target, and whose command runs the library of
 /// the crate [`LIBRARY_CRATE`].
-const QEMU: &str = "qemu";
+pub(super) const QEMU: &str = "qemu";
 
 /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run: the lane
 /// script gives each of them `-p kestrike --lib`, whatever crate an entry of the inventory

@@ -1,0 +1,18 @@
+{
+  "id": "i13-cancel-keeps-tag",
+  "row": 25,
+  "fix": {
+    "commit": "40c3207ddc536ee917a5680a4e455c82221250ec"
+  },
+  "files": [
+    "crates/kestrike/src/storage/volume/helpers.rs"
+  ],
+  "restores": "`Helpers::cancel` leaves the pool's tag as it was, so the owner adopts a terminal of the attempt it cancelled; the patch restores no fixed defect and removes that condition for the score.",
+  "proof": "storage::volume::helpers_cancel_tests::a_parked_terminal_released_after_the_cancel_is_adopted_by_no_poll_and_releases_its_charge",
+  "target": "storage_unit",
+  "expected": [],
+  "miss_cause": {
+    "cause": "workload",
+    "evidence": "Two sweeps of the instrumented code of b3412b95f7cd recorded no poll of a terminal with a stale tag in 770,286 and 1,413,482 runs. The second requested all 656 listed profiles and recorded the tag change in 86 worker processes."
+  }
+}

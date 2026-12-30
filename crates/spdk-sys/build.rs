@@ -908,7 +908,14 @@ fn emit_sanitizer(target: &str, sanitizer: Option<&str>) {
 }
 
 /// Sources archived into the shim library besides [`REGISTRY_SOURCE`].
-const SHIM_SOURCES: [&str; 4] = ["shim.c", "log.c", "mbuf.c", "mbuf_free.c"];
+const SHIM_SOURCES: [&str; 6] = [
+    "shim.c",
+    "log.c",
+    "mbuf.c",
+    "mbuf_free.c",
+    "pages.c",
+    "registers.c",
+];
 /// The registry query's source, which compiles with the installed PCI bus
 /// object's size as `SPDK_SYS_PCI_BUS_SIZE`.
 const REGISTRY_SOURCE: &str = "registry.c";

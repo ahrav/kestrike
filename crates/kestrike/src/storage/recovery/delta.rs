@@ -9,6 +9,8 @@
 //!   its write command, 0 to 255, the parts, then zeros. A part is `kind u8,
 //!   zero u8, len u16, seq u64, index u16, count u16` and `len` body bytes; a record is its `count` parts in index
 //!   order, and a part ends short of its block only when its record ends, so a record spans consecutive blocks.
+//! - PAD: A zero-part block qualifies as a pad only if payload bytes `0..8` equal [`PAD_MARK`] and every byte after
+//!   the distance byte is zero. [`Assembler::admit`] accepts a pad exactly when `self.open` is `None`.
 //! - BLOCK-NAMES-COMMAND: a block names its command by the command's first LSN, its own LSN less the distance in
 //!   payload byte 9, which lies under the chunk crc ([`command`]). The writer sends one command at a time and starts
 //!   it at its durable end, so a block that names the first LSN `S` proves a completed write of every block below
@@ -55,11 +57,14 @@ const COUNT_AT: usize = 8;
 const COMMAND_AT: usize = 9;
 
 /// The most blocks one write command of a suffix log carries. A writer states a distance below it.
-pub const COMMAND_BLOCKS: u64 = 64;
+pub const COMMAND_BLOCKS: u64 = 256;
 
 /// The most blocks of one write command that a reader admits on every device kind. The distance byte holds each
 /// distance below it.
 pub const COMMAND_BLOCKS_READ: u64 = 256;
+
+/// A pad stores this marker in payload bytes `0..8`.
+pub const PAD_MARK: [u8; 8] = *b"IMGCKPAD";
 
 const KEY_PREFIX: [u8; 8] = *b"IMGCKDL1";
 const SECTORED_KEY_PREFIX: [u8; 8] = *b"IMGCKDS1";
@@ -668,6 +673,8 @@ pub type Decoded<'a> = Vec<Part<'a>>;
 /// sequence, an unfinished last part reaches the payload's end, and the bytes after the last part are zero.
 /// `decode` also returns `Content` if the stored distance is at least [`COMMAND_BLOCKS_READ`] or exceeds the block's
 /// LSN.
+///
+/// A pad decodes to an empty part list.
 pub fn decode<'a>(
     crc: Crc32c,
     expected: Block,
@@ -800,6 +807,11 @@ fn parts_of<'a>(
         return Err(BlockHole::Content);
     }
     parts.clear();
+    if total == 0 {
+        let marked = payload[..COUNT_AT] == PAD_MARK;
+        let empty = payload[PARTS_AT..].iter().all(|&byte| byte == 0);
+        return (marked && empty).then_some(parts).ok_or(BlockHole::Content);
+    }
     let mut at = PARTS_AT;
     let mut open = false;
     let slice = |from: usize, len: usize| payload.get(from..from + len).ok_or(BlockHole::Content);
@@ -850,9 +862,14 @@ impl Assembler {
     ///
     /// # Errors
     ///
-    /// `Content` when it does not or the block holds no part.
+    /// `Content` when the first part conflicts with the record or sequence established by preceding blocks, or
+    /// when a pad meets an open record.
     pub fn admit(&self, block: &Decoded) -> Result<(), BlockHole> {
-        let (first, _) = block.first().ok_or(BlockHole::Content)?;
+        let Some((first, _)) = block.first() else {
+            return (self.open.is_none())
+                .then_some(())
+                .ok_or(BlockHole::Content);
+        };
         let continues = match (&self.open, self.last) {
             (Some((open, _)), _) => {
                 (open.kind, open.seq, open.index + 1, open.count)

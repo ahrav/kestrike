@@ -1832,6 +1832,23 @@ impl World {
         crate::oracle::used_drops(&script.finish())
     }
 
+    fn unread_ahead(&self, at: usize) -> Option<(Tenure, u8)> {
+        let ahead = &self.events[..at];
+        let reads: Vec<(Tenure, u8)> = ahead.iter().filter_map(Event::answered).collect();
+        let named = |event: &Event| match event {
+            Event::Read {
+                answer: Answer::Unanswered(_),
+                ..
+            } => None,
+            event => event.object(),
+        };
+        reads.iter().find_map(|&(tenure, _)| {
+            let mut known = ahead.iter().filter_map(named);
+            let unread = known.find(|&n| !reads.contains(&(tenure, n)))?;
+            Some((tenure, unread))
+        })
+    }
+
     fn damage_outside_reads(&self) {
         let reads: Vec<(usize, Tenure, u8)> = (self.events.iter().enumerate())
             .filter_map(|(at, event)| event.answered().map(|(tenure, n)| (at, tenure, n)))
@@ -1848,25 +1865,11 @@ impl World {
                     !split,
                     "damage on {row} lies between two reads of one tenure"
                 );
-                let read = |n| {
-                    let by_tenure = |&(before, t, of): &(usize, Tenure, u8)| {
-                        before < at && t == tenure && of == n
-                    };
-                    reads.iter().any(by_tenure)
-                };
-                let asked = |event: &Event| match event {
-                    Event::Read {
-                        answer: Answer::Unanswered(_),
-                        ..
-                    } => None,
-                    event => event.object(),
-                };
-                let known = self.events[..at].iter().filter_map(asked);
-                if let Some(unread) = known.into_iter().find(|&n| !read(n)) {
-                    panic!(
-                        "tenure {tenure:?} read before the damage on {row} and never read object {unread}"
-                    );
-                }
+            }
+            if let Some((tenure, unread)) = self.unread_ahead(at) {
+                panic!(
+                    "tenure {tenure:?} read before the damage on {row} and never read object {unread}"
+                );
             }
         }
     }

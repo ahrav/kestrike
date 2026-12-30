@@ -12,7 +12,7 @@ use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
-use kestrike::storage::store::{Item, Key, Outcome, Store, Version, Write};
+use kestrike::storage::store::{Ask, CallTimes, Item, Key, Outcome, Pace, Store, Version, Write};
 
 use super::{Failures, Marks, NoReports, Noted, Refused, Sources};
 
@@ -179,6 +179,22 @@ impl Exchange for Short {
         writes.iter().map(|_| size.ok_or(Fault::Unsent)).collect()
     }
 
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        _: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        let silent = writes.iter().map(|_| Err(Fault::Transport)).collect();
+        (silent, Pace::Silent)
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        Some(CallTimes {
+            slow: 3,
+            longest_us: 400_000,
+        })
+    }
+
     fn pause(&mut self, us: u64) -> Option<u64> {
         Some(us + 2_000)
     }
@@ -217,6 +233,22 @@ fn the_store_class_over_a_noting_exchange_sends_a_group_of_writes_as_its_exchang
     };
     let outcomes = Dynamo(noted).write_all(&[page(0), page(1), page(2), page(3)]);
     assert_eq!(outcomes, [Outcome::Committed(Version::new(4).unwrap()); 4]);
+}
+
+#[test]
+fn the_store_class_over_a_noting_exchange_sends_a_short_ask_under_the_full_deadline_and_states_its_exchange_s_call_times()
+ {
+    let noted = Noted::new(Short(1_000), &Failures::default(), &Marks::new(|| Ok(0)));
+    let mut store = Dynamo(noted);
+    let page = Key::Page(Shard::new(7).unwrap(), 0);
+    let (outcomes, pace) = store.write_asked(&[(page, Write::Create(vec![1]))], Ask::Short);
+    assert_eq!(outcomes, [Outcome::Committed(Version::new(1).unwrap())]);
+    assert_eq!(pace, Pace::Slow, "a write of the reconciler is asked once");
+    let times = CallTimes {
+        slow: 3,
+        longest_us: 400_000,
+    };
+    assert_eq!(store.call_times(), Some(times));
 }
 
 #[test]

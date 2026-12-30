@@ -1257,6 +1257,41 @@ fn the_completed_held_search_exhausts_its_bound() {
     seeded(COMPLETED_HELD, COMPLETED_HELD_TOTALS);
 }
 
+/// The test covers a gap ACK and an ACK that advances the receipt base,
+/// each before and after an unsent poll: both orders reach the same
+/// canonical state. The two cores differ in the resend rounds of their
+/// staged batches. After the next poll, both orders yield the same
+/// `core.serve` debug output.
+#[test]
+fn an_ack_ahead_of_an_unsent_poll_and_behind_it_reach_one_state() {
+    let gap = Action::Ack(0, 0, 2, 1);
+    let advancing = Action::Ack(0, 1, 2, 0);
+    for (lead, ack) in [
+        ([Action::Advance, gap, Action::Advance], gap),
+        ([Action::Advance, gap, Action::Prefix(1)], advancing),
+    ] {
+        let reach = |tail: [Action; 2]| {
+            let mut state = root(PREFINAL_ACK, owned, Sender::Takes, Plant::None);
+            for action in lead.into_iter().chain(tail) {
+                apply(&mut state, action, owned);
+            }
+            state
+        };
+        let mut ahead = reach([ack, Action::Prefix(0)]);
+        let mut behind = reach([Action::Prefix(0), ack]);
+        let core = |state: &Node<Owned>| format!("{:?}", state.core.serve);
+        assert_ne!(
+            core(&ahead),
+            core(&behind),
+            "{ack:?}: the staged batches state two rounds"
+        );
+        assert_eq!(canonical(&ahead), canonical(&behind), "{ack:?}");
+        apply(&mut ahead, Action::Poll, owned);
+        apply(&mut behind, Action::Poll, owned);
+        assert_eq!(core(&ahead), core(&behind), "{ack:?}: the next poll");
+    }
+}
+
 /// Each seeded root is the state its name declares, reached from a fresh
 /// core by its prefix through the driver.
 #[test]
