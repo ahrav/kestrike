@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! kestrike-client serve --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <owner IPv4>:<port> --shard <number> <identity words> <size words>
+//!     --peer <owner IPv4>:<port> [--peer <second owner IPv4>:<port>] \
+//!     --shard <number> <identity words> <size words>
 //! kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>
 //! kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>
 //! kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> \
@@ -16,7 +17,8 @@
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
+//!     --peer <IPv4 with no recorded next hop>:<port> [--peer <IPv4>:<port>] \
+//!     --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
 //! kestrike-client --version
 //! kestrike-client format-set
@@ -149,11 +151,13 @@
 //! `<bind dir>` under that name or under a name that opens with it.
 //!
 //! `--shard <number>`, required, is the shard number the client's one slot
-//! declares: the shard of the owner at `--peer`. The hosted configuration's
+//! declares: the shard of each owner a `--peer` names, the shard's owner or,
+//! where `--peer` is given twice, that owner and its standby. The hosted configuration's
 //! checks refuse zero, as the paragraph below has it. The program lends its
-//! client's driver the port's transport, so the request driver holds each
-//! activating READY of that owner to the number: an owner whose READY names
-//! another shard is offered no request, and a request word's requests then
+//! clients' driver the port's transport, so the request driver holds each
+//! activating READY of each such owner to the number: an owner whose READY names
+//! another shard is offered no request, and where no other owner of the
+//! slot serves, a request word's requests then
 //! end `OwnerUnavailable` and fail their step at its limit.
 //!
 //! The identity words, each required, say whom the client speaks as and to:
@@ -161,6 +165,11 @@
 //! ```text
 //! --principal <n>                 the principal the client authenticates as
 //! --endpoint <n>                  the owner endpoint's identifier
+//!                                 of the owner at a `--peer`: once for each
+//!                                 `--peer`, twice at the most, each for the
+//!                                 `--peer` of the same place, the first for
+//!                                 the first, whatever words stand between; a
+//!                                 third is refused with the usage, at 2
 //! --key-file <file>               an absolute path to a file closed to its group
 //!                                 and to others, as mode 0600 is, in a
 //!                                 directory only root and this user can write,
@@ -184,9 +193,10 @@
 //! The size words, each required, give every field of the dataplane's
 //! configuration and the limit of what the start charges. A start is a
 //! hosted client's start, so its words meet the hosted configuration's
-//! checks, ahead of every stage: one `--peer`, a `--shard` above zero, and
+//! checks, ahead of every stage: one `--peer` for each `--endpoint`, so one
+//! of each or two of each, a `--shard` above zero, and
 //! a `read-response` pool
-//! of at least one buffer of 8,192 bytes or more beside the two packet
+//! of at least one buffer for each `--peer`, of 8,192 bytes or more, beside the two packet
 //! pools. Words those checks refuse end the start at 1 with an `end`
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
@@ -198,8 +208,8 @@
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
-//! `--reserve` and under 64; the client sets its fetch box count to `min(32 × slots, UINT32_MAX)`,
-//! which the receive pool's buffers beyond the reserve must hold.
+//! `--reserve` and under 64; the client at each `--peer` sets its fetch box count to `min(32 × slots, UINT32_MAX)`,
+//! and the receive pool's buffers beyond the reserve must hold the boxes of every `--peer` together.
 //!
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
@@ -240,10 +250,27 @@
 //! `serve` is a client host's lifecycle and its service: the bring-up, the
 //! `ready` record, the requests, the stop and the return of the host's
 //! pages. It is a start of the hosted client the library's `start` gives a
-//! service, with the words' client in the place of a service's: its driver
-//! is lent the port's transport, it opens a session on the owner its
-//! `--peer` names, and behind its `READY` line it answers the request
-//! words below, one at a time, until its stop.
+//! service, with the words' clients in the place of a service's, one for
+//! each `--peer` in one slot that lists them in the words' order: its driver
+//! is lent the port's transport and attempts a session with each owner a
+//! `--peer` names by itself, at the start and again inside the session
+//! policy's backoff while that owner does not answer. The start waits for
+//! no session, and behind its `READY` line it answers the request
+//! words below, one at a time, until its stop. Where its two `--peer`
+//! words name a shard's owner and the standby, in either order, a request
+//! is offered to the first one first and goes to the one
+//! that holds the shard's route. An owner's READY binds that route only
+//! where it answers the opening that is pending and the route admits its
+//! tenure, as it admits the higher tenure of a takeover, so the service can
+//! follow a takeover with no new start; a session that reads up at a tenure
+//! the route no longer admits is opened anew behind the leaving of the owner
+//! that served or behind a request. A get in flight at the former owner that
+//! the route's move decides ends `Failed`, and a put `Unknown` where a frame
+//! of it was handed to a send call and `NotStarted` where none was; a
+//! request whose deadline comes first ends `Expired`. None is sent to the
+//! other owner, and an object that owner does not hold reads `Missing`; the
+//! word `put` submits the same object again as a new write, as its entry
+//! below states, which goes to the owner that then holds the route.
 //!
 //! `serve` takes the locks, reads the state directory's `end` record and is
 //! refused where it names a held release or its read fails, removes the `end` and `ready`
@@ -330,8 +357,8 @@
 //! start that met its rule then exits 1.
 //! `stop` requires the end record to name `serve` and match the ready record's run and first two counts.
 //!
-//! `start-fail` is a start whose peer has no recorded next hop, and its second count is read where the release begins.
-//! It takes the words of a `serve`, reads the same key file and builds the same client, and fails ahead of the transport's first use: it opens no session, sends no datagram and binds no socket.
+//! `start-fail` is a start one of whose peers has no recorded next hop, and its second count is read where the release begins.
+//! It takes the words of a `serve`, reads the same key file and builds the same clients, and fails ahead of the transport's first use: it opens no session, sends no datagram and binds no socket.
 //! `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the count behind the arena's stage is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
 //! Its status of 0 holds its pages to the level alone: the environment's
 //! share comes back when the process exits, which a `check` behind that

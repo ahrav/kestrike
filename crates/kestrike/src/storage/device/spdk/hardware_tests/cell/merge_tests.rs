@@ -3048,12 +3048,12 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         |record| record["payload_writes"]["open"] = json!({"commands": 0, "members": 0}),
         |record| record["payload_writes"]["load"]["late"] = 0.into(),
         |record| record["drive_seconds"]["open"] = json!([]),
-        |record| record["drive_seconds"]["load"] = json!([[0, 0, 0, 0, 0]]),
+        |record| record["drive_seconds"]["load"] = json!([[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]),
     ];
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 39] = [
+    let typed: [(&str, Value); 40] = [
         ("rustc", 1.into()),
         ("install_patches", 1.into()),
         ("commit_patches", Value::Null),
@@ -3082,9 +3082,10 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         ("payload_writes", Value::Null),
         ("drive_seconds", json!([])),
         ("drive_seconds", json!({"load": [[0, 0, 0]]})),
+        ("drive_seconds", json!({"load": [[0, 0, 0, 0]]})),
         (
             "drive_seconds",
-            json!({"load": [[0, 0, 0, null]], "steady": [], "saturation": []}),
+            json!({"load": [[0, 0, 0, null, 0, 0, 0, 0, 0]], "steady": [], "saturation": []}),
         ),
         ("drive_seconds", Value::Null),
         ("cut", 1.into()),

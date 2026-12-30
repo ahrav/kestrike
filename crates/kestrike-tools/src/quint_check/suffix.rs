@@ -8,9 +8,9 @@
 //!
 //! A trace of a recipe's length plus one states holds the initial state and the state after each action.
 //!
-//! The replay case comes last and binds one committed trace for each run, the recipe as the unchanged model
-//! takes it under the run's settings. The replay against the suffix log and its store steps drives each trace's
-//! leading steps.
+//! The replay case comes last and binds one committed trace for each run of [`RUNS`] and [`HANDOFF_RUNS`], the
+//! recipe as the unchanged model takes it under the run's settings. The replay against the suffix log and its store
+//! steps drives each trace's leading steps.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -63,6 +63,17 @@ const HALVES: [(&str, &str, u8); 2] = [
     ("first-entry-on-unit-two-safety", "firstOnUnitTwo", 2),
 ];
 
+/// The searches that take a deadline of [`LARGER_SECONDS`] in the place of the runner's.
+const LARGER: [&str; 6] = [
+    "suffix-first-entry-on-unit-one-safety",
+    "suffix-first-entry-on-unit-two-safety",
+    "suffix-chain-one-safety",
+    "suffix-chain-two-safety",
+    "suffix-closed-first-entry-on-unit-one-safety",
+    "suffix-closed-first-entry-on-unit-two-safety",
+];
+const LARGER_SECONDS: u64 = 5400;
+
 /// A cap that binds inside one tenure.
 const TIGHT: &[(&str, &str)] = &[("UNCERTIFIED", "2")];
 
@@ -73,6 +84,7 @@ const WITNESSES: &[&str] = &[
     "witnessWrapped",
     "witnessFallBack",
     "witnessColdOpen",
+    "witnessTwoLate",
 ];
 
 /// The parts of a recipe in turn order.
@@ -343,6 +355,17 @@ const SUFFIX_REPLAYED: &str = concat!(
     "and base.map(r => r.id) == Set(1) and recovered.map(r => r.id) == Set(2) and excludedIds == Set(1)"
 );
 
+/// The exit publishes X at cut 1 and seals X's REMOVE above it in block 1, whose write is pending.
+const DRAIN_PUBLISHED: &[&str] = &[
+    FILL_X,
+    "seal",
+    COMPLETE,
+    "stopFills",
+    "publish",
+    EVICT_X,
+    "seal",
+];
+
 #[rustfmt::skip]
 const CERTIFIED_BEHIND_STOP: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", "extend", COMPLETE,
     "stopFills", "publish", EVICT_X, "seal", "stopMutations", COMPLETE, "certify"];
@@ -352,7 +375,7 @@ const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "handoffRecover" and recovered == prior._1 and recovered.size() == 1 and recovered.forall(r => r.key == 2) and not(damage) and excludedIds == Set(1)"#),
     ("handoffCutDamageReported", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
      r#"ev == "handoffRecover" and damage and recovered != prior._1"#),
-    ("handoffLostDuringDrain", &[&[FILL_X, "seal", COMPLETE, "stopFills", "publish", EVICT_X, "seal", "lose", "recover"]],
+    ("handoffLostDuringDrain", &[DRAIN_PUBLISHED, &["lose", "recover"]],
      r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.key == 1)"#),
     ("handoffResumeAdmitsFill", &[&["stopFills", "resumeDrain", FILL_X]],
      r#"ev == "fill" and phase == "serving" and open.length() == 1"#),
@@ -427,6 +450,11 @@ const LOWERS_STANDING_CUT: Pairs = &[(
 /// The dropped suffix ends at or below the cut, so a recovery would skip it even if kept and load the same membership.
 /// The model alone hands such a chain over: the code runs a pass of its own over a predecessor's checkpoint.
 const DROPS_CHAIN: Pairs = &[(KEEPS_RECORD, transfer_writes!("[]", "cut", "base"))];
+/// The fallback asks for no damage.
+const DROPS_UNDAMAGED: Pairs = &[(
+    r#"named, damaged, tick("fallBack")"#,
+    r#"named, tick("fallBack")"#,
+)];
 const CERTIFY_MOVES_SEALED_CUT: Pairs = &[(
     r#"tick("certify"), phase' = phase, sameLog, sameRecord,"#,
     concat!(
@@ -477,6 +505,11 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("transfer-drops-chain", "TransferKeepsRecord",
      &[DRAIN_ROOT, &["fill(2, 2, true)", "seal", "publish", "lose", "recover"], STOPPED, &["transfer"]], DROPS_CHAIN),
     ("certify-moves-sealed-cut", "TransferKeepsRecord", &[CERTIFIED_BEHIND_STOP], CERTIFY_MOVES_SEALED_CUT),
+    ("drain-loss-drop-without-damage", "DrainLossAccountsDamage", &[DRAIN_PUBLISHED, &["lose", "fallBack"]],
+     DROPS_UNDAMAGED),
+    ("drain-loss-drop-behind-older-damage", "DrainLossAccountsDamage",
+     &[DRAIN_PUBLISHED, &["corrupt(0)", "lose", "fallBack"]], DROPS_UNDAMAGED),
+    ("drain-loss-with-open-block", "DrainLossAccountsDamage", &[UNSEALED, &["lose", "recover"]], &[SEALS_OPEN]),
 ];
 
 const CHAIN: &str = "suffix-chain-";
@@ -577,8 +610,16 @@ const RING_RUNS: &[(&str, Recipe, &str)] = &[
     ("tornRunLandsLate", &[SECOND_LAP, TORN_RUN, &[LOAD_LATE, LAND, "openSuffix", "lose", "recover"]],
      concat!(r#"ev == "recover" and session == 6 and replaced == 0 and not(damage) "#,
              "and recovered.map(r => r.id) == Set(3, 4) and missed == Set(1, 2) and gone == Set()")),
+    ("healedBlockIsRead",
+     &[SECOND_LAP, DAMAGED_RETRY, &["nondet b = stray.oneOf() landStray(b)", "lose", "recover"]],
+     concat!(r#"ev == "recover" and not(damage) and phase == "serving" and recovered.map(r => r.id) == Set(3) "#,
+             "and chain[0].certified == 5 and damagedLsns == Set(4) and blockAt(4).lsn == 4 ",
+             "and not(blockAt(4).damaged)")),
 ];
 
+/// The write of block 4 ends with a made-up completion, its retry's attempt lands unseen and a fault damages that
+/// copy.
+const DAMAGED_RETRY: &[&str] = &[FILL_X, "seal", ABANDON, LAND, "corrupt(0)"];
 const ROOM_WHILE_TURNING: &str = "if (ring == \"turns\") done else origin";
 
 /// The first five mutants weaken the conditions for ring reuse, allowing a late landing to replace a block at or
@@ -607,10 +648,14 @@ const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("lap-block-is-damage", "DamageFromFault", &[SECOND_LAP, TORN_RUN, &["recover"]],
      &[("hole < sfx.certified or lsns(sfx).exists(",
         "hole < sfx.certified or blockAt(hole).session == sfx.session or lsns(sfx).exists(")]),
+    ("load-reads-a-damaged-block", "ClosedEndExact", &[SECOND_LAP, DAMAGED_RETRY, &["lose", "recover"]],
+     &[("blockAt(l).lsn == l and blockAt(l).session == sfx.session and not(blockAt(l).damaged)",
+        "blockAt(l).lsn == l and blockAt(l).session == sfx.session")]),
 ];
 
 /// One command carries blocks 0 and 1. Block 1 lands, block 0 completes, and a fault damages block 0: the load
-/// finds a block of the hole's own command behind it.
+/// finds a block of the hole's own command behind it. In the second run one command carries blocks 1 and 2, the
+/// host is lost with neither landed, and both land behind the successor's load.
 #[rustfmt::skip]
 const COMMAND_RUNS: &[(&str, Recipe, &str)] = &[
     ("lostBlockInsideItsCommand",
@@ -618,10 +663,69 @@ const COMMAND_RUNS: &[(&str, Recipe, &str)] = &[
          "corrupt(0)", "lose", "recover"]],
      concat!(r#"not(damage) and phase == "serving" and recovered.size() == 0 and droppedIds == Set() "#,
              "and blockAt(1).command == 0 and chain[0].certified == 0 and before.size() == 1 and gone == Set(1, 2)")),
+    ("twoLateBlocksLand",
+     &[PUBLISHED_X, &[FILL_Y, "seal", EVICT_X, "seal", "lose", "load(pending)", LAND, LAND, "raiseEnd", "openSuffix",
+                      "lose", "recover"]],
+     concat!(r#"ev == "recover" and not(damage) and session == 6 and recovered.map(r => r.id) == Set(1) "#,
+             "and gone == Set(2) and blockAt(1).lsn == 1 and blockAt(2).lsn == 2 and chain[0].certified == 1")),
+];
+
+/// A fault damages X's certified REMOVE and the host is lost behind the exit's own publish: the successor drops the
+/// record, and the next incarnation opens cold. [`replayed`] asks no committed trace of a run in this table.
+#[rustfmt::skip]
+const DRAIN_LOSS_RUNS: &[(&str, Recipe, &str)] = &[
+    ("handoffLostDuringDrainDamaged",
+     &[DRAIN_PUBLISHED, &[COMPLETE, "certify", "corrupt(1)", "lose", "fallBack", "recover"]],
+     concat!(r#"ev == "coldOpen" and recovered == Set() and live == Set() and not(named) "#,
+             r#"and drainLoss.phase == "published""#)),
 ];
 
 const RING_TURNS: usize = 7;
 const RING_WITNESSES: &[&str] = &["witnessTurned", "witnessSettledRaise"];
+
+/// One terminal ends the command of blocks 4 and 5, a fill each, and both are durable under the name 4.
+const COMPLETED_RUN: &[&str] = &[FILL_X, "seal", FILL_Y, "seal", "completeRun(2)"];
+/// A fault damages block 4 of the completed command, whose block 5 stands behind it. The certified end is 4, so the
+/// load takes the hole for the tail and leaves the durable block 5 out.
+#[rustfmt::skip]
+const COMPLETED_RUNS: &[(&str, Recipe, &str)] = &[
+    ("completedRunLosesItsFirstBlock", &[SECOND_LAP, COMPLETED_RUN, &["corrupt(0)", "lose", "recover"]],
+     concat!(r#"ev == "recover" and not(damage) and phase == "serving" and recovered.size() == 0 "#,
+             "and excludedIds == Set(1, 2) and droppedIds == Set() and before.size() == 2 ",
+             "and chain[0].certified == 4 and blockAt(4).damaged and blockAt(5).lsn == 5 ",
+             "and blockAt(5).command == 4 and not(blockAt(5).damaged)")),
+    ("failedRunLandsInPart",
+     &[SECOND_LAP, FAILED_RUN, &["nondet b = stray.filter(s => s.lsn == 5).oneOf() landStray(b)", "lose", "recover"]],
+     concat!(r#"ev == "recover" and not(damage) and phase == "serving" and recovered.size() == 0 "#,
+             "and excludedIds == Set(1, 2) and chain[0].certified == 4 and blockAt(4).lsn == 0 ",
+             "and blockAt(5).lsn == 5 and blockAt(5).command == 4")),
+];
+/// The terminal of the command of blocks 4 and 5 is no posted completion. The attempt of block 5 then lands, block 4
+/// does not, and the host is lost: the load takes the hole at 4 for the tail.
+const FAILED_RUN: &[&str] = &[FILL_X, "seal", FILL_Y, "seal", "abandonRun(2)"];
+/// The same command is sent again and completes, the tenure publishes at cut 6 and certifies, and blocks 6 to 8
+/// follow: block 8 takes the unit of block 4, whose first attempt can still land.
+#[rustfmt::skip]
+const SECOND_USE_BEHIND_A_FAILED_RUN: &[&str] = &["completeRun(2)", "publish", "certify", "extend", "extend", "extend",
+                                                  EVICT_X, "seal", COMPLETE, EVICT_Y, "seal", COMPLETE, FILL_X, "seal",
+                                                  COMPLETE,
+                                                  "nondet b = stray.filter(s => s.lsn == 4).oneOf() landStray(b)"];
+/// The terminal of a command that carried block 4 alone counts block 5 as well, which no command wrote: the
+/// certified end passes it, and the next load finds a hole below that end where no fault was.
+#[rustfmt::skip]
+const COMPLETED_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
+    ("terminal-counts-an-uncarried-block", "DamageFromFault",
+     &[SECOND_LAP, &[FILL_X, "seal", "completeRun(2)", "certify", "lose", "recover"]],
+     &[("carried.size() == n, (durable + 1)", "carried.size() >= 1, (durable + 1)")]),
+    ("failed-run-keeps-the-ring", "HistoryNotReused",
+     &[SECOND_LAP, FAILED_RUN, SECOND_USE_BEHIND_A_FAILED_RUN],
+     &[("ring' = \"ended\", origin' = origin, seenFloor' = seenFloor,",
+        "ring' = ring, origin' = origin, seenFloor' = seenFloor,")]),
+];
+/// The free turns behind the second lap. Six of them take a split fill, its seal, the terminal of its two blocks, a
+/// fault, the loss of the host and the load.
+const COMPLETED_TURNS: usize = 7;
+const COMPLETED_WITNESSES: &[&str] = &["witnessRunTurned"];
 
 const FALLBACK_TURNS: usize = 7;
 const FALLBACK_WITNESSES: &[&str] = &["witnessWarmBehindDrop", "witnessColdAgain"];
@@ -637,6 +741,7 @@ const HANDOFF_WITNESSES: &[&str] = &[
     "witnessHandoffRecovered",
     "witnessHandoffDamage",
     "witnessHandoffSuffixReplayed",
+    "witnessDrainLostDamaged",
 ];
 
 const CLOSED: &str = "suffix-closed-";
@@ -701,8 +806,8 @@ pub(super) const SUFFIX: Family = Family {
 /// A run that a trace replays: its name, its recipe and the settings its case binds.
 type Replayed = (&'static str, Vec<&'static str>, Settings);
 
-/// Each run with its settings, which [`recipe_settings`] checks as it does the registered run's: one replay trace a
-/// run.
+/// Each run of [`RUNS`] and [`HANDOFF_RUNS`] with its settings, which [`recipe_settings`] checks as it does the
+/// registered run's: one replay trace a run. The other tables' runs have none.
 fn replayed() -> Result<Vec<Replayed>, Refusal> {
     let runs = RUNS.iter().chain(HANDOFF_RUNS);
     runs.map(|&(name, recipe, _)| {
@@ -889,16 +994,27 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     closed_cases(&mut cases)?;
     cases.extend(attempt::cases()?);
     ring_cases(&mut cases)?;
-    for &(name, recipe, outcome) in COMMAND_RUNS {
+    for &(name, recipe, outcome) in COMMAND_RUNS.iter().chain(DRAIN_LOSS_RUNS) {
         cases.extend(run_cases(name, &recipe.concat(), outcome, &[])?);
     }
+    completed_cases(&mut cases)?;
     let replay = CaseFields {
         command: Command::Replay,
         family: FAMILY.into(),
         ..CaseFields::new("suffix-replay")
     };
     cases.push(Case::try_from(replay)?);
-    Ok(cases)
+    cases.into_iter().map(under_its_deadline).collect()
+}
+
+fn under_its_deadline(case: Case) -> Result<Case, Refusal> {
+    if !LARGER.contains(&case.fields().name.as_str()) {
+        return Ok(case);
+    }
+    Case::try_from(CaseFields {
+        deadline: Some(LARGER_SECONDS.into()),
+        ..case.fields().clone()
+    })
 }
 
 fn chain_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
@@ -961,26 +1077,31 @@ fn fallback_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The cases of a tenure whose ring turns: the free scheduler `ringStep` behind a root that stands two blocks short
-/// of the tenure's first second use, its witnesses, the directed runs and the mutants.
-fn ring_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
-    let root = [TURNED, NEAR_WRAP].concat();
-    let bound = root.len() + RING_TURNS;
+/// The free scheduler `ringStep` for `turns` steps behind `root`, as the search `suffix-<name>-safety`, and its
+/// witnesses.
+fn ring_search(
+    cases: &mut Vec<Case>,
+    name: &str,
+    root: &[&str],
+    turns: usize,
+    witnesses: &[&str],
+) -> Result<(), Refusal> {
+    let bound = root.len() + turns;
     let prefix: Vec<_> = root.iter().copied().map(String::from).collect();
     let common = CaseFields {
         step: Some("prefixed".into()),
         settings: settings(bound, &[]),
         extra: prefixed(&prefix, Some("ringStep")),
-        ..forms::declaration(FAMILY, "suffix-ring-safety".into())
+        ..forms::declaration(FAMILY, format!("suffix-{name}-safety"))
     };
     cases.push(Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         depth: Some(Depth::after(&Integer::from(bound))),
         ..common.clone()
     })?);
-    for witness in RING_WITNESSES {
+    for witness in witnesses {
         cases.push(Case::try_from(CaseFields {
-            name: format!("suffix-ring-reach-{witness}"),
+            name: format!("suffix-{name}-reach-{witness}"),
             invariant: Some("unreached".into()),
             expected: Expected::Violation,
             after: Some(Integer::from(root.len() + 1)),
@@ -988,6 +1109,34 @@ fn ring_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
             ..common.clone()
         })?);
     }
+    Ok(())
+}
+
+/// The cases of a command of two blocks that one terminal ends: the free scheduler `ringStep` behind a root on the
+/// tenure's second lap, where such a command writes units that the tenure wrote before, its witness, the directed run
+/// and the mutant.
+fn completed_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    ring_search(
+        cases,
+        "completed",
+        SECOND_LAP,
+        COMPLETED_TURNS,
+        COMPLETED_WITNESSES,
+    )?;
+    for &(name, recipe, outcome) in COMPLETED_RUNS {
+        cases.extend(run_cases(name, &recipe.concat(), outcome, &[])?);
+    }
+    for &(name, property, recipe, mutations) in COMPLETED_MUTANTS {
+        cases.push(mutant(name, property, recipe, mutations, &[])?);
+    }
+    Ok(())
+}
+
+/// The cases of a tenure whose ring turns: the free scheduler `ringStep` behind a root that stands two blocks short
+/// of the tenure's first second use, its witnesses, the directed runs and the mutants.
+fn ring_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    let root = [TURNED, NEAR_WRAP].concat();
+    ring_search(cases, "ring", &root, RING_TURNS, RING_WITNESSES)?;
     for &(name, recipe, outcome) in RING_RUNS {
         let recipe = recipe.concat();
         cases.extend(run_cases(name, &recipe, outcome, &[])?);

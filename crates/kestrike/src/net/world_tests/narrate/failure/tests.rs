@@ -60,6 +60,11 @@ fn section(text: &str) -> Vec<&str> {
         .collect()
 }
 
+fn unsuccessful(bundle: &[u8]) -> Option<String> {
+    let loaded = crate::sim::trace::load(bundle, u64::MAX).unwrap();
+    super::super::super::bundle::unsuccessful_rule(&loaded)
+}
+
 /// A run-site failure following a turn is that turn's action's, the last
 /// turn before it and not an earlier or later one; one following a clock
 /// move is the stopped-boundary check's and names no turn, though a turn
@@ -791,23 +796,19 @@ fn a_recorded_shortfall_names_the_minima_its_coverage_misses() {
 }
 
 /// A recorded run that ends short of its minima places its minimum check
-/// at settlement. Root 24 of the broad profile is a witness drawn under the
-/// cluster world's `GENERATOR` 5: the first root from 1 upward whose run
-/// ends complete with fewer exact reads than the profile requires, which
-/// the case asserts as its premise, by the bytes of that rule which the
-/// bundle keeps.
+/// at settlement.
 #[test]
 fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
     const RULE: &str = "fewer exact reads than the profile requires";
-    let bytes = super::super::tests::recorded("cluster-broad", 24);
+    let bytes = (1..=200)
+        .map(|root| super::super::tests::recorded("cluster-broad", root))
+        .find(|bytes| unsuccessful(bytes).is_some_and(|rule| rule.starts_with("fewer exact reads")))
+        .expect("the premise: a root from 1 to 200 ends with fewer exact reads than it requires");
     let narrated = narrate(&unique("settled"), &bytes, &["--failure"], &here());
     assert_eq!(narrated.code, 0, "{}", narrated.err);
     let text = narrated.text.unwrap();
     let lines = section(&text);
-    assert_eq!(
-        lines[0], "failure: unsuccessful",
-        "the premise: root 24 of the broad profile ends short of a minimum: {lines:#?}"
-    );
+    assert_eq!(lines[0], "failure: unsuccessful", "{lines:#?}");
     assert!(
         lines[1]
             .split_once(' ')
@@ -817,7 +818,7 @@ fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
     let kept = &RULE[..crate::sim::trace::PAYLOAD - 3];
     assert!(
         lines[1].contains(&format!(" rule=\"{kept}\"")),
-        "the premise: the minimum root 24 ends short of is its exact reads: {lines:#?}"
+        "the settle line names the minimum the run ends short of, its exact reads: {lines:#?}"
     );
     assert!(lines[3].starts_with("minimum: short of "), "{lines:#?}");
 }
@@ -844,27 +845,30 @@ fn a_recorded_leak_names_its_probed_owner() {
 /// world's own collected-as-published rule among them; the passing upload
 /// run names its outcome and terminal alone. Every recorded identity here
 /// is a run site; `failures_name_the_record_boundary_that_raised_them` and
-/// the recorder's settled-identity test cover settlement. The stale-read
-/// control records at root 1, a witness drawn under the cluster world's
-/// `GENERATOR` 5: the first root from 1 upward at which its plant takes
-/// effect, so its recorded run ends in a violation of the freshness rule,
-/// which the case asserts as its premise. Every other profile records at
-/// root 3, and each failing row names the rule its plant ends under.
+/// the recorder's settled-identity test cover settlement. Each failing row
+/// names the rule its plant ends under.
 #[test]
 fn recorded_failures_name_their_site_and_rule() {
     let clock = "raised: at the clock boundary after ";
     let record = "a bound slot\\'s record fails its header or chunk checks";
     let unanswered = "an upload collected as published without its result";
     let stale = "a GET returned a version older than one collected or removed before it";
-    for (profile, root, raised) in [
-        ("planted", 3, Some((clock, record))),
-        ("corrupted", 3, Some((clock, record))),
-        ("acked", 3, Some((clock, unanswered))),
-        ("settled-planted", 3, Some((clock, record))),
-        ("cluster-stale-read", 1, Some(("raised: by turn ", stale))),
-        ("upload", 3, None),
+    for (profile, raised) in [
+        ("planted", Some((clock, record))),
+        ("corrupted", Some((clock, record))),
+        ("acked", Some((clock, unanswered))),
+        ("settled-planted", Some((clock, record))),
+        ("cluster-stale-read", Some(("raised: by turn ", stale))),
+        ("upload", None),
     ] {
-        let bytes = super::super::tests::recorded(profile, root);
+        let bytes = (1..=40)
+            .map(|root| super::super::tests::recorded(profile, root))
+            .find(|bytes| {
+                let terminal = crate::sim::trace::load(bytes, u64::MAX).unwrap().terminal;
+                let undecided = [Outcome::Inconclusive, Outcome::Unsuccessful];
+                !matches!(terminal, Terminal::Complete { outcome, .. } if undecided.contains(&outcome))
+            })
+            .unwrap_or_else(|| panic!("the premise: no root from 1 to 40 decides {profile}"));
         let narrated = narrate(&unique(profile), &bytes, &["--failure"], &here());
         let text = narrated.text.unwrap();
         let lines = section(&text);
@@ -876,16 +880,13 @@ fn recorded_failures_name_their_site_and_rule() {
             );
             continue;
         };
-        assert_eq!(
-            lines[0], "failure: violation",
-            "the premise: root {root} of {profile} ends in a violation: {lines:#?}"
-        );
+        assert_eq!(lines[0], "failure: violation", "{profile}: {lines:#?}");
         assert!(lines[2].starts_with(raised), "{profile}: {lines:#?}");
         assert!(lines[3].contains(" site=run "), "{profile}: {lines:#?}");
         assert_eq!(
             lines[4],
             format!("rule: known \"{rule}\""),
-            "the premise: root {root} of {profile} ends under its plant's rule: {lines:#?}"
+            "the premise: the root that decides {profile} ends under its plant's rule: {lines:#?}"
         );
     }
 }
@@ -896,7 +897,15 @@ fn recorded_failures_name_their_site_and_rule() {
 /// the writer's layout and not only with a hand-built one.
 #[test]
 fn a_recorded_cluster_configuration_admits_the_derived_cause() {
-    let bytes = super::super::tests::recorded("cluster-broad", 4);
+    let bytes = (1..=40)
+        .map(|root| super::super::tests::recorded("cluster-broad", root))
+        .find(|bytes| {
+            crate::sim::trace::load(bytes, u64::MAX)
+                .unwrap()
+                .terminal
+                .counts()
+        })
+        .expect("the premise: a broad run from root 1 to 40 passes");
     let (loaded, manifest) = super::super::super::replay::recorded(&bytes).unwrap();
     let mut recorder = Recorder::new(Vec::new(), manifest.capacity());
     for record in bytes.as_chunks::<RECORD>().0 {

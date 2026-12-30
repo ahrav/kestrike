@@ -16,7 +16,8 @@
 //!   the key are that directory's lab store's, so two state directories on one host give two writer boots
 //!   of one host number, each under its own directory's key and with its own volume's statuses, and
 //!   neither report is the whole host's.
-//! - LOCAL-ALONE: the agent is given what the shell took from the volume's cell (COUNT-ONCE), the shell's
+//! - LOCAL-ALONE: the agent receives the value the shell took from the volume's cell (COUNT-ONCE), the cell's
+//!   answer to `StatusCell::unstarted`, the shell's
 //!   notice of a child whose statuses it does not read (LATEST-INSTALLED) and the volume's count of recovery
 //!   attempts (ATTEMPTS-SINCE-BOOT), and no more: no
 //!   sync, no heartbeat and no probe message, an untrusted detector clock and the unavailable host sample.
@@ -358,6 +359,7 @@ impl Sealer {
             statuses: &taken,
             wall_us: wall_us(),
             other_version_statuses: cell.take_other_version(),
+            unstarted_owners: Some(cell.unstarted().into()),
             unread: self.unread.take(),
             attempts: self.attempts.total(),
             ..Inputs::NONE
