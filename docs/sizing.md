@@ -627,8 +627,8 @@ seconds counts from the request's receipt (`Duties::roll_start` and
   owner prints a line that names the stage `replay`, the two counts of blocks
   and the seconds of the last pass
   ([RB-blocker](runbooks/failover/RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition)).
-  Sent again behind the next pass, the restart ends planned where that pass let in
-  less than three quarters of the region.
+  That next pass begins with less than a quarter of the region left and lets in no
+  more, so a restart sent again behind it ends planned.
 
 So a request ends inside its cap where the units that the pass under way
 has left, and the units of one pass more behind a cut outside that reach,
@@ -679,9 +679,11 @@ and a start answers nothing meanwhile. No device ran these rows.
 
 On that `ebs` owner 100,000 fills a second from a warm start's open let 50,064
 blocks into the first pass, past the 49,154 of the reach. A restart that
-waited for the pass was refused at its end with no fill stopped. Each pass
-under such a load lets in as much, so a restart ends planned there once the
-load falls.
+waited for the pass was refused at its end with no fill stopped. A second one,
+asked 15, 20 or 30 s behind the first under the same load or 120,000 fills a
+second, ended planned in 6.4 s at the most. Passes run back to back there,
+11.5 s each, and one asked in the first 1.5 s of a pass waits past its
+deadline with its fills open: so ended the one asked 60 s behind the first.
 
 A restart request that the owner receives inside 60 seconds of a restart's
 `resumed-deadline` reads a wider reach (`Duties::stands_apart` in
@@ -2538,8 +2540,8 @@ between that checkpoint's cut and the journal's end. A tenure of a record
 that names a standby and has no stop runs two passes, the first in the
 blocks ahead of its capacity and the second in the blocks ahead of its last block within the roll's reach; half
 the delta blocks give both the same room, so that reach admits the longest
-pass. The next start replays at most half a region more, inside the start's
-budget. With no standby named the roll starts 50 seconds behind the open at
+pass. Behind a roll the next start replays at most half a region more, inside the
+start's budget. With no standby named the roll starts 50 seconds behind the open at
 the least where no write of the tenure's metadata area failed, and a tenure
 whose blocks end sooner takes no change from its last
 block until then.
