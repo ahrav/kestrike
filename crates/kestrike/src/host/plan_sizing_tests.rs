@@ -5497,18 +5497,36 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let shares = AttachShape::shares(DeviceKind::Hdd, 48).expect("a queue of 64 entries");
     page.states(&format!(
-        "A queue pair of 64 entries holds 48 commands: {} for reads, {} for the writes of fills, and {} for the \
-         journal's longest command and one checkpoint unit.",
-        shares.reads,
-        shares.writes,
-        48 - shares.reads - shares.writes
+        "A queue pair of 64 entries holds 48 commands. Of these, {} stay for the journal's longest command and the \
+         longest run of a checkpoint pass, 4 each, and gets and fills share {}.",
+        48 - shares.shared,
+        shares.shared
+    ));
+    let (mut free, mut cut) = (48, Vec::new());
+    while let Some(parts) = shares.of_write((0, free)) {
+        cut.push(parts);
+        free -= parts;
+    }
+    let (whole, one) = cut.split_at(7);
+    assert_eq!((whole, one), (&[4; 7][..], &[1; 4][..]));
+    page.states(&format!(
+        "So with no get at the device {} large writes leave in 4 parts each, and the next {} as one command. At most \
+         {} writes stand open.",
+        whole.len(),
+        one.len(),
+        shares.writes
     ));
     let cut = |entries: u32| AttachShape::shares(DeviceKind::Hdd, entries - entries / 4).is_some();
-    assert_eq!((38..=40).map(cut).collect::<Vec<_>>(), [false, true, true]);
-    page.states("A queue pair of 38 entries or fewer cuts no read.");
+    assert_eq!((41..=43).map(cut).collect::<Vec<_>>(), [false, true, true]);
+    page.states("A queue pair of 41 entries or fewer cuts none.");
     page.states(
-        "in one pair of a trial on an `st1` volume of 12,800 GiB, at nine tenths of its rate, 90 of 100 gets of four \
-         sizes ended within 22.8 ms, where raw reads in 4 parts ended within 9.6 ms.",
+        "On one `st1` volume of 12,800 GiB behind 64 entries, at half of its rate, 99 of 100 fills ended within 4.05 ms \
+         with their large writes in parts and within 5.67 ms with each write as one command, where raw writes in 4 parts \
+         ended within 3.59 ms.",
+    );
+    page.states(
+        "in one pair of a trial on such a volume, at nine tenths of its rate, 90 of 100 gets of four sizes ended \
+         within 22.8 ms, where raw reads in 4 parts ended within 9.6 ms.",
     );
     page.states(
         "A second one, asked 15, 20 or 30 s behind the first under the same load or 120,000 fills a second, ended \

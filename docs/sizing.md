@@ -2361,17 +2361,23 @@ and 41.0 MB/s with every large get in 8 parts, where raw carried 42.6. With
 of 100 ended within 23.8 ms, where they end within 7.1. A warm start reads
 its checkpoint and its journal in up to 4 parts a command.
 
-A shorter queue pair takes a write of at most 262,144 bytes as one command,
-and cuts the reads as far as their share of the queue holds them. A queue
-pair of 64 entries holds 48 commands: 27 for reads, 16 for the writes of
-fills, and 5 for the journal's longest command and one checkpoint unit. Six
-large gets at once then leave in 4 parts each, a seventh in 2 and an eighth
-in one, and at most 16 writes stand open. A queue pair of 38 entries or
-fewer cuts no read. Uncut gets wait as long as one command of their length:
-in one pair of a trial on an `st1` volume of 12,800 GiB, at nine tenths of
-its rate, 90 of 100 gets of four sizes ended within 22.8 ms, where raw reads
-in 4 parts ended within 9.6 ms. The owner's start prints `read_part_bytes=`
-and `write_part_bytes=`.
+A shorter queue pair cuts its reads and the writes of fills into the
+parts that stand free. A queue pair of 64 entries holds 48 commands. Of
+these, 8 stay for the journal's longest command and the longest run of
+a checkpoint pass, 4 each, and gets and fills share 40. Eight large gets
+at once leave in 4 parts each, and 2 writes of fills beside them. A write
+leaves 4 commands for each of as many gets as stand at the device and one
+more, and one command for each further get. So with no get at the device 7
+large writes leave in 4 parts each, and the next 4 as one command. At most
+16 writes stand open. A queue pair of 41 entries or fewer cuts none. On
+one `st1` volume of 12,800 GiB behind 64 entries, at half of its rate,
+99 of 100 fills ended within 4.05 ms with their large writes in parts and
+within 5.67 ms with each write as one command, where raw writes in 4 parts
+ended within 3.59 ms. The gets of a mix beside them ended as before. Uncut
+gets wait as long as one command of their length: in one pair of a trial
+on such a volume, at nine tenths of its rate, 90 of 100 gets of four sizes
+ended within 22.8 ms, where raw reads in 4 parts ended within 9.6 ms. The
+owner's start prints `read_part_bytes=` and `write_part_bytes=`.
 
 On a simulated rotating disk that bounds an owner's rate, objects of one
 lifetime under the table's turn keep the rate of long-lived ones. Lifetimes

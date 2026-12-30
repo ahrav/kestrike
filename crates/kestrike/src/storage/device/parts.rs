@@ -83,6 +83,11 @@ impl Cut {
         }
     }
 
+    pub(crate) fn within(len: u32, parts: u32, part: u32) -> Self {
+        let one = len.div_ceil(parts).next_multiple_of(IO_UNIT as u32);
+        Self::at_most(len, one.max(part))
+    }
+
     pub(crate) fn next(self, rest: u32, left: u32) -> u32 {
         let pages = (rest / IO_UNIT as u32).div_ceil(left) * IO_UNIT as u32;
         match (self.one, left) {
@@ -100,8 +105,9 @@ pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shares {
-    pub reads: u32,
+    pub shared: u32,
     pub writes: u32,
+    kept: u32,
     gets: u32,
     each: u32,
 }
@@ -109,25 +115,32 @@ pub struct Shares {
 impl Shares {
     const WRITES: u32 = 16;
 
-    /// `of` budgets `each` slots per read across `gets` reads and reserves `long + 1` slots before dividing the
-    /// remaining capacity. It returns `None` when the read share is at most `gets` slots.
     pub(crate) fn of(commands: u32, (gets, each): (u32, u32), long: u32) -> Option<Self> {
-        let left = commands.checked_sub(long + 1)?;
-        let writes = left.saturating_sub(gets * each).max(Self::WRITES);
-        let reads = left.saturating_sub(writes);
-        (reads > gets).then_some(Self {
-            reads,
+        let kept = 2 * long;
+        let shared = commands.checked_sub(kept)?;
+        let writes = shared.saturating_sub(gets * each).max(Self::WRITES);
+        (shared >= gets + writes).then_some(Self {
+            shared,
             writes,
+            kept,
             gets,
             each,
         })
     }
 
-    pub(crate) fn most(self, len: u32, part: u32, (out, free): (u32, u32)) -> u32 {
+    pub(crate) fn of_read(self, (out, free): (u32, u32)) -> u32 {
         let later = self.gets.saturating_sub(out.div_ceil(self.each) + 1);
-        let room = self.reads.saturating_sub(out + later).min(free).max(1);
-        let one = len.div_ceil(room).next_multiple_of(IO_UNIT as u32);
-        one.max(part)
+        free.saturating_sub(self.kept + later).clamp(1, self.each)
+    }
+
+    pub(crate) fn of_write(self, (out, free): (u32, u32)) -> Option<u32> {
+        let standing = out.div_ceil(self.each);
+        let later = self.gets.saturating_sub(standing);
+        let left = free
+            .checked_sub(self.kept + later)
+            .filter(|&left| left > 0)?;
+        let whole = later.min(standing + 1) * (self.each - 1);
+        Some(left.saturating_sub(whole).clamp(1, self.each))
     }
 }
 

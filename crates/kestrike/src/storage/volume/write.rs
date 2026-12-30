@@ -1844,10 +1844,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             run.state = RunState::Submitting;
             self.seal_page(index, &mut buffer);
             let sent_end = range.end();
+            let lane = self.by_place().then_some((index, 0));
             self.open_runs.pop_front();
             self.unwound_writes += 1;
             let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            self.table.write_lane(lane);
             let result = self.table.submit_write(buffer, range);
+            self.table.write_lane(None);
             withdrawal.returned();
             self.unwound_writes -= 1;
             match result {

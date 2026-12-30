@@ -3244,21 +3244,26 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             false => Cut::at_most(whole, part),
         };
         let cut = match (data, shares) {
-            _ if whole > limits.transfer => Cut::at_most(whole, limits.transfer),
+            _ if whole > limits.transfer => Some(Cut::at_most(whole, limits.transfer)),
             (Data::Read, Some(shares)) => {
-                let standing = self.staging().reading();
-                Cut::at_most(whole, shares.most(whole, self.part, standing))
+                let parts = shares.of_read(self.staging().reading());
+                Some(Cut::within(whole, parts, part))
             }
-            (Data::Read, None) if self.lane.is_some() => Cut::at_most(whole, self.part),
-            (Data::Read, None) if self.crowded() => Cut::at_most(whole, limits.transfer),
-            (Data::Read, None) => fine(self.read_part),
-            (Data::Write, Some(_)) => Cut::at_most(whole, limits.transfer),
-            (Data::Write, None) => fine(self.write_part),
+            (Data::Write, Some(shares)) if self.lane.is_some() => {
+                let parts = shares.of_write(self.staging().reading());
+                parts.map(|parts| Cut::within(whole, parts, part))
+            }
+            (Data::Read, None) if self.lane.is_some() => Some(Cut::at_most(whole, part)),
+            (Data::Read, None) if self.crowded() => Some(Cut::at_most(whole, limits.transfer)),
+            (Data::Read, None) => Some(fine(self.read_part)),
+            (Data::Write, Some(_)) => Some(Cut::at_most(whole, limits.transfer)),
+            (Data::Write, None) => Some(fine(self.write_part)),
         };
-        let parts = cut.parts;
-        let Some(pair) = self.staging().long_pair(parts) else {
+        let found = cut.and_then(|cut| Some((cut, self.staging().long_pair(cut.parts)?)));
+        let Some((cut, pair)) = found else {
             return Err(refusal(RefusalReason::QueueFull, None));
         };
+        let parts = cut.parts;
         let (mut taken, mut refused, mut next) = (0, None, 0);
         for part in 0..parts {
             if self.state != State::Running {
@@ -3935,7 +3940,8 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if device.byte_len() > self.write_part {
+        let shared = self.lane.is_some() && self.facts.identify.shares().is_some();
+        if shared || device.byte_len() > self.write_part {
             // SAFETY: The caller keeps `memory` exclusive to the device until the terminal or a proven stop.
             return unsafe { self.submit_long(Data::Write, token, device, memory) };
         }

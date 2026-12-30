@@ -532,6 +532,40 @@ fn a_parted_member_of_another_incarnation_ends_stale_in_both_commands_and_leaves
 }
 
 #[test]
+fn a_run_goes_to_the_device_under_a_name_and_one_refused_for_room_stays_first_and_goes_at_the_next_flush()
+ {
+    let storage = broad_storage(16);
+    let arena = arena_with(4, 16);
+    let (mut volume, control) = broad(&storage, &arena);
+    let sets = adjacent(&storage, &mut volume, &[1; 4]);
+    control.clear_capture();
+    let (named, _) = control.named_writes();
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    for upload in [0, 2] {
+        assert_eq!(offer_set(&mut volume, &arena, &sets, upload), Ok(()));
+    }
+    volume.flush_writes();
+    assert_eq!(accepted_writes(&control), [], "the first run is refused");
+    assert_eq!(volume.open_runs.len(), 2, "and holds back the second");
+    volume.flush_writes();
+    let sent = [0, 2].map(|upload| (start(&storage, &sets, upload), UNIT));
+    assert_eq!(accepted_writes(&control), sent, "in the order of places");
+    let lanes = control.named_writes();
+    assert_eq!(
+        lanes,
+        (named + 2, None),
+        "each run named, no name behind it"
+    );
+    drain_broad(&mut volume, &control);
+    for upload in [0, 2] {
+        holds_its_bytes(&storage, &volume, &control, &sets, upload);
+    }
+}
+
+#[test]
 fn one_two_and_three_uploads_go_out_each_at_its_flush_below_two_writes_at_the_device() {
     for uploads in 1..=3 {
         let storage = broad_storage(16);

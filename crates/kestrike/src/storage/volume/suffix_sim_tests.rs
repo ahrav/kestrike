@@ -8650,6 +8650,7 @@ fn the_write_past_the_bound_on_open_writes_waits_and_the_journal_s_blocks_persis
             }
         }
         assert_eq!(log_ends(&storage), (first + 3, first), "premise: {most}");
+        let (named, _) = dev.control.named_writes();
         for _ in 0..8 {
             tick(&mut dev.volume, &dev.control);
         }
@@ -8657,6 +8658,12 @@ fn the_write_past_the_bound_on_open_writes_waits_and_the_journal_s_blocks_persis
             (log_ends(&storage), dev.volume.write_room()),
             ((first + 3, first + 3), 0),
             "{most}: (the log's head and durable end, the fills' room) while the device holds the writes"
+        );
+        let lanes = dev.control.named_writes();
+        assert_eq!(
+            lanes,
+            (named, None),
+            "{most}: the journal's writes carry no name"
         );
         drop(dev);
         drop(reservations);

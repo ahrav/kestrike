@@ -4,6 +4,7 @@ use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, RefusalReason, SubmitRefusal,
 };
 use super::super::geometry::DeviceRange;
+use super::super::identify::QueueGrant;
 use super::super::shape::{AttachShape, DriverGrant, HostGrant};
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::disk::SpdkDisk;
@@ -446,51 +447,64 @@ fn on_hdd_65_536_bytes_are_one_write_or_two_reads_and_69_632_two_of_either_and_o
 }
 
 #[test]
-fn an_hdd_whose_queue_is_short_of_the_table_s_parts_cuts_its_reads_alone_and_a_long_write_in_transfers()
+fn an_hdd_whose_queue_is_short_of_the_table_s_parts_cuts_reads_and_fills_and_a_long_write_in_transfers()
  {
     let mut bytes = backing();
     let base = bytes.as_ptr().addr();
     let mut disk = hdd_over("short", limits(48, 248), &mut bytes);
+    let mut facts = disk.attach_facts().unwrap().clone();
+    facts.identify.grant(QueueGrant {
+        entries: 248,
+        commands: 186,
+        pairs: 1,
+        part: PART,
+    });
+    assert_eq!(facts.part_grant(), Some(((PART, PART), 186)));
     let body = range(0, BODY, &mut bytes);
     assert_eq!(write(&mut disk, body), Ok(()));
     let whole = [(true, 0, 472, base, 0)];
-    assert_eq!(
-        sent(0),
-        whole,
-        "248 entries hold 186 commands, six short of 192"
-    );
+    assert_eq!(sent(0), whole, "a write that no fill names is one command");
     assert_eq!(pick(&mut disk, 1).len(), 1);
     assert_eq!(read(&mut disk, body), Ok(()));
+    disk.write_lane(Some((3, 1)));
+    assert_eq!(pick(&mut disk, 4).len(), 1);
+    assert_eq!(write(&mut disk, body), Ok(()));
+    disk.write_lane(None);
     let sectors: Vec<u32> = sent(1).iter().map(|sent| sent.2).collect();
-    assert_eq!(sectors, [120, 120, 120, 112], "a read leaves in parts");
+    let cut = [120, 120, 120, 112];
+    assert_eq!(sectors, [cut, cut].concat(), "a read and a fill's write");
     assert_eq!(pick(&mut disk, 4).len(), 1);
     assert_eq!(disk.long_write(), 4 * TRANSFER);
     let long = range(0, 4 * TRANSFER, &mut bytes);
     assert_eq!(write(&mut disk, long), Ok(()));
-    let sectors: Vec<u32> = sent(5).iter().map(|sent| sent.2).collect();
+    let sectors: Vec<u32> = sent(9).iter().map(|sent| sent.2).collect();
     assert_eq!(sectors, [512; 4], "four parts of one transfer");
 }
 
+/// Sends `commands` in order over a queue of `entries`: `r` a read and `w` a fill's write of one transfer, `s` a
+/// fill's write of 4,096 bytes, `m` a journal's write of one transfer, `j` a journal's and `b` a read-back of four.
 fn laid(name: &str, entries: u32, commands: &str) -> Vec<Result<Vec<u32>, RefusalReason>> {
     let mut bytes = backing();
     let mut disk = hdd_over(name, limits(48, entries), &mut bytes);
     let mut take = |(raw, command)| {
-        let len = if command == 'j' {
-            4 * TRANSFER
-        } else {
-            TRANSFER
+        let len = match command {
+            'j' | 'b' => 4 * TRANSFER,
+            's' => 4096,
+            _ => TRANSFER,
         };
         let (device, memory) = range(0, len, &mut bytes);
         let token = CommandToken::from_raw(raw);
         let before = SCRIPT.with_borrow(|script| script.submits.len());
+        disk.write_lane(matches!(command, 'w' | 's').then_some((raw as u32, 0)));
         // SAFETY: `memory` lies in `bytes`, which outlives `disk`, and the scripted native layer records only the
         // address of `memory`.
         let taken = unsafe {
             match command {
-                'r' => disk.submit_read(token, device, memory),
+                'r' | 'b' => disk.submit_read(token, device, memory),
                 _ => disk.submit_write(token, device, memory),
             }
         };
+        disk.write_lane(None);
         reason(taken).map(|()| sent(before).iter().map(|part| part.2).collect())
     };
     (0..).zip(commands.chars()).map(&mut take).collect()
@@ -501,42 +515,56 @@ fn parts(sectors: &[u32]) -> Result<Vec<u32>, RefusalReason> {
 }
 
 #[test]
-fn a_queue_of_64_entries_takes_8_reads_in_27_commands_beside_16_writes_the_journal_s_and_a_unit_in_any_order()
+fn a_queue_of_64_entries_holds_the_journal_s_longest_write_and_a_pass_s_longest_run_behind_any_reads_and_fills()
  {
-    let (reads, writes) = ("r".repeat(8), "w".repeat(16));
-    let orders = [
-        format!("{reads}{writes}ju"),
-        format!("{writes}{reads}uj"),
-        format!("ju{writes}{reads}"),
+    let count = |parts: &Result<Vec<u32>, RefusalReason>| parts.as_ref().map(Vec::len).ok();
+    let (four, one, waits) = (Some(4), Some(1), None);
+    let rows = [
+        (
+            "r".repeat(8) + "www",
+            [vec![four; 10], vec![waits]].concat(),
+        ),
+        (
+            "w".repeat(12) + &"r".repeat(8),
+            [vec![four; 7], vec![one; 4], vec![waits], vec![one; 8]].concat(),
+        ),
+        (
+            "rrrrwwwwwrrrr".to_owned(),
+            [vec![four; 6], vec![one; 3], vec![four; 3], vec![one]].concat(),
+        ),
+        (
+            "w".repeat(7) + "sssss",
+            [vec![four; 7], vec![one; 4], vec![waits]].concat(),
+        ),
     ];
-    for (nth, order) in orders.iter().enumerate() {
-        let taken = laid(&format!("shares-{nth}"), 64, &format!("{order}w"));
-        let of = |command| {
-            let all = order.chars().zip(&taken);
-            all.filter(move |(named, _)| *named == command)
-                .map(|(_, taken)| taken.clone())
-                .collect::<Vec<_>>()
-        };
-        let mut cut = vec![parts(&[128; 4]); 6];
-        cut.extend([parts(&[256; 2]), parts(&[512])]);
-        assert_eq!(of('r'), cut, "{order}");
-        assert_eq!(of('w'), vec![parts(&[512]); 16], "{order}");
-        let (journal, unit) = (vec![parts(&[512; 4])], vec![parts(&[512])]);
-        assert_eq!((of('j'), of('u')), (journal, unit), "{order}");
-        let full = Err(RefusalReason::QueueFull);
-        assert_eq!(taken.last(), Some(&full), "{order}: the 48 are out");
+    for (nth, (order, cut)) in rows.into_iter().enumerate() {
+        for (last, behind) in ["jbm", "bjm", "mjb"].into_iter().enumerate() {
+            let name = format!("shares-{nth}-{last}");
+            let taken = laid(&name, 64, &format!("{order}{behind}"));
+            let (shared, kept) = taken.split_at(order.len());
+            let shared: Vec<Option<usize>> = shared.iter().map(count).collect();
+            assert_eq!(shared, cut, "{order}");
+            let kept: Vec<Option<usize>> = kept.iter().map(count).collect();
+            let free = 48 - cut.iter().flatten().sum::<usize>();
+            let owed = match (free, last) {
+                (8, 2) => [one, four, waits],
+                (8, _) => [four, four, waits],
+                (_, 2) => [one, four, four],
+                _ => [four, four, one],
+            };
+            assert_eq!(kept, owed, "{order}, then {behind}, {free} free");
+        }
     }
 }
 
 #[test]
 fn eight_reads_leave_in_the_parts_that_a_queue_of_each_length_holds_beside_the_plan_s_writes() {
-    let rows: [(u32, [usize; 8], Option<u32>); 6] = [
-        (70, [4; 8], Some(16)),
-        (69, [4, 4, 4, 4, 4, 4, 4, 3], Some(16)),
-        (64, [4, 4, 4, 4, 4, 4, 2, 1], Some(16)),
-        (40, [2, 1, 1, 1, 1, 1, 1, 1], Some(16)),
-        (38, [1; 8], None),
-        (21, [1; 8], None),
+    let rows: [(u32, [usize; 8], Option<u32>); 5] = [
+        (64, [4; 8], Some(16)),
+        (53, [4; 8], Some(16)),
+        (52, [4, 4, 4, 4, 4, 4, 4, 3], Some(16)),
+        (42, [4, 4, 4, 4, 4, 2, 1, 1], Some(16)),
+        (41, [1; 8], None),
     ];
     for (entries, cut, writes) in rows {
         let commands = entries - super::limits::completion_cap(entries);
@@ -547,7 +575,7 @@ fn eight_reads_leave_in_the_parts_that_a_queue_of_each_length_holds_beside_the_p
         assert_eq!(taken.collect::<Vec<_>>(), cut, "{entries} entries");
         let shares = AttachShape::shares(DeviceKind::Hdd, commands);
         assert_eq!(shares.map(|shares| shares.writes), writes, "{entries}");
-        let held = shares.map_or(commands, |shares| shares.reads + shares.writes + 5);
+        let held = shares.map_or(commands, |shares| shares.shared + 8);
         assert_eq!(held, commands, "{entries}: the shares are the queue");
     }
 }
@@ -555,12 +583,13 @@ fn eight_reads_leave_in_the_parts_that_a_queue_of_each_length_holds_beside_the_p
 #[test]
 fn a_read_goes_in_the_parts_that_stand_free_and_with_none_free_it_is_refused() {
     for (writes, last) in [
-        (45, parts(&[176, 176, 160])),
-        (46, parts(&[256; 2])),
+        (30, parts(&[176, 176, 160])),
+        (31, parts(&[256; 2])),
+        (32, parts(&[512])),
         (47, parts(&[512])),
         (48, Err(RefusalReason::QueueFull)),
     ] {
-        let order = format!("{}r", "w".repeat(writes));
+        let order = format!("{}r", "m".repeat(writes));
         let taken = laid(&format!("free-{writes}"), 64, &order);
         assert_eq!(taken.last(), Some(&last), "{writes} writes out");
     }
