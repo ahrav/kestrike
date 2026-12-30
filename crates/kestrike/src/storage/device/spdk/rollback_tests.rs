@@ -10,7 +10,7 @@ use super::connect::{
 use super::connect_tests::{bound, isolated};
 use super::disk::{HostIdFailure, ROLLBACK_FREED, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, live_rings, ready_masks};
-use super::reach_tests::{KINDS, relocked};
+use super::reach_tests::{KINDS, released, relocked};
 use super::stop_tests::unproven_registers;
 use crate::bind::DeviceKind;
 use crate::bind::authority_tests::Placement;
@@ -136,14 +136,22 @@ fn refused_through(
         Arc::new(registration_tests::Recorder::new()),
     )
     .unwrap();
+    // A row whose address stays attached expects the lock held, so its read asks once. A row whose address was let
+    // go expects the lock free right behind its release, so its read asks again while the kernel ends the lock.
+    let attached = attached().contains(bdf);
+    let lock = if attached {
+        relocked(&setup, bdf)
+    } else {
+        released(&setup, bdf)
+    };
     Left {
         refusal,
         rollback: log[from..].to_vec(),
         named,
         read,
         leases: registration.devices() - before,
-        attached: attached().contains(bdf),
-        lock: relocked(&setup, bdf),
+        attached,
+        lock,
         freed: ROLLBACK_FREED.get() - freed,
         undo: registration
             .unregister(&watchdog)

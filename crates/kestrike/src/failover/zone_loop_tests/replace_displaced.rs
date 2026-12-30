@@ -250,7 +250,7 @@ fn a_listed_loss_whose_spare_s_host_is_lost_behind_the_fence_s_detach_flips_its_
     );
     assert_eq!(steps.last().unwrap().3, Some(Replaced::Flipped));
     assert!(
-        flip_at >= named_at + tick_us + 2 * settle_us,
+        flip_at >= named_at + 2 * tick_us + 2 * settle_us,
         "{flip_at} {named_at}"
     );
     let events = cell.fixture.world.events();

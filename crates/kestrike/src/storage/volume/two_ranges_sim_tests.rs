@@ -245,7 +245,8 @@ fn tenure_that(
             left.removed.push(gone);
             (left.suffix.certified, left.suffix.end) = (recorded.certified, recorded.end);
         }
-        let (_, entries, _) = checkpointed(&storage, volume, &control, shard(), Some(named()));
+        let known = Some(named());
+        let (_, entries, _) = checkpointed(&storage, volume, &control, shard(), known, Some(9));
         assert_eq!(
             entries.len(),
             usize::from(OBJECTS) + usize::from(!invalidates),

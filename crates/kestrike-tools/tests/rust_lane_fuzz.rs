@@ -18,7 +18,7 @@ use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
 use crate::rust_lane::{Lane, cancelled_workflow_pins};
 use crate::rust_lane_hosts::{lane_copy, uname};
-use crate::rust_lane_loom::{library_test_units, record_lines};
+use crate::rust_lane_loom::{library_test_lto, library_test_units, record_lines};
 use crate::rust_lane_text::function;
 
 const LIMIT: Duration = Duration::from_secs(120);
@@ -116,7 +116,7 @@ case " $* " in
   *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;
   *" --test sim_worker "*)
     if [ -n "${{CARGO_ENCODED_RUSTFLAGS+set}}" ]; then echo "encoded=[$CARGO_ENCODED_RUSTFLAGS] RUSTFLAGS=[$RUSTFLAGS]"; else echo "encoded unset RUSTFLAGS=[$RUSTFLAGS]"; fi > "$STUB_BUILD_ENV"
-    echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}]" >> "$STUB_BUILD_ENV"
+    echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}] lto=[${{CARGO_PROFILE_RELEASE_LTO-unset}}]" >> "$STUB_BUILD_ENV"
     printf '%s\n' "$@" > "$STUB_BUILD_ENV.args"
     echo '{{"reason": "compiler-artifact", "target": {{"name": "sim_worker"}}, "executable": {path}}}'; exit {} ;;
   *" fuzz run "*" frame "*)
@@ -614,8 +614,9 @@ fn the_frame_run_and_the_worker_build_are_of_the_host_s_machine_and_state_lse_on
 }
 
 #[test]
-fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it() {
+fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_lto_setting_and_the_pins_name_both() {
     let units = library_test_units();
+    let lto = library_test_lto();
     let lane = Lane::new();
     let (step, recorded) = campaign(
         &lane,
@@ -623,7 +624,10 @@ fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it()
             worker_exit: 1,
             ..Default::default()
         },
-        &[("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", OsStr::new("1"))],
+        &[
+            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", OsStr::new("1")),
+            ("CARGO_PROFILE_RELEASE_LTO", OsStr::new("fat")),
+        ],
     );
     assert_eq!(step.code, Some(1), "{step:?}");
     let reason = lane.read("evidence/failure.txt");
@@ -636,10 +640,16 @@ fn the_instrumented_worker_builds_at_the_lanes_unit_count_and_the_pins_name_it()
             .into_iter()
             .skip(1)
             .collect::<Vec<_>>(),
-        [format!("units=[{units}]")]
+        [format!("units=[{units}] lto=[{lto}]")]
     );
     let pins = newlines(lane.read("evidence/pins.txt"));
     assert!(pins.contains(&format!("- release codegen units {units} (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build\n")), "{pins:?}");
+    assert!(
+        pins.contains(&format!(
+            "- release LTO {lto} (CARGO_PROFILE_RELEASE_LTO), the instrumented worker build\n"
+        )),
+        "{pins:?}"
+    );
 }
 
 /// The campaign timeout must replace the successful frame exit in the evidence.

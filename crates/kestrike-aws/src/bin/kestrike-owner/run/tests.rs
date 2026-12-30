@@ -72,7 +72,9 @@ use kestrike::storage::{
 use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
-use super::lines::{Counted, Lines, Under, kept_panic, offered, panicked, quiet_panics, tell};
+use super::lines::{
+    Counted, Last, Lines, Under, kept_panic, offered, panicked, quiet_panics, tell,
+};
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
     permits_format,
@@ -436,7 +438,7 @@ fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str;
 }
 
 /// Writes `text` as the private file `path`, in place of a file that stands there.
-fn private(path: &Path, text: &str) {
+pub(crate) fn private(path: &Path, text: &str) {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{path:?}: {error}"),
         _ => {}
@@ -558,6 +560,7 @@ pub(crate) fn removed(dirs: [PathBuf; 2]) {
 /// is cut behind its head: the state directory of a case holds no host key, so the assignment's read ends
 /// the start ahead of the gates, the store and the dataplane.
 const UNSTARTED: &str = concat!(
+    "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n",
     "kestrike-owner: run: the clock source this start loaded: fixture\n",
     "kestrike-owner: run: the assignment: ",
 );
@@ -1237,7 +1240,8 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     let other = format!(
         "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
          storage's {slots} slots\n\
-         kestrike-owner: run: the clock source this start loaded: fixture\n\
+         kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
          kestrike-owner: run: the mappings record another device entry under the owner lock than the plan \
          was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n"
     );
@@ -1278,8 +1282,10 @@ fn a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_un
         );
         let planned = mapping(DeviceKind::Ebs, 0x8061);
         let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
-        let locked =
-            format!("kestrike-owner: run: the clock source this start loaded: fixture\n{refused}");
+        let locked = format!(
+            "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                     kestrike-owner: run: the clock source this start loaded: fixture\n{refused}"
+        );
         assert_eq!(
             (status, lines),
             (1, format!("{PLACED}{locked}")),
@@ -1333,7 +1339,8 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
                    the mapped device entry carries no mark of the instance its bind bound; reboot the host \
                    before the next start\n";
     assert_eq!(run(&config, Some(BOOT)), (10, placed(current)));
-    let unread = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let unread = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
     assert_eq!(run(&config, None), (10, placed(unread)));
@@ -1366,7 +1373,8 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     let aside = state.join("cell-unstopped.4242.aside");
     std::fs::rename(&mark, &aside).expect("the mark at a process's aside name alone");
     let before = snapshot([&files, &state]);
-    let set_aside = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let set_aside = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                     kestrike-owner: run: the clock source this start loaded: fixture\n\
                      kestrike-owner: run: cell-unstopped.4242.aside holds this boot's id: a process may have \
                      taken this state directory's device in this boot, and no stop of it was proven; reboot \
                      the host before the next start\n";
@@ -1381,15 +1389,18 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     assert!(!mark.exists(), "the stale mark is removed");
 
     let listed = changed(&config, "listed.conf", "no_iommu=0\n", "no_iommu=1\n");
-    let unlaid = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let unlaid = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: the host's boot id cannot be read, so no mark of the boot is laid, \
                   and this host may run without an IOMMU\n";
     assert_eq!(run(&listed, None), (1, placed(unlaid)));
-    let unheld = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let unheld = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: the host's instance and boot cannot be read, so the mappings are \
                   held to no boot\n";
     assert_eq!(run(&config, None), (1, placed(unheld)));
-    let other = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let other = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                  kestrike-owner: run: the mappings are not this host's from this boot: Boot\n";
     assert_eq!(run(&config, Some(EARLIER)), (1, placed(other)));
     let (status, lines) = run(&listed, Some(BOOT));
@@ -1440,7 +1451,8 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
         std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
     };
-    let unread = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let unread = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
     let (status, direct, lines, held) = ended;
@@ -3375,14 +3387,15 @@ fn the_shape_line_states_the_bounds_the_checking_threads_and_each_rate_or_that_i
     assert_eq!(rated, format!("{shape} {stated}\n"));
 }
 
-/// A tenure's one line gives the counts of its last sample and the greatest view age of all of them, with `none`
-/// for a tenure whose views never named it. A line that gave the last age, or whose age fell back to `none` at a
-/// sample with no reading of the clock, hides the gap that a record of a measured run asks for.
+/// A tenure's one line gives the views of its last sample, the greatest view age of all of them, and the counts of
+/// its owner's shutdown, each `none` where nothing gave it: an owner that did not shut down has no zero to say. A
+/// line that gave the last age, or whose age fell back to `none` at a sample with no reading of the clock, hides
+/// the gap that a record of a measured run asks for.
 #[test]
 fn the_tenure_s_line_gives_its_last_counts_and_the_greatest_age_that_its_view_reached() {
     let mut counted = Counted::default();
-    let bare =
-        "tenure: views=0 view_age_most_us=none following_reads=0 kept_reads=0 undated_fills=0";
+    let unread = "following_reads=none kept_reads=none undated_fills=none journal_waits=none";
+    let bare = format!("tenure: views=0 view_age_most_us=none {unread}");
     assert_eq!(counted.to_string(), bare);
     for (views, age) in [
         (3, Some(990_000)),
@@ -3390,17 +3403,19 @@ fn the_tenure_s_line_gives_its_last_counts_and_the_greatest_age_that_its_view_re
         (6, None),
         (7, Some(8_000)),
     ] {
-        counted.take(Counted {
-            views,
-            view_age_us: age,
-            following_reads: views * 10,
-            kept_reads: views * 100,
-            undated_fills: views - 3,
-        });
+        counted.take(views, age);
     }
+    let sampled = "tenure: views=7 view_age_most_us=1420000";
+    assert_eq!(counted.to_string(), format!("{sampled} {unread}"));
+    counted.last = Some(Last {
+        following_reads: 70,
+        kept_reads: 700,
+        undated_fills: 0,
+        journal_waits: 3,
+    });
     assert_eq!(
         counted.to_string(),
-        "tenure: views=7 view_age_most_us=1420000 following_reads=70 kept_reads=700 undated_fills=4"
+        format!("{sampled} following_reads=70 kept_reads=700 undated_fills=0 journal_waits=3")
     );
 }
 
