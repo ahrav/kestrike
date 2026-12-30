@@ -2206,10 +2206,14 @@ fn listed_reply() -> String {
 }
 
 /// README's form for a list of keys makes the store read of each key, in the list's order, and prints one line a
-/// record, the read's lines with a tab between them, and the count of the records behind them. The cases reject
-/// three forms that leave a step with fewer records than its list names and exit 0: one that goes on behind a
-/// key whose read is no decoded record, one that passes over a last line with no newline, as a `while read`
-/// alone does, and one that counts no record for a list of no key, which is what a failed command gives it.
+/// record, the read's lines with a tab between them, and the count of the records behind them. It works on its
+/// own copy of the list, the file `keys` of the directory it names, and keeps each read's lines there. The cases
+/// reject three forms that leave a step with fewer records than its list names and exit 0: one that goes on
+/// behind a key whose read is no decoded record, one that passes over a last line with no newline, as a
+/// `while read` alone does, and one that counts no record for a list of no key, which is what a failed command
+/// gives it. They reject a form that reads a line of the list as less than the line, as a `read` that strips
+/// blanks does, and one that reads its keys off standard input and keeps no copy: such a loop takes a read that
+/// the shell gives up, as under `TMOUT` on a pipe that pauses, for the list's end.
 #[test]
 fn readme_s_read_of_a_list_prints_one_line_a_record_and_ends_at_the_first_key_it_cannot_read() {
     let readme = runbooks_readme();
@@ -2230,8 +2234,9 @@ fn readme_s_read_of_a_list_prints_one_line_a_record_and_ends_at_the_first_key_it
     };
     let line = |lines: &str| format!("{}\n", lines.trim_end().replace('\n', "\t"));
     let first = read("shard#7", 5, &shard_record().encode());
+    let second = read("replacement#7", 6, &receipt().encode());
     let one = line(&first);
-    let two = line(&read("replacement#7", 6, &receipt().encode()));
+    let two = line(&second);
     assert!(
         one.starts_with("pk: shard#7\ttable: t\t") && one.contains("\towner: 11\t"),
         "{one}"
@@ -2239,6 +2244,7 @@ fn readme_s_read_of_a_list_prints_one_line_a_record_and_ends_at_the_first_key_it
     let whole = format!("{one}{two}records read: 2\n");
     let absent = format!("{one}pk: shard#8\n{STORE}no item: shard#8\nreads failed at key 2\n");
     let cut = format!("{one}reads failed behind key 1: the last line ends with no newline\n");
+    let blank = "key refused\nreads failed at key 1\n";
     let asks = |keys: &[&str]| keys.iter().map(|pk| request(pk)).collect::<String>();
     let cases = [
         (
@@ -2266,6 +2272,7 @@ fn readme_s_read_of_a_list_prints_one_line_a_record_and_ends_at_the_first_key_it
             2,
         ),
         ("", "", 2, "reads failed: no key\n", String::new(), 0),
+        ("", " shard#7\n", 2, blank, String::new(), 1),
         (
             "readonly count",
             "shard#7\nreplacement#7\n",
@@ -2304,6 +2311,25 @@ fn readme_s_read_of_a_list_prints_one_line_a_record_and_ends_at_the_first_key_it
         );
         assert_eq!(asked(&stderr), request("shard#7") + &requests, "{case}");
         assert_eq!(decodes(&dir), 2 + runs, "{case}");
+        let named: Vec<&str> = (stderr.lines())
+            .filter_map(|line| line.strip_prefix("records: "))
+            .collect();
+        if shadow.starts_with("readonly ") {
+            assert!(named.is_empty(), "{case}: {stderr}");
+            continue;
+        }
+        let [records] = named[..] else {
+            panic!("{case}: {stderr}");
+        };
+        let kept = |name: &str| fs::read_to_string(Path::new(records).join(name)).unwrap();
+        assert_eq!(kept("keys"), list, "{case}");
+        if status == 0 {
+            assert_eq!(
+                [kept("1"), kept("2")],
+                [first.clone(), second.clone()],
+                "{case}"
+            );
+        }
     }
 }
 
