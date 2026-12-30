@@ -995,7 +995,7 @@ const PLACED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
 /// path with a third body. The library of `aux` holds `surrogate::t`. The second target `unit`
 /// of `k` holds `m::u` as a test in its own file, where the library holds a plain function of
 /// that path.
-const PLACED_SOURCES: [(&str, &str); 12] = [
+const PLACED_SOURCES: [(&str, &str); 13] = [
     ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
     (
         "crates/k/tests/unit.rs",
@@ -1009,6 +1009,7 @@ const PLACED_SOURCES: [(&str, &str); 12] = [
         "crates/kestrike-tools/Cargo.toml",
         "[package]\nname = \"kestrike-tools\"\n",
     ),
+    ("crates/kestrike-tools/build.rs", "fn main() {}\n"),
     ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
     ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
     (

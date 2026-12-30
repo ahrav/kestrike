@@ -373,6 +373,7 @@ fn tools_package(top: &Path, files: &[(&str, &str)]) {
         &package,
         &[
             ("Cargo.toml", "[package]\nname = \"kestrike-tools\"\n"),
+            ("build.rs", "fn main() {}\n"),
             ("src/lib.rs", "pub mod tools;\n"),
             ("src/tools/mod.rs", &include("tools.rs")),
             ("tests/tools.rs", &include("cases.rs")),

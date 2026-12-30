@@ -120,8 +120,9 @@ fn places(scopes: &[Prepared], name: &str, gate: &mut Gate<'_>) -> Vec<(usize, R
 
 /// The most bytes of source that one [`Reader`] retains over all its walks and builds, as the
 /// texts and the masks of the scopes it keeps and of the scope texts whose declarations it
-/// has read: eight times the bound of one root with its sibling includes.
-const RETAINED: u64 = 8 * LIMIT;
+/// has read: 128 times the bound of one root with its sibling includes, 1 GiB. The bound
+/// stops a read that runs away and is no budget of a checkout's sources.
+const RETAINED: u64 = 128 * LIMIT;
 
 /// The key of one walk: an id's module path, the package selector, where the lookup starts and
 /// the name of the build it reads for.
@@ -171,7 +172,10 @@ fn leaf(test: &str) -> Option<&str> {
 ///
 /// A lookup starts at a package's `lib.rs` and `main.rs`, at its `lib.rs` alone, at
 /// its `main.rs`, at the root of an integration target, `tests/<target>.rs` of the one
-/// package named, or at the root of a target at another file directly in `src`. A lookup from one root is the read of a test that a list places in one
+/// package named, or at the root of a target at another file directly in `src`. The start at
+/// `main.rs` is the root of a target whose table names that file, and of the plain binary
+/// that Cargo infers there for a package with no library and no target table; the start at
+/// another file of `src` is the source that a target's one table names. A lookup from one root is the read of a test that a list places in one
 /// target. Single-root lookups apply these rules:
 ///
 /// - Each segment of the id matches `(r#)? (XID_Start | _) XID_Continue*`, is in NFC and is
@@ -210,8 +214,6 @@ pub struct Reader<'a> {
     definitions: HashMap<(String, OsString), Definition>,
     /// The selection kept for an id that is read from one root, for that root and build.
     placed: HashMap<(String, OsString, Root, String), Definition>,
-    /// The most bytes of source the reader retains over its walks.
-    ceiling: u64,
 }
 
 impl<'a> Reader<'a> {
@@ -223,11 +225,10 @@ impl<'a> Reader<'a> {
     fn with_ceiling(top: &'a Path, ceiling: u64) -> Self {
         Self {
             top,
-            declared: Declared::default(),
+            declared: Declared::bounded(ceiling),
             scopes: HashMap::new(),
             definitions: HashMap::new(),
             placed: HashMap::new(),
-            ceiling,
         }
     }
 
@@ -256,6 +257,9 @@ impl<'a> Reader<'a> {
         }
         let declared = &mut self.declared;
         let found = scopes_from(self.top, test, crate_name, start, declared, gate)?;
+        // A scope is kept as its text and its mask.
+        let kept = found.iter();
+        declared.charged(kept.map(|scope| (2 * scope.text.len(), scope.file.as_path())))?;
         let found: Rc<[Prepared]> = found
             .into_iter()
             .map(|scope| {
@@ -325,7 +329,9 @@ impl<'a> Reader<'a> {
         Ok((scopes, places))
     }
 
-    /// `control_text` gives [`control_text`]'s answer for `test` in `crate_name`.
+    /// `control_text` gives [`control_text`]'s answer for `test` in `crate_name`, but for the
+    /// empty id: the reader gives it no text, since an id whose last segment is empty names
+    /// no function, where the free lookup keeps the matcher's answer for it.
     ///
     /// # Errors
     ///
@@ -336,7 +342,9 @@ impl<'a> Reader<'a> {
 
     /// `control_text_from` gives [`control_text`]'s answer for `test` over the scopes its module
     /// path reaches in `crate_name` from where `start` names: each root of the package, one of
-    /// its roots alone, or the root of one integration target. From one root the answer is
+    /// its roots alone, the root of one integration target, or the source directly in `src`
+    /// that a target's table names. The empty id gets no text, as [`Self::control_text`]
+    /// states. From one root the answer is
     /// empty for an id with a segment that is no Rust identifier and for a function below its
     /// module's outer depth. The reader holds no build here: a lookup from one root weighs
     /// `cfg(any())` and `cfg(false)` alone, and [`Self::control_text_in`] reads for a build.
@@ -346,7 +354,9 @@ impl<'a> Reader<'a> {
     /// `InvalidInput` for a start at one root beside a `crate_name` that is `*`, that holds a
     /// NUL or that is no one name of a directory entry, and for a target that holds a NUL or is
     /// no such name; `InvalidData` for a source read from one root that holds a carriage return
-    /// with no line feed behind it; and the path and error of a failed
+    /// with no line feed behind it; `FileTooLarge` with the file of the scope that takes the
+    /// reader past the source it retains over its walks and builds, 1 GiB of texts and
+    /// masks; and the path and error of a failed
     /// [module lookup](module_scopes).
     pub fn control_text_from(
         &mut self,
@@ -494,6 +504,9 @@ impl<'a> Reader<'a> {
     /// The walk returns the table's cases when the reached scope's text matches the text of
     /// the module that holds the table in the root. A scope of another declaration of that
     /// module, or of the module with a sibling file spliced into it, gives an inner `Err`.
+    /// The cases of a table inside an inline module are read from that module's body, so the
+    /// declarations of a constant that names a case are counted in the body: a `const` or a
+    /// `static` of the same name outside the module is no second declaration of it.
     ///
     /// A case table counts when the build's `main` passes the table to a call, in the form
     /// [`table_dispatch`] accepts, of a function that is the target's own: the call's path

@@ -866,7 +866,9 @@ fn a_strict_walk_refuses_a_module_that_two_files_stand_for() {
 /// A text's declarations are parsed once, and each route to a scope is still one state of the
 /// walk. A walk charges a state where it enqueues it, its start among them, and refuses the
 /// declaration that passes 65,536 states with the file of its scope. A walk within the bound
-/// gives every scope it reached before, in the same order.
+/// gives every scope it reached before, in the same order. The walk over a package's roots
+/// follows each declaration of a module on the way; a strict walk takes one, so its states
+/// are the declarations of the last module below one module on the way.
 #[test]
 fn a_walk_is_refused_at_the_state_that_passes_its_bound() {
     let scratch = Scratch::new("walk-states");
@@ -877,23 +879,26 @@ fn a_walk_is_refused_at_the_state_that_passes_its_bound() {
         Input::Body(root, scratch.0.clone(), source.clone())
     };
     type Walked = fn(Input, &[&str], &mut Declared) -> Result<Vec<String>, PathError>;
-    let walks: [Walked; 2] = [listing_walk, walk];
     // The walk counts the root and outer scopes toward STATE_LIMIT alongside the inner
     // scopes that counted returns.
     assert_eq!(1 + 255 + 255 * 256, STATE_LIMIT);
     assert_eq!(1 + 256 + 256 * 255, STATE_LIMIT + 1);
-    for walked in walks {
-        let counted = |outer, inner| {
+    let walks: [(Walked, [(usize, usize); 2]); 2] = [
+        (listing_walk, [(1, STATE_LIMIT - 2), (1, STATE_LIMIT - 1)]),
+        (walk, [(255, 256), (256, 255)]),
+    ];
+    for (walked, [within, past]) in walks {
+        let counted = |(outer, inner): (usize, usize)| {
             let found = walked(rooted(outer, inner), &["a", "b"], &mut Declared::default());
             found.map(|scopes| scopes.len()).map_err(|error| {
                 let io = error.error();
                 (error.path().to_owned(), io.kind(), io.to_string())
             })
         };
-        assert_eq!(counted(255, 256), Ok(255 * 256));
+        assert_eq!(counted(within), Ok(within.0 * within.1));
         let words = "the walk reaches more than 65536 module scopes".to_owned();
         let refused = (source.clone(), ErrorKind::InvalidData, words);
-        assert_eq!(counted(256, 255), Err(refused));
+        assert_eq!(counted(past), Err(refused));
     }
     let ordered = "mod a {\n    first();\n}\nmod a {\n    second();\n}\n";
     let first = Input::Body(ordered.to_owned(), scratch.0.clone(), source.clone());
@@ -1068,20 +1073,26 @@ fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the
     over_limit(lengths(mixed, &named), &file);
 
     let inner = format!("\n{call}\n");
-    let outer = format!("\n{call}\nmod named {{{inner}}}\n ");
-    let nested = format!("mod outer {{{outer}}}\n");
-    let own = outer.len() + inner.len();
-    assert_eq!(own % 2, 0);
-    // One repeat counts both module texts and two splices: a quarter of the limit. The
-    // sibling ends an item, so the module behind its include starts where an item may.
-    let sibling = eighth + call.len() - own / 2;
+    // One build holds one `outer`, so the modules of the selected name stand in one module
+    // on the way: its text and its splice are counted beside theirs.
+    let nested = |count: usize, pad: &str| {
+        let named = format!("mod named {{{inner}}}\n").repeat(count);
+        format!("mod outer {{\n{call}\n{named}{pad}}}\n")
+    };
+    let wrap = "mod outer {".len() + "}\n".len();
+    let own = nested(7, "").len() - wrap + 7 * inner.len();
+    let pad = " ".repeat((limit - own) % 8);
+    // Seven selected modules and the one on the way count their texts and eight splices:
+    // the limit. The sibling ends an item, so the module behind its include starts where
+    // an item may.
+    let sibling = call.len() + (limit - own - pad.len()) / 8;
     fs::write(&part, format!("{};", "a".repeat(sibling - 1))).unwrap();
     let way = ["outer", "named"];
     let selected = inner.len() + sibling - call.len();
-    assert_eq!(lengths(nested.repeat(4), &way).unwrap(), [selected; 4]);
-    assert!(5 * selected < limit);
-    over_limit(lengths(nested.repeat(5), &way), &root);
-    let longer = format!("{}mod outer {{{outer} }}\n", nested.repeat(3));
+    assert_eq!(lengths(nested(7, &pad), &way).unwrap(), [selected; 7]);
+    assert!(8 * selected < limit);
+    over_limit(lengths(nested(8, &pad), &way), &root);
+    let longer = nested(7, &format!("{pad} "));
     over_limit(lengths(longer, &way), &root);
 }
 
@@ -1418,10 +1429,8 @@ fn a_strict_read_refuses_a_file_whose_interpreter_line_opens_what_ends_below_it(
             assert_eq!(text, read, "{first} {krate:?}");
         }
         let refused = cases(&mut reader).unwrap().unwrap_err();
-        assert!(
-            refused.contains("opens with an interpreter line"),
-            "{refused}"
-        );
+        let lined = refused.contains("opens with an interpreter line");
+        assert!(lined || gated, "{first}: {refused}");
     }
     let top = planted("#![allow(dead_code)]\n");
     let found = cases(&mut Reader::new(&top.0)).unwrap();

@@ -16,7 +16,9 @@ use super::rooting::{Kind, Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::is_word;
-use crate::control_text::{Root, module_scopes, placed_root, source_root, spliced};
+use crate::control_text::{
+    Root, in_checkout, module_scopes, placed_root, source_root, strictly_spliced,
+};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -182,7 +184,8 @@ impl LibtestRoot {
 /// it is refused, since Rust reads on through it inside a line comment. That refusal is a
 /// `ValueError` fault for `tests/<target>.rs` and an `OSError` fault for a root of `src` or a
 /// sibling file it includes.
-/// The root `tests/tools.rs` of a tools package holds the case declarations of [`spliced`] in
+/// The root `tests/tools.rs` of a tools package holds the case declarations of
+/// [`strictly_spliced`] in
 /// the place of its include. No library root includes a module list of the tools crate's build
 /// script: a walk from the tools crate's library root reads `src/tools/mod.rs` spliced.
 ///
@@ -197,9 +200,12 @@ impl LibtestRoot {
 /// not build, `tests/<target>.rs` is read first: a fault of that read is returned, and the
 /// same `ValueError` behind a read that succeeds. For the
 /// root `tests/tools.rs` of a tools
-/// package it returns the faults of [`spliced`], each with the path it implicates: the listed
-/// directory for a listing that fails, the entry for one the build script refuses or whose
-/// status lookup fails, and the root itself where an outer attribute stands on its include.
+/// package it returns the faults of [`strictly_spliced`], each with the path it implicates: the
+/// listed directory for a listing that fails, the entry for one the build script refuses or whose
+/// status lookup fails, and the root itself where an outer attribute stands on its include,
+/// where its text defines or imports a macro named `include`, and where its package holds no
+/// regular build script. It returns the fault of [`in_checkout`] with the root's path for a
+/// root that resolves outside the checkout at `top`.
 pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot, Fault> {
     let package = top.join("crates").join(component(krate, "crate")?);
     let target = component(target, "target")?;
@@ -239,12 +245,19 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
             if let Some(words) = rooted.refusal(krate, target, "a target's listing") {
                 return Err(Fault::new("ValueError", words));
             }
-            let read = Root::plain(spliced(text, &source)?);
+            let read = Root::plain(strictly_spliced(text, &source)?);
             (read, directory, source, listed)
         }
     };
+    // The root is held to the checkout, and each walk from it holds the file of a `#[path]`
+    // attribute to the same top.
+    in_checkout(&source, top)?;
+    let root = Root {
+        within: Some(top.to_owned()),
+        ..text
+    };
     Ok(LibtestRoot {
-        root: text,
+        root,
         directory,
         source,
         krate: krate.to_owned(),

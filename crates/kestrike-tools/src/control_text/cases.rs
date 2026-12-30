@@ -441,7 +441,10 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<String, S
 /// literal, cooked with no escape or raw, or the name of a string constant,
 /// `const <name>: &str = "<text>";`, that stands in the table's own scope with no attribute
 /// of its own, starts where an item may start ([`starts_item`]) and is the one `const` or
-/// `static` of that name in `text`. An entry behind an
+/// `static` of that name in `text`. For a table inside an inline module a reader hands in
+/// the module's body as `text`, so the declarations of a name are counted in that body, a
+/// module nested in it among them, and a namesake outside the module is not counted. An
+/// entry behind an
 /// attribute is a case of some builds alone and is left out, so a citation of it finds no
 /// case.
 ///

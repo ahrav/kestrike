@@ -15,7 +15,7 @@ use super::lane::{Arch, LaneRoot, cfg_holds};
 use super::lane_listings::libtest_roots;
 use super::module_walk::ModuleWalk;
 use super::witnesses::{LibtestRoot, libtest_root};
-use crate::control_text::{cfg_formula, cfg_weigh, spliced};
+use crate::control_text::{cfg_formula, cfg_weigh, strictly_spliced};
 use crate::json::Value;
 use crate::selector::other_crate_tests::checkout_with_tools_lists;
 use crate::selector::{CATALOG, INVENTORY, REGISTRY, load_inventory};
@@ -275,7 +275,7 @@ impl<'t> Walker<'t> {
         let raw = fs::read_to_string(path).map_err(|error| unread(&error))?;
         let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
         let raw = raw.replace("\r\n", "\n");
-        let text = spliced(raw.clone(), path).map_err(|error| unread(&error))?;
+        let text = strictly_spliced(raw.clone(), path).map_err(|error| unread(&error))?;
         let same = raw.lines().zip(text.lines());
         let first = same.take_while(|(before, after)| before == after).count() + 1;
         let added = text.lines().count().saturating_sub(raw.lines().count());

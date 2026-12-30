@@ -80,20 +80,49 @@ fn spelled(held: &File, entry: &Metadata) -> Option<PathBuf> {
     ((named.dev(), named.ino()) == (entry.dev(), entry.ino())).then_some(spelled)
 }
 
-/// The package's descriptor anchors the containment check to the directory opened at `under`, and
-/// the kernel spells both paths. A package the caller spells otherwise than the kernel does, as
-/// in a case-folding directory, therefore contains its includes. If another directory replaces
-/// the held package at `under`, `included` rejects includes from the replacement.
+/// The two sentences of [`included`] that name the directory a file is held to.
+struct Held {
+    /// For a directory whose name no longer names the directory held for it.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "the Linux form alone asks the kernel for the name"
+        )
+    )]
+    renamed: &'static str,
+    /// For a file that resolves outside the directory.
+    outside: &'static str,
+}
+
+/// A sibling file is held to the package of the root that includes it.
+const PACKAGE: Held = Held {
+    renamed: "the package's name no longer names the directory held for it",
+    outside: "the file resolves outside the package of its root",
+};
+
+/// A file that a strict read selects is held to the checkout it reads.
+const CHECKOUT: Held = Held {
+    renamed: "the checkout's name no longer names the directory held for it",
+    outside: "the file resolves outside the checkout",
+};
+
+/// The descriptor of `under` anchors the containment check to the directory opened there, and
+/// the kernel spells both paths. A directory the caller spells otherwise than the kernel does,
+/// as in a case-folding directory, therefore contains its files. If another directory replaces
+/// the held one at `under`, `included` rejects files from the replacement. `under` is the
+/// package of a root for a sibling file the root includes, and the checkout's top for a file
+/// that a strict read selects ([`in_checkout`]); `words` gives the sentences that name it.
 ///
 /// # Errors
 ///
 /// The system's error for a file that is absent and for a hold, a status or an open that
 /// fails, and the reader's words for an entry that is no regular file, an entry with no
-/// link left, a resolved name that names another entry than the one held, a package whose
-/// held directory its name no longer names, and a file that resolves outside that package.
+/// link left, a resolved name that names another entry than the one held, a directory whose
+/// held entry its name no longer names, and a file that resolves outside that directory.
 #[cfg(target_os = "linux")]
-fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> {
-    let package = held(under)?;
+fn included(path: &Path, under: &Path, words: &Held, step: impl FnOnce()) -> io::Result<File> {
+    let within = held(under)?;
     let held = held(path)?;
     step();
     let entry = held.metadata()?;
@@ -106,26 +135,21 @@ fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> 
     let resolved = spelled(&held, &entry).ok_or_else(|| {
         io::Error::other("the resolved name names another entry than the one held")
     })?;
-    let spelling = spelled(&package, &package.metadata()?).ok_or_else(|| {
-        io::Error::other("the package's name no longer names the directory held for it")
-    })?;
+    let spelling =
+        spelled(&within, &within.metadata()?).ok_or_else(|| io::Error::other(words.renamed))?;
     if !resolved.starts_with(spelling) {
-        return Err(io::Error::other(
-            "the file resolves outside the package of its root",
-        ));
+        return Err(io::Error::other(words.outside));
     }
-    // Dropping `package` frees a descriptor slot for `readable`.
-    drop(package);
+    // Dropping `within` frees a descriptor slot for `readable`.
+    drop(within);
     readable(held, &entry)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> {
+fn included(path: &Path, under: &Path, words: &Held, step: impl FnOnce()) -> io::Result<File> {
     let resolved = path.canonicalize()?;
     if !resolved.starts_with(under.canonicalize()?) {
-        return Err(io::Error::other(
-            "the file resolves outside the package of its root",
-        ));
+        return Err(io::Error::other(words.outside));
     }
     let file = File::options()
         .read(true)
@@ -133,6 +157,22 @@ fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> 
         .open(resolved)?;
     step();
     Ok(file)
+}
+
+/// The regular file at `path`, which a strict read selects by a path of the source's own
+/// choosing, a root or the file of a `#[path]` attribute, held to the checkout at `top` by
+/// the containment check of [`included`]: the kernel spells the file inside the directory it
+/// spells for `top`, through whatever links either path holds.
+///
+/// # Errors
+///
+/// `InvalidData` with `path` and the reason of [`included`]: a strict read takes no file
+/// that resolves outside its checkout.
+pub(crate) fn in_checkout(path: &Path, top: &Path) -> Result<File, PathError> {
+    included(path, top, &CHECKOUT, || {}).map_err(|reason| {
+        let words = format!("a strict read holds each file it selects to its checkout: {reason}");
+        PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, words))
+    })
 }
 
 fn sibling(path: &Path, under: &Path, read: &mut u64) -> io::Result<String> {
@@ -152,7 +192,7 @@ pub(super) fn sibling_with(
     read: &mut u64,
     step: impl FnOnce(),
 ) -> io::Result<String> {
-    sibling_text(included(path, under, step)?, read)
+    sibling_text(included(path, under, &PACKAGE, step)?, read)
 }
 
 /// `sibling_text` returns the text of the regular file `file` with its own line ends and one
@@ -299,19 +339,19 @@ fn read_with(path: &Path, walk: Walk) -> Result<Option<String>, PathError> {
 
 /// The text of `file`, the regular file opened at `path`, as [`source_text`] reads it, or for a
 /// strict `walk` as [`strict_text`] reads it, with the declarations of [`generated::spliced`]
-/// where the file includes a module list of the tools crate's build script.
+/// where the file includes a module list of the tools crate's build script, taken for a
+/// strict `walk` by [`generated::strictly_spliced`].
 ///
 /// # Errors
 ///
 /// Propagates errors from the selected reader ([`source_text`] or [`strict_text`]) and from
-/// [`generated::spliced`].
+/// the selected splice.
 pub(super) fn spliced_text(file: File, path: &Path, walk: Walk) -> Result<String, PathError> {
-    let text = if walk.strict() {
-        strict_text(file, path)?
+    if walk.strict() {
+        generated::strictly_spliced(strict_text(file, path)?, path)
     } else {
-        source_text(file, path)?
-    };
-    generated::spliced(text, path)
+        generated::spliced(source_text(file, path)?, path)
+    }
 }
 
 /// The root of the integration target `target` of `package`, `tests/<target>.rs`, read as a
@@ -354,6 +394,10 @@ pub(crate) struct Root {
     /// module of the root's own text once it selects that module; `None` for a root that
     /// expands no sibling include.
     pub siblings: Option<Siblings>,
+    /// The top of the checkout that the root is read in, to which a strict walk from the
+    /// root holds the file of each `#[path]` attribute it follows ([`in_checkout`]); `None`
+    /// for a root that its reader places in no checkout, whose walk holds no file.
+    pub within: Option<PathBuf>,
 }
 
 impl Root {
@@ -363,6 +407,7 @@ impl Root {
             text,
             inserted: Vec::new(),
             siblings: None,
+            within: None,
         }
     }
 
@@ -431,7 +476,12 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// the sibling. At the root's own scope a sibling's module declarations are read, as the
 /// shared module tree of a crate's roots needs. A strict walk also leaves an include whose
 /// literal holds a backslash as written: Rust decodes the escape, so the written spelling can
-/// name another file.
+/// name another file. A strict walk leaves a call as written, and opens no file for it,
+/// where the call can be another macro's: where the root's own text defines or imports a
+/// macro named `include` ([`generated::binds_include`]), for each call of the root's own
+/// scope and of its inline modules, and where no item may start at the call
+/// ([`generated::item_starts_at`]), as behind a path qualifier that ends on the line above.
+/// A call behind an outer attribute keeps its refusal.
 ///
 /// The walk over a package's roots splices an include inside any brace, and on every walk an
 /// include that carries an outer attribute inside a group of [`enclosed`], the parentheses and
@@ -500,6 +550,7 @@ pub(super) fn spliced_with(
         package: package.to_owned(),
         root: root.to_owned(),
         strict: walk.strict(),
+        rebound: false,
         reads: Rc::default(),
     };
     let (text, inserted) = siblings.expanded(text, false, opened)?;
@@ -507,6 +558,7 @@ pub(super) fn spliced_with(
         text,
         inserted,
         siblings: walk.strict().then_some(siblings),
+        within: None,
     })
 }
 
@@ -540,6 +592,10 @@ pub(crate) struct Siblings {
     /// The root's file, which a refusal of the root's own names.
     root: PathBuf,
     strict: bool,
+    /// Whether the root's own text defines or imports a macro named `include`
+    /// ([`generated::binds_include`]): a strict splice then takes no call of the root, at its
+    /// own scope or in an inline module, for the built-in macro's.
+    rebound: bool,
     reads: Rc<RefCell<Reads>>,
 }
 
@@ -689,6 +745,9 @@ impl Siblings {
         opened: &mut dyn FnMut(&Path),
     ) -> Result<(String, Inserted), PathError> {
         let masked = code(text);
+        if self.strict && !module {
+            self.rebound = text.contains("include!") && generated::binds_include(&masked);
+        }
         let groups = LazyCell::new(|| enclosed(&masked));
         let mut depths = Depths::new(&masked);
         let mut whole = String::new();
@@ -700,6 +759,15 @@ impl Siblings {
                 continue;
             }
             if self.strict && (found[1].contains('\\') || depths.at(call.start()) != Some(0)) {
+                continue;
+            }
+            // A call that can be another macro's is left as written ahead of the ask for its
+            // sibling: no file is opened for it, and it refuses no root. An attributed call
+            // goes on to its refusal below.
+            let own = |at: usize| {
+                generated::attributed(&masked[..at]) || generated::item_starts_at(&masked, at)
+            };
+            if self.strict && (self.rebound || !own(call.start())) {
                 continue;
             }
             let Some(sibling) = self.sibling(&found[1], opened)? else {

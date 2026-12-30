@@ -109,7 +109,10 @@ fn literal_end(source: &str, code: &str, name: &str) -> Option<usize> {
     })
 }
 
-/// `#[` starts the attribute run that [`attributes`] reads.
+/// Whether the line at the head of `tail` is a candidate for the head of a function's item:
+/// behind spaces and tabs it opens with `#[`, `pub`, `async` or `fn`. The check sorts out
+/// the lines a header cannot start at and proves nothing of the ones it passes: a line that
+/// opens with `#[` need hold no attribute of a function, and [`attributes`] reads the run.
 fn opens(tail: &str) -> bool {
     let bytes = tail.as_bytes();
     let rest = &bytes[indented(bytes, 0)..];

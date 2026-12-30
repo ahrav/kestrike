@@ -27,10 +27,16 @@
 //! check of witness sources, and neither decides an admission.
 //!
 //! What a strict lookup refuses, by the two ways of the paragraph above. With the file's
-//! path: a source with a carriage return and no line feed behind it; a module with no path
-//! attribute for which both of its default files stand; a module or a scope on the way
+//! path: a source with a carriage return and no line feed behind it; a root or a module file
+//! whose interpreter line opens a comment or a literal that ends below it; a root, and a
+//! file that a `#[path]` attribute names, that resolves outside the checkout; a module with
+//! no path attribute for which both of its default files stand; a module on the way that the
+//! lookup's build declares twice; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of
-//! states or of bytes; a sibling file that a root includes at a scope the lookup takes
+//! states or of bytes, and a lookup that takes its reader past the bound on the source it
+//! retains over its walks; an including file of a tools package whose text defines or
+//! imports a macro named `include`, or whose package holds no regular build script; a
+//! sibling file that a root includes at a scope the lookup takes
 //! and that the reader cannot take as the build does, which is one it cannot read,
 //! one whose delimiters do not close within it, one that ends in a line comment with no
 //! line feed, and one whose interpreter line opens a comment or a literal that ends below
@@ -53,7 +59,10 @@
 //! file holds the token `mod`, where it stands inside another delimiter than the brace of
 //! an inline module, where its sibling leaves a block comment open at its end, where its
 //! file name holds a backslash, which the lookup's pattern for an include takes and a
-//! strict splice leaves, and where it is written in a form that pattern does not take: a
+//! strict splice leaves, where the root's own text defines or imports a macro named
+//! `include`, where the call stands behind a token that neither ends an item nor opens a
+//! scope, as a path qualifier that ends on the line above does, and where it is written in
+//! a form that pattern does not take: a
 //! call that does not open its line, a call written otherwise than `include!("<name>");`
 //! behind an optional `::`, `core::` or `std::`, and a file name that holds a `/`. A test
 //! that such a file alone declares is refused as one that its target does not declare. An
@@ -87,12 +96,12 @@ pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth, cfg_weigh};
 pub(crate) use declarations::{ATTRIBUTE, nested, outermost};
 pub use expected::ExpectedPanic;
 pub(crate) use expected::outer_attributes;
-pub(crate) use generated::{attributed, item_starts_at, spliced};
+pub(crate) use generated::{attributed, item_starts_at, strictly_spliced};
 #[cfg(target_os = "linux")]
 pub(crate) use items::live_text;
 pub(crate) use items::{body_opens_inner, listed_name};
 pub use reader::{Reader, control_text, declares_test};
-pub(crate) use roots::{Root, Siblings, placed_root, source_root};
+pub(crate) use roots::{Root, Siblings, in_checkout, placed_root, source_root};
 pub(crate) use walk::{Declared, Input, gated_listing_walk};
 pub use walk::{Gate, Scope, Start, module_scopes};
 

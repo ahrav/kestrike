@@ -667,6 +667,9 @@ pub struct LaneRoot<'a> {
     /// The sibling files of the root, from which a walk splices the includes of an inline
     /// module it selects.
     siblings: Option<&'a Siblings>,
+    /// The top of the checkout the root was read in, to which each walk holds the file of a
+    /// `#[path]` attribute it follows; `None` for a root that its reader places in none.
+    within: Option<&'a Path>,
     directory: &'a Path,
     source: &'a Path,
     krate: &'a str,
@@ -682,6 +685,7 @@ impl<'a> LaneRoot<'a> {
             text,
             inserted: &[],
             siblings: None,
+            within: None,
             directory,
             source,
             krate: "",
@@ -699,11 +703,14 @@ impl<'a> LaneRoot<'a> {
 
     /// This root as `root` holds it beside its text: each span of the text that holds the
     /// text of a sibling file it includes, with that file's path, so that a fault of a
-    /// declaration inside such a span names the sibling file; and the root's sibling files,
-    /// from which each walk splices the includes of an inline module it selects.
+    /// declaration inside such a span names the sibling file; the root's sibling files,
+    /// from which each walk splices the includes of an inline module it selects; and the
+    /// top of the checkout that `root` was read in, to which each walk holds the file of a
+    /// `#[path]` attribute.
     pub(super) fn with_siblings(mut self, root: &'a Root) -> Self {
         self.inserted = &root.inserted;
         self.siblings = root.siblings.as_ref();
+        self.within = root.within.as_deref();
         self
     }
 
@@ -742,6 +749,7 @@ impl<'a> LaneRoot<'a> {
                 text: self.text.to_owned(),
                 inserted: self.inserted.to_vec(),
                 siblings: self.siblings.cloned(),
+                within: self.within.map(Path::to_owned),
             },
             self.directory.to_owned(),
             self.source.to_owned(),

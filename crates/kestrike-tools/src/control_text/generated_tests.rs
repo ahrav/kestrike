@@ -701,7 +701,7 @@ fn the_splice_reads_the_delimiter_groups_once_and_for_an_include_in_code_alone()
             reads += 1;
             nested(masked)
         };
-        let read = spliced_with(text.to_owned(), &includer, groups).unwrap();
+        let read = spliced_with(text.to_owned(), &includer, false, groups).unwrap();
         (reads, read)
     };
     let passed = [

@@ -30,12 +30,12 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::classes::compiled;
+use crate::classes::{compiled, word_edges};
 use crate::ownership::PathError;
 use crate::rust_text::code;
 use crate::rust_tokens::shebang_end;
 
-use super::declarations::{blanks, nested, outermost};
+use super::declarations::{blank, blanks, nested, outermost};
 use super::roots::LIMIT;
 
 /// One module of a listed directory: `id` is the module's name, `root` the path of its source
@@ -286,6 +286,36 @@ pub(crate) fn item_starts_at(code: &str, at: usize) -> bool {
     starts_item(&code[shebang_end(code).min(at)..at])
 }
 
+/// The head of a definition of a macro named `include` in masked code, by `macro_rules!` or
+/// by `macro`, and the keyword of an import.
+static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
+    let blank = blank();
+    compiled(&format!(
+        r"\bmacro(?:_rules{blank}*!{blank}*|{blank}+)(?:r#)?include\b|\b(use)\b"
+    ))
+});
+
+/// Whether `code`, a file's masked code, defines a macro named `include` or imports one by
+/// that name: a `macro_rules!` or a `macro` of the name, at any place of the text, or a
+/// `use` declaration that binds the name, as the last segment of a path or behind `as`. In
+/// such a file the line `include!(..);` can call that macro, where the reader takes it for
+/// the built-in one. The answer is of the names the file writes: a glob import, a
+/// `#[macro_use]` and a macro that an enclosing file defines are not read.
+pub(super) fn binds_include(code: &str) -> bool {
+    LOCAL.captures_iter(code).any(|found| {
+        let Some(import) = found.get(1) else {
+            return true;
+        };
+        let declared = &code[import.end()..];
+        let declared = &declared[..declared.find(';').unwrap_or(declared.len())];
+        declared.match_indices("include").any(|(at, name)| {
+            let behind = declared[at + name.len()..].trim_start_matches(blanks);
+            word_edges(declared, at, at + name.len())
+                && (behind.is_empty() || behind.starts_with([',', '}']))
+        })
+    })
+}
+
 impl Generated {
     /// The package directory of `path` where `path` is this file's includer in a tools package.
     fn package<'a>(&self, path: &'a Path) -> Option<&'a Path> {
@@ -295,6 +325,50 @@ impl Generated {
             .then(|| path.ancestors().nth(above))
             .flatten()?;
         package.ends_with(PACKAGE).then_some(package)
+    }
+
+    /// Whether the build supplies this file's list to the including file at `path` of
+    /// `package`, whose masked code is `code`: asked ahead of the list.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` with `path` for a file that [`binds_include`], whose include can be
+    /// another macro's call, and, for a `strict` read, for a package with no regular file
+    /// `build.rs` at its top, which no script writes a list for. A status lookup of the
+    /// script that fails otherwise than for an absent entry is returned with the script's
+    /// path.
+    fn supplied(
+        &self,
+        package: &Path,
+        path: &Path,
+        code: &str,
+        strict: bool,
+    ) -> Result<(), PathError> {
+        if binds_include(code) {
+            let reason = "the file defines or imports a macro named `include`, so its include \
+                          of a generated module list can be that macro's call, and the reader \
+                          takes the list from the built-in macro alone";
+            return Err(refused(path, reason.to_owned()));
+        }
+        if !strict {
+            return Ok(());
+        }
+        let script = package.join("build.rs");
+        let regular = match fs::symlink_metadata(&script) {
+            Ok(entry) => entry.is_file(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(PathError::new(&script, error)),
+        };
+        if !regular {
+            let reason = format!(
+                "the file includes the module list {}, which a build script writes, and its \
+                 package holds no regular build script at {}",
+                self.file,
+                script.display()
+            );
+            return Err(refused(path, reason));
+        }
+        Ok(())
     }
 
     /// The declarations this file's include stands for in `package`: for each module of the
@@ -355,17 +429,33 @@ impl Generated {
 /// include of a generated list. A `cfg` or `cfg_attr` on the macro call gates the whole list,
 /// and Rust ignores any other attribute on a macro call.
 /// In the declarations, the attribute would apply only to the first module, so `spliced`
-/// refuses every outer attribute.
+/// refuses every outer attribute. `spliced` returns `InvalidData` with `path`, ahead of the
+/// listing, for a file whose include counts and whose own text defines or imports a macro
+/// named `include` ([`binds_include`]): the line can call that macro, and the list is the
+/// built-in macro's alone.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
-    spliced_with(text, path, nested)
+    spliced_with(text, path, false, nested)
+}
+
+/// [`spliced`] for a strict read, which takes a generated list from a package that can write
+/// it alone: the script's presence is asked ahead of the list.
+///
+/// # Errors
+///
+/// The errors of [`spliced`], and `InvalidData` with `path` where the file's include counts
+/// and its package holds no regular file `build.rs` at its top. No line of the script is
+/// read.
+pub(crate) fn strictly_spliced(text: String, path: &Path) -> Result<String, PathError> {
+    spliced_with(text, path, true, nested)
 }
 
 /// `spliced_with` calls `groups` on the masked code at most once, when the first include stands
 /// in code and names the file's own list. `spliced_with` reuses those ranges to test whether
-/// each matching include is outermost.
+/// each matching include is outermost. With `strict`, the read is [`strictly_spliced`]'s.
 fn spliced_with(
     text: String,
     path: &Path,
+    strict: bool,
     groups: impl FnOnce(&str) -> Vec<Range<usize>>,
 ) -> Result<String, PathError> {
     let includer = GENERATED
@@ -399,6 +489,7 @@ fn spliced_with(
         let declarations = match &declared {
             Some(declarations) => declarations,
             None => {
+                generated.supplied(package, path, &masked, strict)?;
                 let mut written = generated.declarations(package, path, LIMIT)?;
                 // The include's own line feed ends the last declaration.
                 written.truncate(written.trim_end_matches('\n').len());
