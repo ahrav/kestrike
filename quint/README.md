@@ -3978,6 +3978,16 @@ unbounded, or an independent copy that no earlier attempt can reach.
   the next takeover, whose fence ends the attempt and whose recovery keeps
   the entry eligible unless the tombstone landed.
 
+The model speaks of a tenure that uses each journal block and each checkpoint
+slot once between two starts, or again behind a barrier. The code runs no
+barrier inside a tenure: it takes a journal unit and a slot a second time
+behind the posted success of each of its metadata writes
+(COMPLETED-LANDS-NO-LATER). `Preserved`, `Retained` and `NoResurrection` say
+nothing of that second use, since an attempt of this model can land behind
+its completion. [The suffix model](#the-ring-of-a-tenure-of-single-reach),
+[the saturation model](#second-uses-inside-a-tenure) and
+[the displaced writer model](#displaced-writer-model) carry it.
+
 ### Properties
 
 | Property | Guarantee |
@@ -15549,7 +15559,12 @@ the place ended in a success that the device posted.
   Behind an end that the driver made up, a deadline or an abort among them, the
   device can still take bytes from the command's buffer. The model lets such an
   attempt land torn and sends nothing again. A reservation conflict ends the
-  tenure. A slot unit goes out once.
+  tenure. A slot unit goes out once. The code asks a slot unit again, with the
+  same bytes and up to three times in a row, where its write ended in an error
+  or it read back unequal, and the pass then goes on and can publish. The
+  model ends the pass at a slot unit's first bad end (`fails`), so it says
+  nothing of a published slot on which an attempt of a failed unit command can
+  still land.
 - **A payload unit** is taken again within a tenure on every kind of volume,
   shared volumes too, once its object's REMOVE is durable and no command on it
   is open, and it needs no settled cut. The code's wait behind that REMOVE for the
