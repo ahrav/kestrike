@@ -129,7 +129,9 @@
  * from the environment's through the port's attach, where the table reads
  * "may end": the stage's number alone shows the program no proven stop.
  * It keeps itself alive as well behind a stop whose report reads the
- * contained outcome, whose `end` record it attempts first, and behind a stop
+ * contained outcome, whose `end` record it attempts first, behind a stop
+ * whose report names the start's stages, which returned on a containment's
+ * notice and for which it writes no record, and behind a stop
  * that did not return KESTRIKE_OK, which shows no runtime down. A process that
  * called kestrike_start makes no copy of itself, for its life; a `stop` never
  * calls it.
@@ -1641,6 +1643,15 @@ static int serve(struct start *start)
 	if (answer != KESTRIKE_OK) {
 		fprintf(stderr, "c_client: the stop returned %" PRId32 ", so the process stays alive\n",
 			answer);
+		stay_alive();
+	}
+	/*
+	 * A stop that returned on a containment's notice read no release, so
+	 * its report names the start's stages: no record is written for it,
+	 * and the process stays.
+	 */
+	if (report.stages_present == KESTRIKE_PRESENT) {
+		failed("the stop returned on a containment's notice, so the process stays alive", "");
 		stay_alive();
 	}
 	counted(kilobytes, counts[2]);

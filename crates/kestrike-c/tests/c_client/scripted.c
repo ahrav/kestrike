@@ -29,7 +29,10 @@
  * shard and then its endpoints, a colon apart; the entries of a list stand a
  * comma apart. Under the script `contained`, the word of
  * KESTRIKE_SCRIPT_STOP, the stop answers as one that contained its runtime: a
- * release held at the header pool beside the contained outcome. The stand-in
+ * release held at the header pool beside the contained outcome. Under the
+ * script `noticed` it answers as one that returned on a containment's
+ * notice: the contained outcome, no release stage, and one stage of the
+ * start named. The stand-in
  * tells a hold itself: its `pause`, the call a service stays in, writes one
  * word on the error stream and then stays.
  *
@@ -404,8 +407,9 @@ int32_t kestrike_start(const kestrike_config *config,
 		told(config);
 	if (acts != NULL)
 		owner_started(acts, config->peers_count);
-	result->runtime.slot = 0;
+	memset(result, 0, sizeof *result);
 	result->runtime.generation = 1;
+	result->held_present = KESTRIKE_ABSENT;
 	return KESTRIKE_OK;
 }
 
@@ -425,11 +429,18 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 	(void)runtime;
 	memset(report, 0, sizeof *report);
 	report->held_present = KESTRIKE_ABSENT;
+	report->stages_present = KESTRIKE_ABSENT;
 	report->outcome_present = KESTRIKE_PRESENT;
 	report->outcome = KESTRIKE_OUTCOME_STOPPED;
 	if (script != NULL && strcmp(script, "contained") == 0) {
 		report->held_present = KESTRIKE_PRESENT;
 		report->held = KESTRIKE_RELEASE_HEADER_POOL;
+		report->outcome = KESTRIKE_OUTCOME_CONTAINED;
+	}
+	if (script != NULL && strcmp(script, "noticed") == 0) {
+		report->stages_present = KESTRIKE_PRESENT;
+		report->stages_count = 1;
+		report->stages[0] = KESTRIKE_START_STAGE_ARENA;
 		report->outcome = KESTRIKE_OUTCOME_CONTAINED;
 	}
 	return KESTRIKE_OK;

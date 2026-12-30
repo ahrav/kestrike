@@ -353,6 +353,7 @@ static int start_read(int count, char **given, struct start *start)
 	config->slots = &start->slot;
 	config->slots_count = 1;
 	config->key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
+	config->supervisor = KESTRIKE_SUPERVISOR_PARKING;
 	config->batch = read[BATCH];
 	config->recovery_us = read[RECOVERY_MS] * 1000;
 	config->teardown_us = read[TEARDOWN_MS] * 1000;
@@ -561,8 +562,9 @@ static const char *credential_read(struct start *start)
 
 /*
  * Whether the two programs keep their process alive behind `answer`, an
- * answer of kestrike_start other than KESTRIKE_OK. A panic is the answer for
- * which the header's table "When the process may end" reads "stays alive".
+ * answer of kestrike_start other than KESTRIKE_OK. A contained start and a
+ * panic are the answers for which the header's table "When the process may
+ * end" reads "stays alive".
  * The programs hold beyond that table as well, behind a stage from the
  * environment's to the port's attach, where the table reads "may end": the
  * stage's number alone shows them no proven stop of a device the
@@ -570,8 +572,9 @@ static const char *credential_read(struct start *start)
  */
 static int start_holds(int32_t answer)
 {
-	return answer == KESTRIKE_PANICKED || (answer >= KESTRIKE_START_STAGE_ENVIRONMENT &&
-					       answer <= KESTRIKE_START_STAGE_PORT_ATTACH);
+	return answer == KESTRIKE_START_CONTAINED || answer == KESTRIKE_PANICKED ||
+	       (answer >= KESTRIKE_START_STAGE_ENVIRONMENT &&
+		answer <= KESTRIKE_START_STAGE_PORT_ATTACH);
 }
 
 /*
