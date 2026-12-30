@@ -4,7 +4,7 @@
 use super::super::super::cell::pattern::Act;
 use super::super::commands_tests::{Clocked, asked, remote};
 use super::super::instants::ordering;
-use super::super::owner::WINDOW_US;
+use super::super::owner::{CAPTURE, WINDOW_US};
 use super::super::owner_tests::shard_record;
 use super::super::pass::{Loaded, Named, Order, Passing, Removal, Stage};
 use super::*;
@@ -194,6 +194,10 @@ fn stored(cycle: &Cycle) -> Option<Named> {
 #[test]
 fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next_start_loads_what_the_record_names()
  {
+    assert_eq!(
+        CAPTURE.fast_unit_ns, CAPTURE.paced_unit_ns,
+        "`unit-written` stands behind a read-back with no later run written, as a pass of one unit interval leaves it"
+    );
     for stage in Stage::HELD {
         let word = stage.word();
         let (cycle, given) = (Cycle::new(), given(stage));

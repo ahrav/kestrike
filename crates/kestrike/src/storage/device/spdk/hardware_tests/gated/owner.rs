@@ -135,7 +135,7 @@ const PACED_UNIT_NS: u64 = 100_000;
 /// whose limits fall below that minimum returns a `bounds` refusal before writing to the store.
 pub(crate) const DEADLINE_FLOOR_US: u64 = 100_000;
 
-const CAPTURE: CaptureConfig = CaptureConfig {
+pub(super) const CAPTURE: CaptureConfig = CaptureConfig {
     n_max: sizing::CAPTURE_SLOTS,
     slot_bound: sizing::CAPTURE_SLOTS,
     byte_trigger: u64::MAX,
