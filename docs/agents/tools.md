@@ -2707,7 +2707,10 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:
 
 - a line that starts Python by a word spelled in pieces (`pyth''on3`) or built at run time;
-- an interpreter under another name or behind another program, as `pypy3` or `uv run`;
+- an interpreter whose name the text does not spell: one under another name, as `pypy3`, or one that
+  another program starts, as `uv run tool.py` does. Where the text spells the name behind another
+  program, the items above decide: `env python3 tool.py` is a starting line of a shell file, and a
+  script's text that a Rust source hands to `sh -c` is read for its `exec`;
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
 - a start of Python in a Rust source in a form the rule does not read: a name the source spells in
